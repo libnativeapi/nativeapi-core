@@ -121,6 +121,55 @@ int main() {
   Drain();
   Check(abandoned_callbacks == 0 && host_close == 2 && IsWindow(hwnd),
         "wrapper teardown fences queued foreign-thread setup and close");
+  // Direct owner-thread Close() without listeners must defer WM_CLOSE to a
+  // later message-loop turn so callers (e.g. Dart FFI on merged UI thread)
+  // unwind before host teardown runs.
+  allow = false;
+  auto direct = std::make_unique<nativeapi::Window>(hwnd);
+  Check(direct->Close() && host_close == 2,
+        "direct owner-thread Close defers WM_CLOSE off the call stack");
+  Check(direct->Close() && host_close == 2,
+        "repeated direct owner-thread Close coalesces while delivery is queued");
+  Drain();
+  Check(host_close == 3 && IsWindow(hwnd),
+        "deferred direct Close delivers WM_CLOSE once on the next message turn");
+  // Owner-thread deferred approval must also unwind before host WM_CLOSE runs.
+  std::shared_ptr<nativeapi::EventDecision> owner_decision;
+  auto owner_listener =
+      direct->AddListener<nativeapi::WindowCloseRequestedEvent>([&](const auto& event) {
+        if (event.GetRequest()->IsCancelable())
+          owner_decision = event.GetRequest()->Defer();
+      });
+  Check(direct->Close() && owner_decision && host_close == 3,
+        "owner-thread deferred request awaits approval");
+  owner_decision->Accept();
+  Check(host_close == 3, "owner-thread approval defers WM_CLOSE off the Accept stack");
+  Drain();
+  Check(host_close == 4 && IsWindow(hwnd),
+        "owner-thread approval delivers WM_CLOSE on the next message turn");
+  direct->RemoveListener(owner_listener);
+  // Raw WM_CLOSE refused by the host invalidates an already-queued Close().
+  Check(direct->Close() && host_close == 4, "queued Close before raw WM_CLOSE");
+  SendMessageW(hwnd, WM_CLOSE, 0, 0);
+  Check(host_close == 5 && IsWindow(hwnd), "raw WM_CLOSE runs immediately and is refused");
+  Drain();
+  Check(host_close == 5 && IsWindow(hwnd),
+        "raw WM_CLOSE invalidates earlier queued Close delivery");
+  // Destroying the window before Drain() fences the queued delivery cleanly.
+  Check(direct->Close() && host_close == 5, "queued Close before DestroyWindow");
   DestroyWindow(hwnd);
+  Drain();
+  Check(host_close == 5 && !IsWindow(hwnd),
+        "DestroyWindow before dispatch fences queued Close delivery");
+  // Direct Close() with host DestroyWindow succeeds cleanly after Drain().
+  hwnd = CreateWindowW(cls.lpszClassName, L"", WS_OVERLAPPEDWINDOW, 0, 0, 160, 100, nullptr,
+                       nullptr, cls.hInstance, nullptr);
+  allow = true;
+  direct = std::make_unique<nativeapi::Window>(hwnd);
+  Check(direct->Close() && IsWindow(hwnd) && host_close == 5,
+        "direct Close does not destroy window synchronously on the caller stack");
+  Drain();
+  Check(!IsWindow(hwnd) && host_close == 6,
+        "direct Close destroys window cleanly on the next message turn");
   return failures ? 1 : 0;
 }
