@@ -11,6 +11,7 @@ typedef uint64_t native_event_request_t;
 typedef uint64_t native_view_t;
 typedef uint64_t native_window_shadow_t;
 typedef uint64_t native_window_shape_t;
+typedef uint64_t native_window_taskbar_t;
 
 #include "color_c.h"
 #include "event_request_c.h"
@@ -18,6 +19,7 @@ typedef uint64_t native_window_shape_t;
 #include "view_c.h"
 #include "window_shadow_c.h"
 #include "window_shape_c.h"
+#include "window_taskbar_c.h"
 
 #if _WIN32
 #define FFI_PLUGIN_EXPORT __declspec(dllexport)
@@ -525,6 +527,10 @@ void native_window_set_visible_in_taskbar(native_window_t window, bool is_visibl
 
 FFI_PLUGIN_EXPORT
 bool native_window_is_visible_in_taskbar(native_window_t window);
+
+/// Caller owns the returned handle; release it with native_window_taskbar_free().
+FFI_PLUGIN_EXPORT
+native_window_taskbar_t native_window_get_taskbar(native_window_t window);
 
 FFI_PLUGIN_EXPORT
 bool native_window_set_ignore_mouse_events(native_window_t window, bool is_ignore_mouse_events, bool forward);

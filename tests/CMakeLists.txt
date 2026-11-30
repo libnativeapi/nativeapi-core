@@ -116,6 +116,11 @@ target_link_libraries(window_maximize_button_test PRIVATE nativeapi)
 add_test(NAME window_maximize_button_test COMMAND window_maximize_button_test)
 set_tests_properties(window_maximize_button_test PROPERTIES TIMEOUT 20)
 
+add_executable(window_taskbar_test window_taskbar_test.cpp)
+target_link_libraries(window_taskbar_test PRIVATE nativeapi)
+add_test(NAME window_taskbar_test COMMAND window_taskbar_test)
+set_tests_properties(window_taskbar_test PROPERTIES TIMEOUT 20)
+
 # Occlusion on a real desktop; puts windows on screen, so run by hand (77 = skipped).
 if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS"))
   if(APPLE)

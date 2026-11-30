@@ -42,6 +42,7 @@
 #include "../src/window_manager.h"
 #include "../src/window_shadow.h"
 #include "../src/window_shape.h"
+#include "../src/window_taskbar.h"
 #endif
 
 // C API (usable from both C and C++)
@@ -84,3 +85,4 @@
 #include "../src/capi/window_manager_c.h"
 #include "../src/capi/window_shadow_c.h"
 #include "../src/capi/window_shape_c.h"
+#include "../src/capi/window_taskbar_c.h"

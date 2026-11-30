@@ -16,6 +16,7 @@ namespace detail { struct WindowEventSubscription; struct WindowPropertyDispatch
 class View;
 class WindowShape;
 class WindowShadow;
+class WindowTaskbar;
 
 /**
  * @typedef WindowId
@@ -1924,6 +1925,28 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
   bool IsVisibleInTaskbar() const;
 
   /**
+   * @brief Gets the taskbar controller for this window.
+   *
+   * Created on first call and cached: the same instance is returned for the
+   * life of this Window wrapper. Native taskbar state belongs to the native
+   * window and is shared across all wrappers referring to it.
+   *
+   * @return The window's taskbar controller, or nullptr if the native window
+   *         is no longer valid.
+   *
+   * @note Platform availability:
+   * - macOS: ⚠️ Returns a controller whose operations are no-ops and return
+   *   false; see WindowTaskbar::IsSupported() and Application::SetProgressBar().
+   * - Windows: ✅ Fully supported - ITaskbarList3 and FlashWindowEx.
+   * - Linux: ⚠️ Returns a controller whose operations are no-ops and return
+   *   false; see WindowTaskbar::IsSupported() and Application::SetProgressBar().
+   * - Android: ❌ Not applicable - operations return false.
+   * - iOS: ❌ Not applicable - operations return false.
+   * - OpenHarmony: ❌ Not applicable - operations return false.
+   */
+  std::shared_ptr<WindowTaskbar> GetTaskbar() const;
+
+  /**
    * @brief Sets whether the window ignores mouse input events.
    *
    * @param is_ignore_mouse_events true to ignore mouse events, false to receive them
@@ -2194,6 +2217,7 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
   // once and hands the same View back afterwards (view.cpp).
   std::shared_ptr<View> ContentViewFor(void* native_content_view) const;
   mutable std::shared_ptr<View> content_view_;
+  mutable std::shared_ptr<WindowTaskbar> taskbar_;
   std::shared_ptr<detail::WindowEventSubscription> event_subscription_;
   bool DispatchWindowTask(std::function<void()> task);
 };
