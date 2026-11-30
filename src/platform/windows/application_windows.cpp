@@ -19,6 +19,7 @@
 #include "application_theme_windows.h"
 #include "dpi_utils_windows.h"
 #include "string_utils_windows.h"
+#include "window_taskbar_windows.h"
 
 #pragma comment(lib, "dwmapi.lib")
 
@@ -174,11 +175,11 @@ class Application::Impl {
  public:
   Impl(Application* app) : app_(app), hinstance_(GetModuleHandle(nullptr)) {}
   ~Impl() {
-    if (badge_icon_) {
-      DestroyIcon(badge_icon_);
+    if (big_icon_) {
+      DestroyIcon(big_icon_);
     }
-    if (taskbar_) {
-      taskbar_->Release();
+    if (small_icon_) {
+      DestroyIcon(small_icon_);
     }
   }
 
@@ -388,28 +389,15 @@ class Application::Impl {
 
   bool SetProgressBar(double progress) {
     HWND hwnd = TaskbarTargetWindow();
-    ITaskbarList3* taskbar = Taskbar();
-    if (!hwnd || !taskbar) {
+    if (!hwnd) {
       return false;
     }
-    HRESULT hr;
-    if (progress < 0) {
-      hr = taskbar->SetProgressState(hwnd, TBPF_NOPROGRESS);
-    } else if (progress > 1) {
-      hr = taskbar->SetProgressState(hwnd, TBPF_INDETERMINATE);
-    } else {
-      hr = taskbar->SetProgressState(hwnd, TBPF_NORMAL);
-      if (SUCCEEDED(hr)) {
-        hr = taskbar->SetProgressValue(hwnd, static_cast<ULONGLONG>(progress * 100), 100);
-      }
-    }
-    return SUCCEEDED(hr);
+    return detail::ApplyApplicationProgressToWindow(hwnd, progress);
   }
 
   bool SetBadgeLabel(const std::string& label) {
     HWND hwnd = TaskbarTargetWindow();
-    ITaskbarList3* taskbar = Taskbar();
-    if (!hwnd || !taskbar) {
+    if (!hwnd) {
       return false;
     }
 
@@ -423,14 +411,7 @@ class Application::Impl {
       }
     }
 
-    HRESULT hr = taskbar->SetOverlayIcon(hwnd, icon, icon ? description.c_str() : nullptr);
-
-    // The taskbar copies the icon, so the previous one can go now.
-    if (badge_icon_) {
-      DestroyIcon(badge_icon_);
-    }
-    badge_icon_ = icon;
-    return SUCCEEDED(hr);
+    return detail::ApplyApplicationOverlayIconToWindow(hwnd, icon, description);
   }
 
   bool SetBrightness(Brightness brightness) {
@@ -579,8 +560,6 @@ class Application::Impl {
   HANDLE mutex_ = nullptr;
   HWND theme_hwnd_ = nullptr;
   Brightness last_system_brightness_ = Brightness::System;
-  ITaskbarList3* taskbar_ = nullptr;
-  HICON badge_icon_ = nullptr;
   // SetIcon()'s icons, held by the windows they were set on.
   HICON big_icon_ = nullptr;
   HICON small_icon_ = nullptr;
@@ -624,23 +603,6 @@ class Application::Impl {
     }
     HWND hwnd = static_cast<HWND>(window->GetNativeObject());
     return (hwnd && IsWindow(hwnd)) ? hwnd : nullptr;
-  }
-
-  ITaskbarList3* Taskbar() {
-    if (taskbar_) {
-      return taskbar_;
-    }
-    HRESULT hr = CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER,
-                                  IID_PPV_ARGS(&taskbar_));
-    if (FAILED(hr) || !taskbar_) {
-      taskbar_ = nullptr;
-      return nullptr;
-    }
-    if (FAILED(taskbar_->HrInit())) {
-      taskbar_->Release();
-      taskbar_ = nullptr;
-    }
-    return taskbar_;
   }
 };
 

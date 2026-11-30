@@ -1,0 +1,1140 @@
+// clang-format off
+#include <windows.h>
+#include <commctrl.h>
+#include <shobjidl.h>
+// clang-format on
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cwchar>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "../../window_taskbar_impl.h"
+#include "dpi_utils_windows.h"
+#include "string_utils_windows.h"
+#include "ui_thread_windows.h"
+#include "window_taskbar_windows.h"
+
+namespace nativeapi {
+
+// Defined in image_windows.cpp.
+HICON ImageToHICON(const Image* image, int width, int height);
+
+namespace {
+
+constexpr size_t kMaxThumbnailButtons = 7;
+constexpr UINT kThumbButtonBaseId = 0xD400;
+constexpr UINT_PTR kTaskbarSubclassId = 0x4E415442;  // 'NATB'
+constexpr ULONGLONG kProgressScale = 10000;
+
+UINT GetTaskbarButtonCreatedMessage() {
+  static const UINT msg = RegisterWindowMessageW(L"TaskbarButtonCreated");
+  return msg;
+}
+
+int SmallIconSizeForWindow(HWND hwnd) {
+  using GetSystemMetricsForDpiFn = int(WINAPI*)(int, UINT);
+  using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+  static const auto get_metrics_for_dpi = reinterpret_cast<GetSystemMetricsForDpiFn>(
+      GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetSystemMetricsForDpi"));
+  static const auto get_dpi_for_window = reinterpret_cast<GetDpiForWindowFn>(
+      GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
+  if (get_metrics_for_dpi && get_dpi_for_window && hwnd) {
+    const UINT dpi = get_dpi_for_window(hwnd);
+    if (dpi > 0) {
+      const int size = get_metrics_for_dpi(SM_CXSMICON, dpi);
+      if (size > 0) {
+        return size;
+      }
+    }
+  }
+  const double scale = hwnd ? GetScaleFactorForWindow(hwnd) : 1.0;
+  return (std::max)(16, static_cast<int>(std::lround(16.0 * scale)));
+}
+
+TBPFLAG ToWin32ProgressFlag(TaskbarProgressState state) {
+  switch (state) {
+    case TaskbarProgressState::None:
+      return TBPF_NOPROGRESS;
+    case TaskbarProgressState::Indeterminate:
+      return TBPF_INDETERMINATE;
+    case TaskbarProgressState::Normal:
+      return TBPF_NORMAL;
+    case TaskbarProgressState::Paused:
+      return TBPF_PAUSED;
+    case TaskbarProgressState::Error:
+      return TBPF_ERROR;
+  }
+  return TBPF_NOPROGRESS;
+}
+
+void CopyTruncatedTooltip(WCHAR (&dest)[260], const std::wstring& src) {
+  size_t len = (std::min)(src.size(), static_cast<size_t>(259));
+  if (len == 259 && len < src.size() && IS_HIGH_SURROGATE(src[len - 1])) {
+    --len;
+  }
+  if (len > 0) {
+    wmemcpy(dest, src.data(), len);
+  }
+  dest[len] = L'\0';
+}
+
+template <typename Work>
+bool RunOnWindowThread(HWND hwnd, Work work) {
+  if (!hwnd || !IsWindow(hwnd)) {
+    return false;
+  }
+  const DWORD thread_id = GetWindowThreadProcessId(hwnd, nullptr);
+  if (thread_id == 0) {
+    return false;
+  }
+  if (thread_id == GetCurrentThreadId()) {
+    return work();
+  }
+  struct SyncState {
+    std::mutex mutex;
+    std::condition_variable ready;
+    bool done = false;
+    bool result = false;
+  };
+  auto sync = std::make_shared<SyncState>();
+  if (!detail::PostToThread(thread_id, [sync, work = std::move(work)]() mutable {
+        const bool ok = work();
+        {
+          std::lock_guard<std::mutex> lock(sync->mutex);
+          sync->result = ok;
+          sync->done = true;
+        }
+        sync->ready.notify_one();
+      })) {
+    return false;
+  }
+  std::unique_lock<std::mutex> lock(sync->mutex);
+  sync->ready.wait_for(lock, std::chrono::seconds(5), [&] { return sync->done; });
+  return sync->done && sync->result;
+}
+
+struct TaskbarHooks {
+  TaskbarThumbnailButtonSnapshot (*snapshot)(TaskbarThumbnailButton&) = nullptr;
+  bool (*try_attach)(TaskbarThumbnailButton&, void*, std::function<void()>) = nullptr;
+  void (*detach)(TaskbarThumbnailButton&, void*) = nullptr;
+  void (*emit_button_clicked)(const std::shared_ptr<TaskbarThumbnailButton>&,
+                              TaskbarThumbnailButtonId) = nullptr;
+  void (*emit_taskbar_clicked)(const std::shared_ptr<WindowTaskbar>&,
+                               TaskbarThumbnailButtonId) = nullptr;
+};
+
+TaskbarHooks& Hooks() {
+  static TaskbarHooks hooks;
+  return hooks;
+}
+
+class TaskbarState;
+
+std::mutex& StateRegistryMutex() {
+  static std::mutex mutex;
+  return mutex;
+}
+
+std::unordered_map<HWND, std::shared_ptr<TaskbarState>>& StateRegistry() {
+  static std::unordered_map<HWND, std::shared_ptr<TaskbarState>> registry;
+  return registry;
+}
+
+// Per-HWND shared taskbar controller. All wrappers of the same native HWND
+// share one TaskbarState, and Application::SetProgressBar/SetBadgeLabel also
+// route through it so state survives taskbar recreation without conflict.
+class TaskbarState : public std::enable_shared_from_this<TaskbarState> {
+ public:
+  explicit TaskbarState(HWND target) : hwnd_(target) {}
+
+  ~TaskbarState() {
+    DestroyOwnedIcons();
+    ReleaseComOnCurrentThread();
+  }
+
+  HWND hwnd() const { return hwnd_; }
+
+  bool IsAlive() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return alive_ && IsWindow(hwnd_);
+  }
+
+  void RegisterWrapper(const std::shared_ptr<WindowTaskbar>& wrapper) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!alive_) {
+      return;
+    }
+    wrappers_.erase(
+        std::remove_if(wrappers_.begin(), wrappers_.end(),
+                       [](const std::weak_ptr<WindowTaskbar>& w) { return w.expired(); }),
+        wrappers_.end());
+    wrappers_.push_back(wrapper);
+  }
+
+  void EnsureSubclassInstalled() {
+    auto self = shared_from_this();
+    RunOnWindowThread(hwnd_, [self] {
+      self->InstallSubclassOnWindowThread();
+      return true;
+    });
+  }
+
+  bool SetProgressState(TaskbarProgressState state) {
+    auto self = shared_from_this();
+    return RunOnWindowThread(hwnd_, [self, state] {
+      if (!self->EnsureReadyOnWindowThread()) {
+        return false;
+      }
+      double progress = 0.0;
+      {
+        std::lock_guard<std::mutex> lock(self->mutex_);
+        self->progress_state_ = state;
+        progress = self->progress_value_;
+      }
+      return self->ApplyProgressOnWindowThread(state, progress);
+    });
+  }
+
+  TaskbarProgressState GetProgressState() const {
+    if (!IsAlive()) {
+      return TaskbarProgressState::None;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    return progress_state_;
+  }
+
+  bool SetProgressValue(double progress) {
+    auto self = shared_from_this();
+    return RunOnWindowThread(hwnd_, [self, progress] {
+      if (!self->EnsureReadyOnWindowThread()) {
+        return false;
+      }
+      TaskbarProgressState state = TaskbarProgressState::Normal;
+      {
+        std::lock_guard<std::mutex> lock(self->mutex_);
+        self->progress_value_ = progress;
+        if (self->progress_state_ == TaskbarProgressState::None ||
+            self->progress_state_ == TaskbarProgressState::Indeterminate) {
+          self->progress_state_ = TaskbarProgressState::Normal;
+        }
+        state = self->progress_state_;
+      }
+      return self->ApplyProgressOnWindowThread(state, progress);
+    });
+  }
+
+  double GetProgressValue() const {
+    if (!IsAlive()) {
+      return 0.0;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    return progress_value_;
+  }
+
+  bool ApplyFromApplicationProgress(double progress) {
+    auto self = shared_from_this();
+    return RunOnWindowThread(hwnd_, [self, progress] {
+      if (!self->EnsureReadyOnWindowThread()) {
+        return false;
+      }
+      TaskbarProgressState state = TaskbarProgressState::None;
+      double value = 0.0;
+      if (progress < 0.0) {
+        state = TaskbarProgressState::None;
+        value = 0.0;
+      } else if (progress > 1.0) {
+        state = TaskbarProgressState::Indeterminate;
+        value = 0.0;
+      } else {
+        state = TaskbarProgressState::Normal;
+        value = progress;
+      }
+      {
+        std::lock_guard<std::mutex> lock(self->mutex_);
+        self->progress_state_ = state;
+        self->progress_value_ = value;
+      }
+      return self->ApplyProgressOnWindowThread(state, value);
+    });
+  }
+
+  bool SetOverlayIcon(std::shared_ptr<Image> icon, const std::string& description) {
+    auto self = shared_from_this();
+    return RunOnWindowThread(hwnd_, [self, icon = std::move(icon), description]() mutable {
+      if (!self->EnsureReadyOnWindowThread()) {
+        return false;
+      }
+      HICON hicon = nullptr;
+      std::wstring wdesc;
+      if (icon) {
+        const int size = SmallIconSizeForWindow(self->hwnd_);
+        hicon = ImageToHICON(icon.get(), size, size);
+        if (!hicon) {
+          return false;
+        }
+        wdesc = StringToWString(description);
+      }
+      if (!self->ApplyOverlayIconOnWindowThread(hicon, wdesc)) {
+        if (hicon) {
+          DestroyIcon(hicon);
+        }
+        return false;
+      }
+      HICON old_icon = nullptr;
+      {
+        std::lock_guard<std::mutex> lock(self->mutex_);
+        old_icon = self->overlay_hicon_;
+        self->overlay_hicon_ = hicon;
+        self->overlay_image_ = std::move(icon);
+        self->overlay_description_ = self->overlay_image_ ? description : std::string();
+        self->overlay_wdescription_ = std::move(wdesc);
+      }
+      if (old_icon) {
+        DestroyIcon(old_icon);
+      }
+      return true;
+    });
+  }
+
+  bool ApplyFromApplicationOverlayIcon(HICON owned_icon, const std::wstring& description) {
+    auto self = shared_from_this();
+    const bool ok = RunOnWindowThread(hwnd_, [self, owned_icon, description] {
+      if (!self->EnsureReadyOnWindowThread()) {
+        return false;
+      }
+      if (!self->ApplyOverlayIconOnWindowThread(owned_icon, description)) {
+        return false;
+      }
+      HICON old_icon = nullptr;
+      {
+        std::lock_guard<std::mutex> lock(self->mutex_);
+        old_icon = self->overlay_hicon_;
+        self->overlay_hicon_ = owned_icon;
+        self->overlay_image_.reset();
+        self->overlay_description_.clear();
+        self->overlay_wdescription_ = description;
+      }
+      if (old_icon) {
+        DestroyIcon(old_icon);
+      }
+      return true;
+    });
+    if (!ok && owned_icon) {
+      DestroyIcon(owned_icon);
+    }
+    return ok;
+  }
+
+  std::shared_ptr<Image> GetOverlayIcon() const {
+    if (!IsAlive()) {
+      return nullptr;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    return overlay_image_;
+  }
+
+  std::string GetOverlayIconDescription() const {
+    if (!IsAlive()) {
+      return {};
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    return overlay_description_;
+  }
+
+  bool InsertThumbnailButton(size_t index, std::shared_ptr<TaskbarThumbnailButton> button,
+                             bool append) {
+    auto self = shared_from_this();
+    return RunOnWindowThread(hwnd_, [self, index, button = std::move(button), append]() mutable {
+      if (!self->EnsureReadyOnWindowThread()) {
+        return false;
+      }
+      if (!Hooks().try_attach) {
+        return false;
+      }
+      {
+        std::lock_guard<std::mutex> lock(self->mutex_);
+        if (self->buttons_.size() >= kMaxThumbnailButtons) {
+          return false;
+        }
+        const size_t target_index = append ? self->buttons_.size() : index;
+        if (target_index > self->buttons_.size()) {
+          return false;
+        }
+        std::weak_ptr<TaskbarState> weak_self = self;
+        if (!Hooks().try_attach(*button, self.get(), [weak_self] {
+              if (auto locked = weak_self.lock()) {
+                locked->OnButtonPropertyChanged();
+              }
+            })) {
+          return false;
+        }
+        self->buttons_.insert(self->buttons_.begin() + static_cast<ptrdiff_t>(target_index),
+                              std::move(button));
+      }
+      return self->SyncThumbnailToolbarOnWindowThread();
+    });
+  }
+
+  bool RemoveThumbnailButton(const std::shared_ptr<TaskbarThumbnailButton>& button) {
+    auto self = shared_from_this();
+    return RunOnWindowThread(hwnd_, [self, button] {
+      if (!self->EnsureReadyOnWindowThread()) {
+        return false;
+      }
+      std::shared_ptr<TaskbarThumbnailButton> removed;
+      {
+        std::lock_guard<std::mutex> lock(self->mutex_);
+        auto it = std::find(self->buttons_.begin(), self->buttons_.end(), button);
+        if (it == self->buttons_.end()) {
+          return false;
+        }
+        removed = std::move(*it);
+        self->buttons_.erase(it);
+      }
+      if (removed && Hooks().detach) {
+        Hooks().detach(*removed, self.get());
+      }
+      self->SyncThumbnailToolbarOnWindowThread();
+      return true;
+    });
+  }
+
+  bool RemoveThumbnailButtonById(TaskbarThumbnailButtonId button_id) {
+    auto self = shared_from_this();
+    return RunOnWindowThread(hwnd_, [self, button_id] {
+      if (!self->EnsureReadyOnWindowThread()) {
+        return false;
+      }
+      std::shared_ptr<TaskbarThumbnailButton> removed;
+      {
+        std::lock_guard<std::mutex> lock(self->mutex_);
+        auto it = std::find_if(self->buttons_.begin(), self->buttons_.end(),
+                               [button_id](const std::shared_ptr<TaskbarThumbnailButton>& b) {
+                                 return b && b->GetId() == button_id;
+                               });
+        if (it == self->buttons_.end()) {
+          return false;
+        }
+        removed = std::move(*it);
+        self->buttons_.erase(it);
+      }
+      if (removed && Hooks().detach) {
+        Hooks().detach(*removed, self.get());
+      }
+      self->SyncThumbnailToolbarOnWindowThread();
+      return true;
+    });
+  }
+
+  bool RemoveThumbnailButtonAt(size_t index) {
+    auto self = shared_from_this();
+    return RunOnWindowThread(hwnd_, [self, index] {
+      if (!self->EnsureReadyOnWindowThread()) {
+        return false;
+      }
+      std::shared_ptr<TaskbarThumbnailButton> removed;
+      {
+        std::lock_guard<std::mutex> lock(self->mutex_);
+        if (index >= self->buttons_.size()) {
+          return false;
+        }
+        removed = std::move(self->buttons_[index]);
+        self->buttons_.erase(self->buttons_.begin() + static_cast<ptrdiff_t>(index));
+      }
+      if (removed && Hooks().detach) {
+        Hooks().detach(*removed, self.get());
+      }
+      self->SyncThumbnailToolbarOnWindowThread();
+      return true;
+    });
+  }
+
+  void ClearThumbnailButtons() {
+    auto self = shared_from_this();
+    RunOnWindowThread(hwnd_, [self] {
+      if (!self->IsAlive()) {
+        return false;
+      }
+      std::vector<std::shared_ptr<TaskbarThumbnailButton>> removed;
+      {
+        std::lock_guard<std::mutex> lock(self->mutex_);
+        if (self->buttons_.empty()) {
+          return true;
+        }
+        removed.swap(self->buttons_);
+      }
+      for (const auto& button : removed) {
+        if (button && Hooks().detach) {
+          Hooks().detach(*button, self.get());
+        }
+      }
+      self->SyncThumbnailToolbarOnWindowThread();
+      return true;
+    });
+  }
+
+  size_t GetThumbnailButtonCount() const {
+    if (!IsAlive()) {
+      return 0;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    return buttons_.size();
+  }
+
+  std::shared_ptr<TaskbarThumbnailButton> GetThumbnailButtonAt(size_t index) const {
+    if (!IsAlive()) {
+      return nullptr;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    return index < buttons_.size() ? buttons_[index] : nullptr;
+  }
+
+  std::shared_ptr<TaskbarThumbnailButton> GetThumbnailButtonById(
+      TaskbarThumbnailButtonId button_id) const {
+    if (!IsAlive()) {
+      return nullptr;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& button : buttons_) {
+      if (button && button->GetId() == button_id) {
+        return button;
+      }
+    }
+    return nullptr;
+  }
+
+  std::vector<std::shared_ptr<TaskbarThumbnailButton>> GetAllThumbnailButtons() const {
+    if (!IsAlive()) {
+      return {};
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    return buttons_;
+  }
+
+  bool StartFlashing(const TaskbarFlashOptions& options) {
+    auto self = shared_from_this();
+    return RunOnWindowThread(hwnd_, [self, options] {
+      if (!self->IsAlive()) {
+        return false;
+      }
+      if (options.count > 0 && options.stop_on_foreground &&
+          GetForegroundWindow() == self->hwnd_) {
+        return true;
+      }
+      DWORD flags = FLASHW_ALL;
+      switch (options.target) {
+        case TaskbarFlashTarget::All:
+          flags = FLASHW_ALL;
+          break;
+        case TaskbarFlashTarget::Caption:
+          flags = FLASHW_CAPTION;
+          break;
+        case TaskbarFlashTarget::Taskbar:
+          flags = FLASHW_TRAY;
+          break;
+      }
+      if (options.count == 0) {
+        flags |= options.stop_on_foreground ? FLASHW_TIMERNOFG : FLASHW_TIMER;
+      }
+      FLASHWINFO info{};
+      info.cbSize = sizeof(info);
+      info.hwnd = self->hwnd_;
+      info.dwFlags = flags;
+      info.uCount = static_cast<UINT>(options.count);
+      info.dwTimeout = static_cast<DWORD>(options.timeout_ms);
+      // FlashWindowEx returns the previous active state, not success/failure.
+      ::FlashWindowEx(&info);
+      return true;
+    });
+  }
+
+  bool StopFlashing() {
+    auto self = shared_from_this();
+    return RunOnWindowThread(hwnd_, [self] {
+      if (!self->IsAlive()) {
+        return false;
+      }
+      FLASHWINFO info{};
+      info.cbSize = sizeof(info);
+      info.hwnd = self->hwnd_;
+      info.dwFlags = FLASHW_STOP;
+      info.uCount = 0;
+      info.dwTimeout = 0;
+      ::FlashWindowEx(&info);
+      return true;
+    });
+  }
+
+ private:
+  void OnButtonPropertyChanged() {
+    auto self = shared_from_this();
+    RunOnWindowThread(hwnd_, [self] {
+      if (!self->IsAlive()) {
+        return false;
+      }
+      return self->SyncThumbnailToolbarOnWindowThread();
+    });
+  }
+
+  void InstallSubclassOnWindowThread() {
+    if (subclass_installed_ || !IsWindow(hwnd_)) {
+      return;
+    }
+    if (SetWindowSubclass(hwnd_, SubclassProc, kTaskbarSubclassId,
+                          reinterpret_cast<DWORD_PTR>(this))) {
+      subclass_installed_ = true;
+      // Allow Explorer's taskbar button notifications and toolbar clicks even
+      // when this process runs elevated (UIPI).
+      ChangeWindowMessageFilterEx(hwnd_, GetTaskbarButtonCreatedMessage(), MSGFLT_ALLOW, nullptr);
+      ChangeWindowMessageFilterEx(hwnd_, WM_COMMAND, MSGFLT_ALLOW, nullptr);
+    }
+  }
+
+  bool EnsureReadyOnWindowThread() {
+    if (!IsAlive()) {
+      return false;
+    }
+    InstallSubclassOnWindowThread();
+    return EnsureTaskbarComOnWindowThread() != nullptr;
+  }
+
+  ITaskbarList3* EnsureTaskbarComOnWindowThread() {
+    if (taskbar_) {
+      return taskbar_;
+    }
+    const HRESULT com_hr =
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (SUCCEEDED(com_hr)) {
+      com_initialized_ = true;
+    } else if (com_hr != RPC_E_CHANGED_MODE) {
+      return nullptr;
+    }
+    ITaskbarList3* list = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(&list));
+    if (FAILED(hr) || !list) {
+      if (com_initialized_) {
+        CoUninitialize();
+        com_initialized_ = false;
+      }
+      return nullptr;
+    }
+    if (FAILED(list->HrInit())) {
+      list->Release();
+      if (com_initialized_) {
+        CoUninitialize();
+        com_initialized_ = false;
+      }
+      return nullptr;
+    }
+    taskbar_ = list;
+    return taskbar_;
+  }
+
+  void ReleaseComOnCurrentThread() {
+    if (taskbar_) {
+      taskbar_->Release();
+      taskbar_ = nullptr;
+    }
+    if (com_initialized_) {
+      CoUninitialize();
+      com_initialized_ = false;
+    }
+  }
+
+  void DestroyOwnedIcons() {
+    HICON overlay = nullptr;
+    std::array<HICON, kMaxThumbnailButtons> slot_icons{};
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      overlay = overlay_hicon_;
+      overlay_hicon_ = nullptr;
+      slot_icons = slot_hicons_;
+      slot_hicons_.fill(nullptr);
+    }
+    if (overlay) {
+      DestroyIcon(overlay);
+    }
+    for (HICON icon : slot_icons) {
+      if (icon) {
+        DestroyIcon(icon);
+      }
+    }
+  }
+
+  bool ApplyProgressOnWindowThread(TaskbarProgressState state, double progress) {
+    ITaskbarList3* list = EnsureTaskbarComOnWindowThread();
+    if (!list) {
+      return false;
+    }
+    HRESULT hr = S_OK;
+    if (state == TaskbarProgressState::None || state == TaskbarProgressState::Indeterminate) {
+      hr = list->SetProgressState(hwnd_, ToWin32ProgressFlag(state));
+    } else {
+      // SetProgressValue implicitly sets TBPF_NORMAL on Windows; apply value
+      // first, then assert the requested state (Normal/Paused/Error) so Paused
+      // and Error are never clobbered.
+      const ULONGLONG completed =
+          static_cast<ULONGLONG>(std::llround(progress * static_cast<double>(kProgressScale)));
+      hr = list->SetProgressValue(hwnd_, completed, kProgressScale);
+      if (SUCCEEDED(hr)) {
+        hr = list->SetProgressState(hwnd_, ToWin32ProgressFlag(state));
+      }
+    }
+    if (SUCCEEDED(hr)) {
+      return true;
+    }
+    // Before a window is shown, Explorer may not have created its taskbar
+    // button yet; the state is recorded and will be replayed on
+    // TaskbarButtonCreated.
+    return !IsWindowVisible(hwnd_);
+  }
+
+  bool ApplyOverlayIconOnWindowThread(HICON icon, const std::wstring& description) {
+    ITaskbarList3* list = EnsureTaskbarComOnWindowThread();
+    if (!list) {
+      return false;
+    }
+    const LPCWSTR desc = (icon && !description.empty()) ? description.c_str() : nullptr;
+    const HRESULT hr = list->SetOverlayIcon(hwnd_, icon, desc);
+    return SUCCEEDED(hr) || !IsWindowVisible(hwnd_);
+  }
+
+  bool SyncThumbnailToolbarOnWindowThread() {
+    ITaskbarList3* list = EnsureTaskbarComOnWindowThread();
+    if (!list) {
+      return false;
+    }
+    std::vector<TaskbarThumbnailButtonSnapshot> snapshots;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!thumbbar_initialized_ && buttons_.empty()) {
+        return true;
+      }
+      snapshots.reserve(buttons_.size());
+      for (const auto& button : buttons_) {
+        if (button && Hooks().snapshot) {
+          snapshots.push_back(Hooks().snapshot(*button));
+        }
+      }
+    }
+
+    const int icon_size = SmallIconSizeForWindow(hwnd_);
+    std::array<THUMBBUTTON, kMaxThumbnailButtons> native_buttons{};
+    std::array<HICON, kMaxThumbnailButtons> new_icons{};
+
+    for (size_t i = 0; i < kMaxThumbnailButtons; ++i) {
+      THUMBBUTTON& nb = native_buttons[i];
+      nb.dwMask = THB_ICON | THB_TOOLTIP | THB_FLAGS;
+      nb.iId = kThumbButtonBaseId + static_cast<UINT>(i);
+      nb.hIcon = nullptr;
+      nb.szTip[0] = L'\0';
+
+      if (i < snapshots.size()) {
+        const auto& snap = snapshots[i];
+        if (snap.icon) {
+          new_icons[i] = ImageToHICON(snap.icon.get(), icon_size, icon_size);
+          nb.hIcon = new_icons[i];
+        }
+        CopyTruncatedTooltip(nb.szTip, StringToWString(snap.tooltip));
+        THUMBBUTTONFLAGS flags = snap.enabled ? THBF_ENABLED : THBF_DISABLED;
+        if (!snap.visible) {
+          flags = static_cast<THUMBBUTTONFLAGS>(flags | THBF_HIDDEN);
+        }
+        if (!snap.interactive) {
+          flags = static_cast<THUMBBUTTONFLAGS>(flags | THBF_NONINTERACTIVE);
+        }
+        if (!snap.has_background) {
+          flags = static_cast<THUMBBUTTONFLAGS>(flags | THBF_NOBACKGROUND);
+        }
+        if (snap.dismiss_on_click) {
+          flags = static_cast<THUMBBUTTONFLAGS>(flags | THBF_DISMISSONCLICK);
+        }
+        nb.dwFlags = flags;
+      } else {
+        nb.dwFlags = static_cast<THUMBBUTTONFLAGS>(THBF_HIDDEN | THBF_NONINTERACTIVE);
+      }
+    }
+
+    // Attempt ThumbBarAddButtons first on every sync: hiding a window destroys
+    // its shell taskbar item, so on restore a cached boolean would call
+    // ThumbBarUpdateButtons (which silently returns S_OK without recreating the
+    // buttons). When buttons already exist on the active taskbar item,
+    // ThumbBarAddButtons returns E_INVALIDARG and we fall back to
+    // ThumbBarUpdateButtons.
+    HRESULT hr = list->ThumbBarAddButtons(hwnd_, static_cast<UINT>(kMaxThumbnailButtons),
+                                          native_buttons.data());
+    if (hr == E_INVALIDARG) {
+      hr = list->ThumbBarUpdateButtons(hwnd_, static_cast<UINT>(kMaxThumbnailButtons),
+                                       native_buttons.data());
+    }
+    if (SUCCEEDED(hr)) {
+      thumbbar_initialized_ = !snapshots.empty();
+    }
+
+    std::array<HICON, kMaxThumbnailButtons> old_icons{};
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      old_icons = slot_hicons_;
+      slot_hicons_ = new_icons;
+    }
+    for (HICON old_icon : old_icons) {
+      if (old_icon) {
+        DestroyIcon(old_icon);
+      }
+    }
+    return SUCCEEDED(hr) || !IsWindowVisible(hwnd_);
+  }
+
+  void ReplayAllOnWindowThread() {
+    if (!IsAlive()) {
+      return;
+    }
+    // Rebind ITaskbarList3 whenever the shell creates or recreates this
+    // window's taskbar button (first show, restore after hiding, or Explorer
+    // restart), then replay active state.
+    if (taskbar_) {
+      taskbar_->Release();
+      taskbar_ = nullptr;
+    }
+    thumbbar_initialized_ = false;
+    if (!EnsureTaskbarComOnWindowThread()) {
+      return;
+    }
+
+    TaskbarProgressState progress_state = TaskbarProgressState::None;
+    double progress_value = 0.0;
+    HICON overlay_icon = nullptr;
+    std::wstring overlay_desc;
+    bool has_buttons = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      progress_state = progress_state_;
+      progress_value = progress_value_;
+      overlay_icon = overlay_hicon_;
+      overlay_desc = overlay_wdescription_;
+      has_buttons = !buttons_.empty();
+    }
+
+    if (progress_state != TaskbarProgressState::None) {
+      ApplyProgressOnWindowThread(progress_state, progress_value);
+    }
+    if (overlay_icon) {
+      ApplyOverlayIconOnWindowThread(overlay_icon, overlay_desc);
+    }
+    if (has_buttons) {
+      SyncThumbnailToolbarOnWindowThread();
+    }
+  }
+
+  void HandleButtonClicked(size_t slot) {
+    std::shared_ptr<TaskbarThumbnailButton> button;
+    std::vector<std::shared_ptr<WindowTaskbar>> live_wrappers;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (slot >= buttons_.size()) {
+        return;
+      }
+      button = buttons_[slot];
+      wrappers_.erase(
+          std::remove_if(wrappers_.begin(), wrappers_.end(),
+                         [&live_wrappers](const std::weak_ptr<WindowTaskbar>& w) {
+                           if (auto locked = w.lock()) {
+                             live_wrappers.push_back(std::move(locked));
+                             return false;
+                           }
+                           return true;
+                         }),
+          wrappers_.end());
+    }
+    if (!button) {
+      return;
+    }
+    const TaskbarThumbnailButtonId button_id = button->GetId();
+    if (Hooks().emit_button_clicked) {
+      Hooks().emit_button_clicked(button, button_id);
+    }
+    if (Hooks().emit_taskbar_clicked) {
+      for (const auto& wrapper : live_wrappers) {
+        Hooks().emit_taskbar_clicked(wrapper, button_id);
+      }
+    }
+  }
+
+  void OnNativeDestroy() {
+    std::vector<std::shared_ptr<TaskbarThumbnailButton>> detached;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      alive_ = false;
+      detached.swap(buttons_);
+      wrappers_.clear();
+      overlay_image_.reset();
+    }
+    for (const auto& button : detached) {
+      if (button && Hooks().detach) {
+        Hooks().detach(*button, this);
+      }
+    }
+    DestroyOwnedIcons();
+    ReleaseComOnCurrentThread();
+    subclass_installed_ = false;
+    thumbbar_initialized_ = false;
+
+    std::shared_ptr<TaskbarState> keep_alive;
+    {
+      std::lock_guard<std::mutex> lock(StateRegistryMutex());
+      auto& reg = StateRegistry();
+      auto it = reg.find(hwnd_);
+      if (it != reg.end() && it->second.get() == this) {
+        keep_alive = std::move(it->second);
+        reg.erase(it);
+      }
+    }
+  }
+
+  static LRESULT CALLBACK SubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+                                       UINT_PTR subclass_id, DWORD_PTR ref_data) {
+    auto* raw_state = reinterpret_cast<TaskbarState*>(ref_data);
+    if (msg == WM_NCDESTROY) {
+      RemoveWindowSubclass(hwnd, SubclassProc, subclass_id);
+      if (raw_state) {
+        raw_state->OnNativeDestroy();
+      }
+      return DefSubclassProc(hwnd, msg, wp, lp);
+    }
+    if (raw_state) {
+      if (msg == GetTaskbarButtonCreatedMessage()) {
+        auto keep_alive = raw_state->shared_from_this();
+        keep_alive->ReplayAllOnWindowThread();
+      } else if (msg == WM_COMMAND && HIWORD(wp) == THBN_CLICKED) {
+        const UINT cmd_id = LOWORD(wp);
+        if (cmd_id >= kThumbButtonBaseId && cmd_id < kThumbButtonBaseId + kMaxThumbnailButtons) {
+          auto keep_alive = raw_state->shared_from_this();
+          keep_alive->HandleButtonClicked(static_cast<size_t>(cmd_id - kThumbButtonBaseId));
+          return 0;
+        }
+      }
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+  }
+
+  HWND hwnd_ = nullptr;
+  mutable std::mutex mutex_;
+  bool alive_ = true;
+
+  // Accessed on the window's owning thread only.
+  bool subclass_installed_ = false;
+  bool com_initialized_ = false;
+  bool thumbbar_initialized_ = false;
+  ITaskbarList3* taskbar_ = nullptr;
+
+  TaskbarProgressState progress_state_ = TaskbarProgressState::None;
+  double progress_value_ = 0.0;
+
+  std::shared_ptr<Image> overlay_image_;
+  std::string overlay_description_;
+  std::wstring overlay_wdescription_;
+  HICON overlay_hicon_ = nullptr;
+
+  std::vector<std::shared_ptr<TaskbarThumbnailButton>> buttons_;
+  std::array<HICON, kMaxThumbnailButtons> slot_hicons_{};
+  std::vector<std::weak_ptr<WindowTaskbar>> wrappers_;
+};
+
+std::shared_ptr<TaskbarState> GetOrCreateState(HWND hwnd) {
+  if (!hwnd || !IsWindow(hwnd)) {
+    return nullptr;
+  }
+  std::shared_ptr<TaskbarState> state;
+  {
+    std::lock_guard<std::mutex> lock(StateRegistryMutex());
+    auto& reg = StateRegistry();
+    auto it = reg.find(hwnd);
+    if (it != reg.end() && it->second && it->second->IsAlive()) {
+      return it->second;
+    }
+    state = std::make_shared<TaskbarState>(hwnd);
+    reg[hwnd] = state;
+  }
+  state->EnsureSubclassInstalled();
+  return state;
+}
+
+}  // namespace
+
+namespace detail {
+
+bool ApplyApplicationProgressToWindow(HWND hwnd, double progress) {
+  auto state = GetOrCreateState(hwnd);
+  return state ? state->ApplyFromApplicationProgress(progress) : false;
+}
+
+bool ApplyApplicationOverlayIconToWindow(HWND hwnd, HICON owned_icon,
+                                         const std::wstring& description) {
+  auto state = GetOrCreateState(hwnd);
+  if (!state) {
+    if (owned_icon) {
+      DestroyIcon(owned_icon);
+    }
+    return false;
+  }
+  return state->ApplyFromApplicationOverlayIcon(owned_icon, description);
+}
+
+}  // namespace detail
+
+// ---------------------------------------------------------------------------
+// WindowTaskbar::Impl (Windows)
+// ---------------------------------------------------------------------------
+
+struct WindowTaskbar::Impl::Platform {
+  std::shared_ptr<TaskbarState> state;
+
+  static void EnsureHooksInstalled() {
+    static const bool installed = [] {
+      auto& h = Hooks();
+      h.snapshot = [](TaskbarThumbnailButton& button) {
+        return WindowTaskbar::Impl::GetButtonImpl(button)->Snapshot();
+      };
+      h.try_attach = [](TaskbarThumbnailButton& button, void* owner, std::function<void()> cb) {
+        return WindowTaskbar::Impl::GetButtonImpl(button)->TryAttach(owner, std::move(cb));
+      };
+      h.detach = [](TaskbarThumbnailButton& button, void* owner) {
+        WindowTaskbar::Impl::GetButtonImpl(button)->Detach(owner);
+      };
+      h.emit_button_clicked = &WindowTaskbar::Impl::EmitButtonClicked;
+      h.emit_taskbar_clicked = &WindowTaskbar::Impl::EmitTaskbarClicked;
+      return true;
+    }();
+    (void)installed;
+  }
+};
+
+WindowTaskbar::Impl::Impl(void* native_window_handle)
+    : native_window(native_window_handle), platform(std::make_unique<Platform>()) {
+  Platform::EnsureHooksInstalled();
+  platform->state = GetOrCreateState(static_cast<HWND>(native_window_handle));
+}
+
+WindowTaskbar::Impl::~Impl() = default;
+
+bool WindowTaskbar::Impl::IsPlatformSupported() {
+  return FindWindowW(L"Shell_TrayWnd", nullptr) != nullptr;
+}
+
+size_t WindowTaskbar::Impl::GetPlatformMaxThumbnailButtonCount() {
+  return kMaxThumbnailButtons;
+}
+
+bool WindowTaskbar::Impl::IsNativeWindowValid(void* native_window_handle) {
+  HWND hwnd = static_cast<HWND>(native_window_handle);
+  return hwnd != nullptr && IsWindow(hwnd) != FALSE;
+}
+
+void WindowTaskbar::Impl::RegisterWrapper(const std::shared_ptr<WindowTaskbar>& wrapper) {
+  if (platform && platform->state) {
+    platform->state->RegisterWrapper(wrapper);
+  }
+}
+
+bool WindowTaskbar::Impl::SetProgressState(TaskbarProgressState state) {
+  return platform && platform->state && platform->state->SetProgressState(state);
+}
+
+TaskbarProgressState WindowTaskbar::Impl::GetProgressState() const {
+  return (platform && platform->state) ? platform->state->GetProgressState()
+                                       : TaskbarProgressState::None;
+}
+
+bool WindowTaskbar::Impl::SetProgressValue(double progress) {
+  return platform && platform->state && platform->state->SetProgressValue(progress);
+}
+
+double WindowTaskbar::Impl::GetProgressValue() const {
+  return (platform && platform->state) ? platform->state->GetProgressValue() : 0.0;
+}
+
+bool WindowTaskbar::Impl::SetOverlayIcon(std::shared_ptr<Image> icon,
+                                         const std::string& description) {
+  return platform && platform->state &&
+         platform->state->SetOverlayIcon(std::move(icon), description);
+}
+
+std::shared_ptr<Image> WindowTaskbar::Impl::GetOverlayIcon() const {
+  return (platform && platform->state) ? platform->state->GetOverlayIcon() : nullptr;
+}
+
+std::string WindowTaskbar::Impl::GetOverlayIconDescription() const {
+  return (platform && platform->state) ? platform->state->GetOverlayIconDescription()
+                                       : std::string();
+}
+
+bool WindowTaskbar::Impl::AddThumbnailButton(std::shared_ptr<TaskbarThumbnailButton> button) {
+  return platform && platform->state &&
+         platform->state->InsertThumbnailButton(0, std::move(button), true);
+}
+
+bool WindowTaskbar::Impl::InsertThumbnailButton(size_t index,
+                                                std::shared_ptr<TaskbarThumbnailButton> button) {
+  return platform && platform->state &&
+         platform->state->InsertThumbnailButton(index, std::move(button), false);
+}
+
+bool WindowTaskbar::Impl::RemoveThumbnailButton(std::shared_ptr<TaskbarThumbnailButton> button) {
+  return platform && platform->state && platform->state->RemoveThumbnailButton(button);
+}
+
+bool WindowTaskbar::Impl::RemoveThumbnailButtonById(TaskbarThumbnailButtonId button_id) {
+  return platform && platform->state && platform->state->RemoveThumbnailButtonById(button_id);
+}
+
+bool WindowTaskbar::Impl::RemoveThumbnailButtonAt(size_t index) {
+  return platform && platform->state && platform->state->RemoveThumbnailButtonAt(index);
+}
+
+void WindowTaskbar::Impl::ClearThumbnailButtons() {
+  if (platform && platform->state) {
+    platform->state->ClearThumbnailButtons();
+  }
+}
+
+size_t WindowTaskbar::Impl::GetThumbnailButtonCount() const {
+  return (platform && platform->state) ? platform->state->GetThumbnailButtonCount() : 0;
+}
+
+std::shared_ptr<TaskbarThumbnailButton> WindowTaskbar::Impl::GetThumbnailButtonAt(
+    size_t index) const {
+  return (platform && platform->state) ? platform->state->GetThumbnailButtonAt(index) : nullptr;
+}
+
+std::shared_ptr<TaskbarThumbnailButton> WindowTaskbar::Impl::GetThumbnailButtonById(
+    TaskbarThumbnailButtonId button_id) const {
+  return (platform && platform->state) ? platform->state->GetThumbnailButtonById(button_id)
+                                       : nullptr;
+}
+
+std::vector<std::shared_ptr<TaskbarThumbnailButton>>
+WindowTaskbar::Impl::GetAllThumbnailButtons() const {
+  return (platform && platform->state)
+             ? platform->state->GetAllThumbnailButtons()
+             : std::vector<std::shared_ptr<TaskbarThumbnailButton>>{};
+}
+
+bool WindowTaskbar::Impl::StartFlashing(const TaskbarFlashOptions& options) {
+  return platform && platform->state && platform->state->StartFlashing(options);
+}
+
+bool WindowTaskbar::Impl::StopFlashing() {
+  return platform && platform->state && platform->state->StopFlashing();
+}
+
+}  // namespace nativeapi
