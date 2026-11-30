@@ -26,14 +26,16 @@ struct Policy : std::enable_shared_from_this<Policy> {
   bool bypass = false;
   bool required = false;
   bool session_ending = false;
+  bool delivery_pending = false;
+  uint64_t delivery_generation = 0;
   bool Valid() const {
     return !closed.load() && IsWindow(hwnd) && GetPropW(hwnd, kPolicy) == box &&
            static_cast<WindowId>(reinterpret_cast<uintptr_t>(GetPropW(hwnd, kId))) == id;
   }
-  bool Post(std::function<void()> work) {
+  bool Post(std::function<void()> work, bool defer_on_owner_thread = false) {
     if (!Valid())
       return false;
-    if (GetCurrentThreadId() == thread) {
+    if (!defer_on_owner_thread && GetCurrentThreadId() == thread) {
       work();
       return true;
     }
@@ -64,22 +66,47 @@ struct Policy : std::enable_shared_from_this<Policy> {
       if (Valid())
         entry.second();
   }
+  bool QueueDelivery(UINT message, WPARAM wp, LPARAM lp) {
+    if (!Valid())
+      return false;
+    if (delivery_pending)
+      return true;
+    const uint64_t generation = ++delivery_generation;
+    delivery_pending = true;
+    std::weak_ptr<Policy> weak = shared_from_this();
+    // Always defer the approved close to a later message-loop turn on the
+    // owning thread so a synchronous caller (such as a Dart FFI Window.close()
+    // or EventDecision.accept() on the merged UI/platform thread) unwinds
+    // before the host WM_CLOSE handler can tear down the window or runtime.
+    if (Post(
+            [weak, generation, message, wp, lp] {
+              auto policy = weak.lock();
+              if (!policy || !policy->Valid() || policy->delivery_generation != generation)
+                return;
+              policy->delivery_pending = false;
+              const bool previous = policy->bypass;
+              policy->bypass = true;
+              SendMessageW(policy->hwnd, message, wp, lp);
+              policy->bypass = previous;
+            },
+            /*defer_on_owner_thread=*/true))
+      return true;
+    delivery_pending = false;
+    return false;
+  }
   bool Request(UINT message, WPARAM wp, LPARAM lp) {
     if (!Valid() || required)
       return false;
-    if (session_ending) {
-      SendMessageW(hwnd, message, wp, lp);
+    if (delivery_pending)
       return true;
-    }
+    if (session_ending)
+      return QueueDelivery(message, wp, lp);
     std::weak_ptr<Policy> weak = shared_from_this();
     return state->Request([weak, message, wp, lp] {
       auto policy = weak.lock();
       if (!policy || !policy->Valid())
         return;
-      const bool previous = policy->bypass;
-      policy->bypass = true;
-      SendMessageW(policy->hwnd, message, wp, lp);
-      policy->bypass = previous;
+      (void)policy->QueueDelivery(message, wp, lp);
     });
   }
 };
@@ -90,6 +117,8 @@ CloseProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp, UINT_PTR subclass, DWOR
   auto policy = *box;
   if (message == WM_NCDESTROY) {
     policy->closed = true;
+    ++policy->delivery_generation;
+    policy->delivery_pending = false;
     policy->state->Invalidate();
     {
       std::vector<std::pair<uint64_t, std::function<void()>>> discarded;
@@ -123,6 +152,8 @@ CloseProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp, UINT_PTR subclass, DWOR
        (message == WM_ENDSESSION && wp)) &&
       !policy->required) {
     policy->required = true;
+    ++policy->delivery_generation;
+    policy->delivery_pending = false;
     if (message == WM_DESTROY)
       policy->closed = true;
     policy->state->NotifyRequired();
