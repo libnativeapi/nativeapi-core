@@ -96,10 +96,22 @@ jobs:
           cd build-ios-${{ matrix.target }}
           cmake --build . --config Release
 
-  # Linux build
+  # Linux builds (GTK 4 default and GTK 3)
   build-linux:
+    strategy:
+      matrix:
+        include:
+          - backend: GTK4
+            gtk_pkg: libgtk-4-dev
+            forbidden_lib: libgtk-3
+            cmake_args: ""
+          - backend: GTK3
+            gtk_pkg: libgtk-3-dev
+            forbidden_lib: libgtk-4
+            cmake_args: "-DNATIVEAPI_LINUX_BACKEND=GTK3"
+
     runs-on: ubuntu-latest
-    name: Build Linux
+    name: Build Linux (${{ matrix.backend }})
 
     steps:
       - uses: actions/checkout@v4
@@ -109,20 +121,31 @@ jobs:
         run: |
           cmake --version
           sudo apt-get update
-          sudo apt-get install -y ninja-build libgtk-3-dev libx11-dev libxi-dev
+          sudo apt-get install -y ninja-build ${{ matrix.gtk_pkg }} libx11-dev libxi-dev xvfb
 
       - name: Configure CMake
         shell: bash
         run: |
           mkdir build
           cd build
-          cmake .. -DCMAKE_BUILD_TYPE=Release
+          cmake .. -G Ninja -DCMAKE_BUILD_TYPE=Release ${{ matrix.cmake_args }}
 
-      - name: Build Examples
+      - name: Build Examples and Tests
         shell: bash
         run: |
           cd build
           cmake --build . --config Release
+
+      - name: Verify GTK Linkage
+        shell: bash
+        run: |
+          ldd build/examples/window_example/window_example | grep -E "gtk|gdk"
+          ! ldd build/examples/window_example/window_example | grep -q "${{ matrix.forbidden_lib }}"
+
+      - name: Run Tests
+        shell: bash
+        run: |
+          xvfb-run -a ctest --test-dir build --output-on-failure
 
   # macOS build
   build-macos:

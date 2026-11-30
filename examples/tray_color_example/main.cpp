@@ -42,11 +42,18 @@ class SystemColourSwitch {
     g_object_ref_sink(widget_);
     view = std::make_shared<View>(widget_);
     g_object_unref(widget_);  // The View wrapper retains it from here.
-    gtk_widget_show(widget_);
+    gtk_widget_set_visible(widget_, TRUE);
+#if GTK_MAJOR_VERSION >= 4
+    signal_ = g_signal_connect(widget_, "toggled", G_CALLBACK(+[](GtkCheckButton*, gpointer data) {
+                                 static_cast<SystemColourSwitch*>(data)->Changed();
+                               }),
+                               this);
+#else
     signal_ = g_signal_connect(widget_, "toggled", G_CALLBACK(+[](GtkToggleButton*, gpointer data) {
                                  static_cast<SystemColourSwitch*>(data)->Changed();
                                }),
                                this);
+#endif
 #endif
     view->SetPreferredSize(nativeapi::Size{0, 32});
     SetChecked(true);
@@ -67,7 +74,11 @@ class SystemColourSwitch {
     return SendMessageW(static_cast<HWND>(button_->GetNativeObject()), BM_GETCHECK, 0, 0) ==
            BST_CHECKED;
 #elif defined(__linux__)
+#if GTK_MAJOR_VERSION >= 4
+    return gtk_check_button_get_active(GTK_CHECK_BUTTON(widget_));
+#else
     return gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(widget_));
+#endif
 #endif
   }
 
@@ -80,7 +91,11 @@ class SystemColourSwitch {
     SendMessageW(static_cast<HWND>(button_->GetNativeObject()), BM_SETCHECK,
                  value ? BST_CHECKED : BST_UNCHECKED, 0);
 #elif defined(__linux__)
+#if GTK_MAJOR_VERSION >= 4
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(widget_), value);
+#else
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(widget_), value);
+#endif
 #endif
     suppress_ = false;
   }
@@ -92,7 +107,11 @@ class SystemColourSwitch {
 #elif defined(_WIN32)
     SendMessageW(static_cast<HWND>(button_->GetNativeObject()), BM_CLICK, 0, 0);
 #elif defined(__linux__)
+#if GTK_MAJOR_VERSION >= 4
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(widget_), !IsChecked());
+#else
     gtk_button_clicked(GTK_BUTTON(widget_));
+#endif
 #endif
   }
 

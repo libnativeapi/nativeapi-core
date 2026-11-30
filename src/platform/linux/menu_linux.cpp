@@ -1,4 +1,4 @@
-#include <gtk/gtk.h>
+#include "gtk_compat_linux.h"
 #include <algorithm>
 #include <cctype>
 #include <iostream>
@@ -14,6 +14,540 @@
 #include "../../window.h"
 
 namespace nativeapi {
+
+#if NATIVEAPI_GTK4
+
+class MenuItem::Impl {
+ public:
+  Impl(MenuItemId id, MenuItemType type)
+      : id_(id),
+        type_(type),
+        state_(MenuItemState::Unchecked),
+        enabled_(true),
+        radio_group_(-1),
+        accelerator_("", ModifierKey::None) {}
+
+  MenuItemId id_;
+  std::optional<std::string> title_;
+  std::shared_ptr<Image> image_;
+  std::optional<std::string> tooltip_;
+  MenuItemType type_;
+  MenuItemState state_;
+  bool enabled_;
+  int radio_group_;
+  KeyboardAccelerator accelerator_;
+  std::shared_ptr<Menu> submenu_;
+  GMenuItem* gmenu_item_ = nullptr;
+
+  ~Impl() {
+    if (gmenu_item_) {
+      g_object_unref(gmenu_item_);
+      gmenu_item_ = nullptr;
+    }
+  }
+};
+
+MenuItem::MenuItem(const std::string& label, MenuItemType type) {
+  MenuItemId id = IdAllocator::Allocate<MenuItem>();
+  pimpl_ = std::unique_ptr<Impl>(new Impl(id, type));
+  if (!label.empty()) {
+    pimpl_->title_ = label;
+  }
+  if (type != MenuItemType::Separator) {
+    pimpl_->gmenu_item_ = g_menu_item_new(label.c_str(), nullptr);
+  }
+}
+
+MenuItem::MenuItem(void* menu_item) {
+  MenuItemId id = IdAllocator::Allocate<MenuItem>();
+  pimpl_ = std::unique_ptr<Impl>(new Impl(id, MenuItemType::Normal));
+  if (menu_item && G_IS_MENU_ITEM(menu_item)) {
+    pimpl_->gmenu_item_ = G_MENU_ITEM(g_object_ref(menu_item));
+    const gchar* label = nullptr;
+    if (g_menu_item_get_attribute(pimpl_->gmenu_item_, G_MENU_ATTRIBUTE_LABEL, "&s", &label) &&
+        label && label[0] != '\0') {
+      pimpl_->title_ = std::string(label);
+    }
+  }
+}
+
+MenuItem::~MenuItem() = default;
+
+MenuItemId MenuItem::GetId() const { return pimpl_->id_; }
+MenuItemType MenuItem::GetType() const { return pimpl_->type_; }
+
+void MenuItem::SetLabel(const std::optional<std::string>& label) {
+  pimpl_->title_ = label;
+  if (pimpl_->gmenu_item_) {
+    g_menu_item_set_label(pimpl_->gmenu_item_, label.has_value() ? label->c_str() : "");
+  }
+}
+
+std::optional<std::string> MenuItem::GetLabel() const { return pimpl_->title_; }
+
+void MenuItem::SetIcon(std::shared_ptr<Image> image) { pimpl_->image_ = std::move(image); }
+std::shared_ptr<Image> MenuItem::GetIcon() const { return pimpl_->image_; }
+
+void MenuItem::SetTooltip(const std::optional<std::string>& tooltip) { pimpl_->tooltip_ = tooltip; }
+std::optional<std::string> MenuItem::GetTooltip() const { return pimpl_->tooltip_; }
+
+void MenuItem::SetAccelerator(const std::optional<KeyboardAccelerator>& accelerator) {
+  if (accelerator.has_value()) {
+    pimpl_->accelerator_ = *accelerator;
+  } else {
+    pimpl_->accelerator_ = KeyboardAccelerator("", ModifierKey::None);
+  }
+}
+
+KeyboardAccelerator MenuItem::GetAccelerator() const { return pimpl_->accelerator_; }
+
+void MenuItem::SetEnabled(bool enabled) { pimpl_->enabled_ = enabled; }
+bool MenuItem::IsEnabled() const { return pimpl_->enabled_; }
+
+void MenuItem::SetState(MenuItemState state) { pimpl_->state_ = state; }
+MenuItemState MenuItem::GetState() const { return pimpl_->state_; }
+
+void MenuItem::SetRadioGroup(int group_id) { pimpl_->radio_group_ = group_id; }
+int MenuItem::GetRadioGroup() const { return pimpl_->radio_group_; }
+
+void MenuItem::SetSubmenu(std::shared_ptr<Menu> submenu) { pimpl_->submenu_ = std::move(submenu); }
+std::shared_ptr<Menu> MenuItem::GetSubmenu() const { return pimpl_->submenu_; }
+
+void* MenuItem::GetNativeObjectInternal() const { return pimpl_->gmenu_item_; }
+
+class Menu::Impl {
+ public:
+  explicit Impl(MenuId id, GMenu* gmenu)
+      : id_(id), gmenu_(gmenu ? G_MENU(g_object_ref(gmenu)) : g_menu_new()) {}
+
+  ~Impl() {
+    if (pending_close_idle_id_ != 0) {
+      g_source_remove(pending_close_idle_id_);
+      pending_close_idle_id_ = 0;
+    }
+    DetachPopover();
+    if (gmenu_) {
+      g_object_unref(gmenu_);
+      gmenu_ = nullptr;
+    }
+  }
+
+  void DetachPopover() {
+    if (popover_) {
+      if (map_handler_id_) {
+        g_signal_handler_disconnect(popover_, map_handler_id_);
+        map_handler_id_ = 0;
+      }
+      if (closed_handler_id_) {
+        g_signal_handler_disconnect(popover_, closed_handler_id_);
+        closed_handler_id_ = 0;
+      }
+      gtk_widget_unparent(popover_);
+      popover_ = nullptr;
+    }
+    if (action_group_) {
+      g_object_unref(action_group_);
+      action_group_ = nullptr;
+    }
+    action_items_.clear();
+  }
+
+  void PopulateGMenu(GMenu* target,
+                     const std::vector<std::shared_ptr<MenuItem>>& items,
+                     GSimpleActionGroup* group,
+                     int& action_index) {
+    g_menu_remove_all(target);
+    GMenu* section = g_menu_new();
+    auto flush_section = [&]() {
+      if (g_menu_model_get_n_items(G_MENU_MODEL(section)) > 0) {
+        g_menu_append_section(target, nullptr, G_MENU_MODEL(section));
+        g_object_unref(section);
+        section = g_menu_new();
+      }
+    };
+
+    for (const auto& item : items) {
+      if (!item) {
+        continue;
+      }
+      if (item->GetType() == MenuItemType::Separator) {
+        flush_section();
+        continue;
+      }
+      const std::string label = item->GetLabel().value_or("");
+      if (auto sub = item->GetSubmenu()) {
+        GMenu* sub_model = g_menu_new();
+        PopulateGMenu(sub_model, sub->GetAllItems(), group, action_index);
+        g_menu_append_submenu(section, label.c_str(), G_MENU_MODEL(sub_model));
+        g_object_unref(sub_model);
+        continue;
+      }
+      const std::string action_name = "item" + std::to_string(action_index++);
+      const std::string full_action = "menu." + action_name;
+
+      GSimpleAction* action = nullptr;
+      if (item->GetType() == MenuItemType::Checkbox || item->GetType() == MenuItemType::Radio) {
+        const gboolean active = item->GetState() == MenuItemState::Checked ? TRUE : FALSE;
+        action = g_simple_action_new_stateful(action_name.c_str(), nullptr,
+                                              g_variant_new_boolean(active));
+      } else {
+        action = g_simple_action_new(action_name.c_str(), nullptr);
+      }
+      g_simple_action_set_enabled(action, item->IsEnabled() ? TRUE : FALSE);
+
+      struct ActionCtx {
+        Menu::Impl* menu_impl;
+        std::weak_ptr<MenuItem> item;
+      };
+      auto* ctx = new ActionCtx{this, item};
+      g_signal_connect_data(
+          action, "activate",
+          G_CALLBACK(+[](GSimpleAction* act, GVariant*, gpointer data) {
+            auto* c = static_cast<ActionCtx*>(data);
+            auto mi = c->item.lock();
+            if (!mi) {
+              return;
+            }
+            if (mi->GetType() == MenuItemType::Checkbox) {
+              const bool now_checked = mi->GetState() != MenuItemState::Checked;
+              mi->SetState(now_checked ? MenuItemState::Checked : MenuItemState::Unchecked);
+              g_simple_action_set_state(act, g_variant_new_boolean(now_checked ? TRUE : FALSE));
+              mi->Emit(MenuItemClickedEvent(mi->GetId()));
+            } else if (mi->GetType() == MenuItemType::Radio) {
+              const int group_id = mi->GetRadioGroup();
+              if (group_id >= 0) {
+                for (const auto& sibling_weak : c->menu_impl->action_items_) {
+                  if (auto sibling = sibling_weak.lock()) {
+                    if (sibling.get() != mi.get() && sibling->GetType() == MenuItemType::Radio &&
+                        sibling->GetRadioGroup() == group_id) {
+                      sibling->SetState(MenuItemState::Unchecked);
+                    }
+                  }
+                }
+              }
+              mi->SetState(MenuItemState::Checked);
+              g_simple_action_set_state(act, g_variant_new_boolean(TRUE));
+              mi->Emit(MenuItemClickedEvent(mi->GetId()));
+            } else {
+              mi->Emit(MenuItemClickedEvent(mi->GetId()));
+            }
+          }),
+          ctx, +[](gpointer data, GClosure*) { delete static_cast<ActionCtx*>(data); },
+          static_cast<GConnectFlags>(0));
+
+      g_action_map_add_action(G_ACTION_MAP(group), G_ACTION(action));
+      g_object_unref(action);
+      action_items_.push_back(item);
+
+      GMenuItem* gitem = g_menu_item_new(label.c_str(), full_action.c_str());
+      g_menu_append_item(section, gitem);
+      g_object_unref(gitem);
+    }
+
+    if (g_menu_model_get_n_items(G_MENU_MODEL(section)) > 0) {
+      if (g_menu_model_get_n_items(G_MENU_MODEL(target)) == 0) {
+        // Avoid an unnecessary section wrapper when there are no separators.
+        GMenuModel* src = G_MENU_MODEL(section);
+        const gint n = g_menu_model_get_n_items(src);
+        for (gint i = 0; i < n; ++i) {
+          GMenuItem* copy = g_menu_item_new_from_model(src, i);
+          g_menu_append_item(target, copy);
+          g_object_unref(copy);
+        }
+      } else {
+        g_menu_append_section(target, nullptr, G_MENU_MODEL(section));
+      }
+    }
+    g_object_unref(section);
+  }
+
+  static void OnMap(GtkWidget*, gpointer user_data) {
+    auto* menu_obj = static_cast<Menu*>(user_data);
+    if (menu_obj) {
+      menu_obj->Emit(MenuOpenedEvent(menu_obj->GetId()));
+    }
+  }
+
+  static void OnClosed(GtkPopover*, gpointer user_data) {
+    auto* menu_obj = static_cast<Menu*>(user_data);
+    if (!menu_obj || menu_obj->pimpl_->pending_close_idle_id_ != 0) {
+      return;
+    }
+    menu_obj->pimpl_->pending_close_idle_id_ = g_idle_add_full(
+        G_PRIORITY_HIGH,
+        [](gpointer data) -> gboolean {
+          Menu* self = static_cast<Menu*>(data);
+          self->pimpl_->pending_close_idle_id_ = 0;
+          self->Emit(MenuClosedEvent(self->GetId()));
+          return G_SOURCE_REMOVE;
+        },
+        menu_obj, nullptr);
+  }
+
+  MenuId id_;
+  GMenu* gmenu_ = nullptr;
+  GtkWidget* popover_ = nullptr;
+  GSimpleActionGroup* action_group_ = nullptr;
+  std::vector<std::shared_ptr<MenuItem>> items_;
+  std::vector<std::weak_ptr<MenuItem>> action_items_;
+  gulong map_handler_id_ = 0;
+  gulong closed_handler_id_ = 0;
+  guint pending_close_idle_id_ = 0;
+};
+
+Menu::Menu() {
+  MenuId id = IdAllocator::Allocate<Menu>();
+  pimpl_ = std::unique_ptr<Impl>(new Impl(id, nullptr));
+}
+
+Menu::Menu(void* menu) {
+  MenuId id = IdAllocator::Allocate<Menu>();
+  GMenu* gmenu = (menu && G_IS_MENU(menu)) ? G_MENU(menu) : nullptr;
+  pimpl_ = std::unique_ptr<Impl>(new Impl(id, gmenu));
+}
+
+Menu::~Menu() = default;
+
+MenuId Menu::GetId() const { return pimpl_->id_; }
+
+void Menu::AddItem(std::shared_ptr<MenuItem> item) {
+  if (item) {
+    pimpl_->items_.push_back(std::move(item));
+  }
+}
+
+void Menu::InsertItem(size_t index, std::shared_ptr<MenuItem> item) {
+  if (!item) return;
+  if (index >= pimpl_->items_.size()) {
+    AddItem(std::move(item));
+    return;
+  }
+  pimpl_->items_.insert(pimpl_->items_.begin() + index, std::move(item));
+}
+
+bool Menu::RemoveItem(std::shared_ptr<MenuItem> item) {
+  if (!item) return false;
+  auto it = std::find(pimpl_->items_.begin(), pimpl_->items_.end(), item);
+  if (it != pimpl_->items_.end()) {
+    pimpl_->items_.erase(it);
+    return true;
+  }
+  return false;
+}
+
+bool Menu::RemoveItemById(MenuItemId item_id) {
+  for (auto& item : pimpl_->items_) {
+    if (item->GetId() == item_id) {
+      return RemoveItem(item);
+    }
+  }
+  return false;
+}
+
+bool Menu::RemoveItemAt(size_t index) {
+  if (index < pimpl_->items_.size()) {
+    return RemoveItem(pimpl_->items_[index]);
+  }
+  return false;
+}
+
+void Menu::Clear() { pimpl_->items_.clear(); }
+
+void Menu::AddSeparator() { AddItem(std::make_shared<MenuItem>("", MenuItemType::Separator)); }
+void Menu::InsertSeparator(size_t index) {
+  InsertItem(index, std::make_shared<MenuItem>("", MenuItemType::Separator));
+}
+
+size_t Menu::GetItemCount() const { return pimpl_->items_.size(); }
+
+std::shared_ptr<MenuItem> Menu::GetItemAt(size_t index) const {
+  return index < pimpl_->items_.size() ? pimpl_->items_[index] : nullptr;
+}
+
+std::shared_ptr<MenuItem> Menu::GetItemById(MenuItemId item_id) const {
+  for (const auto& item : pimpl_->items_) {
+    if (item->GetId() == item_id) {
+      return item;
+    }
+  }
+  return nullptr;
+}
+
+std::vector<std::shared_ptr<MenuItem>> Menu::GetAllItems() const { return pimpl_->items_; }
+
+bool Menu::Open(const PositioningStrategy& strategy, Placement placement) {
+  if (!g_main_context_is_owner(g_main_context_default())) {
+    struct OpenInvokeData {
+      Menu* self;
+      PositioningStrategy strategy;
+      Placement placement;
+      bool result;
+      GMutex mutex;
+      GCond cond;
+      bool done;
+    } data{this, strategy, placement, false};
+
+    g_mutex_init(&data.mutex);
+    g_cond_init(&data.cond);
+    data.done = false;
+    g_mutex_lock(&data.mutex);
+    g_main_context_invoke(
+        nullptr,
+        [](gpointer user_data) -> gboolean {
+          auto* d = static_cast<OpenInvokeData*>(user_data);
+          bool r = d->self->Open(d->strategy, d->placement);
+          g_mutex_lock(&d->mutex);
+          d->result = r;
+          d->done = true;
+          g_cond_signal(&d->cond);
+          g_mutex_unlock(&d->mutex);
+          return G_SOURCE_REMOVE;
+        },
+        &data);
+    while (!data.done) {
+      g_cond_wait(&data.cond, &data.mutex);
+    }
+    g_mutex_unlock(&data.mutex);
+    g_cond_clear(&data.cond);
+    g_mutex_clear(&data.mutex);
+    return data.result;
+  }
+
+  if (strategy.GetType() == PositioningStrategy::Type::Absolute) {
+    std::cerr << "Warning: Absolute positioning strategy is not supported on Linux" << std::endl;
+    return false;
+  }
+
+  GtkWidget* parent_widget = nullptr;
+  if (auto relative_window = strategy.GetRelativeWindow()) {
+    GtkWidget* w = static_cast<GtkWidget*>(relative_window->GetNativeObject());
+    if (w && GTK_IS_WIDGET(w)) {
+      parent_widget = w;
+    }
+  }
+  if (!parent_widget) {
+    GListModel* toplevels = gtk_window_get_toplevels();
+    if (toplevels && g_list_model_get_n_items(toplevels) > 0) {
+      GtkWidget* fallback = nullptr;
+      const guint n = g_list_model_get_n_items(toplevels);
+      for (guint i = 0; i < n; ++i) {
+        GtkWindow* win = GTK_WINDOW(g_list_model_get_item(toplevels, i));
+        if (!win) continue;
+        if (!fallback && gtk_widget_get_visible(GTK_WIDGET(win))) {
+          fallback = GTK_WIDGET(win);
+        }
+        if (gtk_window_is_active(win)) {
+          parent_widget = GTK_WIDGET(win);
+          g_object_unref(win);
+          break;
+        }
+        g_object_unref(win);
+      }
+      if (!parent_widget) {
+        parent_widget = fallback;
+      }
+    }
+  }
+  if (!parent_widget) {
+    return false;
+  }
+
+  pimpl_->DetachPopover();
+  pimpl_->action_group_ = g_simple_action_group_new();
+  int action_index = 0;
+  pimpl_->PopulateGMenu(pimpl_->gmenu_, pimpl_->items_, pimpl_->action_group_, action_index);
+
+  pimpl_->popover_ = gtk_popover_menu_new_from_model(G_MENU_MODEL(pimpl_->gmenu_));
+  gtk_popover_set_has_arrow(GTK_POPOVER(pimpl_->popover_), FALSE);
+  gtk_widget_insert_action_group(pimpl_->popover_, "menu", G_ACTION_GROUP(pimpl_->action_group_));
+  gtk_widget_set_parent(pimpl_->popover_, parent_widget);
+
+  GdkRectangle rect{0, 0, 1, 1};
+  if (strategy.GetType() == PositioningStrategy::Type::Relative) {
+    Rectangle r = strategy.GetRelativeRectangle();
+    Point off = strategy.GetRelativeOffset();
+    rect.x = static_cast<int>(r.x + off.x);
+    rect.y = static_cast<int>(r.y + off.y);
+  }
+  gtk_popover_set_pointing_to(GTK_POPOVER(pimpl_->popover_), &rect);
+
+  GtkPositionType pos = GTK_POS_BOTTOM;
+  switch (placement) {
+    case Placement::TopStart:
+    case Placement::Top:
+    case Placement::TopEnd:
+      pos = GTK_POS_TOP;
+      break;
+    case Placement::LeftStart:
+    case Placement::Left:
+    case Placement::LeftEnd:
+      pos = GTK_POS_LEFT;
+      break;
+    case Placement::RightStart:
+    case Placement::Right:
+    case Placement::RightEnd:
+      pos = GTK_POS_RIGHT;
+      break;
+    default:
+      pos = GTK_POS_BOTTOM;
+      break;
+  }
+  gtk_popover_set_position(GTK_POPOVER(pimpl_->popover_), pos);
+
+  pimpl_->map_handler_id_ =
+      g_signal_connect(pimpl_->popover_, "map", G_CALLBACK(Impl::OnMap), this);
+  pimpl_->closed_handler_id_ =
+      g_signal_connect(pimpl_->popover_, "closed", G_CALLBACK(Impl::OnClosed), this);
+
+  gtk_popover_popup(GTK_POPOVER(pimpl_->popover_));
+  return true;
+}
+
+bool Menu::Close() {
+  if (!g_main_context_is_owner(g_main_context_default())) {
+    struct CloseInvokeData {
+      Menu* self;
+      bool result;
+      GMutex mutex;
+      GCond cond;
+      bool done;
+    } data{this, false};
+    g_mutex_init(&data.mutex);
+    g_cond_init(&data.cond);
+    data.done = false;
+    g_mutex_lock(&data.mutex);
+    g_main_context_invoke(
+        nullptr,
+        [](gpointer user_data) -> gboolean {
+          auto* d = static_cast<CloseInvokeData*>(user_data);
+          bool r = d->self->Close();
+          g_mutex_lock(&d->mutex);
+          d->result = r;
+          d->done = true;
+          g_cond_signal(&d->cond);
+          g_mutex_unlock(&d->mutex);
+          return G_SOURCE_REMOVE;
+        },
+        &data);
+    while (!data.done) {
+      g_cond_wait(&data.cond, &data.mutex);
+    }
+    g_mutex_unlock(&data.mutex);
+    g_cond_clear(&data.cond);
+    g_mutex_clear(&data.mutex);
+    return data.result;
+  }
+
+  if (pimpl_->popover_) {
+    gtk_popover_popdown(GTK_POPOVER(pimpl_->popover_));
+    return true;
+  }
+  return false;
+}
+
+void* Menu::GetNativeObjectInternal() const { return pimpl_->gmenu_; }
+
+#else
 
 // GTK signal handlers → Event emission
 static void OnGtkMenuItemActivate(GtkMenuItem* /*item*/, gpointer user_data) {
@@ -890,5 +1424,7 @@ bool Menu::Close() {
 void* Menu::GetNativeObjectInternal() const {
   return (void*)pimpl_->gtk_menu_;
 }
+
+#endif
 
 }  // namespace nativeapi

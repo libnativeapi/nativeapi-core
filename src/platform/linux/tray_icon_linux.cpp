@@ -7,7 +7,7 @@
 #include <gio/gio.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include <glib.h>
-#include <gtk/gtk.h>
+#include "gtk_compat_linux.h"
 #include <sys/types.h>
 #include <unistd.h>
 #include <atomic>
@@ -26,7 +26,6 @@
 #include "../../menu.h"
 #include "../../tray_icon.h"
 #include "../../view.h"
-#include <gdk/gdkx.h>
 #undef None
 
 namespace nativeapi {
@@ -290,7 +289,11 @@ class TrayIcon::Impl {
   bool name_acquired_ = false;
   std::string registered_watcher_owner_;
   std::string service_name_;
+#if NATIVEAPI_GTK4
+  std::unordered_map<int, std::weak_ptr<MenuItem>> dbusmenu_items_;
+#else
   std::unordered_map<int, GtkWidget*> dbusmenu_items_;
+#endif
   // dbusmenu ids the host reported open (0 is the root menu), so that a repeated
   // "opened" or a missing "closed" still yields one event of each.
   std::unordered_set<int> open_dbusmenus_;
@@ -359,6 +362,13 @@ class TrayIcon::Impl {
       return GdkRGBA{1, 1, 1, 1};
     if (color_scheme_ == 2)
       return GdkRGBA{0, 0, 0, 1};
+#if NATIVEAPI_GTK4
+    if (GtkSettings* settings = gtk_settings_get_default()) {
+      gboolean prefer_dark = FALSE;
+      g_object_get(settings, "gtk-application-prefer-dark-theme", &prefer_dark, nullptr);
+      return prefer_dark ? GdkRGBA{1, 1, 1, 1} : GdkRGBA{0, 0, 0, 1};
+    }
+#else
     // No portal preference: use a fresh context without application CSS.
     if (gdk_screen_get_default()) {
       GtkWidgetPath* path = gtk_widget_path_new();
@@ -371,6 +381,7 @@ class TrayIcon::Impl {
       gtk_widget_path_unref(path);
       return color;
     }
+#endif
     return GdkRGBA{1, 1, 1, 1};
   }
 
@@ -572,7 +583,11 @@ class TrayIcon::Impl {
     auto popup = local_popup_.lock();
     local_popup_.reset();
     if (popup) {
+#if NATIVEAPI_GTK4
+      popup->Close();
+#else
       gtk_menu_popdown(GTK_MENU(popup->GetNativeObject()));
+#endif
     }
     StopWatchingAppearance();
 
@@ -877,6 +892,115 @@ class TrayIcon::Impl {
     return nullptr;
   }
 
+#if NATIVEAPI_GTK4
+  int RegisterDbusMenuItem(const std::shared_ptr<MenuItem>& item) {
+    int id = static_cast<int>(item->GetId() & 0x7fffffff);
+    if (id == 0) {
+      id = 1;
+    }
+    dbusmenu_items_[id] = item;
+    return id;
+  }
+
+  void AppendMenuItemProperties(GVariantBuilder* props, const std::shared_ptr<MenuItem>& item) {
+    const bool is_separator = item && item->GetType() == MenuItemType::Separator;
+    const bool enabled = item ? item->IsEnabled() : true;
+    const bool visible = true;
+
+    g_variant_builder_add(props, "{sv}", "enabled", g_variant_new_boolean(enabled));
+    g_variant_builder_add(props, "{sv}", "visible", g_variant_new_boolean(visible));
+
+    if (is_separator) {
+      g_variant_builder_add(props, "{sv}", "type", g_variant_new_string("separator"));
+      return;
+    }
+
+    if (item) {
+      if (auto label = item->GetLabel(); label && !label->empty()) {
+        g_variant_builder_add(props, "{sv}", "label", g_variant_new_string(label->c_str()));
+      }
+      if (item->GetType() == MenuItemType::Checkbox || item->GetType() == MenuItemType::Radio) {
+        const bool is_radio = item->GetType() == MenuItemType::Radio;
+        g_variant_builder_add(props, "{sv}", "toggle-type",
+                              g_variant_new_string(is_radio ? "radio" : "checkmark"));
+        g_variant_builder_add(
+            props, "{sv}", "toggle-state",
+            g_variant_new_int32(item->GetState() == MenuItemState::Checked ? 1 : 0));
+      }
+      if (item->GetSubmenu()) {
+        g_variant_builder_add(props, "{sv}", "children-display", g_variant_new_string("submenu"));
+      }
+    }
+  }
+
+  GVariant* BuildDbusMenuLayoutItem(const std::shared_ptr<MenuItem>& item, int item_id) {
+    GVariantBuilder props;
+    GVariantBuilder children;
+    g_variant_builder_init(&props, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_init(&children, G_VARIANT_TYPE("av"));
+
+    if (item) {
+      AppendMenuItemProperties(&props, item);
+      if (auto sub = item->GetSubmenu()) {
+        for (const auto& child : sub->GetAllItems()) {
+          if (!child) continue;
+          int child_id = RegisterDbusMenuItem(child);
+          g_variant_builder_add(&children, "v", BuildDbusMenuLayoutItem(child, child_id));
+        }
+      }
+    }
+    return g_variant_new("(i@a{sv}@av)", item_id, g_variant_builder_end(&props),
+                         g_variant_builder_end(&children));
+  }
+
+  GVariant* BuildDbusMenuLayoutRoot(const std::shared_ptr<Menu>& menu) {
+    GVariantBuilder props;
+    GVariantBuilder children;
+    g_variant_builder_init(&props, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_init(&children, G_VARIANT_TYPE("av"));
+
+    dbusmenu_items_.clear();
+    if (menu) {
+      for (const auto& child : menu->GetAllItems()) {
+        if (!child) continue;
+        int child_id = RegisterDbusMenuItem(child);
+        g_variant_builder_add(&children, "v", BuildDbusMenuLayoutItem(child, child_id));
+      }
+    }
+    return g_variant_new("(i@a{sv}@av)", 0, g_variant_builder_end(&props),
+                         g_variant_builder_end(&children));
+  }
+
+  GVariant* BuildDbusMenuProperties(int id) {
+    GVariantBuilder props;
+    g_variant_builder_init(&props, G_VARIANT_TYPE("a{sv}"));
+    auto it = dbusmenu_items_.find(id);
+    if (it != dbusmenu_items_.end()) {
+      if (auto item = it->second.lock()) {
+        AppendMenuItemProperties(&props, item);
+      }
+    }
+    return g_variant_new("(i@a{sv})", id, g_variant_builder_end(&props));
+  }
+
+  void ActivateDbusMenuItem(int id) {
+    auto it = dbusmenu_items_.find(id);
+    if (it == dbusmenu_items_.end()) {
+      return;
+    }
+    auto item = it->second.lock();
+    if (!item || !item->IsEnabled() || item->GetType() == MenuItemType::Separator) {
+      return;
+    }
+    if (item->GetType() == MenuItemType::Checkbox) {
+      item->SetState(item->GetState() == MenuItemState::Checked ? MenuItemState::Unchecked
+                                                                : MenuItemState::Checked);
+    } else if (item->GetType() == MenuItemType::Radio) {
+      item->SetState(MenuItemState::Checked);
+    }
+    item->Emit(MenuItemClickedEvent(item->GetId()));
+  }
+#else
   static std::string GtkMenuItemLabel(GtkWidget* item) {
     if (!item || !GTK_IS_MENU_ITEM(item) || GTK_IS_SEPARATOR_MENU_ITEM(item)) {
       return "";
@@ -1016,6 +1140,7 @@ class TrayIcon::Impl {
     }
     return nullptr;
   }
+#endif
 
   // The host shows the exported menu itself and reports it through dbusmenu
   // events: "clicked" on an item, "opened" / "closed" on the root (id 0) or on the
@@ -1044,7 +1169,11 @@ class TrayIcon::Impl {
     }
     auto it = dbusmenu_items_.find(id);
     if (it == dbusmenu_items_.end()) return;
+#if NATIVEAPI_GTK4
+    std::shared_ptr<MenuItem> item = it->second.lock();
+#else
     std::shared_ptr<MenuItem> item = FindMenuItem(context_menu_, it->second);
+#endif
     if (!item) return;
     if (opened) {
       item->Emit(MenuItemSubmenuOpenedEvent(item->GetId()));
@@ -1074,6 +1203,19 @@ class TrayIcon::Impl {
         }
       }
 
+#if NATIVEAPI_GTK4
+      GVariant* layout = nullptr;
+      if (parent_id == 0) {
+        layout = self->BuildDbusMenuLayoutRoot(self->context_menu_);
+      } else {
+        auto it = self->dbusmenu_items_.find(parent_id);
+        std::shared_ptr<MenuItem> item =
+            it != self->dbusmenu_items_.end() ? it->second.lock() : nullptr;
+        layout = self->BuildDbusMenuLayoutItem(item, parent_id);
+      }
+      g_dbus_method_invocation_return_value(
+          invocation, g_variant_new("(u@(ia{sv}av))", self->menu_revision_, layout));
+#else
       GtkWidget* menu = self->context_menu_
                             ? static_cast<GtkWidget*>(self->context_menu_->GetNativeObject())
                             : nullptr;
@@ -1085,6 +1227,7 @@ class TrayIcon::Impl {
           invocation,
           g_variant_new("(u@(ia{sv}av))", self->menu_revision_,
                         self->BuildDbusMenuLayout(menu, parent_id)));
+#endif
       return;
     }
 
@@ -1124,7 +1267,13 @@ class TrayIcon::Impl {
       g_variant_builder_init(&props, G_VARIANT_TYPE("a{sv}"));
       auto it = self->dbusmenu_items_.find(item_id);
       if (it != self->dbusmenu_items_.end()) {
+#if NATIVEAPI_GTK4
+        if (auto item = it->second.lock()) {
+          self->AppendMenuItemProperties(&props, item);
+        }
+#else
         self->AppendMenuItemProperties(&props, it->second);
+#endif
       }
       GVariant* props_variant = g_variant_builder_end(&props);
       GVariant* value = g_variant_lookup_value(props_variant, name ? name : "", nullptr);
@@ -1338,7 +1487,11 @@ void TrayIcon::SetContextMenu(std::shared_ptr<Menu> menu) {
                                   "com.canonical.dbusmenu", "LayoutUpdated",
                                   g_variant_new("(ui)", pimpl_->menu_revision_, 0), nullptr);
   }
+#if NATIVEAPI_GTK4
+  if (popup) popup->Close();
+#else
   if (popup) gtk_menu_popdown(GTK_MENU(popup->GetNativeObject()));
+#endif
 }
 
 std::shared_ptr<Menu> TrayIcon::GetContextMenu() {
@@ -1365,8 +1518,18 @@ bool TrayIcon::OpenContextMenu() {
   // GTK operations, like the other tray setters, belong on the UI thread.
   auto menu = pimpl_->context_menu_;
   if (!menu) return false;
+#if NATIVEAPI_GTK4
   GdkDisplay* display = gdk_display_get_default();
-  if (!display || !GDK_IS_X11_DISPLAY(display)) {
+  if (!linux_gtk::IsX11Display(display)) {
+    g_warning("TrayIcon::OpenContextMenu requires X11; on Wayland use "
+              "ContextMenuTrigger::Clicked or RightClicked so the tray host displays the menu");
+    return false;
+  }
+  pimpl_->local_popup_ = menu;
+  return menu->Open(PositioningStrategy::CursorPosition(), Placement::BottomStart);
+#else
+  GdkDisplay* display = gdk_display_get_default();
+  if (!linux_gtk::IsX11Display(display)) {
     g_warning("TrayIcon::OpenContextMenu requires X11; on Wayland use "
               "ContextMenuTrigger::Clicked or RightClicked so the tray host displays the menu");
     return false;
@@ -1387,15 +1550,20 @@ bool TrayIcon::OpenContextMenu() {
   G_GNUC_END_IGNORE_DEPRECATIONS
   // Menu's existing map/unmap handlers deliver opened/closed exactly once.
   return gtk_widget_get_mapped(widget);
+#endif
 }
 
 bool TrayIcon::CloseContextMenu() {
   auto popup = pimpl_->local_popup_.lock();
   pimpl_->local_popup_.reset();
   if (popup) {
+#if NATIVEAPI_GTK4
+    return popup->Close();
+#else
     auto* widget = static_cast<GtkWidget*>(popup->GetNativeObject());
     gtk_menu_popdown(GTK_MENU(widget));
     return !gtk_widget_get_mapped(widget);
+#endif
   }
   // Host-rendered dbusmenus have no SNI close operation.
   return pimpl_->open_dbusmenus_.empty();

@@ -1,4 +1,4 @@
-#include <gtk/gtk.h>
+#include "gtk_compat_linux.h"
 
 #include <algorithm>
 #include <cstring>
@@ -10,6 +10,272 @@ namespace {
 constexpr unsigned Bit(ClipboardReadFormat format) {
   return 1u << static_cast<unsigned>(format);
 }
+
+#if NATIVEAPI_GTK4
+GdkClipboard* Board() {
+  GdkDisplay* display = gdk_display_get_default();
+  if (!display && linux_gtk::InitCheck())
+    display = gdk_display_get_default();
+  return display ? gdk_display_get_clipboard(display) : nullptr;
+}
+
+std::vector<unsigned char> ReadAllBytes(GInputStream* stream) {
+  std::vector<unsigned char> out;
+  if (!stream)
+    return out;
+  unsigned char chunk[4096];
+  for (;;) {
+    GError* err = nullptr;
+    gssize n = g_input_stream_read(stream, chunk, sizeof(chunk), nullptr, &err);
+    if (err) {
+      g_error_free(err);
+      return {};
+    }
+    if (n <= 0)
+      break;
+    out.insert(out.end(), chunk, chunk + n);
+  }
+  return out;
+}
+
+struct ReadState : std::enable_shared_from_this<ReadState> {
+  GdkClipboard* board;
+  unsigned mask;
+  std::function<void(bool, ClipboardData)> callback;
+  ClipboardData data;
+  std::vector<ClipboardReadFormat> formats;
+  size_t next = 0;
+  gulong changed_signal = 0;
+  guint timeout = 0;
+  bool changed = false;
+  bool done = false;
+
+  explicit ReadState(GdkClipboard* board, unsigned mask) : board(board), mask(mask) {
+    g_object_ref(board);
+  }
+  ~ReadState() { g_object_unref(board); }
+  using Ref = std::shared_ptr<ReadState>;
+  gpointer Retain() { return new Ref(shared_from_this()); }
+  static Ref Take(gpointer value) {
+    std::unique_ptr<Ref> ref(static_cast<Ref*>(value));
+    return *ref;
+  }
+  void Finish(bool ok) {
+    if (done)
+      return;
+    done = true;
+    if (changed_signal) {
+      g_signal_handler_disconnect(board, changed_signal);
+      changed_signal = 0;
+    }
+    if (timeout) {
+      g_source_remove(timeout);
+      timeout = 0;
+    }
+    ok = ok && !changed && clipboard_internal::ValidData(data);
+    if (callback) {
+      auto complete = std::move(callback);
+      complete(ok, ok ? std::move(data) : ClipboardData{});
+    }
+  }
+  void Watch() {
+    changed_signal = g_signal_connect(
+        board, "changed",
+        G_CALLBACK(+[](GdkClipboard*, gpointer ptr) {
+          static_cast<ReadState*>(ptr)->changed = true;
+        }),
+        this);
+  }
+  void Start() {
+    timeout = g_timeout_add_full(
+        G_PRIORITY_DEFAULT, 5000,
+        +[](gpointer value) -> gboolean {
+          auto self = *static_cast<Ref*>(value);
+          self->timeout = 0;
+          self->Finish(false);
+          return G_SOURCE_REMOVE;
+        },
+        Retain(), +[](gpointer value) { delete static_cast<Ref*>(value); });
+
+    GdkContentFormats* avail = gdk_clipboard_get_formats(board);
+    if (avail) {
+      if (gdk_content_formats_contain_gtype(avail, G_TYPE_STRING) ||
+          gdk_content_formats_contain_mime_type(avail, "text/plain;charset=utf-8") ||
+          gdk_content_formats_contain_mime_type(avail, "text/plain") ||
+          gdk_content_formats_contain_mime_type(avail, "UTF8_STRING")) {
+        formats.push_back(ClipboardReadFormat::Text);
+      }
+      if (gdk_content_formats_contain_mime_type(avail, "text/html") ||
+          gdk_content_formats_contain_mime_type(avail, "text/html;charset=utf-8")) {
+        formats.push_back(ClipboardReadFormat::Html);
+      }
+      if (gdk_content_formats_contain_mime_type(avail, "text/rtf")) {
+        formats.push_back(ClipboardReadFormat::Rtf);
+      }
+      if (gdk_content_formats_contain_gtype(avail, GDK_TYPE_TEXTURE) ||
+          gdk_content_formats_contain_mime_type(avail, "image/png")) {
+        formats.push_back(ClipboardReadFormat::Image);
+      }
+      if (gdk_content_formats_contain_gtype(avail, GDK_TYPE_FILE_LIST) ||
+          gdk_content_formats_contain_mime_type(avail, "text/uri-list")) {
+        formats.push_back(ClipboardReadFormat::FilePaths);
+      }
+    }
+    Next();
+  }
+  void Next() {
+    if (done)
+      return;
+    if (changed) {
+      Finish(false);
+      return;
+    }
+    while (next < formats.size() && !(mask & Bit(formats[next])))
+      ++next;
+    if (next == formats.size()) {
+      Finish(true);
+      return;
+    }
+    const auto format = formats[next++];
+    if (format == ClipboardReadFormat::Text) {
+      gdk_clipboard_read_text_async(
+          board, nullptr,
+          +[](GObject* source, GAsyncResult* res, gpointer ptr) {
+            auto self = Take(ptr);
+            if (self->done)
+              return;
+            GError* err = nullptr;
+            char* text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(source), res, &err);
+            g_clear_error(&err);
+            if (!text) {
+              self->Finish(false);
+              return;
+            }
+            self->data.text = text;
+            g_free(text);
+            self->Next();
+          },
+          Retain());
+    } else if (format == ClipboardReadFormat::Html) {
+      const char* mimes[] = {"text/html", "text/html;charset=utf-8", nullptr};
+      gdk_clipboard_read_async(
+          board, mimes, G_PRIORITY_DEFAULT, nullptr,
+          +[](GObject* source, GAsyncResult* res, gpointer ptr) {
+            auto self = Take(ptr);
+            if (self->done)
+              return;
+            GError* err = nullptr;
+            const char* out_mime = nullptr;
+            GInputStream* stream =
+                gdk_clipboard_read_finish(GDK_CLIPBOARD(source), res, &out_mime, &err);
+            g_clear_error(&err);
+            if (!stream) {
+              self->Finish(false);
+              return;
+            }
+            auto bytes = ReadAllBytes(stream);
+            g_object_unref(stream);
+            if (!bytes.empty() && bytes.back() == 0)
+              bytes.pop_back();
+            self->data.html = std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+            self->Next();
+          },
+          Retain());
+    } else if (format == ClipboardReadFormat::Rtf) {
+      const char* mimes[] = {"text/rtf", nullptr};
+      gdk_clipboard_read_async(
+          board, mimes, G_PRIORITY_DEFAULT, nullptr,
+          +[](GObject* source, GAsyncResult* res, gpointer ptr) {
+            auto self = Take(ptr);
+            if (self->done)
+              return;
+            GError* err = nullptr;
+            const char* out_mime = nullptr;
+            GInputStream* stream =
+                gdk_clipboard_read_finish(GDK_CLIPBOARD(source), res, &out_mime, &err);
+            g_clear_error(&err);
+            if (!stream) {
+              self->Finish(false);
+              return;
+            }
+            auto bytes = ReadAllBytes(stream);
+            g_object_unref(stream);
+            if (!bytes.empty() && bytes.back() == 0)
+              bytes.pop_back();
+            self->data.rtf = std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+            self->Next();
+          },
+          Retain());
+    } else if (format == ClipboardReadFormat::Image) {
+      gdk_clipboard_read_texture_async(
+          board, nullptr,
+          +[](GObject* source, GAsyncResult* res, gpointer ptr) {
+            auto self = Take(ptr);
+            if (self->done)
+              return;
+            GError* err = nullptr;
+            GdkTexture* texture = gdk_clipboard_read_texture_finish(GDK_CLIPBOARD(source), res, &err);
+            g_clear_error(&err);
+            if (!texture) {
+              self->Finish(false);
+              return;
+            }
+            GBytes* png = gdk_texture_save_to_png_bytes(texture);
+            g_object_unref(texture);
+            if (!png) {
+              self->Finish(false);
+              return;
+            }
+            gsize size = 0;
+            const auto* raw = static_cast<const unsigned char*>(g_bytes_get_data(png, &size));
+            self->data.image = Image::FromBase64(clipboard_internal::Base64(raw, size));
+            g_bytes_unref(png);
+            if (!self->data.image) {
+              self->Finish(false);
+              return;
+            }
+            self->Next();
+          },
+          Retain());
+    } else {
+      const char* mimes[] = {"text/uri-list", nullptr};
+      gdk_clipboard_read_async(
+          board, mimes, G_PRIORITY_DEFAULT, nullptr,
+          +[](GObject* source, GAsyncResult* res, gpointer ptr) {
+            auto self = Take(ptr);
+            if (self->done)
+              return;
+            GError* err = nullptr;
+            const char* out_mime = nullptr;
+            GInputStream* stream =
+                gdk_clipboard_read_finish(GDK_CLIPBOARD(source), res, &out_mime, &err);
+            g_clear_error(&err);
+            if (!stream) {
+              self->Finish(false);
+              return;
+            }
+            auto bytes = ReadAllBytes(stream);
+            g_object_unref(stream);
+            std::string raw(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+            gchar** uris = g_uri_list_extract_uris(raw.c_str());
+            if (uris) {
+              for (gchar** uri = uris; *uri; ++uri) {
+                gchar* host = nullptr;
+                gchar* path = g_filename_from_uri(*uri, &host, nullptr);
+                if (path && (!host || !*host || g_ascii_strcasecmp(host, "localhost") == 0))
+                  self->data.file_paths.emplace_back(path);
+                g_free(host);
+                g_free(path);
+              }
+              g_strfreev(uris);
+            }
+            self->Next();
+          },
+          Retain());
+    }
+  }
+};
+#else
 GtkClipboard* Board() {
   GdkDisplay* display = gdk_display_get_default();
   if (!display && gtk_init_check(nullptr, nullptr))
@@ -268,10 +534,15 @@ struct PublishedData {
       gtk_selection_data_set(selection, gtk_selection_data_get_target(selection), 8, nullptr, 0);
   }
 };
+#endif
 }  // namespace
 
 struct Clipboard::Impl::Platform {
+#if NATIVEAPI_GTK4
+  GdkClipboard* board = nullptr;
+#else
   GtkClipboard* board = nullptr;
+#endif
   gulong signal = 0;
 };
 Clipboard::Impl::Impl(Clipboard* owner) : owner(owner), platform(std::make_unique<Platform>()) {}
@@ -283,7 +554,11 @@ bool Clipboard::IsSupported() {
 }
 bool Clipboard::IsChangeMonitoringSupported() {
   auto* board = Board();
+#if NATIVEAPI_GTK4
+  return board != nullptr;
+#else
   return board && gdk_display_supports_selection_notification(gtk_clipboard_get_display(board));
+#endif
 }
 void Clipboard::Impl::Read(unsigned mask, std::function<void(bool, ClipboardData)> callback) {
   auto* board = Board();
@@ -296,6 +571,172 @@ void Clipboard::Impl::Read(unsigned mask, std::function<void(bool, ClipboardData
   state->Watch();
   RunOnMainThread([state] { state->Start(); });
 }
+
+#if NATIVEAPI_GTK4
+bool Clipboard::Impl::Write(const ClipboardData& data) {
+  auto* board = Board();
+  if (!board)
+    return false;
+  if ((data.text && data.text->size() > G_MAXINT) || (data.html && data.html->size() > G_MAXINT) ||
+      (data.rtf && data.rtf->size() > G_MAXINT))
+    return false;
+
+  std::vector<GdkContentProvider*> providers;
+  auto add_bytes = [&](const char* mime, const void* ptr, size_t len) {
+    GBytes* bytes = g_bytes_new(ptr, len);
+    providers.push_back(gdk_content_provider_new_for_bytes(mime, bytes));
+    g_bytes_unref(bytes);
+  };
+
+  if (data.text) {
+    providers.push_back(gdk_content_provider_new_typed(G_TYPE_STRING, data.text->c_str()));
+    add_bytes("text/plain;charset=utf-8", data.text->data(), data.text->size());
+    add_bytes("text/plain", data.text->data(), data.text->size());
+  }
+  if (data.html) {
+    add_bytes("text/html", data.html->data(), data.html->size());
+  }
+  if (data.rtf) {
+    add_bytes("text/rtf", data.rtf->data(), data.rtf->size());
+  }
+  if (data.image) {
+    auto png = clipboard_internal::DecodeBase64(data.image->ToBase64());
+    if (png.empty() || png.size() > G_MAXINT) {
+      for (auto* p : providers)
+        g_object_unref(p);
+      return false;
+    }
+    add_bytes("image/png", png.data(), png.size());
+  }
+  if (!data.file_paths.empty()) {
+    std::string uri_list;
+    std::string gnome_copied = "copy";
+    for (const auto& path : data.file_paths) {
+      gchar* uri = g_filename_to_uri(path.c_str(), nullptr, nullptr);
+      if (!uri) {
+        for (auto* p : providers)
+          g_object_unref(p);
+        return false;
+      }
+      uri_list += uri;
+      uri_list += "\r\n";
+      gnome_copied += "\n";
+      gnome_copied += uri;
+      g_free(uri);
+    }
+    add_bytes("text/uri-list", uri_list.data(), uri_list.size());
+    add_bytes("x-special/gnome-copied-files", gnome_copied.data(), gnome_copied.size());
+  }
+
+  if (providers.empty()) {
+    return gdk_clipboard_set_content(board, nullptr) != FALSE;
+  }
+  GdkContentProvider* content =
+      providers.size() == 1 ? providers[0]
+                            : gdk_content_provider_new_union(providers.data(), providers.size());
+  const gboolean ok = gdk_clipboard_set_content(board, content);
+  g_object_unref(content);
+  return ok != FALSE;
+}
+
+void Clipboard::Impl::ReadCustomFormatBase64(
+    const std::string& format,
+    std::function<void(bool, std::optional<std::string>)> callback) {
+  auto* board = Board();
+  if (!board) {
+    RunOnMainThread([callback = std::move(callback)] { callback(false, std::nullopt); });
+    return;
+  }
+  struct CustomRead {
+    std::function<void(bool, std::optional<std::string>)> callback;
+  };
+  auto* ctx = new CustomRead{std::move(callback)};
+  const char* mimes[] = {format.c_str(), nullptr};
+  gdk_clipboard_read_async(
+      board, mimes, G_PRIORITY_DEFAULT, nullptr,
+      +[](GObject* source, GAsyncResult* res, gpointer ptr) {
+        std::unique_ptr<CustomRead> holder(static_cast<CustomRead*>(ptr));
+        GError* err = nullptr;
+        const char* out_mime = nullptr;
+        GInputStream* stream =
+            gdk_clipboard_read_finish(GDK_CLIPBOARD(source), res, &out_mime, &err);
+        g_clear_error(&err);
+        if (!stream) {
+          holder->callback(true, std::nullopt);
+          return;
+        }
+        auto bytes = ReadAllBytes(stream);
+        g_object_unref(stream);
+        holder->callback(true, clipboard_internal::Base64(bytes.data(), bytes.size()));
+      },
+      ctx);
+}
+
+bool Clipboard::Impl::WriteCustomFormatBase64(const std::string& format,
+                                              const std::string& base64_data) {
+  auto* board = Board();
+  if (!board)
+    return false;
+  auto bytes = clipboard_internal::DecodeBase64(base64_data);
+  if ((bytes.empty() && !base64_data.empty()) || bytes.size() > G_MAXINT)
+    return false;
+  GBytes* gbytes = g_bytes_new(bytes.data(), bytes.size());
+  GdkContentProvider* provider = gdk_content_provider_new_for_bytes(format.c_str(), gbytes);
+  g_bytes_unref(gbytes);
+  const gboolean ok = gdk_clipboard_set_content(board, provider);
+  g_object_unref(provider);
+  return ok != FALSE;
+}
+
+bool Clipboard::Impl::HasFormat(ClipboardReadFormat format) const {
+  auto* board = Board();
+  if (!board)
+    return false;
+  GdkContentFormats* formats = gdk_clipboard_get_formats(board);
+  if (!formats)
+    return false;
+  switch (format) {
+    case ClipboardReadFormat::Text:
+      return gdk_content_formats_contain_gtype(formats, G_TYPE_STRING) ||
+             gdk_content_formats_contain_mime_type(formats, "text/plain;charset=utf-8") ||
+             gdk_content_formats_contain_mime_type(formats, "text/plain");
+    case ClipboardReadFormat::Html:
+      return gdk_content_formats_contain_mime_type(formats, "text/html") ||
+             gdk_content_formats_contain_mime_type(formats, "text/html;charset=utf-8");
+    case ClipboardReadFormat::Rtf:
+      return gdk_content_formats_contain_mime_type(formats, "text/rtf");
+    case ClipboardReadFormat::Image:
+      return gdk_content_formats_contain_gtype(formats, GDK_TYPE_TEXTURE) ||
+             gdk_content_formats_contain_mime_type(formats, "image/png");
+    case ClipboardReadFormat::FilePaths:
+      return gdk_content_formats_contain_gtype(formats, GDK_TYPE_FILE_LIST) ||
+             gdk_content_formats_contain_mime_type(formats, "text/uri-list");
+    default:
+      return false;
+  }
+}
+
+bool Clipboard::Impl::HasCustomFormat(const std::string& format) const {
+  auto* board = Board();
+  if (!board)
+    return false;
+  GdkContentFormats* formats = gdk_clipboard_get_formats(board);
+  return formats && gdk_content_formats_contain_mime_type(formats, format.c_str()) != FALSE;
+}
+
+bool Clipboard::Impl::Start() {
+  if (!Clipboard::IsChangeMonitoringSupported())
+    return false;
+  platform->board = Board();
+  if (!platform->board)
+    return false;
+  g_object_ref(platform->board);
+  platform->signal = g_signal_connect(
+      platform->board, "changed",
+      G_CALLBACK(+[](GdkClipboard*, gpointer ptr) { static_cast<Impl*>(ptr)->Changed(); }), this);
+  return platform->signal != 0;
+}
+#else
 bool Clipboard::Impl::Write(const ClipboardData& data) {
   auto* board = Board();
   if (!board)
@@ -422,14 +863,6 @@ bool Clipboard::Impl::WriteCustomFormatBase64(const std::string& format,
   return true;
 }
 
-int64_t Clipboard::Impl::GetChangeCount() const {
-  return 0;
-}
-
-bool Clipboard::Impl::IsConcealed() const {
-  return false;
-}
-
 bool Clipboard::Impl::HasFormat(ClipboardReadFormat format) const {
   auto* board = Board();
   if (!board)
@@ -475,6 +908,16 @@ bool Clipboard::Impl::Start() {
                        this);
   return platform->signal != 0;
 }
+#endif
+
+int64_t Clipboard::Impl::GetChangeCount() const {
+  return 0;
+}
+
+bool Clipboard::Impl::IsConcealed() const {
+  return false;
+}
+
 void Clipboard::Impl::Stop() {
   if (platform->board) {
     if (platform->signal)

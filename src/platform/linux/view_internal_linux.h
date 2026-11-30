@@ -1,9 +1,9 @@
 #pragma once
 
 // Shared between view_linux.cpp and view_controls_linux.cpp: the platform half
-// of View::Impl on GTK 3 and the helpers that turn widget signals into events.
+// of View::Impl on GTK 3 / GTK 4 and the helpers that turn widget signals into events.
 
-#include <gtk/gtk.h>
+#include "gtk_compat_linux.h"
 
 #include <memory>
 #include <optional>
@@ -49,6 +49,11 @@ struct View::Impl::Platform {
   GtkTextBuffer* hooked_buffer = nullptr;
   gulong focus_in_id = 0;
   gulong focus_out_id = 0;
+#if NATIVEAPI_GTK4
+  GtkEventController* focus_controller = nullptr;
+  GtkWidget* focus_controller_widget = nullptr;
+  guint resize_tick_id = 0;
+#endif
   gulong size_allocate_id = 0;
   /// Idle source of a relayout the root's size-allocate asked for; 0 if none.
   guint relayout_source_id = 0;
@@ -137,7 +142,11 @@ inline std::string ReadWidgetText(GtkWidget* widget, GtkTextView* text_view) {
     return result;
   }
   if (widget && GTK_IS_ENTRY(widget)) {
+#if NATIVEAPI_GTK4
+    const gchar* text = gtk_editable_get_text(GTK_EDITABLE(widget));
+#else
     const gchar* text = gtk_entry_get_text(GTK_ENTRY(widget));
+#endif
     return text ? text : "";
   }
   return "";

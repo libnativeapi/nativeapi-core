@@ -13,20 +13,9 @@
 #include "../../window_property_dispatch.h"
 
 // Import GTK headers
-#include <gdk/gdk.h>
 #include <dlfcn.h>
 #include <functional>
-#include <gtk/gtk.h>
-
-#ifdef GDK_WINDOWING_X11
-#include <gdk/gdkx.h>
-#include <X11/Xatom.h>
-#undef None  // Xlib macro conflicts with VisualEffect::None.
-#endif
-
-#ifdef GDK_WINDOWING_WAYLAND
-#include <gdk/gdkwayland.h>
-#endif
+#include "gtk_x11_compat_linux.h"
 
 // Native shadow rendering is independent of Flutter and other content renderers.
 #include "window_shadow_linux.h"
@@ -35,6 +24,1093 @@ namespace nativeapi {
 
 // Key to store/retrieve WindowId on GObjects
 static const char* kWindowIdKey = "NativeAPIWindowId";
+
+#if NATIVEAPI_GTK4
+
+static void RefreshShadowInput(GtkWidget*) {}
+static void ClearShadowInput(GtkWidget*) {}
+
+namespace {
+
+#ifdef GDK_WINDOWING_X11
+void SendNetWmState(GdkSurface* surface, bool add, const char* atom_name) {
+  if (!surface || !GDK_IS_X11_SURFACE(surface)) {
+    return;
+  }
+  GdkDisplay* display = gdk_surface_get_display(surface);
+  if (!display || !GDK_IS_X11_DISPLAY(display)) {
+    return;
+  }
+  ::Display* xdisplay = gdk_x11_display_get_xdisplay(display);
+  ::Window xid = gdk_x11_surface_get_xid(surface);
+  if (!xdisplay || !xid) {
+    return;
+  }
+  Atom wm_state = XInternAtom(xdisplay, "_NET_WM_STATE", False);
+  Atom prop = XInternAtom(xdisplay, atom_name, False);
+  XEvent xev{};
+  xev.xclient.type = ClientMessage;
+  xev.xclient.window = xid;
+  xev.xclient.message_type = wm_state;
+  xev.xclient.format = 32;
+  xev.xclient.data.l[0] = add ? 1 : 0;  // _NET_WM_STATE_ADD / _NET_WM_STATE_REMOVE
+  xev.xclient.data.l[1] = static_cast<long>(prop);
+  xev.xclient.data.l[2] = 0;
+  xev.xclient.data.l[3] = 1;  // normal application
+  XSendEvent(xdisplay, DefaultRootWindow(xdisplay), False,
+             SubstructureRedirectMask | SubstructureNotifyMask, &xev);
+  XFlush(xdisplay);
+}
+
+bool HasX11NetWmState(GdkSurface* surface, const char* atom_name) {
+  if (!surface || !GDK_IS_X11_SURFACE(surface)) {
+    return false;
+  }
+  GdkDisplay* display = gdk_surface_get_display(surface);
+  if (!display || !GDK_IS_X11_DISPLAY(display)) {
+    return false;
+  }
+  ::Display* xdisplay = gdk_x11_display_get_xdisplay(display);
+  ::Window xid = gdk_x11_surface_get_xid(surface);
+  if (!xdisplay || !xid) {
+    return false;
+  }
+  Atom wm_state = XInternAtom(xdisplay, "_NET_WM_STATE", False);
+  Atom target = XInternAtom(xdisplay, atom_name, False);
+  Atom actual_type = 0;
+  int actual_format = 0;
+  unsigned long nitems = 0;
+  unsigned long bytes_after = 0;
+  unsigned char* data = nullptr;
+  bool found = false;
+  if (XGetWindowProperty(xdisplay, xid, wm_state, 0, 64, False, XA_ATOM, &actual_type,
+                         &actual_format, &nitems, &bytes_after, &data) == Success &&
+      data) {
+    auto* atoms = reinterpret_cast<Atom*>(data);
+    for (unsigned long i = 0; i < nitems; ++i) {
+      if (atoms[i] == target) {
+        found = true;
+        break;
+      }
+    }
+    XFree(data);
+  }
+  return found;
+}
+
+void ApplyX11SizeHints(GtkWidget* widget, Size max_size, double aspect_ratio) {
+  if (!widget || !gtk_widget_get_realized(widget)) {
+    return;
+  }
+  GdkSurface* surface = gtk_native_get_surface(GTK_NATIVE(widget));
+  if (!surface || !GDK_IS_X11_SURFACE(surface)) {
+    return;
+  }
+  GdkDisplay* display = gdk_surface_get_display(surface);
+  ::Display* xdisplay = gdk_x11_display_get_xdisplay(display);
+  ::Window xid = gdk_x11_surface_get_xid(surface);
+  if (!xdisplay || !xid) {
+    return;
+  }
+  XSizeHints* hints = XAllocSizeHints();
+  if (!hints) {
+    return;
+  }
+  long supplied = 0;
+  XGetWMNormalHints(xdisplay, xid, hints, &supplied);
+  const int scale = std::max(1, gtk_widget_get_scale_factor(widget));
+  if (max_size.width > 0 && max_size.height > 0) {
+    hints->flags |= PMaxSize;
+    hints->max_width = static_cast<int>(std::lround(max_size.width * scale));
+    hints->max_height = static_cast<int>(std::lround(max_size.height * scale));
+  } else {
+    hints->flags &= ~PMaxSize;
+  }
+  if (aspect_ratio > 0.0) {
+    hints->flags |= PAspect;
+    hints->min_aspect.x = static_cast<int>(std::lround(aspect_ratio * 10000.0));
+    hints->min_aspect.y = 10000;
+    hints->max_aspect.x = hints->min_aspect.x;
+    hints->max_aspect.y = 10000;
+  } else {
+    hints->flags &= ~PAspect;
+  }
+  XSetWMNormalHints(xdisplay, xid, hints);
+  XFree(hints);
+  XFlush(xdisplay);
+}
+#endif
+
+cairo_region_t* BuildPolygonRegion(const std::shared_ptr<WindowShape>& shape) {
+  if (!shape || shape->GetPointCount() < 3) {
+    return nullptr;
+  }
+  double min_x = shape->GetPointAt(0).x;
+  double max_x = min_x;
+  double min_y = shape->GetPointAt(0).y;
+  double max_y = min_y;
+  for (size_t i = 1; i < shape->GetPointCount(); ++i) {
+    auto pt = shape->GetPointAt(i);
+    min_x = std::min(min_x, pt.x);
+    max_x = std::max(max_x, pt.x);
+    min_y = std::min(min_y, pt.y);
+    max_y = std::max(max_y, pt.y);
+  }
+  cairo_rectangle_int_t rect{
+      static_cast<int>(std::floor(min_x)),
+      static_cast<int>(std::floor(min_y)),
+      std::max(1, static_cast<int>(std::ceil(max_x - min_x))),
+      std::max(1, static_cast<int>(std::ceil(max_y - min_y))),
+  };
+  return cairo_region_create_rectangle(&rect);
+}
+
+}  // namespace
+
+class Window::Impl {
+ public:
+  explicit Impl(GtkWidget* widget) : widget_(widget) {
+    if (widget_) {
+      g_object_add_weak_pointer(G_OBJECT(widget_), reinterpret_cast<gpointer*>(&widget_));
+      map_handler_id_ = g_signal_connect(widget_, "map", G_CALLBACK(OnMap), this);
+    }
+  }
+
+  ~Impl() {
+    if (bg_css_provider_) {
+      if (widget_ && GTK_IS_WIDGET(widget_)) {
+        G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+        gtk_style_context_remove_provider(gtk_widget_get_style_context(widget_),
+                                          GTK_STYLE_PROVIDER(bg_css_provider_));
+        G_GNUC_END_IGNORE_DEPRECATIONS
+      }
+      g_object_unref(bg_css_provider_);
+      bg_css_provider_ = nullptr;
+    }
+    if (widget_) {
+      if (map_handler_id_ && g_signal_handler_is_connected(widget_, map_handler_id_)) {
+        g_signal_handler_disconnect(widget_, map_handler_id_);
+      }
+      g_object_remove_weak_pointer(G_OBJECT(widget_), reinterpret_cast<gpointer*>(&widget_));
+    }
+  }
+
+  GdkSurface* Surface() const {
+    if (!widget_ || !gtk_widget_get_realized(widget_)) {
+      return nullptr;
+    }
+    return gtk_native_get_surface(GTK_NATIVE(widget_));
+  }
+
+  void ApplyPendingOnMap() {
+    GdkSurface* surface = Surface();
+    if (!surface) {
+      return;
+    }
+#ifdef GDK_WINDOWING_X11
+    if (has_pending_position_ && GDK_IS_X11_SURFACE(surface)) {
+      GdkDisplay* display = gdk_surface_get_display(surface);
+      ::Display* xdisplay = gdk_x11_display_get_xdisplay(display);
+      ::Window xid = gdk_x11_surface_get_xid(surface);
+      const int scale = std::max(1, gtk_widget_get_scale_factor(widget_));
+      if (xdisplay && xid) {
+        XMoveWindow(xdisplay, xid, static_cast<int>(std::lround(pending_position_.x * scale)),
+                    static_cast<int>(std::lround(pending_position_.y * scale)));
+        XFlush(xdisplay);
+      }
+      has_pending_position_ = false;
+    }
+    if (always_on_top_) SendNetWmState(surface, true, "_NET_WM_STATE_ABOVE");
+    if (always_on_bottom_) SendNetWmState(surface, true, "_NET_WM_STATE_BELOW");
+    if (visible_on_all_workspaces_) SendNetWmState(surface, true, "_NET_WM_STATE_STICKY");
+    if (!visible_in_taskbar_) SendNetWmState(surface, true, "_NET_WM_STATE_SKIP_TASKBAR");
+    if (max_size_.width > 0 || aspect_ratio_ > 0.0) {
+      ApplyX11SizeHints(widget_, max_size_, aspect_ratio_);
+    }
+#endif
+    ApplyInputRegion();
+  }
+
+  void ApplyInputRegion() {
+    GdkSurface* surface = Surface();
+    if (!surface) {
+      return;
+    }
+    if (ignore_mouse_events_) {
+      cairo_region_t* empty = cairo_region_create();
+      gdk_surface_set_input_region(surface, empty);
+      cairo_region_destroy(empty);
+    } else if (input_shape_) {
+      if (cairo_region_t* region = BuildPolygonRegion(input_shape_)) {
+        gdk_surface_set_input_region(surface, region);
+        cairo_region_destroy(region);
+      }
+    } else {
+      gdk_surface_set_input_region(surface, nullptr);
+    }
+  }
+
+  static void OnMap(GtkWidget*, gpointer data) {
+    static_cast<Impl*>(data)->ApplyPendingOnMap();
+  }
+
+  GtkWidget* widget_ = nullptr;
+  gulong map_handler_id_ = 0;
+  GtkCssProvider* bg_css_provider_ = nullptr;
+
+  Size min_size_{0, 0};
+  Size max_size_{0, 0};
+  double aspect_ratio_ = 0.0;
+  Point pending_position_{0, 0};
+  bool has_pending_position_ = false;
+
+  bool movable_ = true;
+  bool minimizable_ = true;
+  bool maximizable_ = true;
+  bool full_screenable_ = true;
+  bool control_buttons_visible_ = true;
+  bool always_on_top_ = false;
+  bool always_on_bottom_ = false;
+  bool non_activating_ = false;
+  bool focusable_ = true;
+  bool visible_on_all_workspaces_ = false;
+  bool visible_in_taskbar_ = true;
+  bool ignore_mouse_events_ = false;
+  bool forward_mouse_events_ = false;
+  bool has_shadow_ = true;
+  bool keyboard_grabbed_ = false;
+  TitleBarStyle title_bar_style_ = TitleBarStyle::Normal;
+  Color background_color_{0, 0, 0, 0};
+  std::shared_ptr<WindowShape> shape_;
+  std::shared_ptr<WindowShape> input_shape_;
+};
+
+static void RefreshGtk4Properties(GtkWidget* widget, GParamSpec*, gpointer) {
+  if (!widget || !GTK_IS_WINDOW(widget) || gtk_widget_in_destruction(widget)) {
+    return;
+  }
+  Window wrapper(static_cast<void*>(widget));
+  detail::WindowPropertyDispatch::Refresh(wrapper);
+  detail::WindowPropertyDispatch::RefreshOcclusion(wrapper);
+}
+
+static void ObserveGtk4WindowProperties(GtkWidget* widget) {
+  static const char* kObservedKey = "NativeAPIGtk4PropertiesObserved";
+  if (!widget || !GTK_IS_WINDOW(widget) || g_object_get_data(G_OBJECT(widget), kObservedKey)) {
+    return;
+  }
+  g_object_set_data(G_OBJECT(widget), kObservedKey, GINT_TO_POINTER(1));
+  for (const char* prop : {"notify::title", "notify::resizable", "notify::decorated",
+                           "notify::deletable", "notify::visible", "notify::maximized",
+                           "notify::fullscreened", "notify::transient-for", "notify::opacity"}) {
+    g_signal_connect(widget, prop, G_CALLBACK(RefreshGtk4Properties), nullptr);
+  }
+}
+
+Window::Window() : Window(nullptr) {}
+
+Window::Window(void* native_window) {
+  if (!gdk_display_get_default()) {
+    linux_gtk::InitCheck();
+  }
+  GtkWidget* widget = nullptr;
+  if (native_window && GTK_IS_WINDOW(native_window)) {
+    widget = GTK_WIDGET(native_window);
+  } else if (gdk_display_get_default()) {
+    widget = gtk_window_new();
+    if (widget) {
+      gtk_window_set_default_size(GTK_WINDOW(widget), 800, 600);
+    }
+  }
+
+  if (widget) {
+    gpointer existing_id = g_object_get_data(G_OBJECT(widget), kWindowIdKey);
+    if (!existing_id) {
+      WindowId id = IdAllocator::Allocate<Window>();
+      if (id != IdAllocator::kInvalidId) {
+        g_object_set_data(G_OBJECT(widget), kWindowIdKey,
+                          reinterpret_cast<gpointer>(static_cast<uintptr_t>(id)));
+      }
+    }
+  }
+
+  pimpl_ = std::make_unique<Impl>(widget);
+  ObserveGtk4WindowProperties(widget);
+  detail::WindowPropertyDispatch::Refresh(*this);
+  detail::WindowPropertyDispatch::RefreshOcclusion(*this);
+}
+
+Window::~Window() { ShutdownEmitter(); }
+
+WindowNumber Window::GetNativeNumber() const { return 0; }
+
+WindowId Window::GetId() const {
+  if (pimpl_->widget_) {
+    gpointer data = g_object_get_data(G_OBJECT(pimpl_->widget_), kWindowIdKey);
+    if (data) {
+      return static_cast<WindowId>(reinterpret_cast<uintptr_t>(data));
+    }
+  }
+  return IdAllocator::kInvalidId;
+}
+
+void Window::Focus() {
+  if (pimpl_->widget_ && GTK_IS_WINDOW(pimpl_->widget_)) {
+    gtk_window_present(GTK_WINDOW(pimpl_->widget_));
+  }
+}
+
+void Window::Blur() {
+  // GTK 4 / Wayland does not provide a direct window blur operation.
+}
+
+bool Window::IsFocused() const {
+  return pimpl_->widget_ && GTK_IS_WINDOW(pimpl_->widget_) &&
+         gtk_window_is_active(GTK_WINDOW(pimpl_->widget_)) != FALSE;
+}
+
+void Window::Show() {
+  if (!pimpl_->widget_) return;
+  if (pimpl_->non_activating_ || !pimpl_->focusable_) {
+    gtk_widget_set_visible(pimpl_->widget_, TRUE);
+  } else {
+    gtk_window_present(GTK_WINDOW(pimpl_->widget_));
+  }
+}
+
+void Window::ShowInactive() {
+  if (pimpl_->widget_) {
+    gtk_widget_set_visible(pimpl_->widget_, TRUE);
+  }
+}
+
+void Window::Hide() {
+  if (pimpl_->widget_) {
+    gtk_widget_set_visible(pimpl_->widget_, FALSE);
+  }
+}
+
+bool Window::IsVisible() const {
+  return pimpl_->widget_ && gtk_widget_get_visible(pimpl_->widget_) != FALSE;
+}
+
+WindowOcclusionState Window::GetOcclusionState() const {
+  if (!IsVisible() || IsMinimized()) {
+    return WindowOcclusionState::Occluded;
+  }
+  return WindowOcclusionState::Visible;
+}
+
+bool Window::IsOcclusionStateSupported() { return false; }
+
+void Window::Maximize() {
+  if (pimpl_->widget_ && GTK_IS_WINDOW(pimpl_->widget_) && pimpl_->maximizable_) {
+    gtk_window_maximize(GTK_WINDOW(pimpl_->widget_));
+  }
+}
+
+void Window::Unmaximize() {
+  if (pimpl_->widget_ && GTK_IS_WINDOW(pimpl_->widget_)) {
+    gtk_window_unmaximize(GTK_WINDOW(pimpl_->widget_));
+  }
+}
+
+bool Window::IsMaximized() const {
+  return pimpl_->widget_ && GTK_IS_WINDOW(pimpl_->widget_) &&
+         gtk_window_is_maximized(GTK_WINDOW(pimpl_->widget_)) != FALSE;
+}
+
+void Window::Minimize() {
+  if (pimpl_->widget_ && GTK_IS_WINDOW(pimpl_->widget_) && pimpl_->minimizable_) {
+    gtk_window_minimize(GTK_WINDOW(pimpl_->widget_));
+  }
+}
+
+void Window::Restore() {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) return;
+  if (IsFullScreen()) {
+    gtk_window_unfullscreen(GTK_WINDOW(pimpl_->widget_));
+  }
+  if (IsMaximized()) {
+    gtk_window_unmaximize(GTK_WINDOW(pimpl_->widget_));
+  }
+  gtk_window_present(GTK_WINDOW(pimpl_->widget_));
+}
+
+bool Window::IsMinimized() const {
+  GdkSurface* surface = pimpl_->Surface();
+  if (!surface || !GDK_IS_TOPLEVEL(surface)) {
+    return false;
+  }
+  return (gdk_toplevel_get_state(GDK_TOPLEVEL(surface)) & GDK_TOPLEVEL_STATE_MINIMIZED) != 0;
+}
+
+void Window::SetFullScreen(bool is_full_screen) {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) return;
+  if (is_full_screen) {
+    if (pimpl_->full_screenable_) {
+      gtk_window_fullscreen(GTK_WINDOW(pimpl_->widget_));
+    }
+  } else {
+    gtk_window_unfullscreen(GTK_WINDOW(pimpl_->widget_));
+  }
+}
+
+bool Window::IsFullScreen() const {
+  return pimpl_->widget_ && GTK_IS_WINDOW(pimpl_->widget_) &&
+         gtk_window_is_fullscreen(GTK_WINDOW(pimpl_->widget_)) != FALSE;
+}
+
+void Window::SetBounds(Rectangle bounds) {
+  SetPosition({bounds.x, bounds.y});
+  SetSize({bounds.width, bounds.height}, false);
+}
+
+Rectangle Window::GetBounds() const {
+  Point pos = GetPosition();
+  Size size = GetSize();
+  return {pos.x, pos.y, size.width, size.height};
+}
+
+void Window::SetSize(Size size, bool /*animate*/) {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) return;
+  const int w = std::max(1, static_cast<int>(std::lround(size.width)));
+  const int h = std::max(1, static_cast<int>(std::lround(size.height)));
+  linux_shadow::NoteRequestedSize(pimpl_->widget_, w, h);
+  gtk_window_set_default_size(GTK_WINDOW(pimpl_->widget_), w, h);
+}
+
+Size Window::GetSize() const {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
+    return {0, 0};
+  }
+  int w = gtk_widget_get_width(pimpl_->widget_);
+  int h = gtk_widget_get_height(pimpl_->widget_);
+  if (w <= 0 || h <= 0) {
+    gtk_window_get_default_size(GTK_WINDOW(pimpl_->widget_), &w, &h);
+  }
+  return {static_cast<double>(std::max(0, w)), static_cast<double>(std::max(0, h))};
+}
+
+void Window::SetContentSize(Size size) { SetSize(size, false); }
+
+Size Window::GetContentSize() const { return GetSize(); }
+
+void Window::SetContentBounds(Rectangle bounds) { SetBounds(bounds); }
+
+Rectangle Window::GetContentBounds() const { return GetBounds(); }
+
+void Window::SetMinimumSize(Size size) {
+  pimpl_->min_size_ = size;
+  if (pimpl_->widget_) {
+    const int w = size.width > 0 ? static_cast<int>(std::lround(size.width)) : -1;
+    const int h = size.height > 0 ? static_cast<int>(std::lround(size.height)) : -1;
+    gtk_widget_set_size_request(pimpl_->widget_, w, h);
+  }
+}
+
+Size Window::GetMinimumSize() const { return pimpl_->min_size_; }
+
+void Window::SetMaximumSize(Size size) {
+  pimpl_->max_size_ = size;
+#ifdef GDK_WINDOWING_X11
+  ApplyX11SizeHints(pimpl_->widget_, pimpl_->max_size_, pimpl_->aspect_ratio_);
+#endif
+}
+
+Size Window::GetMaximumSize() const { return pimpl_->max_size_; }
+
+void Window::SetAspectRatio(double aspect_ratio) {
+  pimpl_->aspect_ratio_ = aspect_ratio > 0.0 ? aspect_ratio : 0.0;
+#ifdef GDK_WINDOWING_X11
+  ApplyX11SizeHints(pimpl_->widget_, pimpl_->max_size_, pimpl_->aspect_ratio_);
+#endif
+}
+
+double Window::GetAspectRatio() const { return pimpl_->aspect_ratio_; }
+
+void Window::SetResizable(bool is_resizable) {
+  if (pimpl_->widget_ && GTK_IS_WINDOW(pimpl_->widget_)) {
+    gtk_window_set_resizable(GTK_WINDOW(pimpl_->widget_), is_resizable ? TRUE : FALSE);
+  }
+}
+
+bool Window::IsResizable() const {
+  return pimpl_->widget_ && GTK_IS_WINDOW(pimpl_->widget_) &&
+         gtk_window_get_resizable(GTK_WINDOW(pimpl_->widget_)) != FALSE;
+}
+
+void Window::SetMovable(bool is_movable) { pimpl_->movable_ = is_movable; }
+bool Window::IsMovable() const { return pimpl_->movable_; }
+
+void Window::SetMinimizable(bool is_minimizable) {
+  pimpl_->minimizable_ = is_minimizable;
+  if (pimpl_->widget_) {
+    g_object_set_data(G_OBJECT(pimpl_->widget_), "NativeAPIGtk4Minimizable",
+                      GINT_TO_POINTER(is_minimizable ? 1 : 2));
+  }
+  detail::WindowPropertyDispatch::Refresh(*this);
+}
+bool Window::IsMinimizable() const {
+  if (pimpl_->widget_) {
+    int v = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(pimpl_->widget_), "NativeAPIGtk4Minimizable"));
+    if (v != 0) return v == 1;
+  }
+  return pimpl_->minimizable_;
+}
+
+void Window::SetMaximizable(bool is_maximizable) {
+  pimpl_->maximizable_ = is_maximizable;
+  if (pimpl_->widget_) {
+    g_object_set_data(G_OBJECT(pimpl_->widget_), "NativeAPIGtk4Maximizable",
+                      GINT_TO_POINTER(is_maximizable ? 1 : 2));
+  }
+  detail::WindowPropertyDispatch::Refresh(*this);
+}
+bool Window::IsMaximizable() const {
+  if (pimpl_->widget_) {
+    int v = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(pimpl_->widget_), "NativeAPIGtk4Maximizable"));
+    if (v != 0) return v == 1;
+  }
+  return pimpl_->maximizable_;
+}
+
+void Window::SetFullScreenable(bool is_full_screenable) {
+  pimpl_->full_screenable_ = is_full_screenable;
+}
+bool Window::IsFullScreenable() const { return pimpl_->full_screenable_; }
+
+void Window::SetClosable(bool is_closable) {
+  if (pimpl_->widget_ && GTK_IS_WINDOW(pimpl_->widget_)) {
+    gtk_window_set_deletable(GTK_WINDOW(pimpl_->widget_), is_closable ? TRUE : FALSE);
+  }
+}
+
+bool Window::IsClosable() const {
+  return pimpl_->widget_ && GTK_IS_WINDOW(pimpl_->widget_) &&
+         gtk_window_get_deletable(GTK_WINDOW(pimpl_->widget_)) != FALSE;
+}
+
+void Window::SetWindowControlButtonsVisible(bool is_visible) {
+  pimpl_->control_buttons_visible_ = is_visible;
+  if (pimpl_->widget_ && GTK_IS_WINDOW(pimpl_->widget_)) {
+    GtkWidget* titlebar = gtk_window_get_titlebar(GTK_WINDOW(pimpl_->widget_));
+    if (titlebar && GTK_IS_HEADER_BAR(titlebar)) {
+      gtk_header_bar_set_show_title_buttons(GTK_HEADER_BAR(titlebar), is_visible ? TRUE : FALSE);
+    }
+  }
+}
+
+bool Window::IsWindowControlButtonsVisible() const { return pimpl_->control_buttons_visible_; }
+
+void Window::SetAlwaysOnTop(bool is_always_on_top) {
+  pimpl_->always_on_top_ = is_always_on_top;
+  if (is_always_on_top) {
+    pimpl_->always_on_bottom_ = false;
+  }
+  if (pimpl_->widget_) {
+    g_object_set_data(G_OBJECT(pimpl_->widget_), "NativeAPIGtk4AlwaysOnTop",
+                      GINT_TO_POINTER(is_always_on_top ? 1 : 2));
+    if (is_always_on_top) {
+      g_object_set_data(G_OBJECT(pimpl_->widget_), "NativeAPIGtk4AlwaysOnBottom",
+                        GINT_TO_POINTER(2));
+    }
+  }
+#ifdef GDK_WINDOWING_X11
+  if (GdkSurface* surface = pimpl_->Surface()) {
+    SendNetWmState(surface, is_always_on_top, "_NET_WM_STATE_ABOVE");
+    if (is_always_on_top) {
+      SendNetWmState(surface, false, "_NET_WM_STATE_BELOW");
+    }
+  }
+#endif
+  detail::WindowPropertyDispatch::Refresh(*this);
+}
+
+bool Window::IsAlwaysOnTop() const {
+#ifdef GDK_WINDOWING_X11
+  if (GdkSurface* surface = pimpl_->Surface(); surface && GDK_IS_X11_SURFACE(surface)) {
+    return HasX11NetWmState(surface, "_NET_WM_STATE_ABOVE");
+  }
+#endif
+  if (pimpl_->widget_) {
+    int v = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(pimpl_->widget_), "NativeAPIGtk4AlwaysOnTop"));
+    if (v != 0) return v == 1;
+  }
+  return pimpl_->always_on_top_;
+}
+
+void Window::SetAlwaysOnBottom(bool is_always_on_bottom) {
+  pimpl_->always_on_bottom_ = is_always_on_bottom;
+  if (is_always_on_bottom) {
+    pimpl_->always_on_top_ = false;
+  }
+  if (pimpl_->widget_) {
+    g_object_set_data(G_OBJECT(pimpl_->widget_), "NativeAPIGtk4AlwaysOnBottom",
+                      GINT_TO_POINTER(is_always_on_bottom ? 1 : 2));
+    if (is_always_on_bottom) {
+      g_object_set_data(G_OBJECT(pimpl_->widget_), "NativeAPIGtk4AlwaysOnTop",
+                        GINT_TO_POINTER(2));
+    }
+  }
+#ifdef GDK_WINDOWING_X11
+  if (GdkSurface* surface = pimpl_->Surface()) {
+    SendNetWmState(surface, is_always_on_bottom, "_NET_WM_STATE_BELOW");
+    if (is_always_on_bottom) {
+      SendNetWmState(surface, false, "_NET_WM_STATE_ABOVE");
+    }
+  }
+#endif
+  detail::WindowPropertyDispatch::Refresh(*this);
+}
+
+bool Window::IsAlwaysOnBottom() const {
+#ifdef GDK_WINDOWING_X11
+  if (GdkSurface* surface = pimpl_->Surface(); surface && GDK_IS_X11_SURFACE(surface)) {
+    return HasX11NetWmState(surface, "_NET_WM_STATE_BELOW");
+  }
+#endif
+  if (pimpl_->widget_) {
+    int v = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(pimpl_->widget_), "NativeAPIGtk4AlwaysOnBottom"));
+    if (v != 0) return v == 1;
+  }
+  return pimpl_->always_on_bottom_;
+}
+
+bool Window::SetParentWindow(std::shared_ptr<Window> parent) {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
+    return false;
+  }
+  if (!parent) {
+    gtk_window_set_transient_for(GTK_WINDOW(pimpl_->widget_), nullptr);
+    return true;
+  }
+  GtkWidget* parent_widget = static_cast<GtkWidget*>(parent->GetNativeObject());
+  if (!parent_widget || !GTK_IS_WINDOW(parent_widget) || parent_widget == pimpl_->widget_) {
+    return false;
+  }
+  gtk_window_set_transient_for(GTK_WINDOW(pimpl_->widget_), GTK_WINDOW(parent_widget));
+  return true;
+}
+
+std::shared_ptr<Window> Window::GetParentWindow() const {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
+    return nullptr;
+  }
+  GtkWindow* parent = gtk_window_get_transient_for(GTK_WINDOW(pimpl_->widget_));
+  if (!parent) {
+    return nullptr;
+  }
+  gpointer data = g_object_get_data(G_OBJECT(parent), kWindowIdKey);
+  if (data) {
+    WindowId id = static_cast<WindowId>(reinterpret_cast<uintptr_t>(data));
+    if (auto found = WindowManager::GetInstance().Get(id)) {
+      return found;
+    }
+  }
+  return std::make_shared<Window>(static_cast<void*>(parent));
+}
+
+void Window::SetNonActivating(bool is_non_activating) {
+  pimpl_->non_activating_ = is_non_activating;
+}
+bool Window::IsNonActivating() const { return pimpl_->non_activating_; }
+
+void Window::SetPosition(Point point) {
+  pimpl_->pending_position_ = point;
+  pimpl_->has_pending_position_ = true;
+#ifdef GDK_WINDOWING_X11
+  if (GdkSurface* surface = pimpl_->Surface(); surface && GDK_IS_X11_SURFACE(surface)) {
+    GdkDisplay* display = gdk_surface_get_display(surface);
+    ::Display* xdisplay = gdk_x11_display_get_xdisplay(display);
+    ::Window xid = gdk_x11_surface_get_xid(surface);
+    const int scale = std::max(1, gtk_widget_get_scale_factor(pimpl_->widget_));
+    if (xdisplay && xid) {
+      XMoveWindow(xdisplay, xid, static_cast<int>(std::lround(point.x * scale)),
+                  static_cast<int>(std::lround(point.y * scale)));
+      XFlush(xdisplay);
+      pimpl_->has_pending_position_ = false;
+    }
+  }
+#endif
+}
+
+Point Window::GetPosition() const {
+#ifdef GDK_WINDOWING_X11
+  if (GdkSurface* surface = pimpl_->Surface(); surface && GDK_IS_X11_SURFACE(surface)) {
+    GdkDisplay* display = gdk_surface_get_display(surface);
+    ::Display* xdisplay = gdk_x11_display_get_xdisplay(display);
+    ::Window xid = gdk_x11_surface_get_xid(surface);
+    if (xdisplay && xid) {
+      int rx = 0;
+      int ry = 0;
+      ::Window child = 0;
+      if (XTranslateCoordinates(xdisplay, xid, DefaultRootWindow(xdisplay), 0, 0, &rx, &ry,
+                                &child)) {
+        const int scale = std::max(1, gtk_widget_get_scale_factor(pimpl_->widget_));
+        return {static_cast<double>(rx) / scale, static_cast<double>(ry) / scale};
+      }
+    }
+  }
+#endif
+  return pimpl_->has_pending_position_ ? pimpl_->pending_position_ : Point{0.0, 0.0};
+}
+
+void Window::Center() {
+  GdkDisplay* display = gdk_display_get_default();
+  if (!display) return;
+  GListModel* monitors = gdk_display_get_monitors(display);
+  if (!monitors || g_list_model_get_n_items(monitors) == 0) return;
+  GdkMonitor* monitor = GDK_MONITOR(g_list_model_get_item(monitors, 0));
+  if (!monitor) return;
+  GdkRectangle geom{};
+  gdk_monitor_get_geometry(monitor, &geom);
+  g_object_unref(monitor);
+  Size sz = GetSize();
+  SetPosition({geom.x + (geom.width - sz.width) / 2.0, geom.y + (geom.height - sz.height) / 2.0});
+}
+
+void Window::SetTitle(std::string title) {
+  if (pimpl_->widget_ && GTK_IS_WINDOW(pimpl_->widget_)) {
+    gtk_window_set_title(GTK_WINDOW(pimpl_->widget_), title.c_str());
+  }
+}
+
+std::string Window::GetTitle() const {
+  if (pimpl_->widget_ && GTK_IS_WINDOW(pimpl_->widget_)) {
+    const char* title = gtk_window_get_title(GTK_WINDOW(pimpl_->widget_));
+    return title ? title : "";
+  }
+  return "";
+}
+
+bool Window::SetFrameless(bool is_frameless) {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
+    return false;
+  }
+  gtk_window_set_decorated(GTK_WINDOW(pimpl_->widget_), is_frameless ? FALSE : TRUE);
+  return true;
+}
+
+bool Window::IsFrameless() const {
+  return pimpl_->widget_ && GTK_IS_WINDOW(pimpl_->widget_) &&
+         gtk_window_get_decorated(GTK_WINDOW(pimpl_->widget_)) == FALSE;
+}
+
+void Window::SetTitleBarStyle(TitleBarStyle style) {
+  pimpl_->title_bar_style_ = style;
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) return;
+  g_object_set_data(G_OBJECT(pimpl_->widget_), "NativeAPIGtk4TitleBarStyle",
+                    GINT_TO_POINTER(static_cast<int>(style) + 1));
+  if (style == TitleBarStyle::Hidden) {
+    gtk_window_set_decorated(GTK_WINDOW(pimpl_->widget_), FALSE);
+  } else {
+    gtk_window_set_decorated(GTK_WINDOW(pimpl_->widget_), TRUE);
+  }
+  detail::WindowPropertyDispatch::Refresh(*this);
+}
+
+TitleBarStyle Window::GetTitleBarStyle() const {
+  if (pimpl_->widget_) {
+    int v = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(pimpl_->widget_), "NativeAPIGtk4TitleBarStyle"));
+    if (v != 0) return static_cast<TitleBarStyle>(v - 1);
+  }
+  return pimpl_->title_bar_style_;
+}
+
+bool Window::SetContentUnderTitleBar(bool) { return false; }
+bool Window::IsContentUnderTitleBar() const { return false; }
+bool Window::SetContentProtection(bool) { return false; }
+bool Window::IsContentProtected() const { return false; }
+bool Window::IsContentProtectionSupported() { return false; }
+bool Window::SetCornerPreference(WindowCornerPreference) { return false; }
+WindowCornerPreference Window::GetCornerPreference() const {
+  return WindowCornerPreference::Default;
+}
+bool Window::IsCornerPreferenceSupported() { return false; }
+bool Window::IsContentUnderTitleBarSupported() { return false; }
+
+void Window::SetHasShadow(bool has_shadow) {
+  pimpl_->has_shadow_ = has_shadow;
+  if (!pimpl_->widget_) return;
+  auto* state = linux_shadow::Ensure(pimpl_->widget_);
+  if (state) {
+    state->enabled = has_shadow;
+    linux_shadow::ApplyCss(pimpl_->widget_, state);
+  }
+}
+
+bool Window::SetCustomShadow(std::shared_ptr<WindowShadow> shadow) {
+  if (!pimpl_->widget_) return false;
+  if (shadow) {
+    linux_shadow::Configure(pimpl_->widget_, shadow);
+  } else if (auto* state = linux_shadow::Get(pimpl_->widget_)) {
+    state->custom.reset();
+    linux_shadow::ApplyCss(pimpl_->widget_, state);
+  }
+  return true;
+}
+
+std::shared_ptr<WindowShadow> Window::GetCustomShadow() const {
+  auto* state = linux_shadow::Get(pimpl_->widget_);
+  return state ? state->custom : nullptr;
+}
+
+bool Window::HasShadow() const { return pimpl_->has_shadow_; }
+
+void Window::SetOpacity(float opacity) {
+  if (pimpl_->widget_) {
+    gtk_widget_set_opacity(pimpl_->widget_, std::clamp(static_cast<double>(opacity), 0.0, 1.0));
+  }
+}
+
+float Window::GetOpacity() const {
+  return pimpl_->widget_ ? static_cast<float>(gtk_widget_get_opacity(pimpl_->widget_)) : 1.0f;
+}
+
+bool Window::SetVisualEffect(VisualEffect effect) { return effect == VisualEffect::None; }
+VisualEffect Window::GetVisualEffect() const { return VisualEffect::None; }
+bool Window::IsVisualEffectSupported(VisualEffect effect) { return effect == VisualEffect::None; }
+
+void Window::SetBackgroundColor(const Color& color) {
+  pimpl_->background_color_ = color;
+  if (!pimpl_->widget_) return;
+  if (!pimpl_->bg_css_provider_) {
+    pimpl_->bg_css_provider_ = gtk_css_provider_new();
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    gtk_style_context_add_provider(gtk_widget_get_style_context(pimpl_->widget_),
+                                   GTK_STYLE_PROVIDER(pimpl_->bg_css_provider_),
+                                   GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    G_GNUC_END_IGNORE_DEPRECATIONS
+  }
+  gchar alpha_buf[G_ASCII_DTOSTR_BUF_SIZE];
+  g_ascii_formatd(alpha_buf, sizeof(alpha_buf), "%.3f", color.a / 255.0);
+  std::string css = "window { background-color: rgba(" + std::to_string(color.r) + "," +
+                    std::to_string(color.g) + "," + std::to_string(color.b) + "," + alpha_buf +
+                    "); background-image: none; }";
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  gtk_css_provider_load_from_data(pimpl_->bg_css_provider_, css.c_str(), -1);
+  G_GNUC_END_IGNORE_DEPRECATIONS
+}
+
+Color Window::GetBackgroundColor() const { return pimpl_->background_color_; }
+
+void Window::SetVisibleOnAllWorkspaces(bool is_visible_on_all_workspaces) {
+  pimpl_->visible_on_all_workspaces_ = is_visible_on_all_workspaces;
+#ifdef GDK_WINDOWING_X11
+  if (GdkSurface* surface = pimpl_->Surface()) {
+    SendNetWmState(surface, is_visible_on_all_workspaces, "_NET_WM_STATE_STICKY");
+  }
+#endif
+}
+
+bool Window::IsVisibleOnAllWorkspaces() const {
+#ifdef GDK_WINDOWING_X11
+  if (GdkSurface* surface = pimpl_->Surface(); surface && GDK_IS_X11_SURFACE(surface)) {
+    return HasX11NetWmState(surface, "_NET_WM_STATE_STICKY");
+  }
+#endif
+  return pimpl_->visible_on_all_workspaces_;
+}
+
+void Window::SetVisibleInTaskbar(bool is_visible_in_taskbar) {
+  pimpl_->visible_in_taskbar_ = is_visible_in_taskbar;
+#ifdef GDK_WINDOWING_X11
+  if (GdkSurface* surface = pimpl_->Surface()) {
+    SendNetWmState(surface, !is_visible_in_taskbar, "_NET_WM_STATE_SKIP_TASKBAR");
+  }
+#endif
+}
+
+bool Window::IsVisibleInTaskbar() const {
+#ifdef GDK_WINDOWING_X11
+  if (GdkSurface* surface = pimpl_->Surface(); surface && GDK_IS_X11_SURFACE(surface)) {
+    return !HasX11NetWmState(surface, "_NET_WM_STATE_SKIP_TASKBAR");
+  }
+#endif
+  return pimpl_->visible_in_taskbar_;
+}
+
+bool Window::SetIgnoreMouseEvents(bool is_ignore_mouse_events, bool forward) {
+  pimpl_->ignore_mouse_events_ = is_ignore_mouse_events;
+  pimpl_->forward_mouse_events_ = is_ignore_mouse_events && forward;
+  pimpl_->ApplyInputRegion();
+  return true;
+}
+
+bool Window::IsIgnoreMouseEvents() const { return pimpl_->ignore_mouse_events_; }
+bool Window::IsMouseMoveForwardingEnabled() const { return pimpl_->forward_mouse_events_; }
+bool Window::IsMouseMoveForwardingSupported() { return false; }
+
+void Window::SetFocusable(bool is_focusable) { pimpl_->focusable_ = is_focusable; }
+bool Window::IsFocusable() const { return pimpl_->focusable_; }
+
+bool Window::ShowSystemMenu(Point position) {
+  GdkSurface* surface = pimpl_->Surface();
+  if (!surface || !GDK_IS_TOPLEVEL(surface)) {
+    return false;
+  }
+#ifdef GDK_WINDOWING_X11
+  if (GDK_IS_X11_SURFACE(surface)) {
+    GdkDisplay* display = gdk_surface_get_display(surface);
+    ::Display* xdisplay = gdk_x11_display_get_xdisplay(display);
+    ::Window xid = gdk_x11_surface_get_xid(surface);
+    if (xdisplay && xid) {
+      Atom atom = XInternAtom(xdisplay, "_GTK_SHOW_WINDOW_MENU", False);
+      const int scale = std::max(1, gtk_widget_get_scale_factor(pimpl_->widget_));
+      Point origin = GetPosition();
+      XEvent xev{};
+      xev.xclient.type = ClientMessage;
+      xev.xclient.window = xid;
+      xev.xclient.message_type = atom;
+      xev.xclient.format = 32;
+      xev.xclient.data.l[0] = 0;
+      xev.xclient.data.l[1] = static_cast<long>(std::lround((origin.x + position.x) * scale));
+      xev.xclient.data.l[2] = static_cast<long>(std::lround((origin.y + position.y) * scale));
+      XSendEvent(xdisplay, DefaultRootWindow(xdisplay), False,
+                 SubstructureRedirectMask | SubstructureNotifyMask, &xev);
+      XFlush(xdisplay);
+      return true;
+    }
+  }
+#endif
+  return false;
+}
+
+bool Window::IsSystemMenuSupported() {
+  return linux_gtk::IsX11Display(gdk_display_get_default());
+}
+
+bool Window::SetMaximizeButtonBounds(Rectangle) { return false; }
+Rectangle Window::GetMaximizeButtonBounds() const { return {0, 0, 0, 0}; }
+bool Window::IsMaximizeButtonBoundsSupported() { return false; }
+
+bool Window::PerformTitleBarDoubleClick() {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_) || !pimpl_->maximizable_) {
+    return false;
+  }
+  if (IsMaximized()) {
+    Unmaximize();
+  } else {
+    Maximize();
+  }
+  return true;
+}
+
+void Window::StartDragging() {
+  GdkSurface* surface = pimpl_->Surface();
+  if (!surface || !GDK_IS_TOPLEVEL(surface) || !pimpl_->movable_) return;
+  GdkDisplay* display = gdk_surface_get_display(surface);
+  GdkSeat* seat = display ? gdk_display_get_default_seat(display) : nullptr;
+  GdkDevice* pointer = seat ? gdk_seat_get_pointer(seat) : nullptr;
+  if (!pointer) return;
+  double x = 0.0;
+  double y = 0.0;
+  gdk_surface_get_device_position(surface, pointer, &x, &y, nullptr);
+  gdk_toplevel_begin_move(GDK_TOPLEVEL(surface), pointer, 1, x, y, GDK_CURRENT_TIME);
+}
+
+void Window::StartResizing(ResizeEdge edge) {
+  GdkSurface* surface = pimpl_->Surface();
+  if (!surface || !GDK_IS_TOPLEVEL(surface) || !IsResizable()) return;
+  GdkDisplay* display = gdk_surface_get_display(surface);
+  GdkSeat* seat = display ? gdk_display_get_default_seat(display) : nullptr;
+  GdkDevice* pointer = seat ? gdk_seat_get_pointer(seat) : nullptr;
+  if (!pointer) return;
+  GdkSurfaceEdge gdk_edge = GDK_SURFACE_EDGE_SOUTH_EAST;
+  switch (edge) {
+    case ResizeEdge::Top: gdk_edge = GDK_SURFACE_EDGE_NORTH; break;
+    case ResizeEdge::Bottom: gdk_edge = GDK_SURFACE_EDGE_SOUTH; break;
+    case ResizeEdge::Left: gdk_edge = GDK_SURFACE_EDGE_WEST; break;
+    case ResizeEdge::Right: gdk_edge = GDK_SURFACE_EDGE_EAST; break;
+    case ResizeEdge::TopLeft: gdk_edge = GDK_SURFACE_EDGE_NORTH_WEST; break;
+    case ResizeEdge::TopRight: gdk_edge = GDK_SURFACE_EDGE_NORTH_EAST; break;
+    case ResizeEdge::BottomLeft: gdk_edge = GDK_SURFACE_EDGE_SOUTH_WEST; break;
+    case ResizeEdge::BottomRight: gdk_edge = GDK_SURFACE_EDGE_SOUTH_EAST; break;
+  }
+  double x = 0.0;
+  double y = 0.0;
+  gdk_surface_get_device_position(surface, pointer, &x, &y, nullptr);
+  gdk_toplevel_begin_resize(GDK_TOPLEVEL(surface), gdk_edge, pointer, 1, x, y, GDK_CURRENT_TIME);
+}
+
+void* Window::GetNativeObjectInternal() const { return pimpl_->widget_; }
+
+bool Window::IsShapeSupported() { return false; }
+
+bool Window::SetShape(std::shared_ptr<WindowShape> shape) {
+  pimpl_->shape_ = std::move(shape);
+  if (pimpl_->widget_) {
+    linux_shadow::SetPolygon(pimpl_->widget_, pimpl_->shape_);
+  }
+  return false;
+}
+
+bool Window::IsInputShapeSupported() { return true; }
+
+bool Window::SetInputShape(std::shared_ptr<WindowShape> shape) {
+  pimpl_->input_shape_ = std::move(shape);
+  pimpl_->ApplyInputRegion();
+  return true;
+}
+
+bool Window::IsInputShaped() const { return pimpl_->input_shape_ != nullptr; }
+bool Window::IsShaped() const { return pimpl_->shape_ != nullptr; }
+
+bool Window::SetMaximizedVertically(bool) { return false; }
+bool Window::IsMaximizedVertically() const { return false; }
+bool Window::IsVerticalMaximizeSupported() { return false; }
+bool Window::Dock(WindowDockSide, double) { return false; }
+bool Window::Undock() { return false; }
+WindowDockSide Window::GetDockSide() const { return WindowDockSide::None; }
+bool Window::IsDockingSupported() { return false; }
+bool Window::AnimateBounds(Rectangle) { return false; }
+bool Window::IsBoundsAnimationSupported() { return false; }
+bool Window::SetVisibleOnFullScreen(bool) { return false; }
+bool Window::IsVisibleOnFullScreen() const { return false; }
+bool Window::IsVisibleOnFullScreenSupported() { return false; }
+
+bool Window::IsKeyboardGrabSupported() {
+  return linux_gtk::IsX11Display(gdk_display_get_default());
+}
+
+bool Window::GrabKeyboard() {
+#ifdef GDK_WINDOWING_X11
+  GdkSurface* surface = pimpl_->Surface();
+  if (!surface || !GDK_IS_X11_SURFACE(surface)) return false;
+  GdkDisplay* display = gdk_surface_get_display(surface);
+  ::Display* xdisplay = gdk_x11_display_get_xdisplay(display);
+  ::Window xid = gdk_x11_surface_get_xid(surface);
+  if (!xdisplay || !xid) return false;
+  const int res = XGrabKeyboard(xdisplay, xid, False, GrabModeAsync, GrabModeAsync, CurrentTime);
+  XFlush(xdisplay);
+  pimpl_->keyboard_grabbed_ = (res == GrabSuccess);
+  return pimpl_->keyboard_grabbed_;
+#else
+  return false;
+#endif
+}
+
+bool Window::UngrabKeyboard() {
+#ifdef GDK_WINDOWING_X11
+  GdkSurface* surface = pimpl_->Surface();
+  if (!surface || !GDK_IS_X11_SURFACE(surface)) return false;
+  GdkDisplay* display = gdk_surface_get_display(surface);
+  ::Display* xdisplay = gdk_x11_display_get_xdisplay(display);
+  if (!xdisplay) return false;
+  XUngrabKeyboard(xdisplay, CurrentTime);
+  XFlush(xdisplay);
+  pimpl_->keyboard_grabbed_ = false;
+  return true;
+#else
+  return false;
+#endif
+}
+
+bool Window::IsKeyboardGrabbed() const { return pimpl_->keyboard_grabbed_; }
+
+#else
+
 static const char* kInputShapeKey = "NativeAPIInputShape";
 static const char* kMouseInputPolicyKey = "NativeAPIMouseInputPolicy";
 struct MouseInputPolicy {
@@ -2987,6 +4063,8 @@ bool Window::IsKeyboardGrabbed() const {
   return HoldsKeyboardGrab(
       gdk_display_get_default_seat(gdk_window_get_display(surface)), surface);
 }
+
+#endif
 
 }  // namespace nativeapi
 

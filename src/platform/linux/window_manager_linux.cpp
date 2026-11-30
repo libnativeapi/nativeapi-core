@@ -14,13 +14,608 @@
 #include "../../window_registry.h"
 
 // Import GTK headers
-#include <gdk/gdk.h>
-#include <gtk/gtk.h>
+#include "gtk_compat_linux.h"
 
 namespace nativeapi {
 
 // Key to store/retrieve WindowId on GObjects (must match window_linux.cpp)
 static const char* kWindowIdKey = "NativeAPIWindowId";
+
+#if NATIVEAPI_GTK4
+
+static std::unordered_map<GtkWindow*, WindowId> g_window_id_map;
+static std::mutex g_map_mutex;
+
+static WindowId GetOrCreateWindowId(GtkWindow* gtk_window) {
+  if (!gtk_window || !GTK_IS_WINDOW(gtk_window)) {
+    return IdAllocator::kInvalidId;
+  }
+  gpointer data = g_object_get_data(G_OBJECT(gtk_window), kWindowIdKey);
+  if (data) {
+    WindowId id = static_cast<WindowId>(reinterpret_cast<uintptr_t>(data));
+    std::lock_guard<std::mutex> lock(g_map_mutex);
+    g_window_id_map[gtk_window] = id;
+    return id;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_map_mutex);
+    auto it = g_window_id_map.find(gtk_window);
+    if (it != g_window_id_map.end()) {
+      return it->second;
+    }
+  }
+  WindowId new_id = IdAllocator::Allocate<Window>();
+  if (new_id != IdAllocator::kInvalidId) {
+    g_object_set_data(G_OBJECT(gtk_window), kWindowIdKey,
+                      reinterpret_cast<gpointer>(static_cast<uintptr_t>(new_id)));
+    std::lock_guard<std::mutex> lock(g_map_mutex);
+    g_window_id_map[gtk_window] = new_id;
+  }
+  return new_id;
+}
+
+static GtkWindow* FindGtkWindowById(WindowId id) {
+  std::lock_guard<std::mutex> lock(g_map_mutex);
+  for (const auto& pair : g_window_id_map) {
+    if (pair.second == id) {
+      return pair.first;
+    }
+  }
+  return nullptr;
+}
+
+struct TrackedWindow {
+  WindowId id = IdAllocator::kInvalidId;
+  bool active = false;
+  bool maximized = false;
+  bool fullscreened = false;
+  bool minimized = false;
+  bool shown = false;
+  int width = 0;
+  int height = 0;
+  int scale = 1;
+  GdkSurface* surface = nullptr;
+  std::vector<gulong> window_handlers;
+  std::vector<gulong> surface_handlers;
+};
+
+static std::map<GtkWindow*, TrackedWindow> g_tracked_windows;
+static gulong g_show_hook_id = 0;
+static gulong g_hide_hook_id = 0;
+static gulong g_toplevels_changed_id = 0;
+static bool g_swizzle_installed = false;
+
+using WindowSignalFn = void (*)(void* impl, WindowId id, const char* event_type);
+static WindowSignalFn g_window_signal_fn = nullptr;
+static void* g_window_signal_context = nullptr;
+
+using WindowFocusChangedFn = void (*)(void* impl, WindowId id, bool focused);
+static WindowFocusChangedFn g_focus_changed_fn = nullptr;
+static void* g_focus_changed_context = nullptr;
+
+static void OnTrackedWindowDestroyed(gpointer, GObject* where_the_object_was) {
+  auto* win = reinterpret_cast<GtkWindow*>(where_the_object_was);
+  WindowId closed_id = IdAllocator::kInvalidId;
+  bool was_shown = false;
+  auto it = g_tracked_windows.find(win);
+  if (it != g_tracked_windows.end()) {
+    closed_id = it->second.id;
+    was_shown = it->second.shown;
+    g_tracked_windows.erase(it);
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_map_mutex);
+    g_window_id_map.erase(win);
+  }
+  if (was_shown && closed_id != IdAllocator::kInvalidId && g_window_signal_fn &&
+      g_window_signal_context) {
+    g_window_signal_fn(g_window_signal_context, closed_id, "closed");
+  }
+}
+
+static void OnGtk4WindowActiveChanged(GtkWindow* win, GParamSpec*, gpointer) {
+  auto it = g_tracked_windows.find(win);
+  if (it == g_tracked_windows.end()) return;
+  const bool active = gtk_window_is_active(win) != FALSE;
+  if (active == it->second.active) return;
+  it->second.active = active;
+  if (g_focus_changed_fn && g_focus_changed_context) {
+    g_focus_changed_fn(g_focus_changed_context, it->second.id, active);
+  }
+}
+
+static void OnGtk4WindowMaximizedChanged(GtkWindow* win, GParamSpec*, gpointer) {
+  auto it = g_tracked_windows.find(win);
+  if (it == g_tracked_windows.end()) return;
+  const bool maximized = gtk_window_is_maximized(win) != FALSE;
+  if (maximized == it->second.maximized) return;
+  it->second.maximized = maximized;
+  if (g_window_signal_fn && g_window_signal_context) {
+    g_window_signal_fn(g_window_signal_context, it->second.id, maximized ? "maximized" : "restored");
+  }
+}
+
+static void OnGtk4WindowFullscreenedChanged(GtkWindow* win, GParamSpec*, gpointer) {
+  auto it = g_tracked_windows.find(win);
+  if (it == g_tracked_windows.end()) return;
+  const bool fs = gtk_window_is_fullscreen(win) != FALSE;
+  if (fs == it->second.fullscreened) return;
+  it->second.fullscreened = fs;
+  if (g_window_signal_fn && g_window_signal_context) {
+    g_window_signal_fn(g_window_signal_context, it->second.id,
+                       fs ? "entered_full_screen" : "exited_full_screen");
+  }
+}
+
+static void OnGtk4WindowScaleChanged(GtkWidget* widget, GParamSpec*, gpointer) {
+  auto* win = GTK_WINDOW(widget);
+  auto it = g_tracked_windows.find(win);
+  if (it == g_tracked_windows.end()) return;
+  const int scale = gtk_widget_get_scale_factor(widget);
+  if (scale == it->second.scale) return;
+  it->second.scale = scale;
+  if (g_window_signal_fn && g_window_signal_context) {
+    g_window_signal_fn(g_window_signal_context, it->second.id, "scale_factor_changed");
+  }
+}
+
+static void OnGtk4SurfaceStateChanged(GdkToplevel* toplevel, GParamSpec*, gpointer data) {
+  auto* win = static_cast<GtkWindow*>(data);
+  auto it = g_tracked_windows.find(win);
+  if (it == g_tracked_windows.end()) return;
+  const GdkToplevelState state = gdk_toplevel_get_state(toplevel);
+  const bool minimized = (state & GDK_TOPLEVEL_STATE_MINIMIZED) != 0;
+  if (minimized == it->second.minimized) return;
+  it->second.minimized = minimized;
+  if (g_window_signal_fn && g_window_signal_context) {
+    g_window_signal_fn(g_window_signal_context, it->second.id, minimized ? "minimized" : "restored");
+  }
+}
+
+static void OnGtk4SurfaceSizeChanged(GdkSurface* surface, GParamSpec*, gpointer data) {
+  auto* win = static_cast<GtkWindow*>(data);
+  auto it = g_tracked_windows.find(win);
+  if (it == g_tracked_windows.end()) return;
+  const int w = gdk_surface_get_width(surface);
+  const int h = gdk_surface_get_height(surface);
+  if (w == it->second.width && h == it->second.height) return;
+  it->second.width = w;
+  it->second.height = h;
+  if (g_window_signal_fn && g_window_signal_context) {
+    g_window_signal_fn(g_window_signal_context, it->second.id, "resized");
+  }
+}
+
+static void AttachSurfaceHandlers(GtkWindow* win, TrackedWindow& info) {
+  GdkSurface* surface = gtk_native_get_surface(GTK_NATIVE(win));
+  if (!surface || surface == info.surface) return;
+  info.surface = surface;
+  info.width = gdk_surface_get_width(surface);
+  info.height = gdk_surface_get_height(surface);
+  if (GDK_IS_TOPLEVEL(surface)) {
+    info.minimized = (gdk_toplevel_get_state(GDK_TOPLEVEL(surface)) & GDK_TOPLEVEL_STATE_MINIMIZED) != 0;
+    info.surface_handlers.push_back(
+        g_signal_connect(surface, "notify::state", G_CALLBACK(OnGtk4SurfaceStateChanged), win));
+  }
+  info.surface_handlers.push_back(
+      g_signal_connect(surface, "notify::width", G_CALLBACK(OnGtk4SurfaceSizeChanged), win));
+  info.surface_handlers.push_back(
+      g_signal_connect(surface, "notify::height", G_CALLBACK(OnGtk4SurfaceSizeChanged), win));
+}
+
+static void OnGtk4WindowMap(GtkWidget* widget, gpointer) {
+  auto* win = GTK_WINDOW(widget);
+  auto it = g_tracked_windows.find(win);
+  if (it == g_tracked_windows.end()) return;
+  AttachSurfaceHandlers(win, it->second);
+  if (!it->second.shown) {
+    it->second.shown = true;
+    if (g_window_signal_fn && g_window_signal_context) {
+      g_window_signal_fn(g_window_signal_context, it->second.id, "created");
+    }
+  }
+}
+
+static void TrackGtk4Window(GtkWindow* win, bool seed_existing) {
+  if (!win || !GTK_IS_WINDOW(win) || g_tracked_windows.count(win)) {
+    return;
+  }
+  TrackedWindow info;
+  info.id = GetOrCreateWindowId(win);
+  info.active = gtk_window_is_active(win) != FALSE;
+  info.maximized = gtk_window_is_maximized(win) != FALSE;
+  info.fullscreened = gtk_window_is_fullscreen(win) != FALSE;
+  info.scale = gtk_widget_get_scale_factor(GTK_WIDGET(win));
+  info.shown = seed_existing && gtk_widget_get_mapped(GTK_WIDGET(win)) != FALSE;
+  info.window_handlers.push_back(
+      g_signal_connect(win, "notify::is-active", G_CALLBACK(OnGtk4WindowActiveChanged), nullptr));
+  info.window_handlers.push_back(
+      g_signal_connect(win, "notify::maximized", G_CALLBACK(OnGtk4WindowMaximizedChanged), nullptr));
+  info.window_handlers.push_back(
+      g_signal_connect(win, "notify::fullscreened", G_CALLBACK(OnGtk4WindowFullscreenedChanged), nullptr));
+  info.window_handlers.push_back(
+      g_signal_connect(win, "notify::scale-factor", G_CALLBACK(OnGtk4WindowScaleChanged), nullptr));
+  info.window_handlers.push_back(
+      g_signal_connect(win, "map", G_CALLBACK(OnGtk4WindowMap), nullptr));
+  if (gtk_widget_get_realized(GTK_WIDGET(win))) {
+    AttachSurfaceHandlers(win, info);
+  }
+  g_tracked_windows.emplace(win, std::move(info));
+  g_object_weak_ref(G_OBJECT(win), OnTrackedWindowDestroyed, nullptr);
+}
+
+static void OnToplevelsChanged(GListModel* model, guint position, guint /*removed*/, guint added,
+                               gpointer) {
+  for (guint i = 0; i < added; ++i) {
+    GtkWindow* win = GTK_WINDOW(g_list_model_get_item(model, position + i));
+    if (win) {
+      TrackGtk4Window(win, false);
+      g_object_unref(win);
+    }
+  }
+}
+
+static gboolean on_show_emission_hook(GSignalInvocationHint*, guint, const GValue* param_values,
+                                      gpointer) {
+  GtkWidget* widget = GTK_WIDGET(g_value_get_object(&param_values[0]));
+  if (widget && GTK_IS_WINDOW(widget)) {
+    WindowId id = GetOrCreateWindowId(GTK_WINDOW(widget));
+    if (id != IdAllocator::kInvalidId) {
+      WindowManager::GetInstance().HandleWillShow(id);
+    }
+  }
+  return TRUE;
+}
+
+static gboolean on_hide_emission_hook(GSignalInvocationHint*, guint, const GValue* param_values,
+                                      gpointer) {
+  GtkWidget* widget = GTK_WIDGET(g_value_get_object(&param_values[0]));
+  if (widget && GTK_IS_WINDOW(widget)) {
+    WindowId id = GetOrCreateWindowId(GTK_WINDOW(widget));
+    if (id != IdAllocator::kInvalidId) {
+      WindowManager::GetInstance().HandleWillHide(id);
+    }
+  }
+  return TRUE;
+}
+
+static void InstallGlobalSwizzling() {
+  if (g_swizzle_installed) return;
+  guint show_id = g_signal_lookup("show", GTK_TYPE_WIDGET);
+  guint hide_id = g_signal_lookup("hide", GTK_TYPE_WIDGET);
+  if (show_id && !g_show_hook_id) {
+    g_show_hook_id = g_signal_add_emission_hook(show_id, 0, on_show_emission_hook, nullptr, nullptr);
+  }
+  if (hide_id && !g_hide_hook_id) {
+    g_hide_hook_id = g_signal_add_emission_hook(hide_id, 0, on_hide_emission_hook, nullptr, nullptr);
+  }
+  g_swizzle_installed = true;
+}
+
+static void RemoveShowHideHooks() {
+  guint show_id = g_signal_lookup("show", GTK_TYPE_WIDGET);
+  guint hide_id = g_signal_lookup("hide", GTK_TYPE_WIDGET);
+  if (g_show_hook_id && show_id) g_signal_remove_emission_hook(show_id, g_show_hook_id);
+  if (g_hide_hook_id && hide_id) g_signal_remove_emission_hook(hide_id, g_hide_hook_id);
+  g_show_hook_id = 0;
+  g_hide_hook_id = 0;
+  g_swizzle_installed = false;
+}
+
+class WindowManager::Impl {
+ public:
+  Impl(WindowManager* manager) : manager_(manager) {}
+  ~Impl() = default;
+
+  void StartEventListening() {
+    InstallGlobalSwizzling();
+    g_focus_changed_context = this;
+    g_focus_changed_fn = [](void* impl, WindowId id, bool focused) {
+      static_cast<Impl*>(impl)->OnWindowFocusChanged(id, focused);
+    };
+    g_window_signal_context = this;
+    g_window_signal_fn = [](void* impl, WindowId id, const char* event_type) {
+      static_cast<Impl*>(impl)->OnWindowSignal(id, event_type);
+    };
+
+    if (gdk_display_get_default()) {
+      GListModel* toplevels = gtk_window_get_toplevels();
+      if (toplevels) {
+        if (!g_toplevels_changed_id) {
+          g_toplevels_changed_id =
+              g_signal_connect(toplevels, "items-changed", G_CALLBACK(OnToplevelsChanged), nullptr);
+        }
+        const guint n = g_list_model_get_n_items(toplevels);
+        for (guint i = 0; i < n; ++i) {
+          GtkWindow* win = GTK_WINDOW(g_list_model_get_item(toplevels, i));
+          if (win) {
+            TrackGtk4Window(win, true);
+            g_object_unref(win);
+          }
+        }
+      }
+    }
+  }
+
+  void StopEventListening() {
+    if (!will_show_hook_ && !will_hide_hook_) {
+      RemoveShowHideHooks();
+    }
+    if (g_toplevels_changed_id) {
+      if (GListModel* toplevels = gtk_window_get_toplevels()) {
+        g_signal_handler_disconnect(toplevels, g_toplevels_changed_id);
+      }
+      g_toplevels_changed_id = 0;
+    }
+    g_focus_changed_fn = nullptr;
+    g_focus_changed_context = nullptr;
+    g_window_signal_fn = nullptr;
+    g_window_signal_context = nullptr;
+    for (auto& entry : g_tracked_windows) {
+      GtkWindow* win = entry.first;
+      if (G_IS_OBJECT(win)) {
+        for (gulong h : entry.second.window_handlers) {
+          if (g_signal_handler_is_connected(win, h)) g_signal_handler_disconnect(win, h);
+        }
+        g_object_weak_unref(G_OBJECT(win), OnTrackedWindowDestroyed, nullptr);
+      }
+      if (entry.second.surface && G_IS_OBJECT(entry.second.surface)) {
+        for (gulong h : entry.second.surface_handlers) {
+          if (g_signal_handler_is_connected(entry.second.surface, h)) {
+            g_signal_handler_disconnect(entry.second.surface, h);
+          }
+        }
+      }
+    }
+    g_tracked_windows.clear();
+  }
+
+  void OnWindowSignal(WindowId window_id, const std::string& event_type) {
+    if (event_type == "created") {
+      WindowCreatedEvent event(window_id);
+      manager_->DispatchWindowEvent(event);
+    } else if (event_type == "closed") {
+      WindowClosedEvent event(window_id);
+      manager_->DispatchWindowEvent(event);
+    } else if (event_type == "minimized") {
+      WindowMinimizedEvent event(window_id);
+      manager_->DispatchWindowEvent(event);
+    } else if (event_type == "maximized") {
+      WindowMaximizedEvent event(window_id);
+      manager_->DispatchWindowEvent(event);
+    } else if (event_type == "restored") {
+      WindowRestoredEvent event(window_id);
+      manager_->DispatchWindowEvent(event);
+    } else if (event_type == "entered_full_screen") {
+      WindowEnteredFullScreenEvent event(window_id);
+      manager_->DispatchWindowEvent(event);
+    } else if (event_type == "exited_full_screen") {
+      WindowExitedFullScreenEvent event(window_id);
+      manager_->DispatchWindowEvent(event);
+    } else if (event_type == "moved" || event_type == "resized") {
+      auto window = manager_->Get(window_id);
+      if (!window) return;
+      if (event_type == "moved") {
+        WindowMovedEvent event(window_id, window->GetPosition());
+        manager_->DispatchWindowEvent(event);
+      } else {
+        WindowResizedEvent event(window_id, window->GetSize());
+        manager_->DispatchWindowEvent(event);
+      }
+    } else if (event_type == "scale_factor_changed") {
+      GtkWindow* win = FindGtkWindowById(window_id);
+      const int raw_scale = win ? gtk_widget_get_scale_factor(GTK_WIDGET(win)) : 1;
+      WindowScaleFactorChangedEvent event(window_id,
+                                          raw_scale > 0 ? static_cast<double>(raw_scale) : 1.0);
+      manager_->DispatchWindowEvent(event);
+    }
+  }
+
+  void OnWindowFocusChanged(WindowId window_id, bool focused) {
+    if (focused) {
+      WindowFocusedEvent event(window_id);
+      manager_->DispatchWindowEvent(event);
+    } else {
+      WindowBlurredEvent event(window_id);
+      manager_->DispatchWindowEvent(event);
+    }
+  }
+
+ private:
+  WindowManager* manager_;
+  std::shared_ptr<WindowManager::WindowWillShowHook> will_show_hook_;
+  std::shared_ptr<WindowManager::WindowWillHideHook> will_hide_hook_;
+  friend class WindowManager;
+};
+
+WindowManager::WindowManager() : pimpl_(std::make_unique<Impl>(this)) {
+  if (!gdk_display_get_default()) {
+    fflush(stderr);
+    int saved_stderr = dup(STDERR_FILENO);
+    int devnull = open("/dev/null", O_WRONLY | O_CLOEXEC);
+    if (devnull != -1) {
+      dup2(devnull, STDERR_FILENO);
+      close(devnull);
+    }
+    linux_gtk::InitCheck();
+    fflush(stderr);
+    if (saved_stderr != -1) {
+      dup2(saved_stderr, STDERR_FILENO);
+      close(saved_stderr);
+    }
+  }
+  StartEventListening();
+}
+
+WindowManager::~WindowManager() {
+  ShutdownEmitter();
+  StopEventListening();
+  RemoveShowHideHooks();
+}
+
+std::shared_ptr<Window> WindowManager::Get(WindowId id) {
+  auto cached = WindowRegistry::GetInstance().Get(id);
+  if (cached) {
+    return cached;
+  }
+  if (!gdk_display_get_default()) {
+    return nullptr;
+  }
+  GListModel* toplevels = gtk_window_get_toplevels();
+  if (!toplevels) {
+    return nullptr;
+  }
+  const guint n = g_list_model_get_n_items(toplevels);
+  for (guint i = 0; i < n; ++i) {
+    GtkWindow* win = GTK_WINDOW(g_list_model_get_item(toplevels, i));
+    if (!win) continue;
+    if (GetOrCreateWindowId(win) == id) {
+      auto window = std::make_shared<Window>(static_cast<void*>(win));
+      WindowRegistry::GetInstance().Add(id, window);
+      g_object_unref(win);
+      return window;
+    }
+    g_object_unref(win);
+  }
+  return nullptr;
+}
+
+std::vector<std::shared_ptr<Window>> WindowManager::GetAll() {
+  if (!gdk_display_get_default()) {
+    return {};
+  }
+  GListModel* toplevels = gtk_window_get_toplevels();
+  if (toplevels) {
+    const guint n = g_list_model_get_n_items(toplevels);
+    for (guint i = 0; i < n; ++i) {
+      GtkWindow* win = GTK_WINDOW(g_list_model_get_item(toplevels, i));
+      if (!win) continue;
+      WindowId window_id = GetOrCreateWindowId(win);
+      if (!WindowRegistry::GetInstance().Get(window_id)) {
+        auto window = std::make_shared<Window>(static_cast<void*>(win));
+        WindowRegistry::GetInstance().Add(window_id, window);
+      }
+      g_object_unref(win);
+    }
+  }
+  return WindowRegistry::GetInstance().GetAll();
+}
+
+std::shared_ptr<Window> WindowManager::GetWindowAtPoint(Point point, WindowId excluded_window_id) {
+  if (!gdk_display_get_default()) {
+    return nullptr;
+  }
+  GtkWindow* excluded = excluded_window_id != 0 ? FindGtkWindowById(excluded_window_id) : nullptr;
+  GListModel* toplevels = gtk_window_get_toplevels();
+  if (!toplevels) {
+    return nullptr;
+  }
+  GtkWindow* found = nullptr;
+  const guint n = g_list_model_get_n_items(toplevels);
+  for (guint i = 0; i < n; ++i) {
+    GtkWindow* win = GTK_WINDOW(g_list_model_get_item(toplevels, i));
+    if (!win) continue;
+    if (win != excluded && gtk_widget_get_visible(GTK_WIDGET(win))) {
+      auto wrapped = Get(GetOrCreateWindowId(win));
+      if (wrapped) {
+        Rectangle bounds = wrapped->GetBounds();
+        if (point.x >= bounds.x && point.y >= bounds.y && point.x < bounds.x + bounds.width &&
+            point.y < bounds.y + bounds.height) {
+          if (!found || gtk_window_is_active(win)) {
+            found = win;
+          }
+        }
+      }
+    }
+    g_object_unref(win);
+  }
+  return found ? Get(GetOrCreateWindowId(found)) : nullptr;
+}
+
+std::shared_ptr<Window> WindowManager::GetCurrent() {
+  if (!gdk_display_get_default()) {
+    return nullptr;
+  }
+  GListModel* toplevels = gtk_window_get_toplevels();
+  if (!toplevels) {
+    return nullptr;
+  }
+  GtkWindow* first_visible = nullptr;
+  GtkWindow* first_hidden = nullptr;
+  const guint n = g_list_model_get_n_items(toplevels);
+  for (guint i = 0; i < n; ++i) {
+    GtkWindow* win = GTK_WINDOW(g_list_model_get_item(toplevels, i));
+    if (!win) continue;
+    if (!gtk_widget_get_visible(GTK_WIDGET(win))) {
+      if (!first_hidden) first_hidden = win;
+      g_object_unref(win);
+      continue;
+    }
+    if (gtk_window_is_active(win)) {
+      WindowId id = GetOrCreateWindowId(win);
+      g_object_unref(win);
+      return Get(id);
+    }
+    if (!first_visible) first_visible = win;
+    g_object_unref(win);
+  }
+  GtkWindow* fallback = first_visible ? first_visible : first_hidden;
+  return fallback ? Get(GetOrCreateWindowId(fallback)) : nullptr;
+}
+
+void WindowManager::SetWillShowHook(std::optional<WindowWillShowHook> hook) {
+  pimpl_->will_show_hook_ =
+      hook && *hook ? std::make_shared<WindowWillShowHook>(std::move(*hook)) : nullptr;
+  if (pimpl_->will_show_hook_) {
+    InstallGlobalSwizzling();
+  }
+}
+
+void WindowManager::SetWillHideHook(std::optional<WindowWillHideHook> hook) {
+  pimpl_->will_hide_hook_ =
+      hook && *hook ? std::make_shared<WindowWillHideHook>(std::move(*hook)) : nullptr;
+  if (pimpl_->will_hide_hook_) {
+    InstallGlobalSwizzling();
+  }
+}
+
+bool WindowManager::HasWillShowHook() const { return pimpl_->will_show_hook_ != nullptr; }
+bool WindowManager::HasWillHideHook() const { return pimpl_->will_hide_hook_ != nullptr; }
+
+void WindowManager::HandleWillShow(WindowId id) {
+  auto hook = pimpl_->will_show_hook_;
+  if (hook) (*hook)(id);
+}
+
+void WindowManager::HandleWillHide(WindowId id) {
+  auto hook = pimpl_->will_hide_hook_;
+  if (hook) (*hook)(id);
+}
+
+bool WindowManager::CallOriginalShow(WindowId id) {
+  GtkWindow* win = FindGtkWindowById(id);
+  if (!win) return false;
+  gtk_widget_set_visible(GTK_WIDGET(win), TRUE);
+  return true;
+}
+
+bool WindowManager::CallOriginalHide(WindowId id) {
+  GtkWindow* win = FindGtkWindowById(id);
+  if (!win) return false;
+  gtk_widget_set_visible(GTK_WIDGET(win), FALSE);
+  return true;
+}
+
+void WindowManager::StartEventListening() { pimpl_->StartEventListening(); }
+void WindowManager::StopEventListening() { pimpl_->StopEventListening(); }
+
+void WindowManager::DispatchWindowEvent(const WindowEvent& event) {
+  detail::EmitObservedWindowEvent(event);
+  Emit(event);
+}
+
+#else
+
 static const char* kObservedIconifiedKey = "NativeAPIObservedIconified";
 
 // Shared static variables for window ID mapping
@@ -1065,5 +1660,7 @@ void WindowManager::DispatchWindowEvent(const WindowEvent& event) {
   detail::EmitObservedWindowEvent(event);
   Emit(event);
 }
+
+#endif
 
 }  // namespace nativeapi

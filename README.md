@@ -14,7 +14,7 @@ Language bindings: [Flutter](https://github.com/libnativeapi/nativeapi-flutter) 
 
 ## Installation
 
-Requires CMake 3.10+ and a C++17 compiler. On Linux, install the GTK 3 headers (`sudo apt install libgtk-3-dev`).
+Requires CMake 3.10+ and a C++17 compiler. On Linux, install the GTK 4 headers (`sudo apt install libgtk-4-dev`; or `libgtk-3-dev` when configuring with `-DNATIVEAPI_LINUX_BACKEND=GTK3` — see [docs/linux-gtk.md](docs/linux-gtk.md)).
 
 Add the repository to your project and link the `nativeapi` target:
 

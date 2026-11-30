@@ -2,12 +2,12 @@
 #include "nativeapi.h"
 #include <iostream>
 #ifdef __linux__
-#include <gtk/gtk.h>
+#include "gtk_test_compat.h"
 #endif
 
 int main(int argc, char** argv) {
 #ifdef __linux__
-  if (!gtk_init_check(&argc, &argv)) return 77;
+  if (!GtkTestInit(&argc, &argv)) return 77;
 #endif
   using namespace nativeapi;
   Application::GetInstance();

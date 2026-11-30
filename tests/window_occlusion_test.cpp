@@ -16,7 +16,7 @@
 #elif defined(_WIN32)
 #include <windows.h>
 #else
-#include <gtk/gtk.h>
+#include "gtk_test_compat.h"
 #endif
 
 using namespace nativeapi;
@@ -41,7 +41,7 @@ void PumpOnce() {
     DispatchMessageW(&message);
   }
 #else
-  while (gtk_events_pending()) gtk_main_iteration();
+  GtkTestPump();
 #endif
 }
 // The system can take seconds to recompute occlusion (macOS after a window
@@ -65,7 +65,7 @@ const char* Name(WindowOcclusionState state) {
 
 int main(int argc, char** argv) {
 #if !defined(__APPLE__) && !defined(_WIN32)
-  if (!gtk_init_check(&argc, &argv)) return 77;
+  if (!GtkTestInit(&argc, &argv)) return 77;
 #endif
 #ifdef _WIN32
   SetProcessDPIAware();

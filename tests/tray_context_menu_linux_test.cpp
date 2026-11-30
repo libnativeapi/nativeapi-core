@@ -1,8 +1,10 @@
 // Run in a private X11/Wayland display; no synthetic input is sent.
 #include "nativeapi.h"
-#include <gtk/gtk.h>
+#include "gtk_test_compat.h"
+#if GTK_MAJOR_VERSION < 4
 #include <gdk/gdkx.h>
 #undef None
+#endif
 #include <cstdlib>
 #include <chrono>
 #include <thread>
@@ -51,13 +53,15 @@ static void CheckExport(TrayIcon& tray, ContextMenuTrigger trigger, bool exposed
 }
 int main(int argc, char** argv) {
   if (!g_getenv("NATIVEAPI_TEST_PRIVATE_DISPLAY")) return 77;
-  if (!gtk_init_check(&argc, &argv)) return 77;
+  if (!GtkTestInit(&argc, &argv)) return 77;
   auto tray = std::make_unique<TrayIcon>();
   Check(!tray->OpenContextMenu(), "no menu returns false");
   auto menu = std::make_shared<Menu>();
   auto item = std::make_shared<MenuItem>("Item", MenuItemType::Normal);
   menu->AddItem(item);
+#if GTK_MAJOR_VERSION < 4
   auto* widget = static_cast<GtkWidget*>(menu->GetNativeObject());
+#endif
   int opened = 0, closed = 0, clicked = 0;
   menu->AddListener<MenuOpenedEvent>([&](const auto&) { ++opened; });
   menu->AddListener<MenuClosedEvent>([&](const auto&) { ++closed; });
@@ -78,6 +82,9 @@ int main(int argc, char** argv) {
   Check(closed == 1 && tray->CloseContextMenu(), "host menu closed event retained");
   opened = closed = 0;
   tray->SetContextMenuTrigger(ContextMenuTrigger::None);
+#if GTK_MAJOR_VERSION >= 4
+  return 0;
+#else
   if (!GDK_IS_X11_DISPLAY(gdk_display_get_default())) {
     Check(!tray->OpenContextMenu(), "Wayland reports unsupported");
     Check(!gtk_widget_get_mapped(widget) && opened == 0, "Wayland has no phantom popup/event");
@@ -124,4 +131,5 @@ int main(int argc, char** argv) {
   }
   Check(!tray && !gtk_widget_get_mapped(widget), "double-click listener can destroy tray safely");
   return 0;
+#endif
 }

@@ -1,4 +1,4 @@
-#include <gtk/gtk.h>
+#include "gtk_compat_linux.h"
 #include <new>
 #include "../../window_close_dispatch.h"
 
@@ -15,10 +15,22 @@ struct Policy : std::enable_shared_from_this<Policy> {
   bool bypass = false;
   GSList* blocked = nullptr;
   bool Valid() const {
-    return !destroyed.load() && widget && state->IsAlive() && !gtk_widget_in_destruction(widget) &&
-           gtk_widget_get_realized(widget) && gtk_widget_get_window(widget) &&
-           !gdk_window_is_destroyed(gtk_widget_get_window(widget)) &&
-           reinterpret_cast<uintptr_t>(g_object_get_data(G_OBJECT(widget), kId)) == id;
+    if (destroyed.load() || !widget || !state->IsAlive() || gtk_widget_in_destruction(widget) ||
+        !gtk_widget_get_realized(widget)) {
+      return false;
+    }
+#if NATIVEAPI_GTK4
+    GdkSurface* surface = gtk_native_get_surface(GTK_NATIVE(widget));
+    if (!surface || gdk_surface_is_destroyed(surface)) {
+      return false;
+    }
+#else
+    GdkWindow* window = gtk_widget_get_window(widget);
+    if (!window || gdk_window_is_destroyed(window)) {
+      return false;
+    }
+#endif
+    return reinterpret_cast<uintptr_t>(g_object_get_data(G_OBJECT(widget), kId)) == id;
   }
   void Restore(GArray* frame) {
     if (widget)
@@ -67,6 +79,39 @@ std::shared_ptr<Policy> Lookup(GtkWidget* widget) {
   auto* box = static_cast<Box*>(g_object_get_data(G_OBJECT(widget), kPolicy));
   return box ? *box : nullptr;
 }
+#if NATIVEAPI_GTK4
+gboolean Gate(GtkWindow* /*window*/, gpointer data) {
+  auto policy = static_cast<Policy*>(data)->shared_from_this();
+  if (policy->bypass)
+    return FALSE;
+  if (!policy->blocked)
+    return FALSE;
+  auto* frame = static_cast<GArray*>(policy->blocked->data);
+  policy->blocked = g_slist_delete_link(policy->blocked, policy->blocked);
+  policy->Restore(frame);
+  if (!policy->Valid())
+    return TRUE;
+  try {
+    std::weak_ptr<Policy> weak = policy;
+    (void)policy->state->Request([weak] {
+      auto policy = weak.lock();
+      if (!policy || !policy->Valid())
+        return;
+      auto keep = std::shared_ptr<GtkWidget>(GTK_WIDGET(g_object_ref(policy->widget)),
+                                             [](GtkWidget* target) { g_object_unref(target); });
+      const bool previous = policy->bypass;
+      policy->bypass = true;
+      gboolean handled = FALSE;
+      g_signal_emit_by_name(keep.get(), "close-request", &handled);
+      policy->bypass = previous;
+      if (!handled && policy->Valid())
+        gtk_window_destroy(GTK_WINDOW(keep.get()));
+    });
+  } catch (...) {
+  }  // A failed request is swallowed, never silently approved.
+  return TRUE;
+}
+#else
 gboolean Gate(GtkWidget* widget, GdkEvent* event, gpointer data) {
   auto policy = static_cast<Policy*>(data)->shared_from_this();
   if (policy->bypass)
@@ -99,6 +144,7 @@ gboolean Gate(GtkWidget* widget, GdkEvent* event, gpointer data) {
   }  // A failed request is swallowed, never silently approved.
   return TRUE;
 }
+#endif
 gboolean BeforeDelete(GSignalInvocationHint* hint, guint count, const GValue* values, gpointer) {
   if (!count)
     return TRUE;
@@ -169,8 +215,13 @@ std::shared_ptr<Policy> GetPolicy(void* native, WindowId id) {
     return nullptr;
   if (auto policy = Lookup(widget))
     return policy->Valid() ? policy : nullptr;
+#if NATIVEAPI_GTK4
+  static gulong hook = g_signal_add_emission_hook(g_signal_lookup("close-request", GTK_TYPE_WINDOW),
+                                                  0, BeforeDelete, nullptr, nullptr);
+#else
   static gulong hook = g_signal_add_emission_hook(g_signal_lookup("delete-event", GTK_TYPE_WIDGET),
                                                   0, BeforeDelete, nullptr, nullptr);
+#endif
   if (!hook)
     return nullptr;
   auto policy = std::make_shared<Policy>();
@@ -191,7 +242,11 @@ std::shared_ptr<Policy> GetPolicy(void* native, WindowId id) {
       });
   g_object_set_data_full(G_OBJECT(widget), kPolicy, new Box(policy),
                          [](gpointer data) { delete static_cast<Box*>(data); });
+#if NATIVEAPI_GTK4
+  policy->gate = g_signal_connect(widget, "close-request", G_CALLBACK(Gate), policy.get());
+#else
   policy->gate = g_signal_connect(widget, "delete-event", G_CALLBACK(Gate), policy.get());
+#endif
   g_signal_connect(widget, "destroy", G_CALLBACK(Destroyed), policy.get());
   return policy;
 }

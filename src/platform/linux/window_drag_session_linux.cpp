@@ -1,11 +1,6 @@
 #include "../../window_drag_session.h"
 
-#include <gdk/gdk.h>
-#include <gtk/gtk.h>
-
-#ifdef GDK_WINDOWING_WAYLAND
-#include <gdk/gdkwayland.h>
-#endif
+#include "gtk_x11_compat_linux.h"
 
 namespace nativeapi {
 
@@ -69,6 +64,56 @@ bool WindowDragSession::QueryPointer(Point& position, bool& primary_button_down)
     return false;
   }
 #endif
+#if NATIVEAPI_GTK4
+  bool button_down = false;
+#ifdef GDK_WINDOWING_X11
+  if (!GDK_IS_X11_DISPLAY(display)) {
+    return false;
+  }
+  ::Display* xdisplay = gdk_x11_display_get_xdisplay(display);
+  if (!xdisplay) {
+    return false;
+  }
+  ::Window root = DefaultRootWindow(xdisplay);
+  ::Window root_ret = 0;
+  ::Window child_ret = 0;
+  int root_x = 0;
+  int root_y = 0;
+  int win_x = 0;
+  int win_y = 0;
+  unsigned int mask = 0;
+  if (!XQueryPointer(xdisplay, root, &root_ret, &child_ret, &root_x, &root_y, &win_x, &win_y,
+                     &mask)) {
+    return false;
+  }
+  int scale = 1;
+  if (GListModel* monitors = gdk_display_get_monitors(display)) {
+    const guint count = g_list_model_get_n_items(monitors);
+    for (guint i = 0; i < count; ++i) {
+      GdkMonitor* monitor = GDK_MONITOR(g_list_model_get_item(monitors, i));
+      if (!monitor) {
+        continue;
+      }
+      GdkRectangle geom{};
+      gdk_monitor_get_geometry(monitor, &geom);
+      const int s = gdk_monitor_get_scale_factor(monitor);
+      const int eff_s = s > 0 ? s : 1;
+      const int lx = root_x / eff_s;
+      const int ly = root_y / eff_s;
+      if (lx >= geom.x && lx < geom.x + geom.width && ly >= geom.y && ly < geom.y + geom.height) {
+        scale = eff_s;
+        g_object_unref(monitor);
+        break;
+      }
+      g_object_unref(monitor);
+    }
+  }
+  position = {static_cast<double>(root_x) / scale, static_cast<double>(root_y) / scale};
+  button_down = (mask & Button1Mask) != 0;
+#else
+  return false;
+#endif
+#else
   GdkSeat* seat = gdk_display_get_default_seat(display);
   GdkDevice* pointer = seat ? gdk_seat_get_pointer(seat) : nullptr;
   GdkWindow* root = gdk_get_default_root_window();
@@ -84,6 +129,7 @@ bool WindowDragSession::QueryPointer(Point& position, bool& primary_button_down)
   position = {static_cast<double>(x), static_cast<double>(y)};
 
   bool button_down = (mask & GDK_BUTTON1_MASK) != 0;
+#endif
   if (button_down) {
     pimpl_->seen_button_down_ = true;
   } else if (!pimpl_->seen_button_down_ && pimpl_->ticking_since_us_ != 0 &&
@@ -97,6 +143,9 @@ bool WindowDragSession::QueryPointer(Point& position, bool& primary_button_down)
 void WindowDragSession::MoveWindow(Window& window, Point cursor_position) const {
   const gint x = static_cast<gint>(cursor_position.x - anchor_.x);
   const gint y = static_cast<gint>(cursor_position.y - anchor_.y);
+#if NATIVEAPI_GTK4
+  window.SetPosition({static_cast<double>(x), static_cast<double>(y)});
+#else
   GtkWidget* widget = static_cast<GtkWidget*>(window.GetNativeObject());
   if (widget && GTK_IS_WINDOW(widget)) {
     // gtk_window_move() positions the frame, including decorations, which is
@@ -105,6 +154,7 @@ void WindowDragSession::MoveWindow(Window& window, Point cursor_position) const 
     return;
   }
   window.SetPosition({static_cast<double>(x), static_cast<double>(y)});
+#endif
 }
 
 }  // namespace nativeapi

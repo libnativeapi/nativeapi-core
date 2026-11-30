@@ -7,7 +7,7 @@
 #endif
 
 #if defined(__linux__) && !defined(__ANDROID__)
-#include <gtk/gtk.h>
+#include "gtk_test_compat.h"
 #endif
 
 #include <iostream>
@@ -45,7 +45,7 @@ int main(int argc, char** argv) {
         "ViewResizedEvent payload");
 
 #if defined(__linux__) && !defined(__ANDROID__)
-  if (!gtk_init_check(&argc, &argv)) {
+  if (!GtkTestInit(&argc, &argv)) {
     return failures == 0 ? 77 : 1;
   }
 #else
