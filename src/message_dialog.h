@@ -61,9 +61,9 @@ class MessageDialog : public Dialog {
   /**
    * @brief Whether the native backend supports the extended dialog controls.
    * @note Platform availability:
-   * - macOS: ❌ Not supported.
-   * - Windows: ✅ WinUI3 backend.
-   * - Linux: ❌ Not supported.
+   * - macOS: ✅ Supported (NSAlert; non-blocking sheet when parent window is set).
+   * - Windows: ✅ Supported (Win32 TaskDialogIndirect and WinUI3 backends).
+   * - Linux: ✅ Supported (GTK 3 GtkMessageDialog and GTK 4 GtkAlertDialog).
    * - Android: ❌ Not supported.
    * - iOS: ❌ Not supported.
    * - OpenHarmony: ✅ Native ArkUI controls after UI host initialization; API 23+.
