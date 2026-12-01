@@ -56,8 +56,8 @@ int main() {
 
   auto window = std::make_shared<Window>();
   window->SetTitle("WindowTaskbar Example");
-  window->SetContentSize(Size{620, 370});
-  window->SetMinimumSize(Size{540, 340});
+  window->SetContentSize(Size{620, 440});
+  window->SetMinimumSize(Size{540, 410});
   window->Center();
 
   auto taskbar = window->GetTaskbar();
@@ -198,8 +198,23 @@ int main() {
   });
   root->AddSubview(toolbar_row);
 
-  // --- Section 4: Flashing ---
-  auto flash_label = std::make_shared<Label>("4. Attention / Flashing");
+  // --- Section 4: Custom Thumbnail ---
+  auto thumb_label =
+      std::make_shared<Label>("4. Custom Thumbnail (retains Aero Peek live preview)");
+  root->AddSubview(thumb_label);
+  auto thumb_row = MakeRow();
+  AddButton(thumb_row, "Set Custom Thumbnail", [=] {
+    bool ok = taskbar->SetThumbnail(badge_icon);
+    set_status(ok ? "Custom thumbnail set (hover taskbar icon)" : "SetThumbnail failed");
+  });
+  AddButton(thumb_row, "Reset Thumbnail", [=] {
+    bool ok = taskbar->ResetThumbnail();
+    set_status(ok ? "Thumbnail reset to system default" : "ResetThumbnail failed");
+  });
+  root->AddSubview(thumb_row);
+
+  // --- Section 5: Flashing ---
+  auto flash_label = std::make_shared<Label>("5. Attention / Flashing");
   root->AddSubview(flash_label);
   auto flash_row = MakeRow();
   AddButton(flash_row, "Flash 5x", [=] {

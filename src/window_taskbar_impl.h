@@ -98,6 +98,10 @@ class WindowTaskbar::Impl {
   std::shared_ptr<Image> GetOverlayIcon() const;
   std::string GetOverlayIconDescription() const;
 
+  bool SetThumbnail(std::shared_ptr<Image> thumbnail);
+  std::shared_ptr<Image> GetThumbnail() const;
+  bool ResetThumbnail();
+
   bool AddThumbnailButton(std::shared_ptr<TaskbarThumbnailButton> button);
   bool InsertThumbnailButton(size_t index, std::shared_ptr<TaskbarThumbnailButton> button);
   bool RemoveThumbnailButton(std::shared_ptr<TaskbarThumbnailButton> button);

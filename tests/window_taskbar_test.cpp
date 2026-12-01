@@ -7,7 +7,14 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <dwmapi.h>
 #include <shobjidl.h>
+#ifndef WM_DWMSENDICONICTHUMBNAIL
+#define WM_DWMSENDICONICTHUMBNAIL 0x0323
+#endif
+#ifndef WM_DWMSENDICONICLIVEPREVIEWBITMAP
+#define WM_DWMSENDICONICLIVEPREVIEWBITMAP 0x0326
+#endif
 #endif
 
 #include "nativeapi.h"
@@ -158,6 +165,22 @@ int main() {
     Check(taskbar->GetOverlayIconDescription().empty(),
           "Overlay description should be empty after clear");
 
+    // Custom thumbnail + Aero Peek live preview
+    Check(taskbar->GetThumbnail() == nullptr, "Initial thumbnail should be nullptr");
+    Check(taskbar->SetThumbnail(icon), "SetThumbnail should succeed");
+    Check(taskbar->GetThumbnail() == icon, "GetThumbnail should return the set image");
+    // Simulate DWM iconic thumbnail and Aero Peek live preview requests.
+    Check(SendMessageW(hwnd, WM_DWMSENDICONICTHUMBNAIL, 0, MAKELPARAM(200, 120)) == 0,
+          "WM_DWMSENDICONICTHUMBNAIL should be handled when custom thumbnail is active");
+    Check(SendMessageW(hwnd, WM_DWMSENDICONICLIVEPREVIEWBITMAP, 0, 0) == 0,
+          "WM_DWMSENDICONICLIVEPREVIEWBITMAP should be handled when custom thumbnail is active");
+    Check(taskbar->ResetThumbnail(), "ResetThumbnail should succeed");
+    Check(taskbar->GetThumbnail() == nullptr, "Thumbnail should be nullptr after ResetThumbnail");
+    Check(taskbar->SetThumbnail(icon), "SetThumbnail should succeed a second time");
+    Check(taskbar->SetThumbnail(nullptr), "SetThumbnail(nullptr) should reset thumbnail");
+    Check(taskbar->GetThumbnail() == nullptr,
+          "Thumbnail should be nullptr after SetThumbnail(nullptr)");
+
     // Thumbnail toolbar buttons
     std::vector<std::shared_ptr<TaskbarThumbnailButton>> buttons;
     for (int i = 0; i < 7; ++i) {
@@ -198,13 +221,17 @@ int main() {
 
     // Simulate Explorer TaskbarButtonCreated message to verify replay.
     Check(taskbar->SetProgressState(TaskbarProgressState::Paused), "Re-set Paused before replay");
+    Check(taskbar->SetThumbnail(icon), "Re-set thumbnail before replay");
     const UINT wm_taskbar_created = RegisterWindowMessageW(L"TaskbarButtonCreated");
     SendMessageW(hwnd, wm_taskbar_created, 0, 0);
     PumpMessages();
     Check(taskbar->GetProgressState() == TaskbarProgressState::Paused,
           "Progress state should survive TaskbarButtonCreated replay");
+    Check(taskbar->GetThumbnail() == icon,
+          "Custom thumbnail should survive TaskbarButtonCreated replay");
     Check(taskbar->GetThumbnailButtonCount() == 7,
           "Thumbnail buttons should survive TaskbarButtonCreated replay");
+    Check(taskbar->ResetThumbnail(), "ResetThumbnail after replay should succeed");
 
     Check(taskbar->RemoveThumbnailButtonById(eighth->GetId()),
           "RemoveThumbnailButtonById should succeed");
@@ -259,6 +286,18 @@ int main() {
     Check(native_window_taskbar_get_progress_state(c_taskbar) ==
               NATIVE_TASKBAR_PROGRESS_STATE_ERROR,
           "C ABI get_progress_state should return ERROR");
+    native_image_t c_img = native_image_from_base64(kTinyPngBase64);
+    Check(c_img != NATIVE_INVALID_IMAGE, "C ABI native_image_from_base64 should succeed");
+    Check(native_window_taskbar_set_thumbnail(c_taskbar, c_img),
+          "C ABI set_thumbnail should succeed");
+    native_image_t c_thumb = native_window_taskbar_get_thumbnail(c_taskbar);
+    Check(c_thumb != NATIVE_INVALID_IMAGE, "C ABI get_thumbnail should return image handle");
+    native_image_free(c_thumb);
+    Check(native_window_taskbar_reset_thumbnail(c_taskbar),
+          "C ABI reset_thumbnail should succeed");
+    Check(native_window_taskbar_get_thumbnail(c_taskbar) == NATIVE_INVALID_IMAGE,
+          "C ABI get_thumbnail after reset should return invalid handle");
+    native_image_free(c_img);
     Check(native_window_taskbar_add_thumbnail_button(c_taskbar, c_btn),
           "C ABI add_thumbnail_button should succeed");
     native_taskbar_thumbnail_button_list_t list =
@@ -279,6 +318,10 @@ int main() {
         "SetProgressState on destroyed window should return false");
   Check(taskbar->GetProgressState() == TaskbarProgressState::None,
         "GetProgressState on destroyed window should return None");
+  Check(!taskbar->SetThumbnail(icon), "SetThumbnail on destroyed window should return false");
+  Check(taskbar->GetThumbnail() == nullptr,
+        "GetThumbnail on destroyed window should return nullptr");
+  Check(!taskbar->ResetThumbnail(), "ResetThumbnail on destroyed window should return false");
   Check(!taskbar->StartFlashing(good_opts),
         "StartFlashing on destroyed window should return false");
   Check(!taskbar->StopFlashing(), "StopFlashing on destroyed window should return false");

@@ -391,6 +391,53 @@ class WindowTaskbar : public EventEmitter<TaskbarEvent> {
    */
   std::string GetOverlayIconDescription() const;
 
+  // === Thumbnail Preview ===
+
+  /**
+   * @brief Sets a custom taskbar thumbnail image, or restores the system default.
+   *
+   * On Windows, enables DWM iconic thumbnail representation so hovering over
+   * the taskbar button displays @p thumbnail (aspect-ratio preserved) while
+   * retaining Aero Peek live preview: hovering over the thumbnail captures the
+   * live window content when visible, or composites a centered preview from
+   * @p thumbnail when minimized. Passing nullptr restores the default system
+   * thumbnail and live preview.
+   *
+   * @param thumbnail Image to display as the taskbar thumbnail, or nullptr to
+   *        restore the system default.
+   * @return true if applied; false if unsupported, the image cannot be
+   *         converted, or the native window is gone.
+   *
+   * @note Platform availability:
+   * - macOS: ❌ Not supported - Always returns false.
+   * - Windows: ✅ Fully supported - DwmSetIconicThumbnail & DwmSetIconicLivePreviewBitmap.
+   * - Linux: ❌ Not supported - Always returns false.
+   * - Android: ❌ Not applicable - Always returns false.
+   * - iOS: ❌ Not applicable - Always returns false.
+   * - OpenHarmony: ❌ Not applicable - Always returns false.
+   */
+  bool SetThumbnail(std::shared_ptr<Image> thumbnail);
+
+  /**
+   * @brief Gets the current custom taskbar thumbnail image, or nullptr if using
+   *        the system default.
+   * @return Shared pointer to the custom thumbnail Image, or nullptr if unset,
+   *         unsupported, or the native window is gone.
+   * @see SetThumbnail() for platform availability.
+   */
+  std::shared_ptr<Image> GetThumbnail() const;
+
+  /**
+   * @brief Resets the taskbar thumbnail back to the system default preview.
+   *
+   * Equivalent to calling SetThumbnail(nullptr).
+   *
+   * @return true if reset (including when already using the default) on a
+   *         supported platform; false if unsupported or the native window is gone.
+   * @see SetThumbnail() for platform availability.
+   */
+  bool ResetThumbnail();
+
   // === Thumbnail Toolbar ===
 
   /**

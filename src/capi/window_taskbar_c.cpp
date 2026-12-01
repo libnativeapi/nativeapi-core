@@ -439,6 +439,46 @@ char* native_window_taskbar_get_overlay_icon_description(native_window_taskbar_t
   }
 }
 
+bool native_window_taskbar_set_thumbnail(native_window_taskbar_t window_taskbar, native_image_t thumbnail) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::WindowTaskbar>(window_taskbar);
+  if (!self) {
+    return false;
+  }
+  try {
+    auto thumbnail_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Image>(thumbnail);
+    return self->SetThumbnail(thumbnail_cpp);
+  } catch (...) {
+    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_window_taskbar_set_thumbnail");
+    return false;
+  }
+}
+
+native_image_t native_window_taskbar_get_thumbnail(native_window_taskbar_t window_taskbar) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::WindowTaskbar>(window_taskbar);
+  if (!self) {
+    return 0;
+  }
+  try {
+    return nativeapi::HandleTable::GetInstance().Insert(self->GetThumbnail());
+  } catch (...) {
+    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_window_taskbar_get_thumbnail");
+    return 0;
+  }
+}
+
+bool native_window_taskbar_reset_thumbnail(native_window_taskbar_t window_taskbar) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::WindowTaskbar>(window_taskbar);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->ResetThumbnail();
+  } catch (...) {
+    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_window_taskbar_reset_thumbnail");
+    return false;
+  }
+}
+
 bool native_window_taskbar_add_thumbnail_button(native_window_taskbar_t window_taskbar, native_taskbar_thumbnail_button_t button) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::WindowTaskbar>(window_taskbar);
   if (!self) {
