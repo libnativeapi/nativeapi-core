@@ -12,6 +12,7 @@
 #include "../../foundation/dispatcher.h"
 #include "../../menu.h"
 #include "../../window_manager.h"
+#include "../single_instance_posix.h"
 #include "application_quit_macos.h"
 
 @interface NativeApplicationDelegate : NSObject <NSApplicationDelegate> {
@@ -480,10 +481,7 @@ class Application::Impl {
         objc_setAssociatedObject(host, kApplicationQuitObserverKey, nil,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     // Clean up macOS-specific event monitoring
-    if (lock_file_handle_ != -1) {
-      close(lock_file_handle_);
-      lock_file_handle_ = -1;
-    }
+    single_instance_.ReleaseLock();
 
     if (delegate_) {
       // Do not erase a delegate a host installed after nativeapi initialized.
@@ -498,6 +496,19 @@ class Application::Impl {
     }
   }
 
+  bool RequestSingleInstanceLock(const std::string& identifier,
+                                 const std::vector<std::string>& arguments) {
+    return single_instance_.RequestLock(
+        identifier, arguments,
+        [this](std::vector<std::string> args, std::string cwd) {
+          app_->NotifySecondInstance(std::move(args), std::move(cwd));
+        });
+  }
+
+  bool HasSingleInstanceLock() const { return single_instance_.HasLock(); }
+
+  void ReleaseSingleInstanceLock() { single_instance_.ReleaseLock(); }
+
  private:
   Application* app_;
   NativeApplicationDelegate* delegate_;
@@ -506,7 +517,7 @@ class Application::Impl {
   id theme_observer_ = nil;
   Brightness last_system_brightness_ = Brightness::System;
   NSHashTable* delegate_hosts_ = nil;
-  int lock_file_handle_ = -1;
+  detail::SingleInstancePosix single_instance_;
   NSImageView* dock_icon_view_ = nil;
   NSProgressIndicator* dock_progress_ = nil;
 };
@@ -527,6 +538,7 @@ Application::Application()
 }
 
 Application::~Application() {
+  ReleaseSingleInstanceLock();
   ShutdownEmitter();
   InvalidateQuitRequest();
   // Clean up platform-specific event monitoring
@@ -606,7 +618,20 @@ bool Application::IsRunning() const {
 }
 
 bool Application::IsSingleInstance() const {
-  return false;
+  return HasSingleInstanceLock();
+}
+
+bool Application::RequestSingleInstanceLock(const std::string& identifier,
+                                            const std::vector<std::string>& arguments) {
+  return pimpl_->RequestSingleInstanceLock(identifier, arguments);
+}
+
+bool Application::HasSingleInstanceLock() const {
+  return pimpl_->HasSingleInstanceLock();
+}
+
+void Application::ReleaseSingleInstanceLock() {
+  pimpl_->ReleaseSingleInstanceLock();
 }
 
 bool Application::Show() {

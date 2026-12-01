@@ -14,12 +14,13 @@
 #include "../../foundation/dispatcher.h"
 #include "../../menu.h"
 #include "../../window_manager.h"
+#include "../single_instance_posix.h"
 
 namespace nativeapi {
 
 class Application::Impl {
  public:
-  Impl(Application* app) : app_(app), gtk_app_(nullptr), lock_file_handle_(-1) {}
+  Impl(Application* app) : app_(app), gtk_app_(nullptr) {}
   ~Impl() = default;
 
   bool Initialize() {
@@ -325,10 +326,7 @@ class Application::Impl {
   void CleanupEventMonitoring() {
     StopEventMonitoring();
     // Clean up Linux-specific event monitoring
-    if (lock_file_handle_ != -1) {
-      close(lock_file_handle_);
-      lock_file_handle_ = -1;
-    }
+    single_instance_.ReleaseLock();
 
     if (gtk_app_) {
       g_object_unref(gtk_app_);
@@ -336,10 +334,23 @@ class Application::Impl {
     }
   }
 
+  bool RequestSingleInstanceLock(const std::string& identifier,
+                                 const std::vector<std::string>& arguments) {
+    return single_instance_.RequestLock(
+        identifier, arguments,
+        [this](std::vector<std::string> args, std::string cwd) {
+          app_->NotifySecondInstance(std::move(args), std::move(cwd));
+        });
+  }
+
+  bool HasSingleInstanceLock() const { return single_instance_.HasLock(); }
+
+  void ReleaseSingleInstanceLock() { single_instance_.ReleaseLock(); }
+
  private:
   Application* app_;
   GtkApplication* gtk_app_;
-  int lock_file_handle_;
+  detail::SingleInstancePosix single_instance_;
   double launcher_progress_ = 0.0;
   bool launcher_progress_visible_ = false;
   long long launcher_count_ = 0;
@@ -435,6 +446,7 @@ Application::Application()
 }
 
 Application::~Application() {
+  ReleaseSingleInstanceLock();
   ShutdownEmitter();
   InvalidateQuitRequest();
   // Clean up platform-specific event monitoring
@@ -488,7 +500,20 @@ bool Application::IsRunning() const {
 }
 
 bool Application::IsSingleInstance() const {
-  return false;
+  return HasSingleInstanceLock();
+}
+
+bool Application::RequestSingleInstanceLock(const std::string& identifier,
+                                            const std::vector<std::string>& arguments) {
+  return pimpl_->RequestSingleInstanceLock(identifier, arguments);
+}
+
+bool Application::HasSingleInstanceLock() const {
+  return pimpl_->HasSingleInstanceLock();
+}
+
+void Application::ReleaseSingleInstanceLock() {
+  pimpl_->ReleaseSingleInstanceLock();
 }
 
 // No application-level hiding here; see Application::Hide().

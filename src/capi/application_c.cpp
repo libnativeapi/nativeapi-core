@@ -70,6 +70,38 @@ bool native_application_is_single_instance(void) {
   }
 }
 
+bool native_application_request_single_instance_lock(const char* identifier, native_string_list_t arguments) {
+  try {
+    std::vector<std::string> arguments_cpp;
+    for (long i = 0; i < arguments.count; ++i) {
+      arguments_cpp.emplace_back(arguments.items[i] ? arguments.items[i] : "");
+    }
+    return nativeapi::Application::GetInstance().RequestSingleInstanceLock(std::string(identifier ? identifier : ""), arguments_cpp);
+  } catch (...) {
+    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_request_single_instance_lock");
+    return false;
+  }
+}
+
+bool native_application_has_single_instance_lock(void) {
+  try {
+    return nativeapi::Application::GetInstance().HasSingleInstanceLock();
+  } catch (...) {
+    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_has_single_instance_lock");
+    return false;
+  }
+}
+
+void native_application_release_single_instance_lock(void) {
+  try {
+    nativeapi::Application::GetInstance().ReleaseSingleInstanceLock();
+    return;
+  } catch (...) {
+    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_release_single_instance_lock");
+    return;
+  }
+}
+
 bool native_application_show(void) {
   try {
     return nativeapi::Application::GetInstance().Show();
@@ -297,6 +329,12 @@ bool to_c_application_event(const nativeapi::ApplicationEvent& event, native_app
     out->data.system_brightness_changed.brightness = to_c_brightness(typed->GetBrightness());
     return true;
   }
+  if (const auto* typed = dynamic_cast<const nativeapi::ApplicationSecondInstanceEvent*>(&event)) {
+    out->type = NATIVE_APPLICATION_EVENT_TYPE_SECOND_INSTANCE;
+    out->data.second_instance.arguments = to_c_string_list(typed->GetArguments());
+    out->data.second_instance.working_directory = to_c_str(typed->GetWorkingDirectory());
+    return true;
+  }
   return false;
 }
 
@@ -307,6 +345,11 @@ void free_c_application_event(native_application_event_t* value) {
   if (value->type == NATIVE_APPLICATION_EVENT_TYPE_QUIT_REQUESTED) {
     nativeapi::HandleTable::GetInstance().Release(value->data.quit_requested.request);
     value->data.quit_requested.request = 0;
+  }
+  if (value->type == NATIVE_APPLICATION_EVENT_TYPE_SECOND_INSTANCE) {
+    native_string_list_free(&value->data.second_instance.arguments);
+    free_c_str(value->data.second_instance.working_directory);
+    value->data.second_instance.working_directory = nullptr;
   }
 }
 

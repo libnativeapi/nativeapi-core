@@ -21,6 +21,14 @@ bool Application::IsRunning() const {
 bool Application::IsSingleInstance() const {
   return false;
 }
+bool Application::RequestSingleInstanceLock(const std::string&,
+                                            const std::vector<std::string>&) {
+  return false;
+}
+bool Application::HasSingleInstanceLock() const {
+  return false;
+}
+void Application::ReleaseSingleInstanceLock() {}
 bool Application::Show() {
   return false;
 }

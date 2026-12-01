@@ -132,6 +132,39 @@ class ApplicationSystemBrightnessChangedEvent : public ApplicationEvent {
 };
 
 /**
+ * @brief Event emitted on the primary instance when a second instance launches.
+ *
+ * Dispatched on the main/UI thread when another process calls
+ * Application::RequestSingleInstanceLock() with the same identifier while
+ * this process holds the lock.
+ */
+class ApplicationSecondInstanceEvent : public ApplicationEvent {
+ public:
+  ApplicationSecondInstanceEvent(std::vector<std::string> arguments,
+                                 std::string working_directory)
+      : arguments_(std::move(arguments)),
+        working_directory_(std::move(working_directory)) {}
+
+  /**
+   * @brief Gets the command-line arguments forwarded by the second instance.
+   * @return Vector of UTF-8 argument strings.
+   */
+  std::vector<std::string> GetArguments() const { return arguments_; }
+
+  /**
+   * @brief Gets the working directory of the second instance when it launched.
+   * @return UTF-8 working directory path, or empty string if unavailable.
+   */
+  std::string GetWorkingDirectory() const { return working_directory_; }
+
+  std::string GetTypeName() const override { return "ApplicationSecondInstanceEvent"; }
+
+ private:
+  std::vector<std::string> arguments_;
+  std::string working_directory_;
+};
+
+/**
  * @brief Application is a singleton class that manages the application lifecycle
  *
  * The Application class provides centralized management of application-wide state,
@@ -297,6 +330,61 @@ class Application : public EventEmitter<ApplicationEvent> {
    * false. A singleton Ability launch type alone is not treated as proof.
    */
   bool IsSingleInstance() const;
+
+  /**
+   * @brief Requests the application's single-instance lock for an identifier.
+   *
+   * Call early during startup before creating windows. If no other instance
+   * holds the lock for @p identifier, this process acquires it, begins
+   * listening for secondary launches, and returns true. Calling again with the
+   * same @p identifier while already holding the lock returns true.
+   *
+   * If another instance already holds the lock for @p identifier, @p arguments
+   * and this process's current working directory are forwarded to the primary
+   * instance—which receives ApplicationSecondInstanceEvent on its main/UI
+   * thread—and this call returns false so the secondary process can exit.
+   *
+   * @param identifier Non-empty unique identifier for the application lock
+   *        (e.g. "com.example.myapp").
+   * @param arguments Optional command-line arguments to forward if a primary
+   *        instance is already running.
+   * @return true if this process holds the single-instance lock; false if
+   *         another instance already holds it, @p identifier is empty, this
+   *         process already holds a lock for a different identifier, or the
+   *         platform does not support single-instance locking.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Exclusive flock lock file and Unix domain socket IPC.
+   * - Windows: ✅ Fully supported - Per-session named mutex and named pipe IPC;
+   *   secondary instances also grant foreground focus permission to the primary.
+   * - Linux: ✅ Fully supported - Exclusive flock lock file and Unix domain socket IPC
+   *   (under XDG_RUNTIME_DIR, TMPDIR, or /tmp).
+   * - Android: ❌ Not applicable - Always returns false.
+   * - iOS: ❌ Not applicable - Always returns false (iOS apps are single instance).
+   * - OpenHarmony: ❌ Not applicable - Always returns false (managed by system multiAppMode).
+   */
+  bool RequestSingleInstanceLock(const std::string& identifier,
+                                 const std::vector<std::string>& arguments = {});
+
+  /**
+   * @brief Checks whether this process currently holds the single-instance lock.
+   *
+   * @return true if RequestSingleInstanceLock() succeeded and the lock has not
+   *         been released, false otherwise.
+   * @see RequestSingleInstanceLock() for platform availability.
+   */
+  bool HasSingleInstanceLock() const;
+
+  /**
+   * @brief Releases the single-instance lock if held by this process.
+   *
+   * Stops listening for secondary instances and releases the OS lock so another
+   * process can become the primary instance. Safe to call when no lock is held;
+   * also called automatically when Application shuts down.
+   *
+   * @see RequestSingleInstanceLock() for platform availability.
+   */
+  void ReleaseSingleInstanceLock();
 
   /**
    * @brief Shows the application again after Hide(), and makes it active.
@@ -572,6 +660,8 @@ class Application : public EventEmitter<ApplicationEvent> {
                    std::function<void(bool)> native_confirmation = nullptr);
   void PerformQuit(int exit_code);
   void InvalidateQuitRequest();
+  void NotifySecondInstance(std::vector<std::string> arguments,
+                            std::string working_directory);
   std::shared_ptr<detail::ApplicationQuitState> quit_state_;
 
   // Prevent copy construction and assignment to maintain singleton property
