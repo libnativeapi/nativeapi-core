@@ -710,4 +710,10 @@ if(WIN32)
   add_test(NAME window_fullscreen_hidden_titlebar_windows_test
            COMMAND window_fullscreen_hidden_titlebar_windows_test)
   set_tests_properties(window_fullscreen_hidden_titlebar_windows_test PROPERTIES TIMEOUT 20)
+  add_executable(window_geometry_and_shadow_windows_test
+                 window_geometry_and_shadow_windows_test.cpp)
+  target_link_libraries(window_geometry_and_shadow_windows_test PRIVATE nativeapi)
+  add_test(NAME window_geometry_and_shadow_windows_test
+           COMMAND window_geometry_and_shadow_windows_test)
+  set_tests_properties(window_geometry_and_shadow_windows_test PROPERTIES TIMEOUT 30)
 endif()
