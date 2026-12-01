@@ -18,6 +18,7 @@
 #include "../../window_manager.h"
 #include "application_theme_windows.h"
 #include "dpi_utils_windows.h"
+#include "single_instance_windows.h"
 #include "string_utils_windows.h"
 #include "window_taskbar_windows.h"
 
@@ -526,13 +527,23 @@ class Application::Impl {
   void CleanupEventMonitoring() {
     StopEventMonitoring();
     // Clean up Windows-specific event monitoring
-    if (mutex_) {
-      CloseHandle(mutex_);
-      mutex_ = nullptr;
-    }
+    single_instance_.ReleaseLock();
 
     CoUninitialize();
   }
+
+  bool RequestSingleInstanceLock(const std::string& identifier,
+                                 const std::vector<std::string>& arguments) {
+    return single_instance_.RequestLock(
+        identifier, arguments,
+        [this](std::vector<std::string> args, std::string cwd) {
+          app_->NotifySecondInstance(std::move(args), std::move(cwd));
+        });
+  }
+
+  bool HasSingleInstanceLock() const { return single_instance_.HasLock(); }
+
+  void ReleaseSingleInstanceLock() { single_instance_.ReleaseLock(); }
 
  private:
   static LRESULT CALLBACK ThemeWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -557,7 +568,7 @@ class Application::Impl {
 
   Application* app_;
   HINSTANCE hinstance_;
-  HANDLE mutex_ = nullptr;
+  detail::SingleInstanceWindows single_instance_;
   HWND theme_hwnd_ = nullptr;
   Brightness last_system_brightness_ = Brightness::System;
   // SetIcon()'s icons, held by the windows they were set on.
@@ -616,6 +627,7 @@ Application::Application()
 }
 
 Application::~Application() {
+  ReleaseSingleInstanceLock();
   ShutdownEmitter();
   InvalidateQuitRequest();
   // Clean up platform-specific event monitoring
@@ -672,7 +684,20 @@ bool Application::IsRunning() const {
 }
 
 bool Application::IsSingleInstance() const {
-  return false;
+  return HasSingleInstanceLock();
+}
+
+bool Application::RequestSingleInstanceLock(const std::string& identifier,
+                                            const std::vector<std::string>& arguments) {
+  return pimpl_->RequestSingleInstanceLock(identifier, arguments);
+}
+
+bool Application::HasSingleInstanceLock() const {
+  return pimpl_->HasSingleInstanceLock();
+}
+
+void Application::ReleaseSingleInstanceLock() {
+  pimpl_->ReleaseSingleInstanceLock();
 }
 
 // No application-level hiding here; see Application::Hide().

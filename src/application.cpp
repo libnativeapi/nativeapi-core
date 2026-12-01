@@ -128,6 +128,31 @@ void Application::InvalidateQuitRequest() {
   quit_state_.reset();
 }
 
+void Application::NotifySecondInstance(std::vector<std::string> arguments,
+                                       std::string working_directory) try {
+  if (IsMainThread()) {
+    Emit<ApplicationSecondInstanceEvent>(std::move(arguments),
+                                         std::move(working_directory));
+    return;
+  }
+  struct Payload {
+    std::vector<std::string> args;
+    std::string cwd;
+  };
+  auto payload = std::make_shared<Payload>(
+      Payload{std::move(arguments), std::move(working_directory)});
+  auto dispatch = CreateGuardedCallback<>(std::function<void()>([this, payload] {
+    try {
+      Emit<ApplicationSecondInstanceEvent>(payload->args, payload->cwd);
+    } catch (...) {
+    }
+  }));
+  if (!RunOnMainThread(std::move(dispatch))) {
+    EmitAsync<ApplicationSecondInstanceEvent>(payload->args, payload->cwd);
+  }
+} catch (...) {
+}
+
 void detail::ApplicationQuitDispatch::RequestForLoop(int exit_code,
                                                      std::function<void(int)> stop_loop,
                                                      std::shared_ptr<void> loop_owner) {
