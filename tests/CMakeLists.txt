@@ -368,8 +368,19 @@ if(WIN32)
   target_link_libraries(menu_theme_test PRIVATE nativeapi)
 endif()
 
-# Explicit desktop integration test; requires a running window manager.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  string(TOUPPER "${NATIVEAPI_LINUX_BACKEND}" _NATIVEAPI_TEST_LINUX_BACKEND)
+  if(_NATIVEAPI_TEST_LINUX_BACKEND STREQUAL "GTK3")
+    set(_NATIVEAPI_LINUX_GTK3 TRUE)
+  else()
+    set(_NATIVEAPI_LINUX_GTK3 FALSE)
+  endif()
+else()
+  set(_NATIVEAPI_LINUX_GTK3 FALSE)
+endif()
+
+# Explicit desktop integration test; requires a running window manager.
+if(_NATIVEAPI_LINUX_GTK3)
   # Inspect real server input regions without injecting input into the desktop.
   add_executable(window_title_bar_double_click_linux_test window_title_bar_double_click_linux_test.cpp)
   target_link_libraries(window_title_bar_double_click_linux_test PRIVATE nativeapi)
@@ -396,7 +407,7 @@ if(WIN32)
 endif()
 
 # Explicit desktop integration test; requires a running window manager.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(_NATIVEAPI_LINUX_GTK3)
   add_executable(window_resizable_linux_test window_resizable_linux_test.cpp)
   target_link_libraries(window_resizable_linux_test PRIVATE nativeapi)
 endif()
@@ -410,19 +421,19 @@ if(WIN32 OR (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS"))
   target_link_libraries(window_resizable_desktop_test PRIVATE nativeapi)
 endif()
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(_NATIVEAPI_LINUX_GTK3)
   add_executable(window_controls_linux_test window_controls_linux_test.cpp)
   target_link_libraries(window_controls_linux_test PRIVATE nativeapi)
 endif()
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(_NATIVEAPI_LINUX_GTK3)
   add_executable(window_restore_linux_test window_restore_linux_test.cpp)
   target_link_libraries(window_restore_linux_test PRIVATE nativeapi)
 endif()
 
 # Explicit desktop integration test; requires a running compositor (meant for one that
 # sends tiled states to floating windows, such as Hyprland).
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(_NATIVEAPI_LINUX_GTK3)
   add_executable(window_shadow_remap_linux_test window_shadow_remap_linux_test.cpp)
   target_link_libraries(window_shadow_remap_linux_test PRIVATE nativeapi)
   add_executable(window_shadow_visual_linux_test window_shadow_visual_linux_test.cpp)
@@ -435,6 +446,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(window_shadow_gutter_linux_test
     window_shadow_gutter_linux_test.cpp ../src/window_shape.cpp ../src/window_shadow.cpp)
   target_compile_features(window_shadow_gutter_linux_test PRIVATE cxx_std_17)
+  target_compile_definitions(window_shadow_gutter_linux_test PRIVATE NATIVEAPI_LINUX_GTK3)
   target_link_libraries(window_shadow_gutter_linux_test PRIVATE PkgConfig::SHADOW_GTK)
   add_test(NAME window_shadow_gutter_linux_test COMMAND window_shadow_gutter_linux_test)
   set_tests_properties(window_shadow_gutter_linux_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 10)
@@ -449,7 +461,7 @@ if(WIN32 OR (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS"))
   target_link_libraries(window_aspect_ratio_desktop_test PRIVATE nativeapi)
 endif()
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(_NATIVEAPI_LINUX_GTK3)
   add_executable(window_aspect_ratio_linux_test window_aspect_ratio_linux_test.cpp)
   target_link_libraries(window_aspect_ratio_linux_test PRIVATE nativeapi)
 endif()
@@ -476,7 +488,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 # Explicit desktop regression; --clicks is driven by the guarded GUI harness.
-if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(WIN32 OR _NATIVEAPI_LINUX_GTK3)
   add_executable(window_focus_policy_test window_focus_policy_test.cpp)
   target_link_libraries(window_focus_policy_test PRIVATE nativeapi)
   # Focus()/Blur() across processes; changes the foreground window, run by hand.
@@ -578,7 +590,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     MACOSX_BUNDLE_BUNDLE_VERSION 1)
 endif()
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(_NATIVEAPI_LINUX_GTK3)
   # Explicit private Xvfb integration; changes that display's clipboard.
   add_executable(clipboard_linux_test clipboard_linux_test.cpp)
   target_link_libraries(clipboard_linux_test PRIVATE nativeapi)
@@ -632,7 +644,7 @@ add_test(NAME ohos_shadow_raster_test COMMAND ohos_shadow_raster_test)
 
 # Migrated appbar, keyboard-grab and macOS frame/space capabilities. Manual:
 # creates windows and briefly reserves desktop space; sends no synthetic input.
-if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS"))
+if(WIN32 OR _NATIVEAPI_LINUX_GTK3 OR (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS"))
   if(APPLE)
     set_source_files_properties(window_migration_test.cpp PROPERTIES LANGUAGE OBJCXX)
   endif()
@@ -655,7 +667,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 # Manual no-input caption group/policy checks; requires a desktop compositor.
-if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS"))
+if(WIN32 OR _NATIVEAPI_LINUX_GTK3 OR (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS"))
   if(APPLE)
     set_source_files_properties(window_controls_test.cpp PROPERTIES LANGUAGE OBJCXX)
   endif()
@@ -663,7 +675,7 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NA
   target_link_libraries(window_controls_test PRIVATE nativeapi)
 endif()
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(_NATIVEAPI_LINUX_GTK3)
   add_executable(window_startup_state_linux_test window_startup_state_linux_test.cpp)
   target_link_libraries(window_startup_state_linux_test PRIVATE nativeapi)
   add_executable(window_controls_x11_test window_controls_x11_test.cpp)

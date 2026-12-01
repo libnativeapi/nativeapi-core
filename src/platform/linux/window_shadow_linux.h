@@ -1,9 +1,6 @@
 #pragma once
 
-#include <gtk/gtk.h>
-#ifdef GDK_WINDOWING_WAYLAND
-#include <gdk/gdkwayland.h>
-#endif
+#include "gtk_compat_linux.h"
 #include <memory>
 #include <string>
 
@@ -18,22 +15,140 @@ namespace nativeapi::linux_shadow {
 constexpr char kConfig[] = "NativeAPICustomShadow";
 constexpr char kState[] = "NativeAPICoreShadow";
 constexpr char kReservedGutterStyleClass[] = "nativeapi-shadow-reserved";
+constexpr char kGutterStyleClass[] = "nativeapi-shadow-gutter";
 
-// GTK rewrites a CSD window's shadow widths during every allocation. Keep its
-// decoration margin as the only source of geometry rather than competing with
-// that declaration from an allocation handler.
-inline bool GtkOwnsGutter(GtkWidget* widget) {
-  return gtk_style_context_has_class(gtk_widget_get_style_context(widget), "csd");
-}
-
-// Reserve the complete supported blur/offset envelope once. Wayland cannot
-// compensate for changing surface gutters with gtk_window_move(), and doing so
-// also races asynchronous GTK allocations on X11. Raster only the actual shadow.
 inline int ReservedMargin() {
   WindowShadow maximum;
   maximum.SetBlurRadius(64);
   maximum.SetOffset({64, 64});
   return window_shadow::Margin(maximum);
+}
+
+#if NATIVEAPI_GTK4
+struct State {
+  GtkWidget* target = nullptr;
+  int margin = 0;
+  std::shared_ptr<WindowShadow> custom;
+  bool enabled = true;
+  bool translucent = true;
+  bool fitted = false;
+  bool gutter = false;
+  bool gtk_gutter = true;
+  int surface_width = 0;
+  int surface_height = 0;
+  bool decided = true;
+  bool dirty = false;
+  WindowShape polygon;
+  GtkCssProvider* css_provider = nullptr;
+  ~State() {
+    if (css_provider) {
+      if (target && GTK_IS_WIDGET(target)) {
+        G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+        gtk_style_context_remove_provider(gtk_widget_get_style_context(target),
+                                          GTK_STYLE_PROVIDER(css_provider));
+        G_GNUC_END_IGNORE_DEPRECATIONS
+      }
+      g_object_unref(css_provider);
+      css_provider = nullptr;
+    }
+  }
+};
+
+inline State* Get(GtkWidget* widget) {
+  return widget ? static_cast<State*>(g_object_get_data(G_OBJECT(widget), kState)) : nullptr;
+}
+inline int Gutter(GtkWidget*) { return 0; }
+inline void NoteRequestedSize(GtkWidget* widget, int width, int height) {
+  if (auto* state = Get(widget)) {
+    state->surface_width = width;
+    state->surface_height = height;
+  }
+}
+inline void ApplyCss(GtkWidget* widget, State* state) {
+  if (!widget || !state) {
+    return;
+  }
+  if (!state->css_provider) {
+    state->css_provider = gtk_css_provider_new();
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    gtk_style_context_add_provider(gtk_widget_get_style_context(widget),
+                                   GTK_STYLE_PROVIDER(state->css_provider),
+                                   GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    G_GNUC_END_IGNORE_DEPRECATIONS
+  }
+  std::string css;
+  if (!state->enabled) {
+    css = "window { box-shadow: none; }";
+  } else if (state->custom) {
+    const auto& s = *state->custom;
+    const auto c = s.GetColor();
+    const auto off = s.GetOffset();
+    const double blur = s.GetBlurRadius();
+    const double alpha = c.a / 255.0;
+    gchar alpha_buf[G_ASCII_DTOSTR_BUF_SIZE];
+    g_ascii_formatd(alpha_buf, sizeof(alpha_buf), "%.3f", alpha);
+    css = "window { box-shadow: " + std::to_string(static_cast<int>(off.x)) + "px " +
+          std::to_string(static_cast<int>(off.y)) + "px " +
+          std::to_string(static_cast<int>(blur)) + "px rgba(" + std::to_string(c.r) + "," +
+          std::to_string(c.g) + "," + std::to_string(c.b) + "," + alpha_buf + "); }";
+  }
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  gtk_css_provider_load_from_data(state->css_provider, css.c_str(), -1);
+  G_GNUC_END_IGNORE_DEPRECATIONS
+}
+inline void Remove(GtkWidget* widget) {
+  if (!Get(widget)) {
+    return;
+  }
+  ClearShadowInput(widget);
+  g_object_set_data(G_OBJECT(widget), kState, nullptr);
+  gtk_widget_queue_draw(widget);
+}
+inline State* Ensure(GtkWidget* widget) {
+  if (auto* state = Get(widget)) {
+    return state;
+  }
+  if (!widget || !GTK_IS_WINDOW(widget)) {
+    return nullptr;
+  }
+  auto* state = new State;
+  state->target = widget;
+  if (auto* config = static_cast<WindowShadow*>(g_object_get_data(G_OBJECT(widget), kConfig))) {
+    state->custom = std::make_shared<WindowShadow>(*config);
+  }
+  g_object_set_data_full(G_OBJECT(widget), kState, state,
+                         [](gpointer p) { delete static_cast<State*>(p); });
+  ApplyCss(widget, state);
+  return state;
+}
+inline void Configure(GtkWidget* widget, std::shared_ptr<WindowShadow> custom) {
+  auto* state = Ensure(widget);
+  if (!state) {
+    return;
+  }
+  state->custom = std::move(custom);
+  ApplyCss(widget, state);
+  gtk_widget_queue_draw(widget);
+}
+inline void SetPolygon(GtkWidget* widget, const std::shared_ptr<WindowShape>& polygon) {
+  auto* state = Get(widget);
+  if (!state) {
+    return;
+  }
+  state->polygon.Clear();
+  if (polygon) {
+    for (size_t i = 0; i < polygon->GetPointCount(); ++i) {
+      state->polygon.AddPoint(polygon->GetPointAt(i));
+    }
+  }
+  gtk_widget_queue_draw(widget);
+}
+#else
+// GTK rewrites a CSD window's shadow widths during every allocation. Keep its
+// decoration margin as the only source of geometry rather than competing with
+// that declaration from an allocation handler.
+inline bool GtkOwnsGutter(GtkWidget* widget) {
+  return gtk_style_context_has_class(gtk_widget_get_style_context(widget), "csd");
 }
 
 // States in which the window manager fits the whole surface to the space it gives the
@@ -277,7 +392,6 @@ inline void Allocated(GtkWidget* widget, GtkAllocation*, gpointer data) {
 // which would hide the shadow behind an opaque band. A window that can be
 // translucent gets this class, and one rule for the screen clears its background;
 // the content paints its own.
-constexpr char kGutterStyleClass[] = "nativeapi-shadow-gutter";
 inline bool CanBeTranslucent(GtkWidget* widget) {
   auto* screen = gtk_widget_get_screen(widget);
   auto* rgba = gdk_screen_get_rgba_visual(screen);
@@ -564,4 +678,5 @@ inline void SetPolygon(GtkWidget* widget, const std::shared_ptr<WindowShape>& po
   state->dirty = true;
   gtk_widget_queue_draw(widget);
 }
+#endif
 }  // namespace nativeapi::linux_shadow

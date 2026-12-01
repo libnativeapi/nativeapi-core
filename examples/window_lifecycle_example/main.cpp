@@ -40,7 +40,11 @@ static void CloseNatively(const std::shared_ptr<Window>& window) {
 #elif defined(_WIN32)
   DestroyWindow(static_cast<HWND>(native));
 #elif defined(NATIVEAPI_EXAMPLE_GTK)
+#if GTK_MAJOR_VERSION >= 4
+  gtk_window_destroy(GTK_WINDOW(native));
+#else
   gtk_widget_destroy(GTK_WIDGET(native));
+#endif
 #else
   (void)native;
 #endif

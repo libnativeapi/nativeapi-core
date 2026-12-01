@@ -1,7 +1,6 @@
 #include "../../display.h"
 
-#include <gdk/gdk.h>
-#include <gtk/gtk.h>
+#include "gtk_compat_linux.h"
 
 namespace nativeapi {
 
@@ -74,8 +73,13 @@ Size Display::GetSize() const {
 Rectangle Display::GetWorkArea() const {
   if (!pimpl_->gdk_monitor_)
     return {0.0, 0.0, 0.0, 0.0};
-  GdkRectangle workarea;
+  GdkRectangle workarea{};
+#if NATIVEAPI_GTK4
+  // GTK 4 removed gdk_monitor_get_workarea(); fall back to monitor geometry.
+  gdk_monitor_get_geometry(pimpl_->gdk_monitor_, &workarea);
+#else
   gdk_monitor_get_workarea(pimpl_->gdk_monitor_, &workarea);
+#endif
   return {static_cast<double>(workarea.x), static_cast<double>(workarea.y),
           static_cast<double>(workarea.width), static_cast<double>(workarea.height)};
 }
@@ -90,6 +94,18 @@ bool Display::IsPrimary() const {
   if (!pimpl_->gdk_monitor_)
     return false;
   GdkDisplay* display = gdk_monitor_get_display(pimpl_->gdk_monitor_);
+  if (!display)
+    return false;
+#if NATIVEAPI_GTK4
+  GListModel* monitors = gdk_display_get_monitors(display);
+  if (!monitors || g_list_model_get_n_items(monitors) == 0)
+    return false;
+  GdkMonitor* first = GDK_MONITOR(g_list_model_get_item(monitors, 0));
+  const bool primary = (first == pimpl_->gdk_monitor_);
+  if (first)
+    g_object_unref(first);
+  return primary;
+#else
   GdkMonitor* primary = gdk_display_get_primary_monitor(display);
   if (!primary) {
     // Wayland has no notion of a primary monitor; match the first-monitor
@@ -97,6 +113,7 @@ bool Display::IsPrimary() const {
     primary = gdk_display_get_monitor(display, 0);
   }
   return primary == pimpl_->gdk_monitor_;
+#endif
 }
 
 DisplayOrientation Display::GetOrientation() const {

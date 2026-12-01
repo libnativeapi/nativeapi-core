@@ -10,7 +10,8 @@
 
 #include <X11/Xlib.h>
 #include <X11/keysym.h>
-#include <gdk/gdkx.h>
+
+#include "gtk_compat_linux.h"
 
 #include "../../shortcut_manager.h"
 #include "../shared/shortcut_native_key.h"
@@ -345,7 +346,7 @@ class ShortcutManagerImpl final : public ShortcutManager::Impl {
     // A Wayland desktop can still run an explicitly X11 application. Preserve
     // its existing X11 registration path instead of inferring its backend only
     // from the inherited session environment.
-    if (auto* display = gdk_display_get_default(); display && GDK_IS_X11_DISPLAY(display)) return false;
+    if (auto* display = gdk_display_get_default(); linux_gtk::IsX11Display(display)) return false;
     const char* backend = std::getenv("GDK_BACKEND");
     if (backend && std::string(backend) == "x11") return false;
     const char* display = std::getenv("WAYLAND_DISPLAY");

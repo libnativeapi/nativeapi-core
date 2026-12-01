@@ -5,7 +5,7 @@
 
 // Import GTK headers for accessibility support
 #include <glib.h>
-#include <gtk/gtk.h>
+#include "gtk_compat_linux.h"
 
 namespace nativeapi {
 
@@ -18,7 +18,7 @@ void AccessibilityManager::Enable() {
   // Initialize GTK if not already initialized (for accessibility bridge)
   if (!gdk_display_get_default()) {
     // Try to initialize GTK silently if not already done
-    gtk_init_check(nullptr, nullptr);
+    linux_gtk::InitCheck();
   }
 
   // The accessibility bridge in GTK is automatically enabled when accessibility

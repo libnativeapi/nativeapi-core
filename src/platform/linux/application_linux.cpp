@@ -1,7 +1,7 @@
 #include <fcntl.h>
 #include <gio/gio.h>
 #include <glib.h>
-#include <gtk/gtk.h>
+#include "gtk_compat_linux.h"
 #include <sys/stat.h>
 #include <unistd.h>
 #include <cstdlib>
@@ -24,7 +24,11 @@ class Application::Impl {
 
   bool Initialize() {
     // Initialize GTK
+#if NATIVEAPI_GTK4
+    linux_gtk::InitCheck();
+#else
     gtk_init(nullptr, nullptr);
+#endif
 
     // Create GTK application with default ID. G_APPLICATION_DEFAULT_FLAGS is
     // GLib 2.74+; older distributions (and manylinux wheels) spell it _NONE.
@@ -133,8 +137,10 @@ class Application::Impl {
       return false;
     }
 
-    // Set application icon
+#if !NATIVEAPI_GTK4
+    // Set application icon (GTK 4 uses icon themes / .desktop icons instead).
     gtk_window_set_default_icon(pixbuf);
+#endif
 
     g_object_unref(pixbuf);
     return true;

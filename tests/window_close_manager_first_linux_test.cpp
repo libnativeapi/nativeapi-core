@@ -3,7 +3,7 @@
 // events and cancellable close requests. WindowManager keys windows by their
 // GdkWindow; the close gate checks the ID on the GtkWindow, so the two must
 // carry the same one. Private display, no input.
-#include <gtk/gtk.h>
+#include "gtk_test_compat.h"
 #include <iostream>
 #include "nativeapi.h"
 namespace {
@@ -18,9 +18,13 @@ void Drain() {
 }
 }  // namespace
 int main() {
-  if (!gtk_init_check(nullptr, nullptr))
+  if (!GtkTestInit())
     return 77;
+#if GTK_MAJOR_VERSION >= 4
+  auto* widget = gtk_window_new();
+#else
   auto* widget = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+#endif
   g_object_ref_sink(widget);
   gtk_widget_realize(widget);  // A real GdkWindow, not shown yet (as a Flutter runner's at start).
 
@@ -50,7 +54,7 @@ int main() {
   Drain();
   Check(titles == 1, "its own property events arrive too");
 
-  gtk_widget_destroy(widget);
+  GtkTestDestroyWindow(widget);
   g_object_unref(widget);
   std::cout << (failures ? "FAILED" : "OK") << std::endl;
   return failures ? 1 : 0;

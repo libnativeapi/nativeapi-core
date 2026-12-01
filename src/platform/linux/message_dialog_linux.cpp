@@ -1,10 +1,11 @@
 #include "../message_dialog_state.h"
 #include <algorithm>
 #include <memory>
+#include <vector>
 #include "../../dialog.h"
 #include "../../message_dialog.h"
 
-#include <gtk/gtk.h>
+#include "gtk_compat_linux.h"
 
 namespace nativeapi {
 
@@ -25,6 +26,195 @@ GtkWindow* ResolveParentWindow(const std::shared_ptr<Window>& parent, bool* vali
 
 }  // namespace
 
+#if NATIVEAPI_GTK4
+class MessageDialog::Impl {
+ public:
+  MessageDialogState state_;
+  void RefreshExtended() {}
+
+  Impl(const std::string& title, const std::string& message)
+      : title_(title),
+        message_(message),
+        cancellable_(nullptr),
+        modal_loop_(nullptr),
+        alive_(std::make_shared<bool>(true)) {
+    if (!gdk_display_get_default()) {
+      linux_gtk::InitCheck();
+    }
+  }
+
+  ~Impl() {
+    *alive_ = false;
+    Close();
+  }
+
+  void SetTitle(const std::string& title) { title_ = title; }
+  std::string GetTitle() const { return title_; }
+  void SetMessage(const std::string& message) { message_ = message; }
+  std::string GetMessage() const { return message_; }
+
+  bool Open(DialogModality modality) {
+    if (state_.open) {
+      return false;
+    }
+    if (!gdk_display_get_default() && !linux_gtk::InitCheck()) {
+      return false;
+    }
+
+    bool parent_valid = true;
+    GtkWindow* parent = ResolveParentWindow(state_.parent, &parent_valid);
+    if (!parent_valid) {
+      return false;
+    }
+
+    const char* primary = !title_.empty() ? title_.c_str() : message_.c_str();
+    GtkAlertDialog* dialog = gtk_alert_dialog_new("%s", primary);
+    if (!dialog) {
+      return false;
+    }
+    if (!title_.empty() && !message_.empty()) {
+      gtk_alert_dialog_set_detail(dialog, message_.c_str());
+    }
+
+    std::vector<const char*> buttons;
+    button_results_.clear();
+    int default_idx = -1;
+    int cancel_idx = -1;
+    auto add_button = [&](const std::string& label, MessageDialogResult res) {
+      if (label.empty()) {
+        return;
+      }
+      const int idx = static_cast<int>(button_results_.size());
+      buttons.push_back(label.c_str());
+      button_results_.push_back(res);
+      if (res == state_.default_button) {
+        default_idx = idx;
+      }
+      if (res == MessageDialogResult::Close) {
+        cancel_idx = idx;
+      }
+    };
+    add_button(state_.close, MessageDialogResult::Close);
+    add_button(state_.secondary, MessageDialogResult::Secondary);
+    add_button(state_.primary, MessageDialogResult::Primary);
+    if (button_results_.empty()) {
+      buttons.push_back("OK");
+      button_results_.push_back(MessageDialogResult::Close);
+      default_idx = 0;
+      cancel_idx = 0;
+    }
+    buttons.push_back(nullptr);
+
+    gtk_alert_dialog_set_buttons(dialog, buttons.data());
+    gtk_alert_dialog_set_default_button(dialog, default_idx);
+    gtk_alert_dialog_set_cancel_button(dialog, cancel_idx);
+
+    const bool modal = modality != DialogModality::None;
+    gtk_alert_dialog_set_modal(dialog, modal ? TRUE : FALSE);
+
+    state_.result = MessageDialogResult::None;
+    cancellable_ = g_cancellable_new();
+    state_.open = true;
+
+    if (!modal) {
+      struct AsyncCtx {
+        Impl* impl;
+        std::shared_ptr<bool> alive;
+      };
+      auto* ctx = new AsyncCtx{this, alive_};
+      gtk_alert_dialog_choose(
+          dialog, parent, cancellable_,
+          +[](GObject* source, GAsyncResult* res, gpointer data) {
+            std::unique_ptr<AsyncCtx> ctx(static_cast<AsyncCtx*>(data));
+            GError* err = nullptr;
+            const int chosen =
+                gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source), res, &err);
+            const bool has_err = (err != nullptr);
+            g_clear_error(&err);
+            if (!*ctx->alive) {
+              return;
+            }
+            Impl* impl = ctx->impl;
+            impl->state_.result = (!has_err && chosen >= 0 &&
+                                   static_cast<size_t>(chosen) < impl->button_results_.size())
+                                      ? impl->button_results_[static_cast<size_t>(chosen)]
+                                      : MessageDialogResult::Close;
+            impl->state_.open = false;
+            if (impl->cancellable_) {
+              g_object_unref(impl->cancellable_);
+              impl->cancellable_ = nullptr;
+            }
+          },
+          ctx);
+      g_object_unref(dialog);
+      return true;
+    }
+
+    GMainLoop* loop = g_main_loop_new(nullptr, FALSE);
+    modal_loop_ = loop;
+    struct ModalState {
+      Impl* impl;
+      GMainLoop* loop;
+      bool done = false;
+    };
+    ModalState modal_state{this, loop, false};
+
+    gtk_alert_dialog_choose(
+        dialog, parent, cancellable_,
+        +[](GObject* source, GAsyncResult* res, gpointer data) {
+          auto* s = static_cast<ModalState*>(data);
+          GError* err = nullptr;
+          const int chosen = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source), res, &err);
+          const bool has_err = (err != nullptr);
+          g_clear_error(&err);
+          s->impl->state_.result =
+              (!has_err && chosen >= 0 &&
+               static_cast<size_t>(chosen) < s->impl->button_results_.size())
+                  ? s->impl->button_results_[static_cast<size_t>(chosen)]
+                  : MessageDialogResult::Close;
+          s->done = true;
+          g_main_loop_quit(s->loop);
+        },
+        &modal_state);
+
+    if (!modal_state.done) {
+      g_main_loop_run(loop);
+    }
+
+    modal_loop_ = nullptr;
+    state_.open = false;
+    if (cancellable_) {
+      g_object_unref(cancellable_);
+      cancellable_ = nullptr;
+    }
+    g_main_loop_unref(loop);
+    g_object_unref(dialog);
+    return true;
+  }
+
+  bool Close() {
+    if (!state_.open) {
+      return false;
+    }
+    state_.open = false;
+    if (cancellable_) {
+      g_cancellable_cancel(cancellable_);
+    }
+    if (modal_loop_) {
+      g_main_loop_quit(modal_loop_);
+    }
+    return true;
+  }
+
+ private:
+  std::string title_;
+  std::string message_;
+  GCancellable* cancellable_;
+  GMainLoop* modal_loop_;
+  std::vector<MessageDialogResult> button_results_;
+  std::shared_ptr<bool> alive_;
+};
+#else
 // Private implementation class for MessageDialog (GTK 3)
 class MessageDialog::Impl {
  public:
@@ -291,6 +481,7 @@ class MessageDialog::Impl {
   GtkWidget* checkbox_;
   GtkWidget* progress_bar_;
 };
+#endif
 
 // MessageDialog implementation
 MessageDialog::MessageDialog(const std::string& title, const std::string& message)

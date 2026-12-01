@@ -1,5 +1,5 @@
-// GTK delete-event with existing host handlers, in a private display session.
-#include <gtk/gtk.h>
+// GTK close-request / delete-event with existing host handlers, in a private display session.
+#include "gtk_test_compat.h"
 #include <iostream>
 #include <thread>
 #include "nativeapi.h"
@@ -10,6 +10,16 @@ void Check(bool ok, const char* label) {
   std::cout << (ok ? "PASS " : "FAIL ") << label << std::endl;
   failures += !ok;
 }
+#if GTK_MAJOR_VERSION >= 4
+gboolean Host(GtkWindow*, gpointer) {
+  ++host_close;
+  return refuse;
+}
+gboolean Preblocked(GtkWindow*, gpointer) {
+  ++preblocked_calls;
+  return FALSE;
+}
+#else
 gboolean Host(GtkWidget*, GdkEvent*, gpointer) {
   ++host_close;
   return refuse;
@@ -18,20 +28,30 @@ gboolean Preblocked(GtkWidget*, GdkEvent*, gpointer) {
   ++preblocked_calls;
   return FALSE;
 }
+#endif
 void Drain() {
   while (g_main_context_pending(nullptr))
     g_main_context_iteration(nullptr, FALSE);
 }
 }  // namespace
 int main() {
-  if (!gtk_init_check(nullptr, nullptr))
+  if (!GtkTestInit())
     return 77;
+#if GTK_MAJOR_VERSION >= 4
+  auto* widget = gtk_window_new();
+#else
   auto* widget = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+#endif
   g_object_ref_sink(widget);
-  // Realize without showing: this is still a real GdkWindow for either backend.
+  // Realize without showing: this is still a real native surface for either backend.
   gtk_widget_realize(widget);
+#if GTK_MAJOR_VERSION >= 4
+  g_signal_connect(widget, "close-request", G_CALLBACK(Host), nullptr);
+  auto blocked = g_signal_connect(widget, "close-request", G_CALLBACK(Preblocked), nullptr);
+#else
   g_signal_connect(widget, "delete-event", G_CALLBACK(Host), nullptr);
   auto blocked = g_signal_connect(widget, "delete-event", G_CALLBACK(Preblocked), nullptr);
+#endif
   g_signal_handler_block(widget, blocked);
   nativeapi::Window first(widget), alias(widget);
   auto ui = std::this_thread::get_id();
@@ -81,7 +101,13 @@ int main() {
   close_worker.join();
   Drain();
   auto late_a = a, late_b = b;
+#if GTK_MAJOR_VERSION >= 4
+  // In GTK 4, gtk_window_destroy() only drops GTK's own ref; with our extra ref
+  // held to inspect state afterwards, run_dispose mirrors GTK 3's gtk_widget_destroy.
+  g_object_run_dispose(G_OBJECT(widget));
+#else
   gtk_widget_destroy(widget);
+#endif
   late_a->Accept();
   late_b->Accept();
   Drain();

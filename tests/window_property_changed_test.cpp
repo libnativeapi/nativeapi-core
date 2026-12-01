@@ -15,7 +15,7 @@
 #elif defined(_WIN32)
 #include <windows.h>
 #else
-#include <gtk/gtk.h>
+#include "gtk_test_compat.h"
 #endif
 
 using namespace nativeapi;
@@ -28,7 +28,7 @@ void Check(bool ok, const std::string& label) {
 }
 void PumpOnce() {
 #if !defined(__APPLE__) && !defined(_WIN32)
-  while (gtk_events_pending()) gtk_main_iteration();
+  GtkTestPump();
 #elif defined(_WIN32)
   MSG message;
   while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
@@ -54,7 +54,7 @@ int Count(const std::vector<WindowProperty>& events, WindowProperty property) {
 
 int main(int argc, char** argv) {
 #if !defined(__APPLE__) && !defined(_WIN32)
-  if (!gtk_init_check(&argc, &argv)) return 77;
+  if (!GtkTestInit(&argc, &argv)) return 77;
 #endif
   Application::GetInstance();
   Window window;
@@ -85,7 +85,7 @@ int main(int argc, char** argv) {
     probe.SetAlwaysOnTop(true);
     Pump([&] { return probe.IsAlwaysOnTop(); });
     keep_above_confirmed = probe.IsAlwaysOnTop();
-    gtk_widget_destroy(GTK_WIDGET(probe.GetNativeObject()));
+    GtkTestDestroyWindow(GTK_WIDGET(probe.GetNativeObject()));
     Pump([] { return false; }, 100);
     if (!keep_above_confirmed)
       std::cout << "SKIP always-on-top: the window manager does not confirm keep-above" << std::endl;
@@ -164,6 +164,7 @@ int main(int argc, char** argv) {
 #endif
   });
   Check(window.IsResizable(), "the getter returns the native resizable state");
+#if !defined(__linux__) || GTK_MAJOR_VERSION < 4
   if (keep_above_confirmed) expect("a direct native always-on-top change is reported", WindowProperty::AlwaysOnTop, [&] {
 #ifdef __APPLE__
     static_cast<NSWindow*>(window.GetNativeObject()).level = NSFloatingWindowLevel;
@@ -174,6 +175,7 @@ int main(int argc, char** argv) {
     gtk_window_set_keep_above(GTK_WINDOW(window.GetNativeObject()), TRUE);
 #endif
   });
+#endif
 
   std::cout << (failures ? "FAILED" : "OK") << std::endl;
   return failures ? 1 : 0;

@@ -1,5 +1,4 @@
-#include <gdk/gdk.h>
-#include <gtk/gtk.h>
+#include "gtk_compat_linux.h"
 
 #include <string>
 #include <vector>
@@ -8,8 +7,6 @@
 
 namespace nativeapi {
 namespace {
-
-enum TargetInfo : guint { kUriList = 0, kText = 1 };
 
 GdkDragAction ToGdkAction(DragOperation operation) {
   switch (operation) {
@@ -25,6 +22,199 @@ GdkDragAction ToGdkAction(DragOperation operation) {
   return static_cast<GdkDragAction>(0);
 }
 
+}  // namespace
+
+#if NATIVEAPI_GTK4
+struct DropTarget::Impl::Platform {
+  explicit Platform(Impl* impl) : impl(impl) {}
+
+  static unsigned SourceOperations(GdkDrop* drop) {
+    const GdkDragAction actions = gdk_drop_get_actions(drop);
+    unsigned result = 0;
+    for (DragOperation operation :
+         {DragOperation::Copy, DragOperation::Move, DragOperation::Link}) {
+      if (actions & ToGdkAction(operation)) {
+        result |= OperationBit(operation);
+      }
+    }
+    return result;
+  }
+
+  static bool HasFiles(GdkDrop* drop) {
+    GdkContentFormats* formats = gdk_drop_get_formats(drop);
+    return formats && (gdk_content_formats_contain_gtype(formats, GDK_TYPE_FILE_LIST) ||
+                       gdk_content_formats_contain_mime_type(formats, "text/uri-list"));
+  }
+
+  static bool HasText(GdkDrop* drop) {
+    GdkContentFormats* formats = gdk_drop_get_formats(drop);
+    return formats && (gdk_content_formats_contain_gtype(formats, G_TYPE_STRING) ||
+                       gdk_content_formats_contain_mime_type(formats, "text/plain;charset=utf-8") ||
+                       gdk_content_formats_contain_mime_type(formats, "text/plain"));
+  }
+
+  static GdkDragAction OnEnter(GtkDropTargetAsync*,
+                               GdkDrop* drop,
+                               double x,
+                               double y,
+                               gpointer user_data) {
+    auto* self = static_cast<Platform*>(user_data);
+    self->inside = true;
+    const bool has_data = HasFiles(drop) || HasText(drop);
+    const DragOperation operation =
+        self->impl->Entered({x, y}, SourceOperations(drop), has_data);
+    return ToGdkAction(operation);
+  }
+
+  static GdkDragAction OnMotion(GtkDropTargetAsync*,
+                                GdkDrop* drop,
+                                double x,
+                                double y,
+                                gpointer user_data) {
+    auto* self = static_cast<Platform*>(user_data);
+    const DragOperation operation = self->impl->Moved({x, y}, SourceOperations(drop));
+    return ToGdkAction(operation);
+  }
+
+  static void OnLeave(GtkDropTargetAsync*, GdkDrop*, gpointer user_data) {
+    auto* self = static_cast<Platform*>(user_data);
+    if (self->inside) {
+      self->inside = false;
+      self->impl->Exited(self->impl->last_position);
+    }
+  }
+
+  struct DropReadCtx {
+    Platform* platform;
+    Point position;
+    DragOperation operation;
+    GType gtype;
+  };
+
+  static void OnValueRead(GObject* source, GAsyncResult* res, gpointer user_data) {
+    std::unique_ptr<DropReadCtx> ctx(static_cast<DropReadCtx*>(user_data));
+    GdkDrop* drop = GDK_DROP(source);
+    GError* err = nullptr;
+    const GValue* value = gdk_drop_read_value_finish(drop, res, &err);
+    std::vector<std::string> file_paths;
+    std::string text;
+    if (value) {
+      if (ctx->gtype == GDK_TYPE_FILE_LIST && G_VALUE_HOLDS(value, GDK_TYPE_FILE_LIST)) {
+        auto* list = static_cast<GdkFileList*>(g_value_get_boxed(value));
+        if (list) {
+          GSList* files = gdk_file_list_get_files(list);
+          for (GSList* item = files; item; item = item->next) {
+            if (auto* file = G_FILE(item->data)) {
+              if (char* p = g_file_get_path(file)) {
+                file_paths.emplace_back(p);
+                g_free(p);
+              }
+            }
+          }
+          g_slist_free(files);
+        }
+      } else if (ctx->gtype == G_TYPE_STRING && G_VALUE_HOLDS_STRING(value)) {
+        if (const char* s = g_value_get_string(value)) {
+          text = s;
+        }
+      }
+    }
+    g_clear_error(&err);
+    const bool ok = !file_paths.empty() || !text.empty();
+    gdk_drop_finish(drop, ok ? ToGdkAction(ctx->operation) : static_cast<GdkDragAction>(0));
+    if (ok) {
+      ctx->platform->impl->Dropped(ctx->position, std::move(file_paths), std::move(text));
+    } else {
+      ctx->platform->impl->Exited(ctx->position);
+    }
+  }
+
+  static gboolean OnDrop(GtkDropTargetAsync*,
+                         GdkDrop* drop,
+                         double x,
+                         double y,
+                         gpointer user_data) {
+    auto* self = static_cast<Platform*>(user_data);
+    self->inside = false;
+    const Point pos{x, y};
+    const bool has_files = HasFiles(drop);
+    const bool has_text = HasText(drop);
+    if (!self->impl->accepted || (!has_files && !has_text)) {
+      self->impl->Exited(pos);
+      gdk_drop_finish(drop, static_cast<GdkDragAction>(0));
+      return FALSE;
+    }
+    const GType type = has_files ? GDK_TYPE_FILE_LIST : G_TYPE_STRING;
+    auto* ctx = new DropReadCtx{self, pos, self->impl->operation, type};
+    gdk_drop_read_value_async(drop, type, G_PRIORITY_DEFAULT, nullptr, &Platform::OnValueRead, ctx);
+    return TRUE;
+  }
+
+  Impl* impl;
+  GtkWidget* widget = nullptr;
+  GtkDropTargetAsync* controller = nullptr;
+  bool inside = false;
+};
+
+bool DropTarget::IsSupported() { return true; }
+
+DropTarget::Impl::Impl(DropTarget* owner, std::shared_ptr<Window> window)
+    : owner(owner),
+      window(std::move(window)),
+      window_id(this->window ? this->window->GetId() : 0),
+      platform(std::make_unique<Platform>(this)) {}
+
+DropTarget::Impl::~Impl() = default;
+
+bool DropTarget::Impl::Register() {
+  GtkWidget* widget = static_cast<GtkWidget*>(window->GetNativeObject());
+  if (!widget || !GTK_IS_WIDGET(widget)) {
+    return false;
+  }
+
+  GdkContentFormatsBuilder* builder = gdk_content_formats_builder_new();
+  gdk_content_formats_builder_add_gtype(builder, GDK_TYPE_FILE_LIST);
+  gdk_content_formats_builder_add_gtype(builder, G_TYPE_STRING);
+  gdk_content_formats_builder_add_mime_type(builder, "text/uri-list");
+  gdk_content_formats_builder_add_mime_type(builder, "text/plain;charset=utf-8");
+  gdk_content_formats_builder_add_mime_type(builder, "text/plain");
+  GdkContentFormats* formats = gdk_content_formats_builder_free_to_formats(builder);
+
+  GtkDropTargetAsync* target = gtk_drop_target_async_new(
+      formats,
+      static_cast<GdkDragAction>(GDK_ACTION_COPY | GDK_ACTION_MOVE | GDK_ACTION_LINK));
+  gdk_content_formats_unref(formats);
+
+  auto* p = platform.get();
+  g_signal_connect(target, "drag-enter", G_CALLBACK(&Platform::OnEnter), p);
+  g_signal_connect(target, "drag-motion", G_CALLBACK(&Platform::OnMotion), p);
+  g_signal_connect(target, "drag-leave", G_CALLBACK(&Platform::OnLeave), p);
+  g_signal_connect(target, "drop", G_CALLBACK(&Platform::OnDrop), p);
+
+  g_object_ref(widget);
+  p->widget = widget;
+  p->controller = target;
+  gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(target));
+  return true;
+}
+
+void DropTarget::Impl::Unregister() {
+  platform->inside = false;
+  GtkWidget* widget = platform->widget;
+  GtkDropTargetAsync* controller = platform->controller;
+  platform->widget = nullptr;
+  platform->controller = nullptr;
+  if (!widget) {
+    return;
+  }
+  if (controller) {
+    gtk_widget_remove_controller(widget, GTK_EVENT_CONTROLLER(controller));
+  }
+  g_object_unref(widget);
+}
+#else
+namespace {
+enum TargetInfo : guint { kUriList = 0, kText = 1 };
 }  // namespace
 
 struct DropTarget::Impl::Platform {
@@ -214,5 +404,6 @@ void DropTarget::Impl::Unregister() {
   gtk_drag_dest_unset(widget);
   g_object_unref(widget);
 }
+#endif
 
 }  // namespace nativeapi

@@ -21,7 +21,7 @@ using Platform = ViewInternal::Impl::Platform;
 ViewInternal::NativeControl Adopt(GtkWidget* widget) {
   if (widget) {
     g_object_ref_sink(widget);
-    gtk_widget_show(widget);
+    gtk_widget_set_visible(widget, TRUE);
   }
   return ViewInternal::NativeControl{widget};
 }
@@ -31,8 +31,13 @@ GtkWidget* MakeLabel(const std::string& text) {
   if (!label) {
     return nullptr;
   }
+#if NATIVEAPI_GTK4
+  gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+  gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
+#else
   gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
   gtk_label_set_line_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
+#endif
   gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
   gtk_label_set_yalign(GTK_LABEL(label), 0.0f);
   return label;
@@ -44,7 +49,11 @@ GtkWidget* MakeEntry(const std::string& text, const Platform* platform) {
   if (!entry) {
     return nullptr;
   }
+#if NATIVEAPI_GTK4
+  gtk_editable_set_text(GTK_EDITABLE(entry), text.c_str());
+#else
   gtk_entry_set_text(GTK_ENTRY(entry), text.c_str());
+#endif
   gtk_entry_set_has_frame(GTK_ENTRY(entry), (!platform || platform->bordered) ? TRUE : FALSE);
   if (platform) {
     gtk_entry_set_visibility(GTK_ENTRY(entry), platform->secure ? FALSE : TRUE);
@@ -67,7 +76,11 @@ GtkWidget* MakeTextView(const std::string& text,
   *text_view = nullptr;
   *placeholder_label = nullptr;
   GtkWidget* overlay = gtk_overlay_new();
+#if NATIVEAPI_GTK4
+  GtkWidget* scrolled = gtk_scrolled_window_new();
+#else
   GtkWidget* scrolled = gtk_scrolled_window_new(nullptr, nullptr);
+#endif
   GtkWidget* view = gtk_text_view_new();
   GtkWidget* label = gtk_label_new(platform.placeholder ? platform.placeholder->c_str() : "");
   if (!overlay || !scrolled || !view || !label) {
@@ -81,8 +94,13 @@ GtkWidget* MakeTextView(const std::string& text,
   }
   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_AUTOMATIC,
                                  GTK_POLICY_AUTOMATIC);
+#if NATIVEAPI_GTK4
+  gtk_scrolled_window_set_has_frame(GTK_SCROLLED_WINDOW(scrolled),
+                                    platform.bordered ? TRUE : FALSE);
+#else
   gtk_scrolled_window_set_shadow_type(GTK_SCROLLED_WINDOW(scrolled),
                                       platform.bordered ? GTK_SHADOW_IN : GTK_SHADOW_NONE);
+#endif
   gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(view), GTK_WRAP_WORD_CHAR);
   gtk_text_view_set_editable(GTK_TEXT_VIEW(view), platform.editable ? TRUE : FALSE);
   gtk_text_view_set_justification(GTK_TEXT_VIEW(view), ToGtkJustification(platform.text_alignment));
@@ -90,9 +108,13 @@ GtkWidget* MakeTextView(const std::string& text,
   if (buffer) {
     gtk_text_buffer_set_text(buffer, text.c_str(), -1);
   }
+#if NATIVEAPI_GTK4
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled), view);
+#else
   gtk_container_add(GTK_CONTAINER(scrolled), view);
   gtk_widget_show(view);
   gtk_widget_show(scrolled);
+#endif
 
   gtk_label_set_xalign(GTK_LABEL(label), ToGtkXAlign(platform.text_alignment));
   gtk_widget_set_halign(label, GTK_ALIGN_FILL);
@@ -100,11 +122,17 @@ GtkWidget* MakeTextView(const std::string& text,
   gtk_widget_set_margin_start(label, platform.bordered ? 6 : 0);
   gtk_widget_set_margin_end(label, platform.bordered ? 6 : 0);
   gtk_widget_set_margin_top(label, platform.bordered ? 4 : 0);
+#if NATIVEAPI_GTK4
+  gtk_widget_add_css_class(label, "dim-label");
+  gtk_overlay_set_child(GTK_OVERLAY(overlay), scrolled);
+  gtk_overlay_add_overlay(GTK_OVERLAY(overlay), label);
+  gtk_widget_set_can_target(label, FALSE);
+#else
   gtk_style_context_add_class(gtk_widget_get_style_context(label), "dim-label");
-
   gtk_container_add(GTK_CONTAINER(overlay), scrolled);
   gtk_overlay_add_overlay(GTK_OVERLAY(overlay), label);
   gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(overlay), label, TRUE);
+#endif
 
   *text_view = GTK_TEXT_VIEW(view);
   *placeholder_label = GTK_LABEL(label);
@@ -291,7 +319,11 @@ void TextField::SetText(const std::string& text) {
       gtk_text_buffer_set_text(buffer, text.c_str(), -1);
     }
   } else if (GTK_IS_ENTRY(platform.widget)) {
+#if NATIVEAPI_GTK4
+    gtk_editable_set_text(GTK_EDITABLE(platform.widget), text.c_str());
+#else
     gtk_entry_set_text(GTK_ENTRY(platform.widget), text.c_str());
+#endif
   }
   --platform.suppress_changed;
 }
@@ -434,6 +466,23 @@ void TextField::SetBordered(bool is_bordered) {
     return;
   }
   platform.bordered = is_bordered;
+#if NATIVEAPI_GTK4
+  if (platform.text_view && platform.widget && GTK_IS_OVERLAY(platform.widget)) {
+    GtkWidget* scrolled = gtk_overlay_get_child(GTK_OVERLAY(platform.widget));
+    if (scrolled && GTK_IS_SCROLLED_WINDOW(scrolled)) {
+      gtk_scrolled_window_set_has_frame(GTK_SCROLLED_WINDOW(scrolled),
+                                        is_bordered ? TRUE : FALSE);
+    }
+    if (platform.placeholder_label) {
+      GtkWidget* lbl = GTK_WIDGET(platform.placeholder_label);
+      gtk_widget_set_margin_start(lbl, is_bordered ? 6 : 0);
+      gtk_widget_set_margin_end(lbl, is_bordered ? 6 : 0);
+      gtk_widget_set_margin_top(lbl, is_bordered ? 4 : 0);
+    }
+  } else if (platform.widget && GTK_IS_ENTRY(platform.widget)) {
+    gtk_entry_set_has_frame(GTK_ENTRY(platform.widget), is_bordered ? TRUE : FALSE);
+  }
+#else
   if (platform.text_view && platform.widget && GTK_IS_BIN(platform.widget)) {
     GtkWidget* scrolled = gtk_bin_get_child(GTK_BIN(platform.widget));
     if (scrolled && GTK_IS_SCROLLED_WINDOW(scrolled)) {
@@ -449,6 +498,7 @@ void TextField::SetBordered(bool is_bordered) {
   } else if (platform.widget && GTK_IS_ENTRY(platform.widget)) {
     gtk_entry_set_has_frame(GTK_ENTRY(platform.widget), is_bordered ? TRUE : FALSE);
   }
+#endif
   platform.ApplyCss();
   pimpl_->InvalidateIntrinsicSize();
 }
@@ -548,6 +598,7 @@ TextRange TextField::GetSelection() const {
 }
 
 bool TextField::IsComposing() const {
+#if !NATIVEAPI_GTK4
   auto& platform = *pimpl_->platform;
   if (platform.widget && GTK_IS_ENTRY(platform.widget)) {
     PangoLayout* layout = gtk_entry_get_layout(GTK_ENTRY(platform.widget));
@@ -559,6 +610,7 @@ bool TextField::IsComposing() const {
       }
     }
   }
+#endif
   return false;
 }
 
