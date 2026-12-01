@@ -204,6 +204,16 @@ FFI_PLUGIN_EXPORT
 char* native_window_taskbar_get_overlay_icon_description(native_window_taskbar_t window_taskbar);
 
 FFI_PLUGIN_EXPORT
+bool native_window_taskbar_set_thumbnail(native_window_taskbar_t window_taskbar, native_image_t thumbnail);
+
+/// Caller owns the returned handle; release it with native_image_free().
+FFI_PLUGIN_EXPORT
+native_image_t native_window_taskbar_get_thumbnail(native_window_taskbar_t window_taskbar);
+
+FFI_PLUGIN_EXPORT
+bool native_window_taskbar_reset_thumbnail(native_window_taskbar_t window_taskbar);
+
+FFI_PLUGIN_EXPORT
 bool native_window_taskbar_add_thumbnail_button(native_window_taskbar_t window_taskbar, native_taskbar_thumbnail_button_t button);
 
 FFI_PLUGIN_EXPORT

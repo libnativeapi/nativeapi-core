@@ -213,6 +213,18 @@ std::string WindowTaskbar::GetOverlayIconDescription() const {
   return pimpl_->GetOverlayIconDescription();
 }
 
+bool WindowTaskbar::SetThumbnail(std::shared_ptr<Image> thumbnail) {
+  return pimpl_->SetThumbnail(std::move(thumbnail));
+}
+
+std::shared_ptr<Image> WindowTaskbar::GetThumbnail() const {
+  return pimpl_->GetThumbnail();
+}
+
+bool WindowTaskbar::ResetThumbnail() {
+  return pimpl_->ResetThumbnail();
+}
+
 bool WindowTaskbar::AddThumbnailButton(std::shared_ptr<TaskbarThumbnailButton> button) {
   if (!button) {
     return false;

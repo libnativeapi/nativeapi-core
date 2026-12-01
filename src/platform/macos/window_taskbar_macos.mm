@@ -27,6 +27,10 @@ bool WindowTaskbar::Impl::SetOverlayIcon(std::shared_ptr<Image>, const std::stri
 std::shared_ptr<Image> WindowTaskbar::Impl::GetOverlayIcon() const { return nullptr; }
 std::string WindowTaskbar::Impl::GetOverlayIconDescription() const { return {}; }
 
+bool WindowTaskbar::Impl::SetThumbnail(std::shared_ptr<Image>) { return false; }
+std::shared_ptr<Image> WindowTaskbar::Impl::GetThumbnail() const { return nullptr; }
+bool WindowTaskbar::Impl::ResetThumbnail() { return false; }
+
 bool WindowTaskbar::Impl::AddThumbnailButton(std::shared_ptr<TaskbarThumbnailButton>) {
   return false;
 }

@@ -1,6 +1,8 @@
 // clang-format off
 #include <windows.h>
 #include <commctrl.h>
+#include <dwmapi.h>
+#include <gdiplus.h>
 #include <shobjidl.h>
 // clang-format on
 
@@ -9,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstring>
 #include <cwchar>
 #include <memory>
 #include <mutex>
@@ -22,6 +25,19 @@
 #include "string_utils_windows.h"
 #include "ui_thread_windows.h"
 #include "window_taskbar_windows.h"
+
+#pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "gdiplus.lib")
+
+#ifndef PW_RENDERFULLCONTENT
+#define PW_RENDERFULLCONTENT 0x00000002
+#endif
+#ifndef WM_DWMSENDICONICTHUMBNAIL
+#define WM_DWMSENDICONICTHUMBNAIL 0x0323
+#endif
+#ifndef WM_DWMSENDICONICLIVEPREVIEWBITMAP
+#define WM_DWMSENDICONICLIVEPREVIEWBITMAP 0x0326
+#endif
 
 namespace nativeapi {
 
@@ -85,6 +101,232 @@ void CopyTruncatedTooltip(WCHAR (&dest)[260], const std::wstring& src) {
     wmemcpy(dest, src.data(), len);
   }
   dest[len] = L'\0';
+}
+
+// Creates a 32bpp top-down DIB section initialized to zero (transparent).
+HBITMAP CreateTopDownDib(int width, int height, void** out_bits) {
+  if (width <= 0 || height <= 0) {
+    return nullptr;
+  }
+  BITMAPINFO bmi{};
+  bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bmi.bmiHeader.biWidth = width;
+  bmi.bmiHeader.biHeight = -height;  // Negative height = top-down DIB.
+  bmi.bmiHeader.biPlanes = 1;
+  bmi.bmiHeader.biBitCount = 32;
+  bmi.bmiHeader.biCompression = BI_RGB;
+
+  void* bits = nullptr;
+  HBITMAP hbmp = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+  if (!hbmp || !bits) {
+    if (hbmp) {
+      DeleteObject(hbmp);
+    }
+    return nullptr;
+  }
+  if (out_bits) {
+    *out_bits = bits;
+  }
+  return hbmp;
+}
+
+std::unique_ptr<Gdiplus::Bitmap> CloneImageBitmap(const Image* image) {
+  if (!image) {
+    return nullptr;
+  }
+  auto* source = static_cast<Gdiplus::Bitmap*>(image->GetNativeObject());
+  if (!source || source->GetLastStatus() != Gdiplus::Ok) {
+    return nullptr;
+  }
+  const UINT w = source->GetWidth();
+  const UINT h = source->GetHeight();
+  if (w == 0 || h == 0) {
+    return nullptr;
+  }
+  auto copy = std::make_unique<Gdiplus::Bitmap>(static_cast<INT>(w), static_cast<INT>(h),
+                                                PixelFormat32bppARGB);
+  if (copy->GetLastStatus() != Gdiplus::Ok) {
+    return nullptr;
+  }
+  Gdiplus::Graphics g(copy.get());
+  g.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
+  if (g.DrawImage(source, 0, 0, static_cast<INT>(w), static_cast<INT>(h)) != Gdiplus::Ok) {
+    return nullptr;
+  }
+  return copy;
+}
+
+// Renders the thumbnail onto a 32bpp DIB over an opaque black background so DWM
+// always receives valid alpha instead of compositing transparent pixels.
+HBITMAP RenderThumbnailToDib(Gdiplus::Bitmap* bitmap, int width, int height) {
+  if (!bitmap || width <= 0 || height <= 0) {
+    return nullptr;
+  }
+  void* bits = nullptr;
+  HBITMAP hbmp = CreateTopDownDib(width, height, &bits);
+  if (!hbmp) {
+    return nullptr;
+  }
+  {
+    Gdiplus::Bitmap canvas(width, height, width * 4, PixelFormat32bppARGB,
+                           static_cast<BYTE*>(bits));
+    Gdiplus::Graphics g(&canvas);
+    g.Clear(Gdiplus::Color(255, 0, 0, 0));
+    g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+    g.DrawImage(bitmap, 0, 0, width, height);
+  }
+  GdiFlush();
+  return hbmp;
+}
+
+// Fallback Aero Peek live preview when the window is minimized or live capture
+// fails: draws the custom thumbnail centered on an opaque dark backdrop.
+HBITMAP ComposeCoverPreviewDib(Gdiplus::Bitmap* bitmap, int width, int height) {
+  if (width <= 0 || height <= 0) {
+    return nullptr;
+  }
+  void* bits = nullptr;
+  HBITMAP hbmp = CreateTopDownDib(width, height, &bits);
+  if (!hbmp) {
+    return nullptr;
+  }
+  {
+    Gdiplus::Bitmap canvas(width, height, width * 4, PixelFormat32bppARGB,
+                           static_cast<BYTE*>(bits));
+    Gdiplus::Graphics g(&canvas);
+    g.Clear(Gdiplus::Color(255, 32, 32, 32));
+    if (bitmap) {
+      g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+      const float img_w = static_cast<float>(bitmap->GetWidth());
+      const float img_h = static_cast<float>(bitmap->GetHeight());
+      if (img_w > 0.0f && img_h > 0.0f) {
+        const float box = static_cast<float>((std::min)(width, height)) * 0.4f;
+        const float scale = (std::min)(box / img_w, box / img_h);
+        const int dw = (std::max)(1, static_cast<int>(img_w * scale));
+        const int dh = (std::max)(1, static_cast<int>(img_h * scale));
+        g.DrawImage(bitmap, (width - dw) / 2, (height - dh) / 2, dw, dh);
+      }
+    }
+  }
+  GdiFlush();
+  return hbmp;
+}
+
+// Normalizes alpha on PrintWindow captures; returns false if the entire buffer
+// is zeroed (nothing was captured).
+bool NormalizeCapturedAlpha(void* bits, int width, int height) {
+  auto* pixels = static_cast<BYTE*>(bits);
+  const size_t count = static_cast<size_t>(width) * static_cast<size_t>(height);
+
+  bool has_alpha = false;
+  bool has_color = false;
+  for (size_t i = 0; i < count; ++i) {
+    const BYTE* px = pixels + i * 4;
+    if (px[3] != 0) {
+      has_alpha = true;
+      break;
+    }
+    if (!has_color && (px[0] | px[1] | px[2]) != 0) {
+      has_color = true;
+    }
+  }
+  if (has_alpha) {
+    return true;
+  }
+  if (!has_color) {
+    return false;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    pixels[i * 4 + 3] = 255;
+  }
+  return true;
+}
+
+// Captures the live window contents into a 32bpp top-down DIB cropped to DWM's
+// visible extended frame bounds so invisible resize borders are excluded.
+HBITMAP CaptureWindowToDib(HWND hwnd) {
+  RECT win_rect{};
+  if (!GetWindowRect(hwnd, &win_rect)) {
+    return nullptr;
+  }
+  const int full_w = win_rect.right - win_rect.left;
+  const int full_h = win_rect.bottom - win_rect.top;
+  if (full_w <= 0 || full_h <= 0) {
+    return nullptr;
+  }
+
+  int crop_x = 0;
+  int crop_y = 0;
+  int crop_w = full_w;
+  int crop_h = full_h;
+  RECT frame_rect{};
+  if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &frame_rect,
+                                      sizeof(frame_rect)))) {
+    const int x = frame_rect.left - win_rect.left;
+    const int y = frame_rect.top - win_rect.top;
+    const int w = frame_rect.right - frame_rect.left;
+    const int h = frame_rect.bottom - frame_rect.top;
+    if (x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= full_w && y + h <= full_h) {
+      crop_x = x;
+      crop_y = y;
+      crop_w = w;
+      crop_h = h;
+    }
+  }
+
+  HDC screen_dc = GetDC(nullptr);
+  if (!screen_dc) {
+    return nullptr;
+  }
+  HDC mem_dc = CreateCompatibleDC(screen_dc);
+  ReleaseDC(nullptr, screen_dc);
+  if (!mem_dc) {
+    return nullptr;
+  }
+
+  void* full_bits = nullptr;
+  HBITMAP full_bmp = CreateTopDownDib(full_w, full_h, &full_bits);
+  if (!full_bmp) {
+    DeleteDC(mem_dc);
+    return nullptr;
+  }
+
+  HGDIOBJ old_obj = SelectObject(mem_dc, full_bmp);
+  // PW_RENDERFULLCONTENT captures hardware-accelerated / DWM-composed content
+  // (such as Flutter ANGLE/D3D surfaces) instead of a blank GDI buffer.
+  const BOOL captured = PrintWindow(hwnd, mem_dc, PW_RENDERFULLCONTENT);
+  SelectObject(mem_dc, old_obj);
+  DeleteDC(mem_dc);
+  GdiFlush();
+
+  if (!captured || !NormalizeCapturedAlpha(full_bits, full_w, full_h)) {
+    DeleteObject(full_bmp);
+    return nullptr;
+  }
+
+  if (crop_w == full_w && crop_h == full_h) {
+    return full_bmp;
+  }
+
+  void* crop_bits = nullptr;
+  HBITMAP crop_bmp = CreateTopDownDib(crop_w, crop_h, &crop_bits);
+  if (!crop_bmp) {
+    return full_bmp;
+  }
+
+  // Row-wise copy preserves the 32bpp alpha channel reliably (unlike BitBlt).
+  const BYTE* src =
+      static_cast<const BYTE*>(full_bits) +
+      (static_cast<size_t>(crop_y) * static_cast<size_t>(full_w) + static_cast<size_t>(crop_x)) * 4;
+  BYTE* dst = static_cast<BYTE*>(crop_bits);
+  for (int row = 0; row < crop_h; ++row) {
+    std::memcpy(dst, src, static_cast<size_t>(crop_w) * 4);
+    src += static_cast<size_t>(full_w) * 4;
+    dst += static_cast<size_t>(crop_w) * 4;
+  }
+
+  DeleteObject(full_bmp);
+  return crop_bmp;
 }
 
 template <typename Work>
@@ -350,6 +592,74 @@ class TaskbarState : public std::enable_shared_from_this<TaskbarState> {
     return overlay_description_;
   }
 
+  bool SetThumbnail(std::shared_ptr<Image> thumbnail) {
+    if (!thumbnail) {
+      return ResetThumbnail();
+    }
+    auto self = shared_from_this();
+    return RunOnWindowThread(hwnd_, [self, thumbnail = std::move(thumbnail)]() mutable {
+      if (!self->EnsureReadyOnWindowThread()) {
+        return false;
+      }
+      auto cloned = CloneImageBitmap(thumbnail.get());
+      if (!cloned) {
+        return false;
+      }
+      BOOL enable = TRUE;
+      const HRESULT hr_force = DwmSetWindowAttribute(
+          self->hwnd_, DWMWA_FORCE_ICONIC_REPRESENTATION, &enable, sizeof(enable));
+      const HRESULT hr_has =
+          SUCCEEDED(hr_force)
+              ? DwmSetWindowAttribute(self->hwnd_, DWMWA_HAS_ICONIC_BITMAP, &enable, sizeof(enable))
+              : hr_force;
+      if (FAILED(hr_force) || FAILED(hr_has)) {
+        if (!self->custom_thumbnail_active_ && SUCCEEDED(hr_force)) {
+          BOOL disable = FALSE;
+          DwmSetWindowAttribute(self->hwnd_, DWMWA_FORCE_ICONIC_REPRESENTATION, &disable,
+                                sizeof(disable));
+        }
+        return false;
+      }
+      self->thumbnail_bitmap_ = std::move(cloned);
+      self->custom_thumbnail_active_ = true;
+      {
+        std::lock_guard<std::mutex> lock(self->mutex_);
+        self->thumbnail_image_ = std::move(thumbnail);
+      }
+      DwmInvalidateIconicBitmaps(self->hwnd_);
+      return true;
+    });
+  }
+
+  std::shared_ptr<Image> GetThumbnail() const {
+    if (!IsAlive()) {
+      return nullptr;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    return thumbnail_image_;
+  }
+
+  bool ResetThumbnail() {
+    auto self = shared_from_this();
+    return RunOnWindowThread(hwnd_, [self] {
+      if (!self->EnsureReadyOnWindowThread()) {
+        return false;
+      }
+      self->custom_thumbnail_active_ = false;
+      self->thumbnail_bitmap_.reset();
+      {
+        std::lock_guard<std::mutex> lock(self->mutex_);
+        self->thumbnail_image_.reset();
+      }
+      BOOL disable = FALSE;
+      DwmSetWindowAttribute(self->hwnd_, DWMWA_FORCE_ICONIC_REPRESENTATION, &disable,
+                            sizeof(disable));
+      DwmSetWindowAttribute(self->hwnd_, DWMWA_HAS_ICONIC_BITMAP, &disable, sizeof(disable));
+      DwmInvalidateIconicBitmaps(self->hwnd_);
+      return true;
+    });
+  }
+
   bool InsertThumbnailButton(size_t index, std::shared_ptr<TaskbarThumbnailButton> button,
                              bool append) {
     auto self = shared_from_this();
@@ -592,10 +902,12 @@ class TaskbarState : public std::enable_shared_from_this<TaskbarState> {
     if (SetWindowSubclass(hwnd_, SubclassProc, kTaskbarSubclassId,
                           reinterpret_cast<DWORD_PTR>(this))) {
       subclass_installed_ = true;
-      // Allow Explorer's taskbar button notifications and toolbar clicks even
-      // when this process runs elevated (UIPI).
+      // Allow Explorer's taskbar button notifications, toolbar clicks, and DWM
+      // iconic thumbnail requests even when this process runs elevated (UIPI).
       ChangeWindowMessageFilterEx(hwnd_, GetTaskbarButtonCreatedMessage(), MSGFLT_ALLOW, nullptr);
       ChangeWindowMessageFilterEx(hwnd_, WM_COMMAND, MSGFLT_ALLOW, nullptr);
+      ChangeWindowMessageFilterEx(hwnd_, WM_DWMSENDICONICTHUMBNAIL, MSGFLT_ALLOW, nullptr);
+      ChangeWindowMessageFilterEx(hwnd_, WM_DWMSENDICONICLIVEPREVIEWBITMAP, MSGFLT_ALLOW, nullptr);
     }
   }
 
@@ -834,6 +1146,67 @@ class TaskbarState : public std::enable_shared_from_this<TaskbarState> {
     if (has_buttons) {
       SyncThumbnailToolbarOnWindowThread();
     }
+    if (custom_thumbnail_active_ && thumbnail_bitmap_) {
+      BOOL enable = TRUE;
+      DwmSetWindowAttribute(hwnd_, DWMWA_FORCE_ICONIC_REPRESENTATION, &enable, sizeof(enable));
+      DwmSetWindowAttribute(hwnd_, DWMWA_HAS_ICONIC_BITMAP, &enable, sizeof(enable));
+      DwmInvalidateIconicBitmaps(hwnd_);
+    }
+  }
+
+  bool SendIconicThumbnailOnWindowThread(int max_w, int max_h) {
+    if (!custom_thumbnail_active_ || !thumbnail_bitmap_) {
+      return false;
+    }
+    if (max_w <= 0) {
+      max_w = 200;
+    }
+    if (max_h <= 0) {
+      max_h = 200;
+    }
+    const float img_w = static_cast<float>(thumbnail_bitmap_->GetWidth());
+    const float img_h = static_cast<float>(thumbnail_bitmap_->GetHeight());
+    if (img_w <= 0.0f || img_h <= 0.0f) {
+      return false;
+    }
+    const float scale =
+        (std::min)(static_cast<float>(max_w) / img_w, static_cast<float>(max_h) / img_h);
+    const int target_w = (std::max)(1, static_cast<int>(img_w * scale));
+    const int target_h = (std::max)(1, static_cast<int>(img_h * scale));
+
+    HBITMAP hbmp = RenderThumbnailToDib(thumbnail_bitmap_.get(), target_w, target_h);
+    if (hbmp) {
+      DwmSetIconicThumbnail(hwnd_, hbmp, 0);
+      DeleteObject(hbmp);
+    }
+    return true;
+  }
+
+  bool SendIconicLivePreviewOnWindowThread() {
+    if (!custom_thumbnail_active_) {
+      return false;
+    }
+    HBITMAP hbmp = nullptr;
+    if (!IsIconic(hwnd_) && IsWindowVisible(hwnd_)) {
+      hbmp = CaptureWindowToDib(hwnd_);
+    }
+    if (!hbmp) {
+      RECT rc{};
+      WINDOWPLACEMENT placement{};
+      placement.length = sizeof(WINDOWPLACEMENT);
+      if (GetWindowPlacement(hwnd_, &placement)) {
+        rc = placement.rcNormalPosition;
+      } else if (!GetWindowRect(hwnd_, &rc)) {
+        return true;
+      }
+      hbmp = ComposeCoverPreviewDib(thumbnail_bitmap_.get(), rc.right - rc.left,
+                                    rc.bottom - rc.top);
+    }
+    if (hbmp) {
+      DwmSetIconicLivePreviewBitmap(hwnd_, hbmp, nullptr, 0);
+      DeleteObject(hbmp);
+    }
+    return true;
   }
 
   void HandleButtonClicked(size_t slot) {
@@ -878,7 +1251,10 @@ class TaskbarState : public std::enable_shared_from_this<TaskbarState> {
       detached.swap(buttons_);
       wrappers_.clear();
       overlay_image_.reset();
+      thumbnail_image_.reset();
     }
+    custom_thumbnail_active_ = false;
+    thumbnail_bitmap_.reset();
     for (const auto& button : detached) {
       if (button && Hooks().detach) {
         Hooks().detach(*button, this);
@@ -922,6 +1298,16 @@ class TaskbarState : public std::enable_shared_from_this<TaskbarState> {
           keep_alive->HandleButtonClicked(static_cast<size_t>(cmd_id - kThumbButtonBaseId));
           return 0;
         }
+      } else if (msg == WM_DWMSENDICONICTHUMBNAIL) {
+        auto keep_alive = raw_state->shared_from_this();
+        if (keep_alive->SendIconicThumbnailOnWindowThread(LOWORD(lp), HIWORD(lp))) {
+          return 0;
+        }
+      } else if (msg == WM_DWMSENDICONICLIVEPREVIEWBITMAP) {
+        auto keep_alive = raw_state->shared_from_this();
+        if (keep_alive->SendIconicLivePreviewOnWindowThread()) {
+          return 0;
+        }
       }
     }
     return DefSubclassProc(hwnd, msg, wp, lp);
@@ -944,6 +1330,10 @@ class TaskbarState : public std::enable_shared_from_this<TaskbarState> {
   std::string overlay_description_;
   std::wstring overlay_wdescription_;
   HICON overlay_hicon_ = nullptr;
+
+  std::shared_ptr<Image> thumbnail_image_;
+  std::unique_ptr<Gdiplus::Bitmap> thumbnail_bitmap_;
+  bool custom_thumbnail_active_ = false;
 
   std::vector<std::shared_ptr<TaskbarThumbnailButton>> buttons_;
   std::array<HICON, kMaxThumbnailButtons> slot_hicons_{};
@@ -1076,6 +1466,18 @@ std::shared_ptr<Image> WindowTaskbar::Impl::GetOverlayIcon() const {
 std::string WindowTaskbar::Impl::GetOverlayIconDescription() const {
   return (platform && platform->state) ? platform->state->GetOverlayIconDescription()
                                        : std::string();
+}
+
+bool WindowTaskbar::Impl::SetThumbnail(std::shared_ptr<Image> thumbnail) {
+  return platform && platform->state && platform->state->SetThumbnail(std::move(thumbnail));
+}
+
+std::shared_ptr<Image> WindowTaskbar::Impl::GetThumbnail() const {
+  return (platform && platform->state) ? platform->state->GetThumbnail() : nullptr;
+}
+
+bool WindowTaskbar::Impl::ResetThumbnail() {
+  return platform && platform->state && platform->state->ResetThumbnail();
 }
 
 bool WindowTaskbar::Impl::AddThumbnailButton(std::shared_ptr<TaskbarThumbnailButton> button) {
