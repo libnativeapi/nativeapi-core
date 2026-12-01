@@ -690,3 +690,12 @@ if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   add_test(NAME message_dialog_macos_sheet_test COMMAND message_dialog_macos_sheet_test)
   set_tests_properties(message_dialog_macos_sheet_test PROPERTIES TIMEOUT 15)
 endif()
+
+if(WIN32)
+  add_executable(window_fullscreen_hidden_titlebar_windows_test
+                 window_fullscreen_hidden_titlebar_windows_test.cpp)
+  target_link_libraries(window_fullscreen_hidden_titlebar_windows_test PRIVATE nativeapi)
+  add_test(NAME window_fullscreen_hidden_titlebar_windows_test
+           COMMAND window_fullscreen_hidden_titlebar_windows_test)
+  set_tests_properties(window_fullscreen_hidden_titlebar_windows_test PROPERTIES TIMEOUT 20)
+endif()
