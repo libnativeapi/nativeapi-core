@@ -95,6 +95,10 @@ typedef struct {
 typedef void (*native_taskbar_event_callback_t)(const native_taskbar_event_t* event, void* user_data);
 typedef void (*native_taskbar_event_callback_t_async)(const native_taskbar_event_t* event, native_event_delivery_t delivery, void* user_data);
 
+/// Frees everything the struct owns.
+FFI_PLUGIN_EXPORT
+void native_taskbar_flash_options_free(native_taskbar_flash_options_t* value);
+
 /// Creates a TaskbarThumbnailButton instance; release it with native_taskbar_thumbnail_button_free().
 FFI_PLUGIN_EXPORT
 native_taskbar_thumbnail_button_t native_taskbar_thumbnail_button_create(native_image_t icon, const char* tooltip);

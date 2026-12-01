@@ -87,6 +87,8 @@ class EventRequest;
 class EventDecision;
 class WindowTaskbar;
 class TaskbarThumbnailButton;
+class CaptureSource;
+class ScreenRecorder;
 namespace capi { class EventDelivery; }
 
 // ---------------------------------------------------------------------------
@@ -218,6 +220,14 @@ struct IdTypeTag<WindowTaskbar> {
 template <>
 struct IdTypeTag<TaskbarThumbnailButton> {
   static constexpr uint32_t value = 29;
+};
+template <>
+struct IdTypeTag<CaptureSource> {
+  static constexpr uint32_t value = 30;
+};
+template <>
+struct IdTypeTag<ScreenRecorder> {
+  static constexpr uint32_t value = 31;
 };
 
 /**

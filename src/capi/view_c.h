@@ -162,6 +162,10 @@ typedef struct {
 typedef void (*native_view_event_callback_t)(const native_view_event_t* event, void* user_data);
 typedef void (*native_view_event_callback_t_async)(const native_view_event_t* event, native_event_delivery_t delivery, void* user_data);
 
+/// Frees everything the struct owns.
+FFI_PLUGIN_EXPORT
+void native_text_range_free(native_text_range_t* value);
+
 /// Creates a View instance; release it with native_view_free().
 FFI_PLUGIN_EXPORT
 native_view_t native_view_create(void);

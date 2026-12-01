@@ -19,6 +19,12 @@
 #include "image_c.h"
 #include "../window_taskbar.h"
 
+void native_taskbar_flash_options_free(native_taskbar_flash_options_t* value) {
+  if (!value) {
+    return;
+  }
+}
+
 native_taskbar_thumbnail_button_t native_taskbar_thumbnail_button_create(native_image_t icon, const char* tooltip) {
   try {
     auto icon_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Image>(icon);
