@@ -23,6 +23,10 @@
 namespace nativeapi::detail {
 namespace {
 constexpr int kMaxDimension = 32768;
+std::string PathToUtf8(const std::filesystem::path& path) {
+  auto utf8 = path.u8string();
+  return std::string(reinterpret_cast<const char*>(utf8.data()), utf8.size());
+}
 bool FrameValid(const CaptureFrame& frame) {
   return frame.width > 0 && frame.height > 0 && frame.width <= kMaxDimension &&
       frame.height <= kMaxDimension &&
@@ -69,7 +73,7 @@ bool ValidRecordingPath(const std::string& path) {
   try {
     auto p = std::filesystem::u8path(path);
     if (!p.is_absolute()) return false;
-    auto extension = p.extension().u8string();
+    auto extension = PathToUtf8(p.extension());
     std::transform(extension.begin(), extension.end(), extension.begin(),
                    [](unsigned char c) { return char(std::tolower(c)); });
     return extension == ".mp4";
@@ -142,8 +146,8 @@ bool CaptureOutputFile::Create(const std::string& destination, std::string& erro
       auto directory = path.parent_path() /
           (".nativeapi-recording-" + std::to_string(random()) + "-" + std::to_string(random()));
       if (std::filesystem::create_directory(directory, ec)) {
-        directory_ = directory.u8string();
-        temporary_ = (directory / "video.mp4").u8string();
+        directory_ = PathToUtf8(directory);
+        temporary_ = PathToUtf8(directory / "video.mp4");
         destination_ = destination;
         return true;
       }
