@@ -1,6 +1,11 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+// C++/WinRT headers included under C++17 pull in <experimental/coroutine>,
+// which MSVC 14.52+ (VS 2026) rejects with STL1011 unless silenced.
+#ifndef _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
+#define _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
+#endif
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
