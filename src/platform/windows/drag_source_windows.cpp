@@ -3,8 +3,12 @@
 #include <ole2.h>
 #include <shellapi.h>
 #include <shlobj.h>
-// clang-format on
+#include <algorithm>
+// gdiplus.h spells min / max unqualified and breaks under NOMINMAX without these.
+using std::max;
+using std::min;
 #include <gdiplus.h>
+// clang-format on
 
 #include <memory>
 #include <string>

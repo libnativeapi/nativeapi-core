@@ -3,7 +3,13 @@
 #include "winui3_runtime_windows.h"
 #undef GetCurrentTime
 
+// clang-format off
+#include <algorithm>
+// gdiplus.h spells min / max unqualified and breaks under NOMINMAX without these.
+using std::max;
+using std::min;
 #include <gdiplus.h>
+// clang-format on
 #include <robuffer.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Storage.Streams.h>

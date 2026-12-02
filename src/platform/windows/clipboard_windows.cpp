@@ -1,14 +1,18 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+// clang-format off
 // Windows headers must precede GDI+ and shell declarations.
 #include <windows.h>
-
+#include <algorithm>
+// gdiplus.h spells min / max unqualified and breaks under NOMINMAX without these.
+using std::max;
+using std::min;
 #include <gdiplus.h>
 #include <shellapi.h>
 #include <shlobj.h>
+// clang-format on
 
-#include <algorithm>
 #include <climits>
 #include <cstdio>
 #include <cstring>
