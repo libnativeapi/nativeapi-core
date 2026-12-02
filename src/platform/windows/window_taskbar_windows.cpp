@@ -2,11 +2,14 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <algorithm>
+// gdiplus.h spells min / max unqualified and breaks under NOMINMAX without these.
+using std::max;
+using std::min;
 #include <gdiplus.h>
 #include <shobjidl.h>
 // clang-format on
 
-#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
