@@ -47,11 +47,23 @@ UrlOpenResult ValidateUrl(const std::string& raw_url) {
   }
 
   const std::string scheme = ToLower(url.substr(0, scheme_separator));
-  if (scheme != "http" && scheme != "https") {
+  auto is_valid_scheme = [](const std::string& s) {
+    if (s.empty() || !std::isalpha(static_cast<unsigned char>(s[0]))) {
+      return false;
+    }
+    for (size_t i = 1; i < s.size(); ++i) {
+      const unsigned char ch = static_cast<unsigned char>(s[i]);
+      if (!std::isalnum(ch) && ch != '+' && ch != '-' && ch != '.') {
+        return false;
+      }
+    }
+    return true;
+  };
+  if (!is_valid_scheme(scheme)) {
     UrlOpenResult result;
     result.success = false;
     result.error_code = UrlOpenErrorCode::kInvalidUrlUnsupportedScheme;
-    result.error_message = "Only http and https URLs are supported.";
+    result.error_message = "URL scheme is invalid.";
     return result;
   }
 
