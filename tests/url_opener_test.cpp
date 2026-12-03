@@ -27,8 +27,31 @@ int RunTests() {
   }
 
   {
-    if (opener.CanOpen("mailto:test@example.com")) {
-      std::cerr << "Expected CanOpen to return false for unsupported scheme." << std::endl;
+    if (opener.CanOpen("123:invalid")) {
+      std::cerr << "Expected CanOpen to return false for invalid scheme starting with digit."
+                << std::endl;
+      return 1;
+    }
+  }
+
+  {
+    if (opener.CanOpen("ht_tp://example.com")) {
+      std::cerr << "Expected CanOpen to return false for invalid scheme with underscore."
+                << std::endl;
+      return 1;
+    }
+  }
+
+  {
+    if (!opener.CanOpen("mailto:test@example.com")) {
+      std::cerr << "Expected CanOpen to return true for a valid mailto URL." << std::endl;
+      return 1;
+    }
+  }
+
+  {
+    if (!opener.CanOpen("x-apple.systempreferences:com.apple.preference.security")) {
+      std::cerr << "Expected CanOpen to return true for a valid RFC 3986 scheme." << std::endl;
       return 1;
     }
   }
@@ -67,9 +90,9 @@ int RunTests() {
   }
 
   {
-    UrlOpenResult result = opener.Open("mailto:test@example.com");
+    UrlOpenResult result = opener.Open("123:invalid");
     if (result.success || result.error_code != UrlOpenErrorCode::kInvalidUrlUnsupportedScheme) {
-      std::cerr << "Expected Open('mailto:...') to fail with kInvalidUrlUnsupportedScheme."
+      std::cerr << "Expected Open('123:invalid') to fail with kInvalidUrlUnsupportedScheme."
                 << std::endl;
       return 1;
     }
