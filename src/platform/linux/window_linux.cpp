@@ -645,6 +645,22 @@ bool Window::IsAlwaysOnTop() const {
   return pimpl_->always_on_top_;
 }
 
+bool Window::SetLevel(WindowLevel level) {
+  if (!pimpl_->widget_) return false;
+  SetAlwaysOnTop(level != WindowLevel::Normal);
+  g_object_set_data(G_OBJECT(pimpl_->widget_), "NativeAPIGtk4WindowLevel",
+                    GINT_TO_POINTER(static_cast<int>(level)));
+  return true;
+}
+
+WindowLevel Window::GetLevel() const {
+  if (!pimpl_->widget_ || !IsAlwaysOnTop()) return WindowLevel::Normal;
+  int stored = GPOINTER_TO_INT(
+      g_object_get_data(G_OBJECT(pimpl_->widget_), "NativeAPIGtk4WindowLevel"));
+  auto level = static_cast<WindowLevel>(stored);
+  return level == WindowLevel::Normal ? WindowLevel::Floating : level;
+}
+
 void Window::SetAlwaysOnBottom(bool is_always_on_bottom) {
   pimpl_->always_on_bottom_ = is_always_on_bottom;
   if (is_always_on_bottom) {
@@ -3026,6 +3042,22 @@ bool Window::IsAlwaysOnTop() const {
 #endif
   GdkWindowState state = gdk_window_get_state(pimpl_->gdk_window_);
   return state & GDK_WINDOW_STATE_ABOVE;
+}
+
+bool Window::SetLevel(WindowLevel level) {
+  if (!pimpl_->gtk_window_) return false;
+  SetAlwaysOnTop(level != WindowLevel::Normal);
+  g_object_set_data(G_OBJECT(pimpl_->gtk_window_), "NativeAPIWindowLevel",
+                    GINT_TO_POINTER(static_cast<int>(level)));
+  return true;
+}
+
+WindowLevel Window::GetLevel() const {
+  if (!pimpl_->gtk_window_ || !IsAlwaysOnTop()) return WindowLevel::Normal;
+  int stored = GPOINTER_TO_INT(
+      g_object_get_data(G_OBJECT(pimpl_->gtk_window_), "NativeAPIWindowLevel"));
+  auto level = static_cast<WindowLevel>(stored);
+  return level == WindowLevel::Normal ? WindowLevel::Floating : level;
 }
 
 void Window::SetAlwaysOnBottom(bool is_always_on_bottom) {

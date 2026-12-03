@@ -2207,6 +2207,28 @@ bool Window::IsAlwaysOnTop() const {
   return (exStyle & WS_EX_TOPMOST) != 0;
 }
 
+bool Window::SetLevel(WindowLevel level) {
+  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_))
+    return false;
+  const bool topmost = level != WindowLevel::Normal;
+  SetAlwaysOnTop(topmost);
+  SetPropW(pimpl_->hwnd_, L"NativeAPIWindowLevel",
+           reinterpret_cast<HANDLE>(static_cast<intptr_t>(level)));
+  return true;
+}
+
+WindowLevel Window::GetLevel() const {
+  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_))
+    return WindowLevel::Normal;
+  if (!IsAlwaysOnTop())
+    return WindowLevel::Normal;
+  HANDLE prop = GetPropW(pimpl_->hwnd_, L"NativeAPIWindowLevel");
+  if (!prop)
+    return WindowLevel::Floating;
+  auto level = static_cast<WindowLevel>(reinterpret_cast<intptr_t>(prop));
+  return level == WindowLevel::Normal ? WindowLevel::Floating : level;
+}
+
 void Window::SetAlwaysOnBottom(bool is_always_on_bottom) {
   detail::WindowPropertyScope property_scope(*this);
   pimpl_->always_on_bottom_ = is_always_on_bottom;

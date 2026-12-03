@@ -448,6 +448,14 @@ bool Window::IsAlwaysOnTop() const {
   return Cached(pimpl_->state_, &ohos::WindowState::always_on_top);
 }
 
+bool Window::SetLevel(WindowLevel /*level*/) {
+  return false;
+}
+
+WindowLevel Window::GetLevel() const {
+  return WindowLevel::Normal;
+}
+
 void Window::SetAlwaysOnBottom(bool is_always_on_bottom) {
   // not supported on OpenHarmony
 }

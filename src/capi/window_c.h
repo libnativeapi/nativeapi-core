@@ -56,6 +56,13 @@ typedef enum {
 } native_window_corner_preference_t;
 
 typedef enum {
+  NATIVE_WINDOW_LEVEL_NORMAL = 0,
+  NATIVE_WINDOW_LEVEL_FLOATING = 1,
+  NATIVE_WINDOW_LEVEL_STATUS = 2,
+  NATIVE_WINDOW_LEVEL_SCREEN_SAVER = 3,
+} native_window_level_t;
+
+typedef enum {
   NATIVE_WINDOW_PROPERTY_TITLE = 0,
   NATIVE_WINDOW_PROPERTY_RESIZABLE = 1,
   NATIVE_WINDOW_PROPERTY_MOVABLE = 2,
@@ -364,6 +371,12 @@ FFI_PLUGIN_EXPORT
 bool native_window_is_always_on_top(native_window_t window);
 
 FFI_PLUGIN_EXPORT
+bool native_window_set_level(native_window_t window, native_window_level_t level);
+
+FFI_PLUGIN_EXPORT
+native_window_level_t native_window_get_level(native_window_t window);
+
+FFI_PLUGIN_EXPORT
 void native_window_set_always_on_bottom(native_window_t window, bool is_always_on_bottom);
 
 FFI_PLUGIN_EXPORT
@@ -636,6 +649,8 @@ inline native_window_dock_side_t to_c_window_dock_side(nativeapi::WindowDockSide
 inline nativeapi::WindowDockSide to_cpp_window_dock_side(native_window_dock_side_t value);
 inline native_window_corner_preference_t to_c_window_corner_preference(nativeapi::WindowCornerPreference value);
 inline nativeapi::WindowCornerPreference to_cpp_window_corner_preference(native_window_corner_preference_t value);
+inline native_window_level_t to_c_window_level(nativeapi::WindowLevel value);
+inline nativeapi::WindowLevel to_cpp_window_level(native_window_level_t value);
 inline native_window_property_t to_c_window_property(nativeapi::WindowProperty value);
 inline nativeapi::WindowProperty to_cpp_window_property(native_window_property_t value);
 inline native_window_occlusion_state_t to_c_window_occlusion_state(nativeapi::WindowOcclusionState value);
@@ -720,6 +735,36 @@ inline nativeapi::WindowCornerPreference to_cpp_window_corner_preference(native_
       return nativeapi::WindowCornerPreference::RoundSmall;
     default:
       return static_cast<nativeapi::WindowCornerPreference>(value);
+  }
+}
+
+inline native_window_level_t to_c_window_level(nativeapi::WindowLevel value) {
+  switch (value) {
+    case nativeapi::WindowLevel::Normal:
+      return NATIVE_WINDOW_LEVEL_NORMAL;
+    case nativeapi::WindowLevel::Floating:
+      return NATIVE_WINDOW_LEVEL_FLOATING;
+    case nativeapi::WindowLevel::Status:
+      return NATIVE_WINDOW_LEVEL_STATUS;
+    case nativeapi::WindowLevel::ScreenSaver:
+      return NATIVE_WINDOW_LEVEL_SCREEN_SAVER;
+    default:
+      return NATIVE_WINDOW_LEVEL_NORMAL;
+  }
+}
+
+inline nativeapi::WindowLevel to_cpp_window_level(native_window_level_t value) {
+  switch (value) {
+    case NATIVE_WINDOW_LEVEL_NORMAL:
+      return nativeapi::WindowLevel::Normal;
+    case NATIVE_WINDOW_LEVEL_FLOATING:
+      return nativeapi::WindowLevel::Floating;
+    case NATIVE_WINDOW_LEVEL_STATUS:
+      return nativeapi::WindowLevel::Status;
+    case NATIVE_WINDOW_LEVEL_SCREEN_SAVER:
+      return nativeapi::WindowLevel::ScreenSaver;
+    default:
+      return static_cast<nativeapi::WindowLevel>(value);
   }
 }
 

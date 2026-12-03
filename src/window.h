@@ -147,6 +147,21 @@ enum class WindowCornerPreference {
   RoundSmall
 };
 
+/**
+ * @brief Stacking level of a top-level window relative to system chrome.
+ * @see Window::SetLevel() for platform availability.
+ */
+enum class WindowLevel {
+  /** Normal application window stacking order. */
+  Normal,
+  /** Above normal windows; equivalent to SetAlwaysOnTop(true). */
+  Floating,
+  /** Above the menu bar / taskbar, e.g. status overlays. */
+  Status,
+  /** Above everything normally visible, including the Dock. */
+  ScreenSaver
+};
+
 /** Native window-server number; distinct from nativeapi's WindowId. */
 using WindowNumber = int64_t;
 
@@ -1168,6 +1183,38 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
    * @return true if window stays on top, false otherwise
    */
   bool IsAlwaysOnTop() const;
+
+  /**
+   * @brief Sets the stacking level of the window relative to system chrome.
+   *
+   * Higher levels keep the window above the menu bar, Dock, or taskbar.
+   * On macOS, levels at or above WindowLevel::Status also allow SetBounds()
+   * to span the full display without being constrained below the menu bar.
+   * Setting Floating, Status, or ScreenSaver implies always-on-top; setting
+   * Normal clears it.
+   *
+   * @param level The desired stacking level
+   * @return true if the level was applied, false if unsupported or invalid
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Maps to NSWindow levels (Normal, Floating,
+   *   Status, ScreenSaver) and skips AppKit frame clamping at Status and above.
+   * - Windows: ✅ Supported - Normal uses HWND_NOTOPMOST; Floating, Status and
+   *   ScreenSaver use HWND_TOPMOST (a borderless topmost window covers the taskbar).
+   * - Linux: ⚠️ Supported on X11 via _NET_WM_STATE_ABOVE; compositor-dependent on Wayland.
+   * - Android: ❌ Not applicable - Always returns false
+   * - iOS: ❌ Not applicable - Always returns false
+   * - OpenHarmony: ❌ Not applicable - Always returns false
+   */
+  bool SetLevel(WindowLevel level);
+
+  /**
+   * @brief Gets the current stacking level of the window.
+   *
+   * @return The current WindowLevel, or WindowLevel::Normal when unavailable.
+   * @see SetLevel() for platform availability.
+   */
+  WindowLevel GetLevel() const;
 
   /**
    * @brief Sets whether the window stays beneath all other normal windows.
