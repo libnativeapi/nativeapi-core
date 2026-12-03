@@ -3045,17 +3045,17 @@ bool Window::IsAlwaysOnTop() const {
 }
 
 bool Window::SetLevel(WindowLevel level) {
-  if (!pimpl_->gtk_window_) return false;
+  if (!pimpl_->gdk_window_) return false;
   SetAlwaysOnTop(level != WindowLevel::Normal);
-  g_object_set_data(G_OBJECT(pimpl_->gtk_window_), "NativeAPIWindowLevel",
+  g_object_set_data(G_OBJECT(pimpl_->gdk_window_), "NativeAPIWindowLevel",
                     GINT_TO_POINTER(static_cast<int>(level)));
   return true;
 }
 
 WindowLevel Window::GetLevel() const {
-  if (!pimpl_->gtk_window_ || !IsAlwaysOnTop()) return WindowLevel::Normal;
+  if (!pimpl_->gdk_window_ || !IsAlwaysOnTop()) return WindowLevel::Normal;
   int stored = GPOINTER_TO_INT(
-      g_object_get_data(G_OBJECT(pimpl_->gtk_window_), "NativeAPIWindowLevel"));
+      g_object_get_data(G_OBJECT(pimpl_->gdk_window_), "NativeAPIWindowLevel"));
   auto level = static_cast<WindowLevel>(stored);
   return level == WindowLevel::Normal ? WindowLevel::Floating : level;
 }
