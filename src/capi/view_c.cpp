@@ -25,6 +25,12 @@
 #include "window_c.h"
 #include "../view.h"
 
+void native_text_range_free(native_text_range_t* value) {
+  if (!value) {
+    return;
+  }
+}
+
 native_view_t native_view_create(void) {
   try {
     return nativeapi::HandleTable::GetInstance().Insert(
