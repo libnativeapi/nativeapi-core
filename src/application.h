@@ -113,6 +113,28 @@ enum class Brightness {
 };
 
 /**
+ * @brief Severity threshold for NativeAPI's internal diagnostic log.
+ *
+ * Logging is disabled (`LogLevel::Off`) by default unless configured via
+ * Application::SetLogLevel() or the `NATIVEAPI_LOG` / `NATIVEAPI_LOG_FILE`
+ * environment variables.
+ */
+enum class LogLevel {
+  /** Diagnostic logging disabled (default). */
+  Off,
+  /** Operation failures that produce a degraded result or caught exceptions. */
+  Error,
+  /** Recoverable runtime failures where the object remains usable. */
+  Warning,
+  /** Coarse lifecycle milestones. */
+  Info,
+  /** Diagnostic state changes and runtime capability fallbacks. */
+  Debug,
+  /** Verbose trace output. */
+  Trace
+};
+
+/**
  * @brief Event emitted when the operating system's light or dark appearance changes.
  */
 class ApplicationSystemBrightnessChangedEvent : public ApplicationEvent {
@@ -639,6 +661,47 @@ class Application : public EventEmitter<ApplicationEvent> {
    * @return Vector of shared pointers to all application windows
    */
   std::vector<std::shared_ptr<Window>> GetAllWindows() const;
+
+  /**
+   * @brief Sets the minimum severity written by NativeAPI's internal logger.
+   *
+   * Logging is disabled (`LogLevel::Off`) by default unless enabled via the
+   * `NATIVEAPI_LOG` or `NATIVEAPI_LOG_FILE` environment variables. Calling
+   * this overrides any environment-variable setting for the rest of the
+   * process lifetime.
+   *
+   * @param level Minimum log level to emit, or LogLevel::Off to disable logging
+   */
+  void SetLogLevel(LogLevel level);
+
+  /**
+   * @brief Gets the current minimum severity written by NativeAPI's internal logger.
+   *
+   * @return Current log level (`LogLevel::Off` when logging is disabled)
+   */
+  LogLevel GetLogLevel() const;
+
+  /**
+   * @brief Redirects NativeAPI's internal log output to a file.
+   *
+   * Lines are appended to the UTF-8 file path and flushed after each entry.
+   * Passing an empty string closes the current log file and returns output to
+   * the platform console (stderr on desktop plus OutputDebugString on Windows,
+   * logcat on Android, hilog on OpenHarmony).
+   *
+   * @param path UTF-8 path to the log file, or an empty string to log to the console
+   * @return true if the file was opened (or closed when `path` is empty), false
+   *         if the file could not be opened (keeping the previous destination)
+   */
+  bool SetLogFile(const std::string& path);
+
+  /**
+   * @brief Gets the current log file path.
+   *
+   * @return UTF-8 path of the active log file, or an empty string when logging
+   *         to the platform console
+   */
+  std::string GetLogFile() const;
 
  protected:
   void StartEventListening() override;

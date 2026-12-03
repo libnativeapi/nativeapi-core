@@ -55,9 +55,9 @@ there is no separate issue list.
    renumber.
 8. **Diagnostics go through `NATIVEAPI_LOG_*`** from
    [src/foundation/log.h](src/foundation/log.h) — never `std::cout`/`std::cerr`/`printf`/
-   `NSLog`/`g_warning`. Logging is internal (not public API) and off by default; users turn
-   it on with `NATIVEAPI_LOG=debug` and optionally `NATIVEAPI_LOG_FILE=<path>`. See
-   `../specs/logging.md`.
+   `NSLog`/`g_warning`. Logging is off by default; callers can turn it on via
+   `Application::SetLogLevel()` / `SetLogFile()` or `NATIVEAPI_LOG=debug` /
+   `NATIVEAPI_LOG_FILE=<path>`. See `../specs/logging.md`.
 
 ## Public API style
 

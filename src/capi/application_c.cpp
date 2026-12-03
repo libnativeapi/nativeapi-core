@@ -302,6 +302,55 @@ native_window_list_t native_application_get_all_windows(void) {
   }
 }
 
+void native_application_set_log_level(native_log_level_t level) {
+  try {
+    nativeapi::Application::GetInstance().SetLogLevel(to_cpp_log_level(level));
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_set_log_level: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_set_log_level: unexpected exception");
+    return;
+  }
+}
+
+native_log_level_t native_application_get_log_level(void) {
+  try {
+    return to_c_log_level(nativeapi::Application::GetInstance().GetLogLevel());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_get_log_level: unexpected exception: " << e.what());
+    return (native_log_level_t)NATIVE_LOG_LEVEL_OFF;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_get_log_level: unexpected exception");
+    return (native_log_level_t)NATIVE_LOG_LEVEL_OFF;
+  }
+}
+
+bool native_application_set_log_file(const char* path) {
+  try {
+    return nativeapi::Application::GetInstance().SetLogFile(std::string(path ? path : ""));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_set_log_file: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_set_log_file: unexpected exception");
+    return false;
+  }
+}
+
+char* native_application_get_log_file(void) {
+  try {
+    return to_c_str(nativeapi::Application::GetInstance().GetLogFile());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_get_log_file: unexpected exception: " << e.what());
+    return nullptr;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_get_log_file: unexpected exception");
+    return nullptr;
+  }
+}
+
 native_listener_id_t native_application_add_listener(native_application_event_callback_t callback, void* user_data, native_release_user_data_t release_user_data) {
   auto holder = nativeapi::capi::UserData::Make(user_data, release_user_data);
   if (!callback) {

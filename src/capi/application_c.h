@@ -34,6 +34,15 @@ typedef enum {
   NATIVE_BRIGHTNESS_DARK = 2,
 } native_brightness_t;
 
+typedef enum {
+  NATIVE_LOG_LEVEL_OFF = 0,
+  NATIVE_LOG_LEVEL_ERROR = 1,
+  NATIVE_LOG_LEVEL_WARNING = 2,
+  NATIVE_LOG_LEVEL_INFO = 3,
+  NATIVE_LOG_LEVEL_DEBUG = 4,
+  NATIVE_LOG_LEVEL_TRACE = 5,
+} native_log_level_t;
+
 /// Which concrete ApplicationEvent arrived.
 typedef enum {
   NATIVE_APPLICATION_EVENT_TYPE_STARTED = 0,
@@ -135,6 +144,19 @@ void native_application_set_primary_window(native_window_t window);
 FFI_PLUGIN_EXPORT
 native_window_list_t native_application_get_all_windows(void);
 
+FFI_PLUGIN_EXPORT
+void native_application_set_log_level(native_log_level_t level);
+
+FFI_PLUGIN_EXPORT
+native_log_level_t native_application_get_log_level(void);
+
+FFI_PLUGIN_EXPORT
+bool native_application_set_log_file(const char* path);
+
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_application_get_log_file(void);
+
 /// Registers @p callback for every ApplicationEvent this Application emits.
 /// @return the listener id, or NATIVE_INVALID_LISTENER_ID on failure.
 FFI_PLUGIN_EXPORT
@@ -176,6 +198,8 @@ void free_c_application_event(native_application_event_t* value);
 
 inline native_brightness_t to_c_brightness(nativeapi::Brightness value);
 inline nativeapi::Brightness to_cpp_brightness(native_brightness_t value);
+inline native_log_level_t to_c_log_level(nativeapi::LogLevel value);
+inline nativeapi::LogLevel to_cpp_log_level(native_log_level_t value);
 
 inline native_brightness_t to_c_brightness(nativeapi::Brightness value) {
   switch (value) {
@@ -200,6 +224,44 @@ inline nativeapi::Brightness to_cpp_brightness(native_brightness_t value) {
       return nativeapi::Brightness::Dark;
     default:
       return static_cast<nativeapi::Brightness>(value);
+  }
+}
+
+inline native_log_level_t to_c_log_level(nativeapi::LogLevel value) {
+  switch (value) {
+    case nativeapi::LogLevel::Off:
+      return NATIVE_LOG_LEVEL_OFF;
+    case nativeapi::LogLevel::Error:
+      return NATIVE_LOG_LEVEL_ERROR;
+    case nativeapi::LogLevel::Warning:
+      return NATIVE_LOG_LEVEL_WARNING;
+    case nativeapi::LogLevel::Info:
+      return NATIVE_LOG_LEVEL_INFO;
+    case nativeapi::LogLevel::Debug:
+      return NATIVE_LOG_LEVEL_DEBUG;
+    case nativeapi::LogLevel::Trace:
+      return NATIVE_LOG_LEVEL_TRACE;
+    default:
+      return NATIVE_LOG_LEVEL_OFF;
+  }
+}
+
+inline nativeapi::LogLevel to_cpp_log_level(native_log_level_t value) {
+  switch (value) {
+    case NATIVE_LOG_LEVEL_OFF:
+      return nativeapi::LogLevel::Off;
+    case NATIVE_LOG_LEVEL_ERROR:
+      return nativeapi::LogLevel::Error;
+    case NATIVE_LOG_LEVEL_WARNING:
+      return nativeapi::LogLevel::Warning;
+    case NATIVE_LOG_LEVEL_INFO:
+      return nativeapi::LogLevel::Info;
+    case NATIVE_LOG_LEVEL_DEBUG:
+      return nativeapi::LogLevel::Debug;
+    case NATIVE_LOG_LEVEL_TRACE:
+      return nativeapi::LogLevel::Trace;
+    default:
+      return static_cast<nativeapi::LogLevel>(value);
   }
 }
 

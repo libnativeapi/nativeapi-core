@@ -1,6 +1,7 @@
 #include <atomic>
 
 #include "application.h"
+#include "foundation/log.h"
 #include "application_quit_dispatch.h"
 #include "foundation/dispatcher.h"
 #include "foundation/event_request_dispatch.h"
@@ -218,6 +219,48 @@ void detail::ApplicationQuitDispatch::NotifyRequired() try {
   EventRequestDispatch::Finish(request);
 } catch (...) {
   // Mandatory native termination cannot be vetoed by a failed notification.
+}
+
+namespace {
+detail::LogLevel ToDetailLogLevel(LogLevel level) {
+  switch (level) {
+    case LogLevel::Error: return detail::LogLevel::Error;
+    case LogLevel::Warning: return detail::LogLevel::Warning;
+    case LogLevel::Info: return detail::LogLevel::Info;
+    case LogLevel::Debug: return detail::LogLevel::Debug;
+    case LogLevel::Trace: return detail::LogLevel::Trace;
+    case LogLevel::Off:
+    default: return detail::LogLevel::Off;
+  }
+}
+
+LogLevel FromDetailLogLevel(detail::LogLevel level) {
+  switch (level) {
+    case detail::LogLevel::Error: return LogLevel::Error;
+    case detail::LogLevel::Warning: return LogLevel::Warning;
+    case detail::LogLevel::Info: return LogLevel::Info;
+    case detail::LogLevel::Debug: return LogLevel::Debug;
+    case detail::LogLevel::Trace: return LogLevel::Trace;
+    case detail::LogLevel::Off:
+    default: return LogLevel::Off;
+  }
+}
+}  // namespace
+
+void Application::SetLogLevel(LogLevel level) {
+  detail::SetLogLevel(ToDetailLogLevel(level));
+}
+
+LogLevel Application::GetLogLevel() const {
+  return FromDetailLogLevel(detail::GetLogLevel());
+}
+
+bool Application::SetLogFile(const std::string& path) {
+  return detail::SetLogFile(path);
+}
+
+std::string Application::GetLogFile() const {
+  return detail::GetLogFile();
 }
 
 int RunApp(std::shared_ptr<Window> window) {

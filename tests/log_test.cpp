@@ -7,6 +7,7 @@
 #include <sstream>
 #include <string>
 
+#include "../src/application.h"
 #include "../src/foundation/log.h"
 
 namespace {
@@ -88,12 +89,41 @@ void TestFileOutput() {
   std::remove(path.c_str());
 }
 
+void TestApplicationApi() {
+  auto& app = nativeapi::Application::GetInstance();
+  std::string path = "nativeapi_log_app_api_test.log";
+  std::remove(path.c_str());
+
+  app.SetLogLevel(nativeapi::LogLevel::Warning);
+  Check(app.GetLogLevel() == nativeapi::LogLevel::Warning, "Application::GetLogLevel returns Warning");
+  Check(GetLogLevel() == LogLevel::Warning, "Application::SetLogLevel maps to internal level");
+
+  Check(app.SetLogFile(path), "Application::SetLogFile opens file");
+  Check(app.GetLogFile() == path, "Application::GetLogFile returns path");
+
+  NATIVEAPI_LOG_INFO("AppApi", "filtered info");
+  NATIVEAPI_LOG_WARN("AppApi", "emitted warn");
+
+  std::string content = ReadFile(path);
+  Check(content.find("filtered info") == std::string::npos, "info filtered via Application API");
+  Check(content.find("W nativeapi/AppApi: emitted warn") != std::string::npos,
+        "warn written via Application API");
+
+  Check(app.SetLogFile(""), "Application::SetLogFile empty restores console");
+  Check(app.GetLogFile().empty(), "Application::GetLogFile empty after reset");
+  app.SetLogLevel(nativeapi::LogLevel::Off);
+  Check(app.GetLogLevel() == nativeapi::LogLevel::Off, "Application::SetLogLevel Off disables");
+
+  std::remove(path.c_str());
+}
+
 }  // namespace
 
 int main() {
   TestParse();
   TestDefaultOff();
   TestFileOutput();
+  TestApplicationApi();
   if (g_failures) {
     std::cerr << g_failures << " failure(s)" << std::endl;
     return 1;
