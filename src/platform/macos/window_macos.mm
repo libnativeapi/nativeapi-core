@@ -30,6 +30,7 @@ static const void* kWindowTitleBarHiddenKey = &kWindowTitleBarHiddenKey;
 static const void* kWindowMaximizableKey = &kWindowMaximizableKey;
 static const void* kWindowZoomBypassKey = &kWindowZoomBypassKey;
 static const void* kWindowFramelessKey = &kWindowFramelessKey;
+static const void* kWindowFramelessSavedStyleKey = &kWindowFramelessSavedStyleKey;
 static const void* kWindowFramelessTitleViewKey = &kWindowFramelessTitleViewKey;
 static const void* kWindowMovableKey = &kWindowMovableKey;
 // A shaped window must not inherit AppKit's rounded titled frame. Keep this
@@ -89,6 +90,7 @@ static void NativeApiDetachFromParentWindow(NSWindow* window, bool keep_pending)
   NSWindow* __unsafe_unretained window;
   BOOL pending_hide;
   BOOL restore_always_on_top;
+  NSInteger restore_level;
 }
 @end
 
@@ -116,8 +118,9 @@ static void NativeApiDetachFromParentWindow(NSWindow* window, bool keep_pending)
 - (void)willEnterFullScreen:(NSNotification*)note {
   (void)note;
   if (!window) return;
-  if ([window level] == NSFloatingWindowLevel) {
+  if ([window level] >= NSFloatingWindowLevel) {
     restore_always_on_top = YES;
+    restore_level = [window level];
     [window setLevel:NSNormalWindowLevel];
   }
 }
@@ -128,7 +131,7 @@ static void NativeApiDetachFromParentWindow(NSWindow* window, bool keep_pending)
   if (restore_always_on_top) {
     // Raise level before clearing restore_always_on_top so IsAlwaysOnTop()
     // does not transiently dip to NO while KVO observes the level change.
-    [window setLevel:NSFloatingWindowLevel];
+    [window setLevel:restore_level >= NSFloatingWindowLevel ? restore_level : NSFloatingWindowLevel];
     restore_always_on_top = NO;
   }
   if (pending_hide) {
@@ -174,7 +177,60 @@ static BOOL NativeApiWindowIsAlwaysOnTop(NSWindow* window) {
   if (auto* coordinator = NativeApiGetFullScreenCoordinator(window, false)) {
     if (coordinator->restore_always_on_top) return YES;
   }
-  return [window level] == NSFloatingWindowLevel;
+  return [window level] >= NSFloatingWindowLevel;
+}
+
+static NSInteger NativeApiNSWindowLevel(nativeapi::WindowLevel level) {
+  switch (level) {
+    case nativeapi::WindowLevel::Normal:
+      return NSNormalWindowLevel;
+    case nativeapi::WindowLevel::Floating:
+      return NSFloatingWindowLevel;
+    case nativeapi::WindowLevel::Status:
+      return NSStatusWindowLevel;
+    case nativeapi::WindowLevel::ScreenSaver:
+      return CGWindowLevelForKey(kCGScreenSaverWindowLevelKey);
+  }
+  return NSNormalWindowLevel;
+}
+
+static nativeapi::WindowLevel NativeApiWindowLevelFromNS(NSInteger level) {
+  if (level >= CGWindowLevelForKey(kCGScreenSaverWindowLevelKey)) {
+    return nativeapi::WindowLevel::ScreenSaver;
+  }
+  if (level >= NSStatusWindowLevel) {
+    return nativeapi::WindowLevel::Status;
+  }
+  if (level >= NSFloatingWindowLevel) {
+    return nativeapi::WindowLevel::Floating;
+  }
+  return nativeapi::WindowLevel::Normal;
+}
+
+// Allow windows at Status / ScreenSaver level to span the full display (above
+// the menu bar and Dock) without AppKit clamping their frame below the menu bar.
+static void NativeApiInstallUnconstrainedFrameOverride(NSWindow* window) {
+  if (!window) return;
+  static const void* installed_key = &installed_key;
+  Class cls = object_getClass(window);
+  if (objc_getAssociatedObject(cls, installed_key)) return;
+  SEL selector = @selector(constrainFrameRect:toScreen:);
+  Method method = class_getInstanceMethod(cls, selector);
+  if (!method) return;
+  auto original = reinterpret_cast<NSRect (*)(id, SEL, NSRect, NSScreen*)>(
+      method_getImplementation(method));
+  IMP replacement = imp_implementationWithBlock(^NSRect(NSWindow* instance,
+                                                        NSRect frame_rect,
+                                                        NSScreen* screen) {
+    if ([instance level] >= NSStatusWindowLevel) {
+      return frame_rect;
+    }
+    return original(instance, selector, frame_rect, screen);
+  });
+  if (!class_addMethod(cls, selector, replacement, method_getTypeEncoding(method))) {
+    class_replaceMethod(cls, selector, replacement, method_getTypeEncoding(method));
+  }
+  objc_setAssociatedObject(cls, installed_key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 // The content may paint a backing of its own over the window's background. A view
@@ -239,8 +295,10 @@ static void NativeApiApplyTitleBarAppearance(NSWindow* window) {
   // over, or gives back, the title bar area.
   const NSRect frame = window.frame;
   NSNumber* shape_frame = objc_getAssociatedObject(window, kWindowShapeFrameKey);
+  NSNumber* frameless_saved = objc_getAssociatedObject(window, kWindowFramelessSavedStyleKey);
+  const BOOL is_frameless = [objc_getAssociatedObject(window, kWindowFramelessKey) boolValue];
   auto mask = window.styleMask;
-  if (shape_frame && NativeApiWindowIsTitleBarHidden(window)) {
+  if ((shape_frame && NativeApiWindowIsTitleBarHidden(window)) || is_frameless) {
     mask &= ~(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
               NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskFullSizeContentView);
   } else {
@@ -250,6 +308,12 @@ static void NativeApiApplyTitleBarAppearance(NSWindow* window) {
       mask |= [shape_frame unsignedLongLongValue] &
               (NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable);
       objc_setAssociatedObject(window, kWindowShapeFrameKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (frameless_saved) {
+      mask |= [frameless_saved unsignedLongLongValue] &
+              (NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable);
+      objc_setAssociatedObject(window, kWindowFramelessSavedStyleKey, nil,
+                               OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
   }
   if (window.styleMask != mask) window.styleMask = mask;
@@ -456,6 +520,7 @@ static void NativeApiInstallFocusOverride(NSWindow* window) {
   auto original = reinterpret_cast<BOOL (*)(id, SEL)>(method_getImplementation(method));
   IMP replacement = imp_implementationWithBlock(^BOOL(NSWindow* instance) {
     if (objc_getAssociatedObject(instance, kWindowFocusableKey) ||
+        [objc_getAssociatedObject(instance, kWindowFramelessKey) boolValue] ||
         (NativeApiWindowIsTitleBarHidden(instance) &&
          objc_getAssociatedObject(instance, kWindowShapeFrameKey))) {
       return NativeApiWindowIsFocusable(instance);
@@ -464,6 +529,24 @@ static void NativeApiInstallFocusOverride(NSWindow* window) {
   });
   if (!class_addMethod(cls, selector, replacement, method_getTypeEncoding(method))) {
     class_replaceMethod(cls, selector, replacement, method_getTypeEncoding(method));
+  }
+  SEL main_selector = @selector(canBecomeMainWindow);
+  Method main_method = class_getInstanceMethod(cls, main_selector);
+  if (main_method) {
+    auto original_main =
+        reinterpret_cast<BOOL (*)(id, SEL)>(method_getImplementation(main_method));
+    IMP main_replacement = imp_implementationWithBlock(^BOOL(NSWindow* instance) {
+      if ([objc_getAssociatedObject(instance, kWindowFramelessKey) boolValue] &&
+          ![instance isKindOfClass:[NSPanel class]]) {
+        return NativeApiWindowIsFocusable(instance);
+      }
+      return original_main(instance, main_selector);
+    });
+    if (!class_addMethod(cls, main_selector, main_replacement,
+                         method_getTypeEncoding(main_method))) {
+      class_replaceMethod(cls, main_selector, main_replacement,
+                          method_getTypeEncoding(main_method));
+    }
   }
   objc_setAssociatedObject(cls, installed_key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -619,26 +702,36 @@ bool Window::IsFocused() const {
 }
 
 void Window::Show() {
-  if (auto* coordinator = NativeApiGetFullScreenCoordinator(pimpl_->ns_window_, false)) {
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window) return;
+  if (auto* coordinator = NativeApiGetFullScreenCoordinator(window, false)) {
     coordinator->pending_hide = NO;
   }
-  if (IsFocusable()) NativeApiRememberFocusReturnTarget(pimpl_->ns_window_);
-  [pimpl_->ns_window_ setIsVisible:YES];
+  if (IsFocusable()) NativeApiRememberFocusReturnTarget(window);
+  const NSWindowAnimationBehavior saved_anim = window.animationBehavior;
+  window.animationBehavior = NSWindowAnimationBehaviorNone;
+  [window setIsVisible:YES];
   // Panels receive key focus when shown but should not activate the app.
-  if (![pimpl_->ns_window_ isKindOfClass:[NSPanel class]]) {
+  if (![window isKindOfClass:[NSPanel class]]) {
     [[NSApplication sharedApplication] activateIgnoringOtherApps:YES];
   }
-  [pimpl_->ns_window_ makeKeyAndOrderFront:nil];
-  NativeApiAttachPendingParentWindow(pimpl_->ns_window_);
+  [window makeKeyAndOrderFront:nil];
+  window.animationBehavior = saved_anim;
+  NativeApiAttachPendingParentWindow(window);
 }
 
 void Window::ShowInactive() {
-  if (auto* coordinator = NativeApiGetFullScreenCoordinator(pimpl_->ns_window_, false)) {
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window) return;
+  if (auto* coordinator = NativeApiGetFullScreenCoordinator(window, false)) {
     coordinator->pending_hide = NO;
   }
-  [pimpl_->ns_window_ setIsVisible:YES];
-  [pimpl_->ns_window_ orderFrontRegardless];
-  NativeApiAttachPendingParentWindow(pimpl_->ns_window_);
+  const NSWindowAnimationBehavior saved_anim = window.animationBehavior;
+  window.animationBehavior = NSWindowAnimationBehaviorNone;
+  [window setIsVisible:YES];
+  [window orderFrontRegardless];
+  window.animationBehavior = saved_anim;
+  NativeApiAttachPendingParentWindow(window);
 }
 
 void Window::Hide() {
@@ -656,8 +749,16 @@ void Window::Hide() {
     coordinator->pending_hide = NO;
   }
   NativeApiDetachFromParentWindow(window, true);
+  // Suppress AppKit's fade-and-shrink animation for document windows so Hide()
+  // removes the window within a single frame, matching Windows and Linux.
+  const NSWindowAnimationBehavior saved_anim = window.animationBehavior;
+  window.animationBehavior = NSWindowAnimationBehaviorNone;
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
   [window setIsVisible:NO];
   [window orderOut:nil];
+  [CATransaction commit];
+  window.animationBehavior = saved_anim;
 }
 
 bool Window::IsVisible() const {
@@ -743,7 +844,8 @@ void Window::SetBounds(Rectangle bounds) {
   // Convert from topLeft coordinate system to bottom-left (macOS default)
   NSRect topLeftRect = NSMakeRect(bounds.x, bounds.y, bounds.width, bounds.height);
   NSRect nsRect = NSRectExt::bottomLeft(topLeftRect);
-  [pimpl_->ns_window_ setFrame:nsRect display:YES];
+  [pimpl_->ns_window_ setFrame:nsRect display:YES animate:NO];
+  [pimpl_->ns_window_.contentView layoutSubtreeIfNeeded];
 }
 
 Rectangle Window::GetBounds() const {
@@ -957,30 +1059,53 @@ bool Window::IsWindowControlButtonsVisible() const {
 }
 
 void Window::SetAlwaysOnTop(bool is_always_on_top) {
-  detail::WindowPropertyScope property_scope(*this);
-  NSWindow* window = pimpl_->ns_window_;
-  if (!window) return;
-  if (is_always_on_top) {
-    auto* coordinator = NativeApiGetFullScreenCoordinator(window, true);
-    if (IsFullScreen()) {
-      coordinator->restore_always_on_top = YES;
-      [window setLevel:NSNormalWindowLevel];
-    } else {
-      coordinator->restore_always_on_top = NO;
-      [window setLevel:NSFloatingWindowLevel];
-    }
-  } else {
-    if (auto* coordinator = NativeApiGetFullScreenCoordinator(window, false)) {
-      coordinator->restore_always_on_top = NO;
-    }
-    if ([window level] == NSFloatingWindowLevel) {
-      [window setLevel:NSNormalWindowLevel];
-    }
-  }
+  SetLevel(is_always_on_top ? WindowLevel::Floating : WindowLevel::Normal);
 }
 
 bool Window::IsAlwaysOnTop() const {
   return NativeApiWindowIsAlwaysOnTop(pimpl_->ns_window_);
+}
+
+bool Window::SetLevel(WindowLevel level) {
+  detail::WindowPropertyScope property_scope(*this);
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window) return false;
+  const NSInteger target = NativeApiNSWindowLevel(level);
+  if (target >= NSStatusWindowLevel) {
+    NativeApiInstallUnconstrainedFrameOverride(window);
+  }
+  if (target >= NSFloatingWindowLevel) {
+    auto* coordinator = NativeApiGetFullScreenCoordinator(window, true);
+    if (IsFullScreen()) {
+      coordinator->restore_always_on_top = YES;
+      coordinator->restore_level = target;
+      [window setLevel:NSNormalWindowLevel];
+    } else {
+      coordinator->restore_always_on_top = NO;
+      coordinator->restore_level = target;
+      [window setLevel:target];
+    }
+  } else {
+    if (auto* coordinator = NativeApiGetFullScreenCoordinator(window, false)) {
+      coordinator->restore_always_on_top = NO;
+      coordinator->restore_level = NSNormalWindowLevel;
+    }
+    if ([window level] >= NSFloatingWindowLevel) {
+      [window setLevel:NSNormalWindowLevel];
+    }
+  }
+  return true;
+}
+
+WindowLevel Window::GetLevel() const {
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window) return WindowLevel::Normal;
+  if (auto* coordinator = NativeApiGetFullScreenCoordinator(window, false)) {
+    if (coordinator->restore_always_on_top) {
+      return NativeApiWindowLevelFromNS(coordinator->restore_level);
+    }
+  }
+  return NativeApiWindowLevelFromNS([window level]);
 }
 
 // One level below NSNormalWindowLevel: beneath every ordinary window, above the desktop.
@@ -1089,15 +1214,24 @@ bool Window::SetFrameless(bool is_frameless) {
   if (!window) return false;
   if (is_frameless == IsFrameless()) return true;
   detail::WindowPropertyScope property_scope(*this);
-  SetTitleBarStyle(is_frameless ? TitleBarStyle::Hidden : TitleBarStyle::Normal);
   if (is_frameless) {
+    if (!objc_getAssociatedObject(window, kWindowFramelessSavedStyleKey)) {
+      objc_setAssociatedObject(window, kWindowFramelessSavedStyleKey, @(window.styleMask),
+                               OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    NativeApiInstallFocusOverride(window);
     objc_setAssociatedObject(window, kWindowFramelessKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(window, kWindowTitleBarHiddenKey, @YES,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NativeApiApplyTitleBarAppearance(window);
     NSView* title_view = [[window standardWindowButton:NSWindowCloseButton] superview].superview;
     if (title_view) {
       objc_setAssociatedObject(window, kWindowFramelessTitleViewKey, title_view,
                                OBJC_ASSOCIATION_RETAIN_NONATOMIC);
       title_view.hidden = YES;
     }
+  } else {
+    SetTitleBarStyle(TitleBarStyle::Normal);
   }
   return true;
 }

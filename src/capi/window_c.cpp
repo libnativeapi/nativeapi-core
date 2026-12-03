@@ -1071,6 +1071,38 @@ bool native_window_is_always_on_top(native_window_t window) {
   }
 }
 
+bool native_window_set_level(native_window_t window, native_window_level_t level) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->SetLevel(to_cpp_window_level(level));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_level: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_level: unexpected exception");
+    return false;
+  }
+}
+
+native_window_level_t native_window_get_level(native_window_t window) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    return (native_window_level_t)NATIVE_WINDOW_LEVEL_NORMAL;
+  }
+  try {
+    return to_c_window_level(self->GetLevel());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_level: unexpected exception: " << e.what());
+    return (native_window_level_t)NATIVE_WINDOW_LEVEL_NORMAL;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_level: unexpected exception");
+    return (native_window_level_t)NATIVE_WINDOW_LEVEL_NORMAL;
+  }
+}
+
 void native_window_set_always_on_bottom(native_window_t window, bool is_always_on_bottom) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
   if (!self) {

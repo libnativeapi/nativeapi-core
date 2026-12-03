@@ -24,6 +24,8 @@ struct CaptureSourceSelectionOptions {
 struct ScreenCaptureOptions {
   /** Include the pointer in the captured pixels; unsupported modes fail. */
   bool include_cursor = false;
+  /** Exclude this application's own windows from display captures when supported. */
+  bool exclude_own_windows = false;
   /** Apply crop; when false the rectangle is ignored. */
   bool crop_enabled = false;
   /** Source-local physical pixels, top-left origin, not global logical coordinates.

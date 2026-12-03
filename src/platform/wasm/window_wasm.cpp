@@ -101,6 +101,12 @@ void Window::SetAlwaysOnTop(bool is_always_on_top) {}
 bool Window::IsAlwaysOnTop() const {
   return false;
 }
+bool Window::SetLevel(WindowLevel /*level*/) {
+  return false;
+}
+WindowLevel Window::GetLevel() const {
+  return WindowLevel::Normal;
+}
 void Window::SetAlwaysOnBottom(bool is_always_on_bottom) {}
 bool Window::IsAlwaysOnBottom() const {
   return false;

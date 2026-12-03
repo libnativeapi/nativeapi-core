@@ -14,6 +14,7 @@ asm(".linker_option \"-framework\", \"ScreenCaptureKit\"");
 #include <cstring>
 #include <mutex>
 #include <thread>
+#include <unistd.h>
 #include <utility>
 
 #include "../../display.h"
@@ -296,9 +297,23 @@ class MacTarget : public CaptureTarget {
             }];
         if (!completion->Wait(cancel, error)) return nullptr;
         if (kind == CaptureSourceType::Display) {
-          for (SCDisplay* item in completion->content.get().displays)
-            if (item.displayID == identity) filter = Obj<SCContentFilter*>(Autorelease(
-                [[SCContentFilter alloc] initWithDisplay:item excludingWindows:@[]]));
+          NSMutableArray<SCRunningApplication*>* excluded_apps = [NSMutableArray array];
+          if (options.exclude_own_windows) {
+            const pid_t self_pid = getpid();
+            for (SCRunningApplication* app in completion->content.get().applications) {
+              if (app.processID == self_pid) [excluded_apps addObject:app];
+            }
+          }
+          for (SCDisplay* item in completion->content.get().displays) {
+            if (item.displayID == identity) {
+              filter = Obj<SCContentFilter*>(Autorelease(
+                  excluded_apps.count > 0
+                      ? [[SCContentFilter alloc] initWithDisplay:item
+                                           excludingApplications:excluded_apps
+                                                exceptingWindows:@[]]
+                      : [[SCContentFilter alloc] initWithDisplay:item excludingWindows:@[]]));
+            }
+          }
         } else {
           for (SCWindow* item in completion->content.get().windows)
             if (item.windowID == identity) filter = Obj<SCContentFilter*>(Autorelease(

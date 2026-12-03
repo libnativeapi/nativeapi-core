@@ -42,6 +42,7 @@ typedef struct {
 
 typedef struct {
   bool include_cursor;
+  bool exclude_own_windows;
   bool crop_enabled;
   native_rectangle_t crop;
 } native_screen_capture_options_t;
@@ -108,6 +109,7 @@ inline nativeapi::CaptureSourceSelectionOptions to_cpp_capture_source_selection_
 inline native_screen_capture_options_t to_c_screen_capture_options(const nativeapi::ScreenCaptureOptions& value) {
   native_screen_capture_options_t result = {};
   result.include_cursor = value.include_cursor;
+  result.exclude_own_windows = value.exclude_own_windows;
   result.crop_enabled = value.crop_enabled;
   result.crop = to_c_rectangle(value.crop);
   return result;
@@ -116,6 +118,7 @@ inline native_screen_capture_options_t to_c_screen_capture_options(const nativea
 inline nativeapi::ScreenCaptureOptions to_cpp_screen_capture_options(const native_screen_capture_options_t& value) {
   nativeapi::ScreenCaptureOptions result = {};
   result.include_cursor = value.include_cursor;
+  result.exclude_own_windows = value.exclude_own_windows;
   result.crop_enabled = value.crop_enabled;
   result.crop = to_cpp_rectangle(value.crop);
   return result;

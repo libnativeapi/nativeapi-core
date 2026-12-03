@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstring>
 #include <thread>
+#include <utility>
 
 #include "../../display.h"
 #include "../../foundation/dispatcher.h"
@@ -99,6 +100,9 @@ class WindowsStream : public CaptureStream {
           DirectXPixelFormat::R16G16B16A16Float, 2, size_);
       session_ = pool_.CreateCaptureSession(item_);
       session_.IsCursorCaptureEnabled(options.include_cursor);
+      if (options.exclude_own_windows) {
+        ApplyOwnWindowExclusion();
+      }
       session_.StartCapture();
       return true;
     } catch (const hresult_error& e) {
@@ -193,6 +197,7 @@ class WindowsStream : public CaptureStream {
     return nullptr;
   }
   bool Stop(std::string& error) override {
+    RestoreOwnWindowExclusion();
     try {
       if (session_) { session_.Close(); session_ = nullptr; }
       if (pool_) { pool_.Close(); pool_ = nullptr; }
@@ -205,6 +210,34 @@ class WindowsStream : public CaptureStream {
   }
   ~WindowsStream() override { std::string ignored; Stop(ignored); }
  private:
+  void ApplyOwnWindowExclusion() {
+    struct Context {
+      DWORD pid;
+      std::vector<std::pair<HWND, DWORD>>* saved;
+    } ctx{GetCurrentProcessId(), &excluded_windows_};
+    EnumWindows(
+        [](HWND hwnd, LPARAM lparam) -> BOOL {
+          auto* c = reinterpret_cast<Context*>(lparam);
+          DWORD pid = 0;
+          GetWindowThreadProcessId(hwnd, &pid);
+          if (pid == c->pid && IsWindowVisible(hwnd)) {
+            DWORD prev = WDA_NONE;
+            if (GetWindowDisplayAffinity(hwnd, &prev) && prev != WDA_EXCLUDEFROMCAPTURE) {
+              if (SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) {
+                c->saved->push_back({hwnd, prev});
+              }
+            }
+          }
+          return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&ctx));
+  }
+  void RestoreOwnWindowExclusion() {
+    for (const auto& [hwnd, prev] : excluded_windows_) {
+      if (IsWindow(hwnd)) SetWindowDisplayAffinity(hwnd, prev);
+    }
+    excluded_windows_.clear();
+  }
   void Resize() {
     // Recreate alone can leave a static target with no new damage/frame after
     // the oversized transition frame was discarded. Restart consumption of
@@ -230,6 +263,7 @@ class WindowsStream : public CaptureStream {
   Direct3D11CaptureFramePool pool_{nullptr};
   GraphicsCaptureSession session_{nullptr};
   winrt::Windows::Graphics::SizeInt32 size_{};
+  std::vector<std::pair<HWND, DWORD>> excluded_windows_;
 };
 
 class WindowsTarget : public CaptureTarget {
