@@ -1,5 +1,4 @@
 #include "../../window_close_dispatch.h"
-#include <android/log.h>
 #include <android/native_activity.h>
 #include <android/native_window.h>
 #include <iostream>
@@ -9,10 +8,6 @@
 #include "../../window_manager.h"
 #include "../../window_registry.h"
 
-#define LOG_TAG "NativeApi"
-#define ALOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
-#define ALOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
-#define ALOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 
 namespace nativeapi {
 
@@ -62,10 +57,9 @@ class WindowManager::Impl {
   void StartEventListening() {
     // On Android, event monitoring is done through Activity callbacks
     // Setup will be handled by the Activity lifecycle
-    ALOGI("Window event monitoring setup");
   }
 
-  void StopEventListening() { ALOGI("Window event monitoring cleanup"); }
+  void StopEventListening() {}
 
  private:
   WindowManager* manager_;

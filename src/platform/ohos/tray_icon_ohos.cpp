@@ -7,6 +7,7 @@
 #include <set>
 #include "../../app_info.h"
 #include "../../application.h"
+#include "../../foundation/log.h"
 #include "../../foundation/object_registry.h"
 #include "../../image.h"
 #include "../../tray_icon.h"
@@ -202,6 +203,7 @@ bool Initialize(napi_env env) {
     return false;
   if (!ohos::js::Call(env, module, "on", {ohos::String(env, "statusBarIconClick"), callback},
                       result)) {
+    NATIVEAPI_LOG_ERROR("TrayIcon", "statusBarManager.on(statusBarIconClick) failed");
     napi_delete_reference(env, h.click);
     h.click = nullptr;
     return false;
@@ -292,6 +294,10 @@ napi_value Complete(napi_env env, napi_callback_info info) {
         m->tooltip = op.tooltip;
       if (op.kind == Hub::Kind::Show || op.kind == Hub::Kind::Menu)
         m->commands = std::move(op.commands);
+    } else {
+      NATIVEAPI_LOG_WARN("TrayIcon",
+                         "statusBarManager async operation failed, kind="
+                             << static_cast<int>(op.kind));
     }
     if (!m->visible && h.active == m)
       h.active.reset();
@@ -316,11 +322,18 @@ bool Icons(napi_env env, const std::shared_ptr<Image>& image, bool as_template, 
     // JS map for both themes.
     for (const char* name : {"white", "black"}) {
       OH_PixelmapNative* copy = nullptr;
-      if (OH_PixelmapNative_Clone(pixels, &copy) != IMAGE_SUCCESS || !copy)
+      const auto clone_status = OH_PixelmapNative_Clone(pixels, &copy);
+      if (clone_status != IMAGE_SUCCESS || !copy) {
+        NATIVEAPI_LOG_ERROR("TrayIcon",
+                            "OH_PixelmapNative_Clone failed, status=" << clone_status);
         return false;
+      }
       auto converted = OH_PixelmapNative_ConvertPixelmapNativeToNapi(env, copy, &map);
       OH_PixelmapNative_Destroy(&copy);
       if (converted != IMAGE_SUCCESS) {
+        NATIVEAPI_LOG_ERROR("TrayIcon",
+                            "OH_PixelmapNative_ConvertPixelmapNativeToNapi failed, status="
+                                << converted);
         ohos::js::ClearException(env);
         return false;
       }
@@ -503,9 +516,10 @@ bool Visible(const std::shared_ptr<Model>& m, bool visible) {
     if (visible)
       args.push_back(request);
     args.push_back(callback);
-    accepted = ohos::js::Call(env, module, visible ? "addToStatusBar" : "removeFromStatusBar", args,
-                              result);
+    const char* method = visible ? "addToStatusBar" : "removeFromStatusBar";
+    accepted = ohos::js::Call(env, module, method, args, result);
     if (!accepted) {
+      NATIVEAPI_LOG_ERROR("TrayIcon", "statusBarManager." << method << " failed");
       H().operations.erase(token);
       m->pending = false;
       if (!m->visible && H().active == m)

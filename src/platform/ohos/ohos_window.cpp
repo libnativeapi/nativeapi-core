@@ -1,12 +1,13 @@
+#include "../../foundation/log.h"
 #include "ohos_window.h"
 #include "ohos_application.h"
 #include "ohos_local_shortcuts.h"
 #include "ohos_views.h"
 
 #include <deviceinfo.h>
-#include <hilog/log.h>
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <map>
 #include <set>
 #include <utility>
@@ -47,7 +48,7 @@ void Exception(napi_env env, const char* operation) {
     napi_value error;
     napi_get_and_clear_last_exception(env, &error);
   }
-  OH_LOG_Print(LOG_APP, LOG_WARN, 0x0001, "nativeapi-window", "%{public}s failed", operation);
+  NATIVEAPI_LOG_WARN("Window", operation << " failed");
 }
 bool Call(napi_env env,
           napi_value object,
@@ -118,8 +119,11 @@ void Emit(const WindowEvent& event) {
   try {
     if (sink)
       sink(event);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("Window", "Window event listener threw: " << e.what());
   } catch (...) {
     // Never unwind a C++ listener exception through an ArkTS native callback.
+    NATIVEAPI_LOG_ERROR("Window", "Window event listener threw an unknown exception");
   }
 }
 void RefreshWindowScale(const std::shared_ptr<WindowState>& state) {
@@ -578,8 +582,15 @@ std::shared_ptr<WindowState> FindWindowState(void* token) {
 bool ReadWindow(const std::shared_ptr<WindowState>& state,
                 WindowManager_WindowProperties& properties) {
   bool ok = false;
-  UseWindow(state,
-            [&] { ok = OH_WindowManager_GetWindowProperties(state->system_id, &properties) == 0; });
+  UseWindow(state, [&] {
+    const auto status = OH_WindowManager_GetWindowProperties(state->system_id, &properties);
+    ok = status == 0;
+    if (!ok) {
+      NATIVEAPI_LOG_WARN("Window",
+                         "OH_WindowManager_GetWindowProperties failed for id="
+                             << state->system_id << ", status=" << static_cast<int>(status));
+    }
+  });
   return ok;
 }
 double WindowScale(const std::shared_ptr<WindowState>& state) {

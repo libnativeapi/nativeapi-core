@@ -1,6 +1,7 @@
 #import <Cocoa/Cocoa.h>
 
 #include "../../clipboard_impl.h"
+#include "../../foundation/log.h"
 #include "drag_drop_utils_macos.h"
 #include "string_utils_macos.h"
 
@@ -90,7 +91,10 @@ void Clipboard::Impl::Read(unsigned mask, std::function<void(bool, ClipboardData
               data.file_paths.push_back(ToStdString(url.path));
         }
         ok = ok && revision == board.changeCount && clipboard_internal::ValidData(data);
-      } @catch (NSException*) {
+      } @catch (NSException* exception) {
+        NATIVEAPI_LOG_ERROR("Clipboard", "Exception reading pasteboard: "
+                                             << (exception.reason ? [exception.reason UTF8String]
+                                                                  : "unknown"));
         ok = false;
       }
       callback(ok, ok ? std::move(data) : ClipboardData{});
@@ -136,8 +140,18 @@ bool Clipboard::Impl::Write(const ClipboardData& data) {
       }
       NSPasteboard* board = [NSPasteboard generalPasteboard];
       [board clearContents];
-      return items.count == 0 || [board writeObjects:items];
-    } @catch (NSException*) {
+      if (items.count == 0) {
+        return true;
+      }
+      if (![board writeObjects:items]) {
+        NATIVEAPI_LOG_WARN("Clipboard", "NSPasteboard writeObjects failed");
+        return false;
+      }
+      return true;
+    } @catch (NSException* exception) {
+      NATIVEAPI_LOG_ERROR("Clipboard", "Exception writing pasteboard: "
+                                           << (exception.reason ? [exception.reason UTF8String]
+                                                                : "unknown"));
       return false;
     }
   }
@@ -164,7 +178,10 @@ void Clipboard::Impl::ReadCustomFormatBase64(
           }
         }
         ok = ok && revision == board.changeCount;
-      } @catch (NSException*) {
+      } @catch (NSException* exception) {
+        NATIVEAPI_LOG_ERROR("Clipboard", "Exception reading pasteboard: "
+                                             << (exception.reason ? [exception.reason UTF8String]
+                                                                  : "unknown"));
         ok = false;
       }
       callback(ok, ok ? std::move(result) : std::nullopt);
@@ -183,8 +200,16 @@ bool Clipboard::Impl::WriteCustomFormatBase64(const std::string& format,
       NSPasteboardType type = ToNSString(format);
       NSData* data = [NSData dataWithBytes:bytes.data() length:bytes.size()];
       [board clearContents];
-      return [board setData:data forType:type] == YES;
-    } @catch (NSException*) {
+      if ([board setData:data forType:type] != YES) {
+        NATIVEAPI_LOG_WARN("Clipboard", "NSPasteboard setData failed for format '" << format << "'");
+        return false;
+      }
+      return true;
+    } @catch (NSException* exception) {
+      NATIVEAPI_LOG_ERROR("Clipboard",
+                          "Exception writing custom pasteboard format '"
+                              << format << "': "
+                              << (exception.reason ? [exception.reason UTF8String] : "unknown"));
       return false;
     }
   }

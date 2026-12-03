@@ -4,6 +4,7 @@
 #include "window_manager_c.h"
 
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <new>
 #include <optional>
@@ -13,6 +14,7 @@
 
 #include "string_utils_c.h"
 #include "user_data.h"
+#include "../foundation/log.h"
 #include "event_delivery.h"
 #include "../foundation/handle_table.h"
 #include "../foundation/geometry.h"
@@ -24,8 +26,11 @@
 native_window_t native_window_manager_get(native_window_id_t id) {
   try {
     return nativeapi::HandleTable::GetInstance().Insert(nativeapi::WindowManager::GetInstance().Get(id));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_get: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_window_manager_get");
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_get: unexpected exception");
     return 0;
   }
 }
@@ -46,8 +51,12 @@ native_window_list_t native_window_manager_get_all(void) {
     }
     list.count = static_cast<long>(items.size());
     return list;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_get_all: unexpected exception: " << e.what());
+    native_window_list_t empty = {};
+    return empty;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_window_manager_get_all");
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_get_all: unexpected exception");
     native_window_list_t empty = {};
     return empty;
   }
@@ -56,8 +65,11 @@ native_window_list_t native_window_manager_get_all(void) {
 native_window_t native_window_manager_get_current(void) {
   try {
     return nativeapi::HandleTable::GetInstance().Insert(nativeapi::WindowManager::GetInstance().GetCurrent());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_get_current: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_window_manager_get_current");
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_get_current: unexpected exception");
     return 0;
   }
 }
@@ -66,8 +78,11 @@ native_window_t native_window_manager_get_window_at_point(native_point_t point, 
   try {
     auto point_cpp = to_cpp_point(point);
     return nativeapi::HandleTable::GetInstance().Insert(nativeapi::WindowManager::GetInstance().GetWindowAtPoint(point_cpp, excluded_window_id));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_get_window_at_point: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_window_manager_get_window_at_point");
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_get_window_at_point: unexpected exception");
     return 0;
   }
 }
@@ -81,8 +96,11 @@ void native_window_manager_set_will_show_hook(native_window_manager_set_will_sho
     }
     nativeapi::WindowManager::GetInstance().SetWillShowHook(hook_cpp);
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_set_will_show_hook: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_window_manager_set_will_show_hook");
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_set_will_show_hook: unexpected exception");
     return;
   }
 }
@@ -96,8 +114,11 @@ void native_window_manager_set_will_hide_hook(native_window_manager_set_will_hid
     }
     nativeapi::WindowManager::GetInstance().SetWillHideHook(hook_cpp);
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_set_will_hide_hook: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_window_manager_set_will_hide_hook");
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_set_will_hide_hook: unexpected exception");
     return;
   }
 }
@@ -105,8 +126,11 @@ void native_window_manager_set_will_hide_hook(native_window_manager_set_will_hid
 bool native_window_manager_has_will_show_hook(void) {
   try {
     return nativeapi::WindowManager::GetInstance().HasWillShowHook();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_has_will_show_hook: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_window_manager_has_will_show_hook");
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_has_will_show_hook: unexpected exception");
     return false;
   }
 }
@@ -114,8 +138,11 @@ bool native_window_manager_has_will_show_hook(void) {
 bool native_window_manager_has_will_hide_hook(void) {
   try {
     return nativeapi::WindowManager::GetInstance().HasWillHideHook();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_has_will_hide_hook: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_window_manager_has_will_hide_hook");
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_has_will_hide_hook: unexpected exception");
     return false;
   }
 }
@@ -124,8 +151,11 @@ void native_window_manager_handle_will_show(native_window_id_t id) {
   try {
     nativeapi::WindowManager::GetInstance().HandleWillShow(id);
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_handle_will_show: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_window_manager_handle_will_show");
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_handle_will_show: unexpected exception");
     return;
   }
 }
@@ -134,8 +164,11 @@ void native_window_manager_handle_will_hide(native_window_id_t id) {
   try {
     nativeapi::WindowManager::GetInstance().HandleWillHide(id);
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_handle_will_hide: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_window_manager_handle_will_hide");
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_handle_will_hide: unexpected exception");
     return;
   }
 }
@@ -143,8 +176,11 @@ void native_window_manager_handle_will_hide(native_window_id_t id) {
 bool native_window_manager_call_original_show(native_window_id_t id) {
   try {
     return nativeapi::WindowManager::GetInstance().CallOriginalShow(id);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_call_original_show: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_window_manager_call_original_show");
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_call_original_show: unexpected exception");
     return false;
   }
 }
@@ -152,8 +188,11 @@ bool native_window_manager_call_original_show(native_window_id_t id) {
 bool native_window_manager_call_original_hide(native_window_id_t id) {
   try {
     return nativeapi::WindowManager::GetInstance().CallOriginalHide(id);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_call_original_hide: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_window_manager_call_original_hide");
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_call_original_hide: unexpected exception");
     return false;
   }
 }

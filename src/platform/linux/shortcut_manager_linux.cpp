@@ -13,6 +13,7 @@
 
 #include "gtk_compat_linux.h"
 
+#include "../../foundation/log.h"
 #include "../../shortcut_manager.h"
 #include "../shared/shortcut_native_key.h"
 #include "shortcut_portal_linux.h"
@@ -224,6 +225,8 @@ class ShortcutManagerImpl final : public ShortcutManager::Impl {
       // so shutdown wakes only our connection, never another app's listener.
       wake_window_ = XCreateWindow(display_, root_, 0, 0, 1, 1, 0, 0, InputOnly,
                                    CopyFromParent, 0, nullptr);
+    } else if (!UsesPortal()) {
+      NATIVEAPI_LOG_WARN("ShortcutManager", "XOpenDisplay failed");
     }
   }
 
@@ -297,6 +300,8 @@ class ShortcutManagerImpl final : public ShortcutManager::Impl {
       std::lock_guard<std::mutex> lock(mutex_);
       if (combo_to_shortcut_.count(ComposeKey(modifiers, keycode))) return false;
       if (!GrabKeyWithModifiers(keycode, modifiers)) {
+        NATIVEAPI_LOG_WARN("ShortcutManager",
+                           "XGrabKey failed for '" << shortcut->GetAccelerator() << "'");
         UngrabKeyWithModifiers(keycode, modifiers);
         RestoreGrabs(keycode);
         return false;

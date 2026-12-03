@@ -1,5 +1,4 @@
 #include <dlfcn.h>
-#include <hilog/log.h>
 #include <multimodalinput/oh_input_manager.h>
 #include <array>
 #include <atomic>
@@ -7,6 +6,7 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include "../../foundation/log.h"
 #include "../../display_manager.h"
 #include "display_ohos.h"
 
@@ -93,8 +93,13 @@ DisplayManager::~DisplayManager() {
 
 bool DisplayManager::EnumerateNativeDisplays(std::vector<NativeDisplayInfo>& natives) {
   NativeDisplayManager_DisplaysInfo* all = nullptr;
-  if (OH_NativeDisplayManager_CreateAllDisplays(&all) != DISPLAY_MANAGER_OK || !all)
+  const auto status = OH_NativeDisplayManager_CreateAllDisplays(&all);
+  if (status != DISPLAY_MANAGER_OK || !all) {
+    NATIVEAPI_LOG_ERROR("DisplayManager",
+                        "OH_NativeDisplayManager_CreateAllDisplays failed, status="
+                            << static_cast<int>(status));
     return false;
+  }
   std::unique_ptr<NativeDisplayManager_DisplaysInfo,
                   decltype(&OH_NativeDisplayManager_DestroyAllDisplays)>
       owned(all, OH_NativeDisplayManager_DestroyAllDisplays);
@@ -197,8 +202,10 @@ void DisplayManager::StartEventListening() {
     const auto code = registrations[i](callbacks[i], &index);
     if (code == DISPLAY_MANAGER_OK)
       observation->listeners[i] = index;
-    OH_LOG_Print(LOG_APP, code == DISPLAY_MANAGER_OK ? LOG_INFO : LOG_WARN, 1, "nativeapi-display",
-                 "SDK display observer %{public}zu register=%{public}d", i, int(code));
+    if (code != DISPLAY_MANAGER_OK) {
+      NATIVEAPI_LOG_WARN("DisplayManager",
+                         "SDK display observer " << i << " register=" << int(code));
+    }
   }
 }
 
@@ -218,8 +225,10 @@ void DisplayManager::StopEventListening() {
     if (!observation->listeners[i])
       continue;
     const auto code = unregistrations[i](*observation->listeners[i]);
-    OH_LOG_Print(LOG_APP, code == DISPLAY_MANAGER_OK ? LOG_INFO : LOG_WARN, 1, "nativeapi-display",
-                 "SDK display observer %{public}zu unregister=%{public}d", i, int(code));
+    if (code != DISPLAY_MANAGER_OK) {
+      NATIVEAPI_LOG_WARN("DisplayManager",
+                         "SDK display observer " << i << " unregister=" << int(code));
+    }
   }
 }
 
@@ -243,9 +252,12 @@ Point DisplayManager::GetCursorPosition() {
     return {};
   int32_t display_id = -1;
   double x = 0, y = 0;
-  if (pointer_location(&display_id, &x, &y) != INPUT_SUCCESS || display_id < 0 ||
-      !std::isfinite(x) || !std::isfinite(y))
+  const int32_t status = pointer_location(&display_id, &x, &y);
+  if (status != INPUT_SUCCESS || display_id < 0 || !std::isfinite(x) || !std::isfinite(y)) {
+    NATIVEAPI_LOG_WARN("DisplayManager",
+                       "OH_Input_GetPointerLocation failed, status=" << status);
     return {};
+  }
   auto display = ohos::ReadDisplay(ohos::DisplayToken(static_cast<uint32_t>(display_id)));
   NativeDisplayManager_DisplayInfo* raw_primary = nullptr;
   OH_NativeDisplayManager_CreatePrimaryDisplay(&raw_primary);

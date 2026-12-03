@@ -1,10 +1,12 @@
 #include "ohos_runtime.h"
 
+#include <exception>
 #include <future>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
 #include "../../foundation/dispatcher_common.h"
+#include "../../foundation/log.h"
 
 namespace nativeapi::ohos {
 namespace {
@@ -42,7 +44,13 @@ void Cleanup(void*) {
   // Services may unsubscribe and re-enter runtime helpers. Never invoke their
   // continuations underneath the dispatcher mutex or in a replacement host.
   for (auto& entry : pending) {
-    try { entry.second(); } catch (...) { }
+    try {
+      entry.second();
+    } catch (const std::exception& e) {
+      NATIVEAPI_LOG_ERROR("OHOS", "Environment cleanup callback threw: " << e.what());
+    } catch (...) {
+      NATIVEAPI_LOG_ERROR("OHOS", "Environment cleanup callback threw an unknown exception");
+    }
   }
   std::lock_guard<std::mutex> lock(mutex);
   cleaning = false;
@@ -58,11 +66,22 @@ bool Initialize(napi_env env) {
   if (dispatcher)
     return environment == env && dispatcher_internal::IsMainThreadByCapturedId();
   napi_value name;
-  if (napi_create_string_utf8(env, "nativeapi.dispatch", NAPI_AUTO_LENGTH, &name) != napi_ok ||
-      napi_create_threadsafe_function(env, nullptr, nullptr, name, 0, 1, nullptr, nullptr, nullptr,
-                                      Invoke, &dispatcher) != napi_ok)
+  napi_status status = napi_create_string_utf8(env, "nativeapi.dispatch", NAPI_AUTO_LENGTH, &name);
+  if (status != napi_ok) {
+    NATIVEAPI_LOG_ERROR("OHOS", "napi_create_string_utf8 failed during Initialize, status=" << status);
     return false;
-  if (napi_add_env_cleanup_hook(env, Cleanup, nullptr) != napi_ok) {
+  }
+  status = napi_create_threadsafe_function(env, nullptr, nullptr, name, 0, 1, nullptr, nullptr,
+                                           nullptr, Invoke, &dispatcher);
+  if (status != napi_ok) {
+    NATIVEAPI_LOG_ERROR("OHOS",
+                        "napi_create_threadsafe_function failed during Initialize, status=" << status);
+    return false;
+  }
+  status = napi_add_env_cleanup_hook(env, Cleanup, nullptr);
+  if (status != napi_ok) {
+    NATIVEAPI_LOG_ERROR("OHOS",
+                        "napi_add_env_cleanup_hook failed during Initialize, status=" << status);
     napi_release_threadsafe_function(dispatcher, napi_tsfn_abort);
     dispatcher = nullptr;
     return false;
@@ -104,8 +123,11 @@ bool WithEnvironment(const std::function<void(napi_env)>& work) {
       if (!env)
         return;
       napi_handle_scope scope = nullptr;
-      if (napi_open_handle_scope(env, &scope) != napi_ok)
+      const napi_status status = napi_open_handle_scope(env, &scope);
+      if (status != napi_ok) {
+        NATIVEAPI_LOG_ERROR("OHOS", "napi_open_handle_scope failed, status=" << status);
         return;
+      }
       try {
         work(env);
         invoked = true;
@@ -115,7 +137,10 @@ bool WithEnvironment(const std::function<void(napi_env)>& work) {
       }
       napi_close_handle_scope(env, scope);
     });
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("OHOS", "WithEnvironment threw: " << e.what());
   } catch (...) {
+    NATIVEAPI_LOG_ERROR("OHOS", "WithEnvironment threw an unknown exception");
   }
   return invoked;
 }
@@ -181,9 +206,14 @@ bool Post(std::function<void()> work) {
     return true;
   auto data = std::make_unique<std::function<void()>>(std::move(work));
   std::lock_guard<std::mutex> lock(mutex);
-  if (!dispatcher ||
-      napi_call_threadsafe_function(dispatcher, data.get(), napi_tsfn_nonblocking) != napi_ok)
+  if (!dispatcher)
     return false;
+  const napi_status status =
+      napi_call_threadsafe_function(dispatcher, data.get(), napi_tsfn_nonblocking);
+  if (status != napi_ok) {
+    NATIVEAPI_LOG_ERROR("OHOS", "napi_call_threadsafe_function failed, status=" << status);
+    return false;
+  }
   data.release();
   return true;
 }
@@ -210,7 +240,11 @@ bool RunSync(std::function<void()> work) {
   try {
     result.get();
     return true;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("OHOS", "RunSync task threw: " << e.what());
+    return false;
   } catch (...) {
+    NATIVEAPI_LOG_ERROR("OHOS", "RunSync task threw an unknown exception");
     return false;
   }
 }

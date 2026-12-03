@@ -7,6 +7,7 @@
 
 #import <Carbon/Carbon.h>
 
+#include "../../foundation/log.h"
 #include "../../shortcut_manager.h"
 #include "../shared/shortcut_native_key.h"
 #include "shortcut_media_macos.h"
@@ -280,6 +281,9 @@ class ShortcutManagerImpl final : public ShortcutManager::Impl {
     OSStatus status = RegisterEventHotKey(keycode, modifiers, hotkey_id,
                                           GetApplicationEventTarget(), 0, &hotkey_ref);
     if (status != noErr || !hotkey_ref) {
+      NATIVEAPI_LOG_ERROR("ShortcutManager", "RegisterEventHotKey failed for '"
+                                                 << shortcut->GetAccelerator()
+                                                 << "', status=" << status);
       return false;
     }
 
@@ -346,8 +350,11 @@ class ShortcutManagerImpl final : public ShortcutManager::Impl {
         {kEventClassKeyboard, kEventHotKeyReleased},
     };
 
-    InstallEventHandler(GetApplicationEventTarget(), HotKeyHandler, 2, event_types, this,
-                        &handler_);
+    OSStatus status = InstallEventHandler(GetApplicationEventTarget(), HotKeyHandler, 2,
+                                          event_types, this, &handler_);
+    if (status != noErr) {
+      NATIVEAPI_LOG_ERROR("ShortcutManager", "InstallEventHandler failed, status=" << status);
+    }
   }
 
   void HandleHotKey(ShortcutId shortcut_id, UInt32 event_kind) {

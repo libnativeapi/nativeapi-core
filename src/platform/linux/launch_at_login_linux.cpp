@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "../../foundation/log.h"
 #include "../../launch_at_login.h"
 
 namespace nativeapi {
@@ -58,9 +59,12 @@ static bool EnsureDirExists(const std::string& path) {
     if (c == '/' && !current.empty()) {
       if (current.size() > 1) {  // skip root "/"
         if (mkdir(current.c_str(), 0755) != 0 && errno != EEXIST) {
+          const int err = errno;
           // Ignore errors if directory already exists
           struct stat st{};
           if (stat(current.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
+            NATIVEAPI_LOG_ERROR("LaunchAtLogin",
+                                "mkdir failed for '" << current << "': " << std::strerror(err));
             return false;
           }
         }
@@ -74,8 +78,11 @@ static bool EnsureDirExists(const std::string& path) {
       return true;
   }
   if (mkdir(path.c_str(), 0755) != 0 && errno != EEXIST) {
+    const int err = errno;
     // If not EEXIST, it's a failure
     if (stat(path.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
+      NATIVEAPI_LOG_ERROR("LaunchAtLogin",
+                          "mkdir failed for '" << path << "': " << std::strerror(err));
       return false;
     }
   }
@@ -201,10 +208,16 @@ static bool WriteFileAtomic(const std::string& path, const std::string& content,
   std::string tmp = path + ".tmp";
   {
     std::ofstream ofs(tmp, std::ios::out | std::ios::trunc);
-    if (!ofs.is_open())
+    if (!ofs.is_open()) {
+      NATIVEAPI_LOG_ERROR("LaunchAtLogin",
+                          "Failed to open '" << tmp << "' for writing: " << std::strerror(errno));
       return false;
+    }
     ofs << content;
     if (!ofs.good()) {
+      const int err = errno;
+      NATIVEAPI_LOG_ERROR("LaunchAtLogin",
+                          "Failed to write '" << tmp << "': " << std::strerror(err));
       ofs.close();
       unlink(tmp.c_str());
       return false;
@@ -214,6 +227,9 @@ static bool WriteFileAtomic(const std::string& path, const std::string& content,
   chmod(tmp.c_str(), mode);
   // Rename into place
   if (rename(tmp.c_str(), path.c_str()) != 0) {
+    const int err = errno;
+    NATIVEAPI_LOG_ERROR("LaunchAtLogin",
+                        "rename failed for '" << path << "': " << std::strerror(err));
     unlink(tmp.c_str());
     return false;
   }
@@ -304,6 +320,8 @@ class LaunchAtLogin::Impl {
       return false;
     if (FileExists(path)) {
       if (unlink(path.c_str()) != 0) {
+        NATIVEAPI_LOG_ERROR("LaunchAtLogin",
+                            "unlink failed for '" << path << "': " << std::strerror(errno));
         return false;
       }
     }

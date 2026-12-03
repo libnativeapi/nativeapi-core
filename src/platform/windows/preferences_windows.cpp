@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <fstream>
 #include <sstream>
+#include "../../foundation/log.h"
 #include "../../preferences.h"
 
 namespace nativeapi {
@@ -21,6 +22,7 @@ class Preferences::Impl {
                                   REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &hkey, NULL);
 
     if (result != ERROR_SUCCESS) {
+      NATIVEAPI_LOG_WARN("Preferences", "RegCreateKeyExA failed, error=" << result);
       return false;
     }
 
@@ -29,7 +31,11 @@ class Preferences::Impl {
                        static_cast<DWORD>(value.length() + 1));
 
     RegCloseKey(hkey);
-    return result == ERROR_SUCCESS;
+    if (result != ERROR_SUCCESS) {
+      NATIVEAPI_LOG_WARN("Preferences", "RegSetValueExA failed, error=" << result);
+      return false;
+    }
+    return true;
   }
 
   std::string Get(const std::string& key, const std::string& default_value) const {
@@ -61,12 +67,18 @@ class Preferences::Impl {
     LONG result = RegOpenKeyExA(HKEY_CURRENT_USER, registry_path_.c_str(), 0, KEY_WRITE, &hkey);
 
     if (result != ERROR_SUCCESS) {
+      if (result != ERROR_FILE_NOT_FOUND) {
+        NATIVEAPI_LOG_WARN("Preferences", "RegOpenKeyExA failed in Remove, error=" << result);
+      }
       return false;
     }
 
     result = RegDeleteValueA(hkey, key.c_str());
     RegCloseKey(hkey);
 
+    if (result != ERROR_SUCCESS && result != ERROR_FILE_NOT_FOUND) {
+      NATIVEAPI_LOG_WARN("Preferences", "RegDeleteValueA failed, error=" << result);
+    }
     return result == ERROR_SUCCESS;
   }
 
@@ -80,6 +92,8 @@ class Preferences::Impl {
       RegCreateKeyExA(HKEY_CURRENT_USER, registry_path_.c_str(), 0, NULL, REG_OPTION_NON_VOLATILE,
                       KEY_WRITE, NULL, &hkey, NULL);
       RegCloseKey(hkey);
+    } else if (result != ERROR_FILE_NOT_FOUND) {
+      NATIVEAPI_LOG_WARN("Preferences", "RegDeleteTreeA failed, error=" << result);
     }
 
     return result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND;

@@ -1,7 +1,9 @@
 #include <condition_variable>
 #include <deque>
+#include <exception>
 #include <mutex>
 #include "../../foundation/dispatcher.h"
+#include "../../foundation/log.h"
 #include "../../notification_manager.h"
 #include "ohos_napi.h"
 #include "ohos_notifications.h"
@@ -149,6 +151,8 @@ struct Operation : std::enable_shared_from_this<Operation> {
     if (!ohos::js::Module(env, module, object) ||
         !ohos::js::Property(env, object, method, function) ||
         napi_get_reference_value(env, callback_ref, &callback) != napi_ok) {
+      NATIVEAPI_LOG_ERROR("NotificationManager",
+                          "Notification SDK method unavailable: " << module << "." << method);
       Finish("Notification SDK method is unavailable");
       return false;
     }
@@ -163,6 +167,8 @@ struct Operation : std::enable_shared_from_this<Operation> {
         if (!detail.empty())
           failure = detail;
       }
+      NATIVEAPI_LOG_ERROR("NotificationManager",
+                          module << "." << method << " failed: " << failure);
       Finish(failure);
       return false;
     }
@@ -208,9 +214,10 @@ struct Operation : std::enable_shared_from_this<Operation> {
       }
       if (!done) {
         auto failure = count ? SdkError(env, args[0]) : std::string();
-        if (!failure.empty())
+        if (!failure.empty()) {
+          NATIVEAPI_LOG_WARN("NotificationManager", failure);
           self->Finish(failure);
-        else if (self->step == 1 || self->step == 2) {
+        } else if (self->step == 1 || self->step == 2) {
           napi_value request = nullptr;
           napi_get_reference_value(env, self->request_ref, &request);
           bool valid = count == 2 && args[1];
@@ -236,7 +243,11 @@ struct Operation : std::enable_shared_from_this<Operation> {
         } else
           self->Finish({});
       }
+    } catch (const std::exception& e) {
+      NATIVEAPI_LOG_ERROR("NotificationManager", "Callback threw: " << e.what());
+      self->Finish("Could not process notification SDK result");
     } catch (...) {
+      NATIVEAPI_LOG_ERROR("NotificationManager", "Callback threw an unknown exception");
       self->Finish("Could not process notification SDK result");
     }
     napi_get_undefined(env, &ignored);

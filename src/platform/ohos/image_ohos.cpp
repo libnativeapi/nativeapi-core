@@ -1,3 +1,4 @@
+#include "../../foundation/log.h"
 #include "../../image.h"
 #include "ohos_image.h"
 
@@ -8,6 +9,7 @@
 #include <unistd.h>
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <limits>
 #include <string_view>
 
@@ -123,16 +125,27 @@ class Image::Impl {
     SourceInfo info(raw_info, OH_ImageSourceInfo_Release);
     DecodeOptions options(raw_options, OH_DecodingOptions_Release);
     uint32_t width = 0, height = 0;
-    if (!info || !options ||
-        OH_ImageSourceNative_GetImageInfo(source, 0, info.get()) != IMAGE_SUCCESS ||
-        OH_ImageSourceInfo_GetWidth(info.get(), &width) != IMAGE_SUCCESS ||
-        OH_ImageSourceInfo_GetHeight(info.get(), &height) != IMAGE_SUCCESS || !width || !height)
+    if (!info || !options) {
+      NATIVEAPI_LOG_ERROR("Image", "Failed to allocate OH_ImageSource_Info or OH_DecodingOptions");
       return false;
+    }
+    const auto info_status = OH_ImageSourceNative_GetImageInfo(source, 0, info.get());
+    if (info_status != IMAGE_SUCCESS ||
+        OH_ImageSourceInfo_GetWidth(info.get(), &width) != IMAGE_SUCCESS ||
+        OH_ImageSourceInfo_GetHeight(info.get(), &height) != IMAGE_SUCCESS || !width || !height) {
+      NATIVEAPI_LOG_ERROR("Image", "OH_ImageSourceNative_GetImageInfo failed, status="
+                                       << info_status << " size=" << width << "x" << height);
+      return false;
+    }
     OH_DecodingOptions_SetPixelFormat(options.get(), PIXEL_FORMAT_RGBA_8888);
     OH_PixelmapNative* raw_pixels = nullptr;
-    if (OH_ImageSourceNative_CreatePixelmap(source, options.get(), &raw_pixels) != IMAGE_SUCCESS ||
-        !raw_pixels)
+    const auto decode_status =
+        OH_ImageSourceNative_CreatePixelmap(source, options.get(), &raw_pixels);
+    if (decode_status != IMAGE_SUCCESS || !raw_pixels) {
+      NATIVEAPI_LOG_ERROR("Image",
+                          "OH_ImageSourceNative_CreatePixelmap failed, status=" << decode_status);
       return false;
+    }
     pixels = std::shared_ptr<OH_PixelmapNative>(
         raw_pixels, [](OH_PixelmapNative* map) { OH_PixelmapNative_Destroy(&map); });
     size = {static_cast<double>(width), static_cast<double>(height)};
@@ -158,10 +171,17 @@ std::shared_ptr<Image> Image::FromFile(const std::string& path) {
   if (path.empty() || path.find('\0') != path.npos)
     return nullptr;
   const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
-  if (fd < 0)
+  if (fd < 0) {
+    const int err = errno;
+    NATIVEAPI_LOG_ERROR("Image", "Failed to open image file: " << path << ", errno=" << err);
     return nullptr;
+  }
   OH_ImageSourceNative* raw = nullptr;
-  OH_ImageSourceNative_CreateFromFd(fd, &raw);
+  const auto status = OH_ImageSourceNative_CreateFromFd(fd, &raw);
+  if (status != IMAGE_SUCCESS || !raw) {
+    NATIVEAPI_LOG_ERROR("Image", "OH_ImageSourceNative_CreateFromFd failed for "
+                                     << path << ", status=" << status);
+  }
   Source source(raw, OH_ImageSourceNative_Release);
   auto image = std::shared_ptr<Image>(new Image());
   const bool loaded = source && image->pimpl_->Load(source.get());
@@ -174,7 +194,10 @@ std::shared_ptr<Image> Image::FromBase64(const std::string& encoded) {
   if (bytes.empty())
     return nullptr;
   OH_ImageSourceNative* raw = nullptr;
-  OH_ImageSourceNative_CreateFromData(bytes.data(), bytes.size(), &raw);
+  const auto status = OH_ImageSourceNative_CreateFromData(bytes.data(), bytes.size(), &raw);
+  if (status != IMAGE_SUCCESS || !raw) {
+    NATIVEAPI_LOG_ERROR("Image", "OH_ImageSourceNative_CreateFromData failed, status=" << status);
+  }
   Source source(raw, OH_ImageSourceNative_Release);
   auto image = std::shared_ptr<Image>(new Image());
   return source && image->pimpl_->Load(source.get()) ? image : nullptr;
@@ -213,10 +236,14 @@ std::string ohos::EncodePixelmapPng(OH_PixelmapNative* pixels) {
     return {};
   std::vector<uint8_t> output(static_cast<size_t>(capacity));
   size_t size = output.size();
-  if (OH_ImagePackerNative_PackToDataFromPixelmap(packer.get(), options.get(), pixels,
-                                                  output.data(), &size) != IMAGE_SUCCESS ||
-      size > output.size())
+  const auto pack_status = OH_ImagePackerNative_PackToDataFromPixelmap(
+      packer.get(), options.get(), pixels, output.data(), &size);
+  if (pack_status != IMAGE_SUCCESS || size > output.size()) {
+    NATIVEAPI_LOG_ERROR("Image",
+                        "OH_ImagePackerNative_PackToDataFromPixelmap failed, status="
+                            << pack_status);
     return {};
+  }
   output.resize(size);
   return Encode(output);
 }
@@ -237,10 +264,19 @@ bool Image::SaveToFile(const std::string& path) const {
   if (!options || !packer)
     return false;
   const int fd = open(path.c_str(), O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC, 0600);
-  if (fd < 0)
+  if (fd < 0) {
+    const int err = errno;
+    NATIVEAPI_LOG_ERROR("Image",
+                        "Failed to open output image file: " << path << ", errno=" << err);
     return false;
-  const bool saved = OH_ImagePackerNative_PackToFileFromPixelmap(
-                         packer.get(), options.get(), pimpl_->pixels.get(), fd) == IMAGE_SUCCESS;
+  }
+  const auto pack_status = OH_ImagePackerNative_PackToFileFromPixelmap(
+      packer.get(), options.get(), pimpl_->pixels.get(), fd);
+  const bool saved = pack_status == IMAGE_SUCCESS;
+  if (!saved) {
+    NATIVEAPI_LOG_ERROR("Image", "OH_ImagePackerNative_PackToFileFromPixelmap failed for "
+                                     << path << ", status=" << pack_status);
+  }
   const bool closed = close(fd) == 0;
   return saved && closed;
 }

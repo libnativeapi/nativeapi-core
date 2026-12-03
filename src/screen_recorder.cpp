@@ -1,4 +1,5 @@
 #include "screen_recorder.h"
+#include "foundation/log.h"
 
 #include <algorithm>
 #include <atomic>
@@ -136,7 +137,10 @@ void Record(const std::shared_ptr<RecordingSession>& session,
     if (session->destroyed) return;
     session->state = finish_state;
   }
-  if (finish_state == ScreenRecordingState::Failed && error.empty()) error = "Screen recording failed";
+  if (finish_state == ScreenRecordingState::Failed) {
+    if (error.empty()) error = "Screen recording failed";
+    NATIVEAPI_LOG_ERROR("ScreenRecorder", "Recording failed: " << error);
+  }
   Notify(session, finish_state, error);
 }
 }  // namespace

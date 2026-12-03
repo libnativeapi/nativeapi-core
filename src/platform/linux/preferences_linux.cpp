@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <fstream>
 #include <sstream>
+#include "../../foundation/log.h"
 #include "../../preferences.h"
 
 namespace nativeapi {
@@ -119,6 +120,8 @@ class Preferences::Impl {
   bool SaveToFile() const {
     std::ofstream file(config_file_);
     if (!file.is_open()) {
+      NATIVEAPI_LOG_ERROR("Preferences",
+                          "Failed to open preferences file for writing: " << config_file_);
       return false;
     }
 

@@ -11,6 +11,7 @@
 #include <windows.h>
 
 #include "../../foundation/dispatcher.h"
+#include "../../foundation/log.h"
 #include "../../shortcut_manager.h"
 #include "../shared/shortcut_native_key.h"
 
@@ -291,7 +292,12 @@ class ShortcutManagerImpl final : public ShortcutManager::Impl {
         return 0;
       case kRegisterHotKeyMessage: {
         const auto* request = reinterpret_cast<const RegisterHotKeyRequest*>(lparam);
-        return RegisterHotKey(hwnd, request->hotkey_id, request->modifiers, request->vk) ? 1 : 0;
+        if (!RegisterHotKey(hwnd, request->hotkey_id, request->modifiers, request->vk)) {
+          NATIVEAPI_LOG_WARN("ShortcutManager",
+                             "RegisterHotKey failed, error=" << GetLastError());
+          return 0;
+        }
+        return 1;
       }
       case kUnregisterHotKeyMessage:
         return UnregisterHotKey(hwnd, static_cast<int>(wparam)) ? 1 : 0;
@@ -361,6 +367,9 @@ class ShortcutManagerImpl final : public ShortcutManager::Impl {
 
     HWND hwnd = CreateWindowExW(0, class_name, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr,
                                 wc.hInstance, this);
+    if (!hwnd) {
+      NATIVEAPI_LOG_ERROR("ShortcutManager", "CreateWindowExW failed, error=" << GetLastError());
+    }
 
     {
       std::lock_guard<std::mutex> lock(thread_mutex_);

@@ -14,6 +14,7 @@
 
 #include "../../application.h"
 #include "../../foundation/dispatcher.h"
+#include "../../foundation/log.h"
 #include "../../menu.h"
 #include "../../window_manager.h"
 #include "application_theme_windows.h"
@@ -190,6 +191,9 @@ class Application::Impl {
     // Initialize COM
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     if (FAILED(hr)) {
+      NATIVEAPI_LOG_WARN("Application", "CoInitializeEx failed, hr=0x"
+                                            << std::hex << static_cast<unsigned long>(hr)
+                                            << std::dec);
       return false;
     }
 
@@ -207,6 +211,7 @@ class Application::Impl {
 
       if (result == -1) {
         // Error occurred
+        NATIVEAPI_LOG_ERROR("Application", "GetMessage failed, error=" << GetLastError());
         exit_code = -1;
         break;
       } else if (result == 0) {
@@ -277,6 +282,7 @@ class Application::Impl {
 
       if (result == -1) {
         // Error occurred
+        NATIVEAPI_LOG_ERROR("Application", "GetMessage failed, error=" << GetLastError());
         exit_code = -1;
         break;
       } else if (result == 0) {
@@ -348,6 +354,9 @@ class Application::Impl {
     HICON big_icon = load(GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON));
     HICON small_icon = load(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
     if (!big_icon || !small_icon) {
+      const DWORD err = GetLastError();
+      NATIVEAPI_LOG_WARN("Application",
+                         "LoadImageW failed for '" << icon_path << "', error=" << err);
       if (big_icon) DestroyIcon(big_icon);
       if (small_icon) DestroyIcon(small_icon);
       return false;
@@ -486,6 +495,10 @@ class Application::Impl {
     // Top-level hidden window (not HWND_MESSAGE) so it receives broadcast WM_SETTINGCHANGE.
     theme_hwnd_ = CreateWindowExW(0, kClassName, L"", WS_OVERLAPPED, 0, 0, 0, 0, nullptr, nullptr,
                                   hinstance_, this);
+    if (!theme_hwnd_) {
+      NATIVEAPI_LOG_WARN("Application",
+                         "CreateWindowExW for theme monitor failed, error=" << GetLastError());
+    }
   }
 
   void StopEventMonitoring() {

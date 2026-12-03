@@ -1,6 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import <Foundation/Foundation.h>
 
+#include "../../foundation/log.h"
 #include "../../url_opener.h"
 
 namespace nativeapi {
@@ -32,6 +33,7 @@ class MacosUrlOpenerImpl final : public UrlOpener::Impl {
 
       const BOOL opened = [[NSWorkspace sharedWorkspace] openURL:target];
       if (!opened) {
+        NATIVEAPI_LOG_WARN("UrlOpener", "NSWorkspace openURL failed");
         UrlOpenResult result;
         result.success = false;
         result.error_code = UrlOpenErrorCode::kInvocationFailed;

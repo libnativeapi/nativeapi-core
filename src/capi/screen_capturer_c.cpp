@@ -4,6 +4,7 @@
 #include "screen_capturer_c.h"
 
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <new>
 #include <optional>
@@ -13,6 +14,7 @@
 
 #include "string_utils_c.h"
 #include "user_data.h"
+#include "../foundation/log.h"
 #include "event_delivery.h"
 #include "../foundation/handle_table.h"
 #include "../foundation/geometry.h"
@@ -42,8 +44,11 @@ void native_screen_capture_options_free(native_screen_capture_options_t* value) 
 bool native_screen_capturer_is_supported(void) {
   try {
     return nativeapi::ScreenCapturer::IsSupported();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_is_supported: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_screen_capturer_is_supported");
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_is_supported: unexpected exception");
     return false;
   }
 }
@@ -51,8 +56,11 @@ bool native_screen_capturer_is_supported(void) {
 bool native_screen_capturer_is_source_selection_supported(void) {
   try {
     return nativeapi::ScreenCapturer::IsSourceSelectionSupported();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_is_source_selection_supported: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_screen_capturer_is_source_selection_supported");
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_is_source_selection_supported: unexpected exception");
     return false;
   }
 }
@@ -60,8 +68,11 @@ bool native_screen_capturer_is_source_selection_supported(void) {
 bool native_screen_capturer_is_direct_capture_supported(native_capture_source_type_t type) {
   try {
     return nativeapi::ScreenCapturer::IsDirectCaptureSupported(to_cpp_capture_source_type(type));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_is_direct_capture_supported: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_screen_capturer_is_direct_capture_supported");
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_is_direct_capture_supported: unexpected exception");
     return false;
   }
 }
@@ -92,8 +103,11 @@ void native_screen_capturer_select_source(native_capture_source_selection_option
     }
     nativeapi::ScreenCapturer::SelectSource(options_cpp, callback_cpp);
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_select_source: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_screen_capturer_select_source");
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_select_source: unexpected exception");
     return;
   }
 }
@@ -125,8 +139,11 @@ void native_screen_capturer_capture(native_capture_source_t source, native_scree
     }
     nativeapi::ScreenCapturer::Capture(source_cpp, options_cpp, callback_cpp);
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_capture: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_screen_capturer_capture");
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_capture: unexpected exception");
     return;
   }
 }

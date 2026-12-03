@@ -3,6 +3,7 @@
 #include <memory>
 #include <vector>
 #include "../../dialog.h"
+#include "../../foundation/log.h"
 #include "../../message_dialog.h"
 
 #include "gtk_compat_linux.h"
@@ -58,6 +59,7 @@ class MessageDialog::Impl {
       return false;
     }
     if (!gdk_display_get_default() && !linux_gtk::InitCheck()) {
+      NATIVEAPI_LOG_ERROR("MessageDialog", "Cannot open a GTK display");
       return false;
     }
 
@@ -70,6 +72,7 @@ class MessageDialog::Impl {
     const char* primary = !title_.empty() ? title_.c_str() : message_.c_str();
     GtkAlertDialog* dialog = gtk_alert_dialog_new("%s", primary);
     if (!dialog) {
+      NATIVEAPI_LOG_ERROR("MessageDialog", "gtk_alert_dialog_new failed");
       return false;
     }
     if (!title_.empty() && !message_.empty()) {
@@ -286,6 +289,7 @@ class MessageDialog::Impl {
     // Ensure GTK is initialized
     if (!gdk_display_get_default()) {
       if (!gtk_init_check(nullptr, nullptr)) {
+        NATIVEAPI_LOG_ERROR("MessageDialog", "Cannot open a GTK display");
         return false;
       }
     }
@@ -306,6 +310,7 @@ class MessageDialog::Impl {
     dialog_ = gtk_message_dialog_new(
         parent, flags, GTK_MESSAGE_INFO, GTK_BUTTONS_NONE, "%s", message_.c_str());
     if (!dialog_) {
+      NATIVEAPI_LOG_ERROR("MessageDialog", "gtk_message_dialog_new failed");
       return false;
     }
 

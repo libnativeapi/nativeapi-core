@@ -3,6 +3,7 @@
 #include <unordered_map>
 #include <vector>
 #include "../../foundation/id_allocator.h"
+#include "../../foundation/log.h"
 #include "../../image.h"
 #include "../../menu.h"
 #include "coordinate_utils_macos.h"
@@ -140,7 +141,7 @@ std::pair<NSString*, NSUInteger> ConvertAccelerator(const KeyboardAccelerator& a
     }
   } @catch (NSException* exception) {
     // Log the exception but don't crash
-    NSLog(@"Exception in menuItemClicked: %@", [exception reason]);
+    NATIVEAPI_LOG_ERROR("Menu", "Exception in menuItemClicked: " << [[exception reason] UTF8String]);
   }
 }
 
@@ -163,7 +164,7 @@ std::pair<NSString*, NSUInteger> ConvertAccelerator(const KeyboardAccelerator& a
     }
   } @catch (NSException* exception) {
     // Log the exception but don't crash
-    NSLog(@"Exception in menuWillOpen: %@", [exception reason]);
+    NATIVEAPI_LOG_ERROR("Menu", "Exception in menuWillOpen: " << [[exception reason] UTF8String]);
   }
 }
 
@@ -203,7 +204,7 @@ std::pair<NSString*, NSUInteger> ConvertAccelerator(const KeyboardAccelerator& a
     }
   } @catch (NSException* exception) {
     // Log the exception but don't crash
-    NSLog(@"Exception in menuDidClose: %@", [exception reason]);
+    NATIVEAPI_LOG_ERROR("Menu", "Exception in menuDidClose: " << [[exception reason] UTF8String]);
   }
 }
 @end
@@ -512,7 +513,7 @@ void MenuItem::SetSubmenu(std::shared_ptr<Menu> submenu) {
     }
   } catch (...) {
     // Handle C++ exceptions
-    NSLog(@"Exception in SetSubmenu");
+    NATIVEAPI_LOG_ERROR("Menu", "Exception in SetSubmenu");
   }
 }
 

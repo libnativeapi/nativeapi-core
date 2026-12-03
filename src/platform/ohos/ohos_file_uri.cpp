@@ -1,5 +1,6 @@
 #include "ohos_file_uri.h"
 #include "../../app_info.h"
+#include "../../foundation/log.h"
 
 #include <filemanagement/file_uri/oh_file_uri.h>
 #include <sys/stat.h>
@@ -19,8 +20,10 @@ bool LocalPathToUri(const std::string& path, std::string& uri, bool& directory) 
   char* raw = nullptr;
   const auto status = OH_FileUri_GetUriFromPath(path.c_str(), path.size(), &raw);
   std::unique_ptr<char, decltype(&std::free)> owned(raw, std::free);
-  if (status != ERR_OK || !raw)
+  if (status != ERR_OK || !raw) {
+    NATIVEAPI_LOG_WARN("OHOS", "OH_FileUri_GetUriFromPath failed, status=" << status);
     return false;
+  }
   uri = raw;
   directory = S_ISDIR(info.st_mode);
   return true;
@@ -32,8 +35,10 @@ bool UriToLocalPath(const std::string& uri, std::string& path) {
   char* raw = nullptr;
   const auto status = OH_FileUri_GetPathFromUri(uri.c_str(), uri.size(), &raw);
   std::unique_ptr<char, decltype(&std::free)> owned(raw, std::free);
-  if (status != ERR_OK || !raw || raw[0] != '/')
+  if (status != ERR_OK || !raw || raw[0] != '/') {
+    NATIVEAPI_LOG_WARN("OHOS", "OH_FileUri_GetPathFromUri failed, status=" << status);
     return false;
+  }
   const auto slash = uri.find('/', 7);
   const auto authority = uri.substr(7, slash == uri.npos ? uri.npos : slash - 7);
   const std::string decoded(raw);

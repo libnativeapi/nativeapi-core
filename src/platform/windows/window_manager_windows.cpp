@@ -12,6 +12,7 @@
 #include <dwmapi.h>
 #include <psapi.h>
 #include <cmath>
+#include "../../foundation/log.h"
 #include "../../window.h"
 #include "../../window_manager.h"
 #include "../../window_property_dispatch.h"
@@ -834,6 +835,10 @@ class WindowManager::Impl {
     if (!g_foreground_hook) {
       g_foreground_hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
                                           ForegroundEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+      if (!g_foreground_hook) {
+        NATIVEAPI_LOG_WARN("WindowManager",
+                           "SetWinEventHook(foreground) failed, error=" << GetLastError());
+      }
     }
 
     // Seed the tracked window so the first blur names the right window.
@@ -848,6 +853,10 @@ class WindowManager::Impl {
       g_lifetime_hook =
           SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_SHOW, nullptr, WindowChangedEventProc,
                           GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT);
+      if (!g_lifetime_hook) {
+        NATIVEAPI_LOG_WARN("WindowManager",
+                           "SetWinEventHook(lifetime) failed, error=" << GetLastError());
+      }
     }
 
     // lifecycle_mutex_ is already held by StartEventListening's install closure.

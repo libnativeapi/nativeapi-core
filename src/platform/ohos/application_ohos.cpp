@@ -1,10 +1,11 @@
 #include <deviceinfo.h>
-#include <hilog/log.h>
 #include <multimedia/image_framework/image/pixelmap_native.h>
+#include <exception>
 #include <limits>
 #include "../../application.h"
 #include "../../application_quit_dispatch.h"
 #include "../../foundation/dispatcher.h"
+#include "../../foundation/log.h"
 #include "../../image.h"
 #include "../../window_manager.h"
 #include "ohos_application.h"
@@ -61,7 +62,10 @@ void Hidden(const std::shared_ptr<AppState>& state, bool hidden) {
   if (before != after && state->visibility_notify) {
     try {
       state->visibility_notify(after);
+    } catch (const std::exception& e) {
+      NATIVEAPI_LOG_ERROR("Application", "Visibility listener threw: " << e.what());
     } catch (...) {
+      NATIVEAPI_LOG_ERROR("Application", "Visibility listener threw an unknown exception");
     }
   }
 }
@@ -135,6 +139,7 @@ struct Termination {
       napi_get_value_int32(env, error, &code);
     const bool ok = !count || type == napi_undefined || null_error || code == 0;
     if (!ok) {
+      NATIVEAPI_LOG_WARN("Application", "terminateSelf failed, code=" << code);
       state->terminating = false;
       detail::ApplicationQuitDispatch::ReleaseFromHost(state->quit);
       state->quit.reset();
@@ -213,8 +218,11 @@ void Application::Quit(int exit_code) try {
     if (state->alive)
       RequestQuit(exit_code);
   });
+} catch (const std::exception& e) {
+  NATIVEAPI_LOG_ERROR("Application", "Quit threw: " << e.what());
 } catch (...) {
   // A failed allocation or UI submission must not terminate from the caller.
+  NATIVEAPI_LOG_ERROR("Application", "Quit threw an unknown exception");
 }
 void Application::PerformQuit(int) {
   auto state = pimpl_->state;
@@ -235,6 +243,7 @@ void Application::PerformQuit(int) {
     detail::ApplicationQuitDispatch::HoldForHost(state->quit);
     state->terminating = true;
     if (!ohos::js::Call(env, context, "terminateSelf", {callback}, ignored)) {
+      NATIVEAPI_LOG_ERROR("Application", "context.terminateSelf call failed");
       state->terminating = false;
       detail::ApplicationQuitDispatch::ReleaseFromHost(state->quit);
       state->quit.reset();
@@ -302,13 +311,20 @@ bool Application::SetIcon(const std::string& path) {
     // OH_PixelmapNative_Clone() is API 22 and the pinned SDK may predate it. A 1:1
     // scaled pixelmap is a copy of the source (PixelMap::Create + scale(1, 1)), so
     // the conversion below still gets an independent image to hand to the host.
-    if (!source ||
-        OH_PixelmapNative_CreateScaledPixelMap(source, &copy, 1.0f, 1.0f) != IMAGE_SUCCESS ||
-        !copy)
+    if (!source)
       return;
+    const auto scale_status = OH_PixelmapNative_CreateScaledPixelMap(source, &copy, 1.0f, 1.0f);
+    if (scale_status != IMAGE_SUCCESS || !copy) {
+      NATIVEAPI_LOG_ERROR("Application",
+                          "OH_PixelmapNative_CreateScaledPixelMap failed, status=" << scale_status);
+      return;
+    }
     auto converted = OH_PixelmapNative_ConvertPixelmapNativeToNapi(env, copy, &pixels);
     OH_PixelmapNative_Destroy(&copy);
     if (converted != IMAGE_SUCCESS) {
+      NATIVEAPI_LOG_ERROR("Application",
+                          "OH_PixelmapNative_ConvertPixelmapNativeToNapi failed, status="
+                              << converted);
       ohos::js::ClearException(env);
       return;
     }
@@ -487,7 +503,10 @@ bool HandleApplicationLifecycle(napi_env env, napi_value context, AbilityLifecyc
     state->visibility_pending = -1;
     try {
       state->notify(event);
+    } catch (const std::exception& e) {
+      NATIVEAPI_LOG_ERROR("Application", "Lifecycle listener threw: " << e.what());
     } catch (...) {
+      NATIVEAPI_LOG_ERROR("Application", "Lifecycle listener threw an unknown exception");
     }
     return true;
   }
@@ -519,7 +538,10 @@ bool HandleApplicationLifecycle(napi_env env, napi_value context, AbilityLifecyc
     DetachContext(env, context);
     try {
       state->notify(event);
+    } catch (const std::exception& e) {
+      NATIVEAPI_LOG_ERROR("Application", "Lifecycle listener threw: " << e.what());
     } catch (...) {
+      NATIVEAPI_LOG_ERROR("Application", "Lifecycle listener threw an unknown exception");
     }
     napi_delete_reference(env, reference);
     if (state->generation == generation) {
@@ -529,7 +551,10 @@ bool HandleApplicationLifecycle(napi_env env, napi_value context, AbilityLifecyc
   } else if (visible_before != Visible(state)) {
     try {
       state->notify(event);
+    } catch (const std::exception& e) {
+      NATIVEAPI_LOG_ERROR("Application", "Lifecycle listener threw: " << e.what());
     } catch (...) {
+      NATIVEAPI_LOG_ERROR("Application", "Lifecycle listener threw an unknown exception");
     }
   }
   return true;

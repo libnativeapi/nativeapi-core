@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "../../clipboard_impl.h"
+#include "../../foundation/log.h"
 
 namespace nativeapi {
 namespace {
@@ -28,6 +29,7 @@ std::vector<unsigned char> ReadAllBytes(GInputStream* stream) {
     GError* err = nullptr;
     gssize n = g_input_stream_read(stream, chunk, sizeof(chunk), nullptr, &err);
     if (err) {
+      NATIVEAPI_LOG_WARN("Clipboard", "g_input_stream_read failed: " << err->message);
       g_error_free(err);
       return {};
     }
@@ -146,11 +148,15 @@ struct ReadState : std::enable_shared_from_this<ReadState> {
               return;
             GError* err = nullptr;
             char* text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(source), res, &err);
-            g_clear_error(&err);
             if (!text) {
+              NATIVEAPI_LOG_WARN("Clipboard",
+                                 "gdk_clipboard_read_text_finish failed: "
+                                     << (err ? err->message : "null"));
+              g_clear_error(&err);
               self->Finish(false);
               return;
             }
+            g_clear_error(&err);
             self->data.text = text;
             g_free(text);
             self->Next();
@@ -168,11 +174,15 @@ struct ReadState : std::enable_shared_from_this<ReadState> {
             const char* out_mime = nullptr;
             GInputStream* stream =
                 gdk_clipboard_read_finish(GDK_CLIPBOARD(source), res, &out_mime, &err);
-            g_clear_error(&err);
             if (!stream) {
+              NATIVEAPI_LOG_WARN("Clipboard",
+                                 "gdk_clipboard_read_finish failed: "
+                                     << (err ? err->message : "null"));
+              g_clear_error(&err);
               self->Finish(false);
               return;
             }
+            g_clear_error(&err);
             auto bytes = ReadAllBytes(stream);
             g_object_unref(stream);
             if (!bytes.empty() && bytes.back() == 0)
@@ -193,11 +203,15 @@ struct ReadState : std::enable_shared_from_this<ReadState> {
             const char* out_mime = nullptr;
             GInputStream* stream =
                 gdk_clipboard_read_finish(GDK_CLIPBOARD(source), res, &out_mime, &err);
-            g_clear_error(&err);
             if (!stream) {
+              NATIVEAPI_LOG_WARN("Clipboard",
+                                 "gdk_clipboard_read_finish failed: "
+                                     << (err ? err->message : "null"));
+              g_clear_error(&err);
               self->Finish(false);
               return;
             }
+            g_clear_error(&err);
             auto bytes = ReadAllBytes(stream);
             g_object_unref(stream);
             if (!bytes.empty() && bytes.back() == 0)
@@ -215,11 +229,15 @@ struct ReadState : std::enable_shared_from_this<ReadState> {
               return;
             GError* err = nullptr;
             GdkTexture* texture = gdk_clipboard_read_texture_finish(GDK_CLIPBOARD(source), res, &err);
-            g_clear_error(&err);
             if (!texture) {
+              NATIVEAPI_LOG_WARN("Clipboard",
+                                 "gdk_clipboard_read_texture_finish failed: "
+                                     << (err ? err->message : "null"));
+              g_clear_error(&err);
               self->Finish(false);
               return;
             }
+            g_clear_error(&err);
             GBytes* png = gdk_texture_save_to_png_bytes(texture);
             g_object_unref(texture);
             if (!png) {
@@ -249,11 +267,15 @@ struct ReadState : std::enable_shared_from_this<ReadState> {
             const char* out_mime = nullptr;
             GInputStream* stream =
                 gdk_clipboard_read_finish(GDK_CLIPBOARD(source), res, &out_mime, &err);
-            g_clear_error(&err);
             if (!stream) {
+              NATIVEAPI_LOG_WARN("Clipboard",
+                                 "gdk_clipboard_read_finish failed: "
+                                     << (err ? err->message : "null"));
+              g_clear_error(&err);
               self->Finish(false);
               return;
             }
+            g_clear_error(&err);
             auto bytes = ReadAllBytes(stream);
             g_object_unref(stream);
             std::string raw(reinterpret_cast<const char*>(bytes.data()), bytes.size());
@@ -636,6 +658,9 @@ bool Clipboard::Impl::Write(const ClipboardData& data) {
                             : gdk_content_provider_new_union(providers.data(), providers.size());
   const gboolean ok = gdk_clipboard_set_content(board, content);
   g_object_unref(content);
+  if (!ok) {
+    NATIVEAPI_LOG_WARN("Clipboard", "gdk_clipboard_set_content failed");
+  }
   return ok != FALSE;
 }
 
@@ -685,6 +710,10 @@ bool Clipboard::Impl::WriteCustomFormatBase64(const std::string& format,
   g_bytes_unref(gbytes);
   const gboolean ok = gdk_clipboard_set_content(board, provider);
   g_object_unref(provider);
+  if (!ok) {
+    NATIVEAPI_LOG_WARN("Clipboard",
+                       "gdk_clipboard_set_content failed for format '" << format << "'");
+  }
   return ok != FALSE;
 }
 
@@ -792,8 +821,10 @@ bool Clipboard::Impl::Write(const ClipboardData& data) {
   if (!gtk_clipboard_set_with_data(
           board, targets.data(), targets.size(), PublishedData::Get,
           +[](GtkClipboard*, gpointer ptr) { delete static_cast<PublishedData*>(ptr); },
-          state.get()))
+          state.get())) {
+    NATIVEAPI_LOG_WARN("Clipboard", "gtk_clipboard_set_with_data failed");
     return false;
+  }
   state.release();
   if (empty)
     gtk_clipboard_clear(board);
@@ -856,6 +887,8 @@ bool Clipboard::Impl::WriteCustomFormatBase64(const std::string& format,
           },
           +[](GtkClipboard*, gpointer ptr) { delete static_cast<CustomPublished*>(ptr); },
           state.get())) {
+    NATIVEAPI_LOG_WARN("Clipboard",
+                       "gtk_clipboard_set_with_data failed for format '" << format << "'");
     return false;
   }
   state.release();

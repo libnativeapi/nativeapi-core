@@ -1,6 +1,7 @@
 #include "gtk_compat_linux.h"
 #include <cctype>
 #include "../../file_dialog_impl.h"
+#include "../../foundation/log.h"
 
 namespace nativeapi {
 namespace {
@@ -55,6 +56,7 @@ bool FileDialog::Impl::Close() { return open && cancel && cancel(); }
 #if NATIVEAPI_GTK4
 bool FileDialog::Impl::Open() {
   if (!gdk_display_get_default() && !linux_gtk::InitCheck()) {
+    NATIVEAPI_LOG_ERROR("FileDialog", "Cannot open a GTK display");
     error = "Cannot open a GTK display";
     result = FileDialogResult::Failed;
     return false;
@@ -150,6 +152,10 @@ bool FileDialog::Impl::Open() {
         g_object_unref(file);
       }
     }
+    if (err && !g_error_matches(err, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_DISMISSED) &&
+        !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+      NATIVEAPI_LOG_WARN("FileDialog", "GtkFileDialog failed: " << err->message);
+    }
     g_clear_error(&err);
     s->done = true;
     g_main_loop_quit(s->loop);
@@ -193,6 +199,7 @@ bool FileDialog::Impl::Open() {
 // parent toplevel.
 bool FileDialog::Impl::Open() {
   if (!gdk_display_get_default() && !gtk_init_check(nullptr, nullptr)) {
+    NATIVEAPI_LOG_ERROR("FileDialog", "Cannot open a GTK display");
     error = "Cannot open a GTK display";
     result = FileDialogResult::Failed;
     return false;

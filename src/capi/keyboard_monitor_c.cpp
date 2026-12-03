@@ -4,6 +4,7 @@
 #include "keyboard_monitor_c.h"
 
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <new>
 #include <optional>
@@ -13,6 +14,7 @@
 
 #include "string_utils_c.h"
 #include "user_data.h"
+#include "../foundation/log.h"
 #include "event_delivery.h"
 #include "../foundation/handle_table.h"
 #include "../foundation/keyboard.h"
@@ -23,8 +25,11 @@ native_keyboard_monitor_t native_keyboard_monitor_create(void) {
   try {
     return nativeapi::HandleTable::GetInstance().Insert(
         std::make_shared<nativeapi::KeyboardMonitor>());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_keyboard_monitor_create: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_keyboard_monitor_create");
+    NATIVEAPI_LOG_ERROR("CApi", "native_keyboard_monitor_create: unexpected exception");
     return 0;
   }
 }
@@ -37,8 +42,11 @@ void native_keyboard_monitor_start(native_keyboard_monitor_t keyboard_monitor) {
   try {
     self->Start();
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_keyboard_monitor_start: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_keyboard_monitor_start");
+    NATIVEAPI_LOG_ERROR("CApi", "native_keyboard_monitor_start: unexpected exception");
     return;
   }
 }
@@ -51,8 +59,11 @@ void native_keyboard_monitor_stop(native_keyboard_monitor_t keyboard_monitor) {
   try {
     self->Stop();
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_keyboard_monitor_stop: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_keyboard_monitor_stop");
+    NATIVEAPI_LOG_ERROR("CApi", "native_keyboard_monitor_stop: unexpected exception");
     return;
   }
 }
@@ -64,8 +75,11 @@ bool native_keyboard_monitor_is_monitoring(native_keyboard_monitor_t keyboard_mo
   }
   try {
     return self->IsMonitoring();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_keyboard_monitor_is_monitoring: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_keyboard_monitor_is_monitoring");
+    NATIVEAPI_LOG_ERROR("CApi", "native_keyboard_monitor_is_monitoring: unexpected exception");
     return false;
   }
 }

@@ -19,6 +19,7 @@ using std::min;
 #include <unordered_map>
 
 #include "../../foundation/id_allocator.h"
+#include "../../foundation/log.h"
 #include "../../window.h"
 #include "view_internal_windows.h"
 #include "view_update_scheduler_windows.h"
@@ -976,9 +977,14 @@ void* View::Impl::CreateNativeContainer() {
   if (!host) {
     return nullptr;  // a WS_CHILD needs a parent
   }
-  return CreateWindowExW(0, kViewContainerClass, L"",
-                         WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 0, 0,
-                         host, nullptr, GetModuleHandleW(nullptr), nullptr);
+  HWND hwnd = CreateWindowExW(0, kViewContainerClass, L"",
+                              WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 0, 0,
+                              host, nullptr, GetModuleHandleW(nullptr), nullptr);
+  if (!hwnd) {
+    NATIVEAPI_LOG_ERROR("View",
+                        "CreateWindowExW for native container failed, error=" << GetLastError());
+  }
+  return hwnd;
 }
 
 void View::Impl::BeginNativeUpdates() {

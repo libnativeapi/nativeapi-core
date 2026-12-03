@@ -3,6 +3,7 @@
 #include <string>
 
 #include "../../file_manager.h"
+#include "../../foundation/log.h"
 
 namespace nativeapi {
 namespace {
@@ -15,6 +16,11 @@ bool LaunchPathUri(const std::string& path) {
   GError* error = nullptr;
   const gboolean ok = g_app_info_launch_default_for_uri(uri, nullptr, &error);
   g_free(uri);
+  if (!ok) {
+    NATIVEAPI_LOG_WARN("FileManager",
+                       "g_app_info_launch_default_for_uri failed for '"
+                           << path << "': " << (error ? error->message : "unknown"));
+  }
   if (error) {
     g_error_free(error);
   }
@@ -50,6 +56,8 @@ class LinuxFileManagerImpl final : public FileManager::Impl {
             nullptr,
             &error);
         if (error) {
+          NATIVEAPI_LOG_WARN("FileManager",
+                             "org.freedesktop.FileManager1.ShowItems failed: " << error->message);
           g_error_free(error);
         }
         g_object_unref(bus);

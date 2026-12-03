@@ -5,6 +5,7 @@
 #include <string>
 
 #include "../../foundation/id_allocator.h"
+#include "../../foundation/log.h"
 #include "../../window.h"
 #include "view_internal_linux.h"
 
@@ -498,7 +499,13 @@ void View::Impl::Platform::ApplyCss() {
   gtk_css_provider_load_from_data(css_provider, css.c_str(), -1);
   G_GNUC_END_IGNORE_DEPRECATIONS
 #else
-  gtk_css_provider_load_from_data(css_provider, css.c_str(), -1, nullptr);
+  GError* error = nullptr;
+  if (!gtk_css_provider_load_from_data(css_provider, css.c_str(), -1, &error)) {
+    NATIVEAPI_LOG_WARN("View",
+                       "gtk_css_provider_load_from_data failed: "
+                           << (error ? error->message : "unknown"));
+    g_clear_error(&error);
+  }
 #endif
   gtk_widget_queue_resize(target);
 }
@@ -533,6 +540,9 @@ void View::Impl::Platform::ScaleImage(int width, int height) {
   if (target_width != source_width || target_height != source_height) {
     scaled = gdk_pixbuf_scale_simple(pixbuf, target_width, target_height, GDK_INTERP_BILINEAR);
     if (!scaled) {
+      NATIVEAPI_LOG_WARN("View",
+                         "gdk_pixbuf_scale_simple failed for " << target_width << "x"
+                                                               << target_height);
       return;
     }
     src = scaled;
@@ -558,6 +568,9 @@ void View::Impl::Platform::ScaleImage(int width, int height) {
     GdkPixbuf* scaled =
         gdk_pixbuf_scale_simple(pixbuf, target_width, target_height, GDK_INTERP_BILINEAR);
     if (!scaled) {
+      NATIVEAPI_LOG_WARN("View",
+                         "gdk_pixbuf_scale_simple failed for " << target_width << "x"
+                                                               << target_height);
       return;
     }
     gtk_image_set_from_pixbuf(GTK_IMAGE(widget), scaled);

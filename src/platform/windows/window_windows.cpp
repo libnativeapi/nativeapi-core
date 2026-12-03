@@ -12,6 +12,7 @@
 #include <optional>
 #include <unordered_map>
 #include "../../foundation/id_allocator.h"
+#include "../../foundation/log.h"
 #include "../../window.h"
 #include "../../window_shape.h"
 #include "../../window_manager.h"
@@ -1139,7 +1140,7 @@ Window::Window() {
     } else {
       DWORD error = GetLastError();
       if (error != ERROR_CLASS_ALREADY_EXISTS) {
-        std::cerr << "Failed to register window class. Error: " << error << std::endl;
+        NATIVEAPI_LOG_ERROR("Window", "Failed to register window class. Error: " << error);
         // Allocate ID even for failed window creation to maintain consistency
         WindowId id = IdAllocator::Allocate<Window>();
         pimpl_ = std::make_unique<Impl>(nullptr, id);
@@ -1157,7 +1158,7 @@ Window::Window() {
                               CW_USEDEFAULT, 800, 600, nullptr, nullptr, hInstance, nullptr);
 
   if (!hwnd) {
-    std::cerr << "Failed to create window. Error: " << GetLastError() << std::endl;
+    NATIVEAPI_LOG_ERROR("Window", "Failed to create window. Error: " << GetLastError());
     // Allocate ID even for failed window creation to maintain consistency
     WindowId id = IdAllocator::Allocate<Window>();
     pimpl_ = std::make_unique<Impl>(nullptr, id);
@@ -1167,7 +1168,7 @@ Window::Window() {
   // Allocate window ID using IdAllocator
   WindowId id = IdAllocator::Allocate<Window>();
   if (id == IdAllocator::kInvalidId) {
-    std::cerr << "Failed to allocate window ID" << std::endl;
+    NATIVEAPI_LOG_ERROR("Window", "Failed to allocate window ID");
     DestroyWindow(hwnd);
     pimpl_ = std::make_unique<Impl>(nullptr, IdAllocator::kInvalidId);
     return;
@@ -1210,7 +1211,7 @@ Window::Window(void* native_window) {
     // Allocate new ID if window doesn't have one
     id = IdAllocator::Allocate<Window>();
     if (id == IdAllocator::kInvalidId) {
-      std::cerr << "Failed to allocate window ID" << std::endl;
+      NATIVEAPI_LOG_ERROR("Window", "Failed to allocate window ID");
       pimpl_ = std::make_unique<Impl>(nullptr, IdAllocator::kInvalidId);
       return;
     }
@@ -2510,8 +2511,11 @@ bool Window::SetCornerPreference(WindowCornerPreference preference) {
   HANDLE previous = GetPropW(hwnd, kCornerPreferenceProperty);
   HANDLE record = reinterpret_cast<HANDLE>(static_cast<INT_PTR>(native_preference + 1));
   if (!SetPropW(hwnd, kCornerPreferenceProperty, record)) return false;
-  if (FAILED(DwmSetWindowAttribute(hwnd, kDwmwaWindowCornerPreference,
-                                  &native_preference, sizeof(native_preference)))) {
+  const HRESULT hr = DwmSetWindowAttribute(hwnd, kDwmwaWindowCornerPreference, &native_preference,
+                                           sizeof(native_preference));
+  if (FAILED(hr)) {
+    NATIVEAPI_LOG_WARN("Window", "DwmSetWindowAttribute(corner preference) failed, hr=0x"
+                                     << std::hex << static_cast<unsigned long>(hr) << std::dec);
     if (previous) SetPropW(hwnd, kCornerPreferenceProperty, previous);
     else RemovePropW(hwnd, kCornerPreferenceProperty);
     return false;
@@ -2629,8 +2633,11 @@ bool Window::SetVisualEffect(VisualEffect effect) {
   int backdrop = recipe.backdrop;
   const HRESULT result =
       DwmSetWindowAttribute(hwnd, kDwmwaSystemBackdropType, &backdrop, sizeof(backdrop));
-  if (FAILED(result) && recipe.backdrop != kBackdropNone)
+  if (FAILED(result) && recipe.backdrop != kBackdropNone) {
+    NATIVEAPI_LOG_WARN("Window", "DwmSetWindowAttribute(system backdrop) failed, hr=0x"
+                                     << std::hex << static_cast<unsigned long>(result) << std::dec);
     return false;
+  }
 
   if (effect == VisualEffect::None) {
     RemovePropW(hwnd, kVisualEffectProperty);

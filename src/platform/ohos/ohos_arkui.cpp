@@ -1,6 +1,8 @@
 #include "ohos_arkui.h"
-#include <map>
 #include <dlfcn.h>
+#include <exception>
+#include <map>
+#include "../../foundation/log.h"
 #include "../../window_manager.h"
 #include "ohos_napi.h"
 #include "ohos_window.h"
@@ -8,9 +10,14 @@
 namespace nativeapi::ohos {
 ArkUI_NativeNodeAPI_1* NodeApi() {
   static ArkUI_NativeNodeAPI_1* api = nullptr;
-  if (!api)
+  if (!api) {
     api = reinterpret_cast<ArkUI_NativeNodeAPI_1*>(
         OH_ArkUI_QueryModuleInterfaceByName(ARKUI_NATIVE_NODE, "ArkUI_NativeNodeAPI_1"));
+    if (!api) {
+      NATIVEAPI_LOG_ERROR("ArkUI",
+                          "OH_ArkUI_QueryModuleInterfaceByName failed for ArkUI_NativeNodeAPI_1");
+    }
+  }
   return api;
 }
 int32_t NodeUniqueId(ArkUI_NodeHandle node) {
@@ -26,9 +33,14 @@ int32_t NodeUniqueId(ArkUI_NodeHandle node) {
 }
 ArkUI_NativeDialogAPI_3* DialogApi() {
   static ArkUI_NativeDialogAPI_3* api = nullptr;
-  if (!api)
+  if (!api) {
     api = reinterpret_cast<ArkUI_NativeDialogAPI_3*>(
         OH_ArkUI_QueryModuleInterfaceByName(ARKUI_NATIVE_DIALOG, "ArkUI_NativeDialogAPI_3"));
+    if (!api) {
+      NATIVEAPI_LOG_ERROR("ArkUI",
+                          "OH_ArkUI_QueryModuleInterfaceByName failed for ArkUI_NativeDialogAPI_3");
+    }
+  }
   return api;
 }
 namespace {
@@ -49,36 +61,47 @@ bool WithUiContext(const std::shared_ptr<Window>& window, const std::function<vo
   bool success = false;
   UseWindow(state, [&] {
     napi_value context = nullptr, callback = nullptr, ignored = nullptr;
-    if (!js::Call(state->env, WindowObject(state), "getUIContext", {}, context))
+    if (!js::Call(state->env, WindowObject(state), "getUIContext", {}, context)) {
+      NATIVEAPI_LOG_WARN("ArkUI", "getUIContext failed in WithUiContext");
       return;
+    }
     ScopeTask task{&work};
     const auto token = ++next_scope_token;
-    if (napi_create_function(
-            state->env, "nativeapi.scopedTask", NAPI_AUTO_LENGTH,
-            [](napi_env env, napi_callback_info info) -> napi_value {
-              void* data = nullptr;
-              size_t count = 0;
-              napi_get_cb_info(env, info, &count, nullptr, nullptr, &data);
-              auto found = scope_tasks.find(reinterpret_cast<uintptr_t>(data));
-              if (found != scope_tasks.end() && !found->second->invoked) {
-                auto& task = *found->second;
-                task.invoked = true;
-                try {
-                  (*task.work)();
-                  task.success = true;
-                } catch (...) {
-                }
-              }
-              napi_value value = nullptr;
-              napi_get_undefined(env, &value);
-              return value;
-            },
-            reinterpret_cast<void*>(token), &callback) != napi_ok)
+    const napi_status status = napi_create_function(
+        state->env, "nativeapi.scopedTask", NAPI_AUTO_LENGTH,
+        [](napi_env env, napi_callback_info info) -> napi_value {
+          void* data = nullptr;
+          size_t count = 0;
+          napi_get_cb_info(env, info, &count, nullptr, nullptr, &data);
+          auto found = scope_tasks.find(reinterpret_cast<uintptr_t>(data));
+          if (found != scope_tasks.end() && !found->second->invoked) {
+            auto& task = *found->second;
+            task.invoked = true;
+            try {
+              (*task.work)();
+              task.success = true;
+            } catch (const std::exception& e) {
+              NATIVEAPI_LOG_ERROR("ArkUI", "Scoped UI task threw: " << e.what());
+            } catch (...) {
+              NATIVEAPI_LOG_ERROR("ArkUI", "Scoped UI task threw an unknown exception");
+            }
+          }
+          napi_value value = nullptr;
+          napi_get_undefined(env, &value);
+          return value;
+        },
+        reinterpret_cast<void*>(token), &callback);
+    if (status != napi_ok) {
+      NATIVEAPI_LOG_ERROR("ArkUI", "napi_create_function failed in WithUiContext, status=" << status);
       return;
+    }
     scope_tasks.emplace(token, &task);
     // The public UIContext scope API avoids allocating an opaque native context
     // wrapper: GetContextFromNapiValue has no matching public release operation.
     const bool called = js::Call(state->env, context, "runScopedTask", {callback}, ignored);
+    if (!called) {
+      NATIVEAPI_LOG_WARN("ArkUI", "UIContext.runScopedTask failed");
+    }
     scope_tasks.erase(token);
     success = called && task.success;
   });

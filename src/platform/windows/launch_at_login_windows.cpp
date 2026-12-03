@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "../../foundation/log.h"
 #include "../../launch_at_login.h"
 #include "string_utils_windows.h"
 
@@ -243,8 +244,12 @@ bool WriteShortcut(const std::wstring& path,
   }
 
   IShellLinkW* link = nullptr;
-  if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW,
-                              reinterpret_cast<void**>(&link)))) {
+  HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW,
+                                reinterpret_cast<void**>(&link));
+  if (FAILED(hr)) {
+    NATIVEAPI_LOG_ERROR("LaunchAtLogin", "CoCreateInstance(CLSID_ShellLink) failed, hr=0x"
+                                             << std::hex << static_cast<unsigned long>(hr)
+                                             << std::dec);
     return false;
   }
 
@@ -265,9 +270,16 @@ bool WriteShortcut(const std::wstring& path,
 
   if (ok) {
     IPersistFile* file = nullptr;
-    ok = SUCCEEDED(link->QueryInterface(IID_IPersistFile, reinterpret_cast<void**>(&file)));
+    hr = link->QueryInterface(IID_IPersistFile, reinterpret_cast<void**>(&file));
+    ok = SUCCEEDED(hr);
     if (ok) {
-      ok = SUCCEEDED(file->Save(path.c_str(), TRUE));
+      hr = file->Save(path.c_str(), TRUE);
+      ok = SUCCEEDED(hr);
+      if (!ok) {
+        NATIVEAPI_LOG_ERROR("LaunchAtLogin", "IPersistFile::Save failed, hr=0x"
+                                                 << std::hex << static_cast<unsigned long>(hr)
+                                                 << std::dec);
+      }
       file->Release();
     }
   }
@@ -283,7 +295,11 @@ bool DeleteShortcut(const std::wstring& path) {
   if (!FileExists(path)) {
     return true;
   }
-  return DeleteFileW(path.c_str()) != 0;
+  if (!DeleteFileW(path.c_str())) {
+    NATIVEAPI_LOG_WARN("LaunchAtLogin", "DeleteFileW failed, error=" << GetLastError());
+    return false;
+  }
+  return true;
 }
 
 bool OpenKey(const wchar_t* subkey, REGSAM access, bool create, HKEY& out) {
@@ -395,6 +411,7 @@ class LaunchAtLogin::Impl {
 
     HKEY key = nullptr;
     if (!OpenKey(kRunKey, KEY_SET_VALUE | KEY_WRITE, true, key)) {
+      NATIVEAPI_LOG_ERROR("LaunchAtLogin", "Failed to open Run registry key");
       return false;
     }
     const std::wstring command = BuildCommandLine(program, arguments_);
@@ -404,6 +421,7 @@ class LaunchAtLogin::Impl {
                                  static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
     RegCloseKey(key);
     if (result != ERROR_SUCCESS) {
+      NATIVEAPI_LOG_ERROR("LaunchAtLogin", "RegSetValueExW failed, error=" << result);
       return false;
     }
     // An entry the user switched off in Task Manager stays off until this is cleared.

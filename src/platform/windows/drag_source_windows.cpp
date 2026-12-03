@@ -16,6 +16,7 @@ using std::min;
 
 #include "../../drag_source_impl.h"
 #include "../../foundation/dispatcher.h"
+#include "../../foundation/log.h"
 #include "../../image.h"
 #include "dpi_utils_windows.h"
 #include "drag_drop_utils_windows.h"
@@ -169,19 +170,35 @@ struct DragSource::Impl::Platform {
     {
       ScopedOleInitialize ole;
       IDataObject* data = nullptr;
-      if (ole.Succeeded() &&
-          SUCCEEDED(SHCreateDataObject(nullptr, 0, nullptr, nullptr, IID_PPV_ARGS(&data)))) {
-        bool has_data = false;
-        if (!impl->file_paths.empty()) has_data |= SetDataFilePaths(data, impl->file_paths);
-        if (impl->text.has_value()) has_data |= SetDataText(data, *impl->text);
-        if (has_data) {
-          if (impl->image) SetDragImage(data, *impl->image);
-          auto* source = new DropSourceCom();
-          // Runs a modal loop until the drop; listeners may run meanwhile.
-          result = DoDragDrop(data, source, ToDropEffect(impl->operation), &effect);
-          source->Release();
+      if (!ole.Succeeded()) {
+        NATIVEAPI_LOG_ERROR("DragSource", "OleInitialize failed");
+      } else {
+        const HRESULT create_hr =
+            SHCreateDataObject(nullptr, 0, nullptr, nullptr, IID_PPV_ARGS(&data));
+        if (FAILED(create_hr)) {
+          NATIVEAPI_LOG_ERROR("DragSource",
+                              "SHCreateDataObject failed, hr=0x"
+                                  << std::hex << static_cast<unsigned long>(create_hr)
+                                  << std::dec);
+        } else {
+          bool has_data = false;
+          if (!impl->file_paths.empty()) has_data |= SetDataFilePaths(data, impl->file_paths);
+          if (impl->text.has_value()) has_data |= SetDataText(data, *impl->text);
+          if (has_data) {
+            if (impl->image) SetDragImage(data, *impl->image);
+            auto* source = new DropSourceCom();
+            // Runs a modal loop until the drop; listeners may run meanwhile.
+            result = DoDragDrop(data, source, ToDropEffect(impl->operation), &effect);
+            if (FAILED(result)) {
+              NATIVEAPI_LOG_WARN("DragSource",
+                                 "DoDragDrop failed, hr=0x"
+                                     << std::hex << static_cast<unsigned long>(result)
+                                     << std::dec);
+            }
+            source->Release();
+          }
+          data->Release();
         }
-        data->Release();
       }
     }
 

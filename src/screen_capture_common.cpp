@@ -1,11 +1,15 @@
 #include "screen_capture_backend.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <limits>
 #include <random>
+
+#include "foundation/log.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -139,7 +143,13 @@ bool CaptureOutputFile::Create(const std::string& destination, std::string& erro
     auto status = std::filesystem::symlink_status(path, ec);
     if (status.type() != std::filesystem::file_type::not_found ||
         !std::filesystem::is_directory(path.parent_path())) {
-      error = "Output already exists or parent directory is unavailable"; return false;
+      NATIVEAPI_LOG_ERROR(
+          "ScreenRecorder",
+          "Cannot prepare recording output '" << destination
+                                              << "': already exists or parent directory unavailable"
+                                              << (ec ? " (" + ec.message() + ")" : ""));
+      error = "Output already exists or parent directory is unavailable";
+      return false;
     }
     std::random_device random;
     for (int attempt = 0; attempt < 32; ++attempt) {
@@ -153,8 +163,22 @@ bool CaptureOutputFile::Create(const std::string& destination, std::string& erro
       }
       if (ec && ec != std::errc::file_exists) break;
     }
+    NATIVEAPI_LOG_ERROR("ScreenRecorder",
+                        "create_directory failed for recording temp dir in '"
+                            << PathToUtf8(path.parent_path()) << "': "
+                            << (ec ? ec.message() : "exhausted attempts"));
     error = "Cannot reserve a temporary recording directory";
-  } catch (...) { error = "Cannot prepare the recording output"; }
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("ScreenRecorder",
+                        "CaptureOutputFile::Create failed for '" << destination
+                                                                 << "': " << e.what());
+    error = "Cannot prepare the recording output";
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("ScreenRecorder",
+                        "CaptureOutputFile::Create failed for '" << destination
+                                                                 << "': unknown exception");
+    error = "Cannot prepare the recording output";
+  }
   return false;
 }
 bool CaptureOutputFile::Publish(std::string& error) {
@@ -163,31 +187,73 @@ bool CaptureOutputFile::Publish(std::string& error) {
 #ifdef _WIN32
     bool ok = MoveFileExW(std::filesystem::u8path(temporary_).c_str(),
         std::filesystem::u8path(destination_).c_str(), MOVEFILE_WRITE_THROUGH) != FALSE;
+    DWORD last_error = ok ? 0 : GetLastError();
     if (ok) temporary_.clear();
+    if (!ok) {
+      NATIVEAPI_LOG_ERROR("ScreenRecorder",
+                          "MoveFileExW failed publishing '" << destination_
+                                                            << "', error=" << last_error);
+      error = "Cannot publish recording without replacing an existing file";
+      return false;
+    }
 #elif defined(__APPLE__)
     // renameatx_np with RENAME_EXCL is atomic, never overwrites, and works on
     // filesystems without hard-link support (e.g. exFAT, SMB).
     bool ok = renameatx_np(AT_FDCWD, temporary_.c_str(),
         AT_FDCWD, destination_.c_str(), RENAME_EXCL) == 0;
+    int last_errno = ok ? 0 : errno;
     if (ok) temporary_.clear();
+    if (!ok) {
+      NATIVEAPI_LOG_ERROR("ScreenRecorder",
+                          "renameatx_np failed publishing '" << destination_
+                                                             << "', errno=" << last_errno << " ("
+                                                             << std::strerror(last_errno) << ")");
+      error = "Cannot publish recording without replacing an existing file";
+      return false;
+    }
 #else
     // link is atomic and fails with EEXIST, unlike an overwriting rename.
     bool ok = link(temporary_.c_str(), destination_.c_str()) == 0;
+    int last_errno = ok ? 0 : errno;
+    if (!ok) {
+      NATIVEAPI_LOG_ERROR("ScreenRecorder",
+                          "link failed publishing '" << destination_ << "', errno=" << last_errno
+                                                     << " (" << std::strerror(last_errno) << ")");
+      error = "Cannot publish recording without replacing an existing file";
+      return false;
+    }
 #endif
-    if (!ok) { error = "Cannot publish recording without replacing an existing file"; return false; }
     // Publication has committed. Never remove destination_, and do not fail
     // the recording if best-effort cleanup of the empty temp directory fails.
     std::string ignored;
     Discard(ignored);
     return true;
-  } catch (...) { error = "Recording publication failed"; return false; }
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("ScreenRecorder",
+                        "CaptureOutputFile::Publish failed for '" << destination_
+                                                                  << "': " << e.what());
+    error = "Recording publication failed";
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("ScreenRecorder",
+                        "CaptureOutputFile::Publish failed for '" << destination_
+                                                                  << "': unknown exception");
+    error = "Recording publication failed";
+    return false;
+  }
 }
 bool CaptureOutputFile::Discard(std::string& error) {
   if (directory_.empty()) return true;
   std::error_code ec;
   if (!temporary_.empty()) std::filesystem::remove(std::filesystem::u8path(temporary_), ec);
   if (!ec) std::filesystem::remove(std::filesystem::u8path(directory_), ec);
-  if (ec) { error = "Failed to remove temporary recording: " + directory_; return false; }
+  if (ec) {
+    NATIVEAPI_LOG_WARN("ScreenRecorder",
+                       "Failed to remove temporary recording '" << directory_
+                                                                << "': " << ec.message());
+    error = "Failed to remove temporary recording: " + directory_;
+    return false;
+  }
   temporary_.clear();
   directory_.clear();
   return true;

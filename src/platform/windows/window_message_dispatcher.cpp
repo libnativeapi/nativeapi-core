@@ -4,6 +4,7 @@
 #include <functional>
 #include <iterator>
 #include <vector>
+#include "../../foundation/log.h"
 #include "dpi_utils_windows.h"
 #include "ui_thread_windows.h"
 
@@ -363,6 +364,8 @@ HWND WindowMessageDispatcher::GetHostWindow() {
     if (RegisterClassW(&wc)) {
       class_registered = true;
     } else {
+      NATIVEAPI_LOG_ERROR("WindowMessageDispatcher",
+                          "RegisterClassW failed, error=" << GetLastError());
       return nullptr;
     }
   }
@@ -380,7 +383,10 @@ HWND WindowMessageDispatcher::GetHostWindow() {
                                          nullptr                    // Additional data
   );
 
-  if (new_host_window) {
+  if (!new_host_window) {
+    NATIVEAPI_LOG_ERROR("WindowMessageDispatcher",
+                        "CreateWindowExW for host window failed, error=" << GetLastError());
+  } else {
     // Ensure the window is hidden
     ShowWindow(new_host_window, SW_HIDE);
 

@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "../../foundation/log.h"
 #include "../../protocol_handler_dispatch.h"
 #include "string_utils_windows.h"
 #include "ui_thread_windows.h"
@@ -89,29 +90,44 @@ void CreateReceiver() {
   klass.lpfnWndProc = ReceiverProc;
   klass.hInstance = GetModuleHandleW(nullptr);
   klass.lpszClassName = kWindowClass;
-  if (!RegisterClassW(&klass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
-    return;
+  if (!RegisterClassW(&klass)) {
+    const DWORD err = GetLastError();
+    if (err != ERROR_CLASS_ALREADY_EXISTS) {
+      NATIVEAPI_LOG_ERROR("ProtocolHandler", "RegisterClassW failed, error=" << err);
+      return;
+    }
+  }
   std::wstring title = ExecutablePath();
   if (title.empty())
     return;
   CharLowerBuffW(title.data(), static_cast<DWORD>(title.size()));
   receiver = CreateWindowExW(0, kWindowClass, title.c_str(), 0, 0, 0, 0, 0, HWND_MESSAGE,
                              nullptr, klass.hInstance, nullptr);
+  if (!receiver) {
+    NATIVEAPI_LOG_ERROR("ProtocolHandler", "CreateWindowExW failed, error=" << GetLastError());
+    return;
+  }
   // Senders run at the same or lower integrity; let their WM_COPYDATA through.
-  if (receiver)
-    ChangeWindowMessageFilterEx(receiver, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
+  ChangeWindowMessageFilterEx(receiver, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
 }
 
 bool SetString(HKEY parent, const std::wstring& subkey, const wchar_t* name,
                const std::wstring& value) {
   HKEY key = nullptr;
-  if (RegCreateKeyExW(parent, subkey.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key,
-                      nullptr) != ERROR_SUCCESS)
+  LONG result = RegCreateKeyExW(parent, subkey.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr,
+                                &key, nullptr);
+  if (result != ERROR_SUCCESS) {
+    NATIVEAPI_LOG_WARN("ProtocolHandler", "RegCreateKeyExW failed, error=" << result);
     return false;
-  LONG result = RegSetValueExW(key, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()),
-                               static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
+  }
+  result = RegSetValueExW(key, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()),
+                          static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
   RegCloseKey(key);
-  return result == ERROR_SUCCESS;
+  if (result != ERROR_SUCCESS) {
+    NATIVEAPI_LOG_WARN("ProtocolHandler", "RegSetValueExW failed, error=" << result);
+    return false;
+  }
+  return true;
 }
 
 }  // namespace

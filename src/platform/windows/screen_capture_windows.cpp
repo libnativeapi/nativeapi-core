@@ -29,6 +29,7 @@
 
 #include "../../display.h"
 #include "../../foundation/dispatcher.h"
+#include "../../foundation/log.h"
 #include "../../image.h"
 #include "../../screen_capture_backend.h"
 #include "../../window.h"
@@ -100,7 +101,11 @@ class WindowsStream : public CaptureStream {
       session_.IsCursorCaptureEnabled(options.include_cursor);
       session_.StartCapture();
       return true;
-    } catch (const hresult_error& e) { error = Failure(e); return false; }
+    } catch (const hresult_error& e) {
+      error = Failure(e);
+      NATIVEAPI_LOG_ERROR("ScreenCapturer", "Capture stream start failed: " << error);
+      return false;
+    }
   }
   std::shared_ptr<CaptureFrame> NextFrame(int timeout, std::string& error) override {
     try {
@@ -181,7 +186,10 @@ class WindowsStream : public CaptureStream {
         context_->Unmap(staging_.get(), 0);
         return frame;
       } while (CaptureClock::now() < deadline);
-    } catch (const hresult_error& e) { error = Failure(e); }
+    } catch (const hresult_error& e) {
+      error = Failure(e);
+      NATIVEAPI_LOG_WARN("ScreenCapturer", "NextFrame failed: " << error);
+    }
     return nullptr;
   }
   bool Stop(std::string& error) override {
@@ -189,7 +197,11 @@ class WindowsStream : public CaptureStream {
       if (session_) { session_.Close(); session_ = nullptr; }
       if (pool_) { pool_.Close(); pool_ = nullptr; }
       return true;
-    } catch (const hresult_error& e) { error = Failure(e); return false; }
+    } catch (const hresult_error& e) {
+      error = Failure(e);
+      NATIVEAPI_LOG_WARN("ScreenCapturer", "Capture stream stop failed: " << error);
+      return false;
+    }
   }
   ~WindowsStream() override { std::string ignored; Stop(ignored); }
  private:
@@ -290,7 +302,11 @@ class WindowsEncoder : public CaptureEncoder {
       check_hresult(sample->SetSampleDuration(std::max<LONGLONG>(1, LONGLONG(std::llround(duration * 10000000)))));
       check_hresult(writer->WriteSample(index, sample.get()));
       return true;
-    } catch (const hresult_error& e) { error = Failure(e); return false; }
+    } catch (const hresult_error& e) {
+      error = Failure(e);
+      NATIVEAPI_LOG_ERROR("ScreenCapturer", "Encoder WriteSample failed: " << error);
+      return false;
+    }
   }
   bool Append(const CaptureFrame& frame, double seconds, std::string& error) override {
     // Hold one sample so its duration is the actual next timestamp, not a guessed FPS.
@@ -311,7 +327,13 @@ class WindowsEncoder : public CaptureEncoder {
           !Write(*last, tail, end - tail, error)) return false;
     } else if (!Write(*last, last_time, end - last_time, error)) return false;
     HRESULT hr = writer->Finalize();
-    if (FAILED(hr)) { error = Failure(hresult_error(hr)); return false; }
+    if (FAILED(hr)) {
+      error = Failure(hresult_error(hr));
+      NATIVEAPI_LOG_ERROR("ScreenCapturer",
+                          "IMFSinkWriter::Finalize failed, hr=0x"
+                              << std::hex << static_cast<unsigned long>(hr) << std::dec);
+      return false;
+    }
     writer = nullptr;
     return true;
   }
@@ -323,7 +345,13 @@ bool CaptureBackendSupported() {
     Apartment apartment;
     return GraphicsCaptureSession::IsSupported() && ApiInformation::IsPropertyPresent(
         L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsCursorCaptureEnabled");
-  } catch (...) { return false; }
+  } catch (const hresult_error& e) {
+    NATIVEAPI_LOG_WARN("ScreenCapturer", "CaptureBackendSupported failed: " << Failure(e));
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_WARN("ScreenCapturer", "CaptureBackendSupported threw unknown exception");
+    return false;
+  }
 }
 bool CapturePickerSupported() { return CaptureBackendSupported(); }
 bool CaptureEncodingSupported() {
@@ -402,7 +430,11 @@ void SelectCaptureTarget(const CaptureSourceSelectionOptions& options,
         }
         ok = true;
       }
-    } catch (...) {}
+    } catch (const hresult_error& e) {
+      NATIVEAPI_LOG_ERROR("ScreenCapturer", "SelectCaptureTarget failed: " << Failure(e));
+    } catch (...) {
+      NATIVEAPI_LOG_ERROR("ScreenCapturer", "SelectCaptureTarget threw unknown exception");
+    }
     // Release the originating apartment on the UI thread as well.
     RunOnMainThread([callback, result, ok, apartment] { callback(ok, result); });
   });
@@ -481,6 +513,10 @@ std::unique_ptr<CaptureEncoder> CreateCaptureEncoder(const std::string& path, in
     check_hresult(encoder->writer->SetInputMediaType(encoder->index, input.get(), nullptr));
     check_hresult(encoder->writer->BeginWriting());
     return encoder;
-  } catch (const hresult_error& e) { error = Failure(e); return nullptr; }
+  } catch (const hresult_error& e) {
+    error = Failure(e);
+    NATIVEAPI_LOG_ERROR("ScreenCapturer", "CreateCaptureEncoder failed: " << error);
+    return nullptr;
+  }
 }
 }  // namespace nativeapi::detail

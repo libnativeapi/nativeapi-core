@@ -5,6 +5,7 @@
 #include <map>
 #include <set>
 #include "../../foundation/dispatcher_common.h"
+#include "../../foundation/log.h"
 #include "../../image.h"
 #include "../../view_impl.h"
 #include "../../window_manager.h"
@@ -548,9 +549,14 @@ bool AttachViewContent(napi_env env, napi_value window, napi_value content, napi
   auto wrapped = AttachWindow(env, window);
   auto state = wrapped ? FindWindowState(wrapped->GetNativeObject()) : nullptr;
   ArkUI_NodeContentHandle handle = nullptr;
-  if (!state || state->env != env ||
-      OH_ArkUI_GetNodeContentFromNapiValue(env, content, &handle) != 0 || !handle)
+  if (!state || state->env != env)
     return false;
+  const int32_t content_status = OH_ArkUI_GetNodeContentFromNapiValue(env, content, &handle);
+  if (content_status != 0 || !handle) {
+    NATIVEAPI_LOG_ERROR("View",
+                        "OH_ArkUI_GetNodeContentFromNapiValue failed, status=" << content_status);
+    return false;
+  }
   auto root = state->content_view;
   if (!root)
     root = std::make_shared<View>();
@@ -579,7 +585,9 @@ bool AttachViewContent(napi_env env, napi_value window, napi_value content, napi
     return false;
   }
   impl.platform->Unmount(impl);
-  if (OH_ArkUI_NodeContent_AddNode(handle, Node(impl)) != 0) {
+  const int32_t add_status = OH_ArkUI_NodeContent_AddNode(handle, Node(impl));
+  if (add_status != 0) {
+    NATIVEAPI_LOG_ERROR("View", "OH_ArkUI_NodeContent_AddNode failed, status=" << add_status);
     napi_delete_reference(env, reference);
     if (tooltip_reference) napi_delete_reference(env, tooltip_reference);
     return false;
@@ -877,8 +885,10 @@ void ImageView::SetImage(std::shared_ptr<Image> image) {
   auto* descriptor = image ? OH_ArkUI_DrawableDescriptor_CreateFromPixelMap(
                                  static_cast<OH_PixelmapNativeHandle>(image->GetNativeObject()))
                            : nullptr;
-  if (image && !descriptor)
+  if (image && !descriptor) {
+    NATIVEAPI_LOG_ERROR("ImageView", "OH_ArkUI_DrawableDescriptor_CreateFromPixelMap failed");
     return;
+  }
   int code = 0;
   if (descriptor) {
     ArkUI_AttributeItem item{nullptr, 0, nullptr, descriptor};
@@ -886,6 +896,7 @@ void ImageView::SetImage(std::shared_ptr<Image> image) {
   } else
     code = NodeApi()->resetAttribute(Node(*pimpl_), NODE_IMAGE_SRC);
   if (code) {
+    NATIVEAPI_LOG_WARN("ImageView", "Failed to update NODE_IMAGE_SRC, status=" << code);
     if (descriptor)
       OH_ArkUI_DrawableDescriptor_Dispose(descriptor);
     return;

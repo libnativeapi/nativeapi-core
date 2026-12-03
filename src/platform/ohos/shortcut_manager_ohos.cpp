@@ -1,10 +1,10 @@
+#include "../../foundation/log.h"
 #include "../../shortcut_manager.h"
 #include "../../foundation/dispatcher.h"
 #include "ohos_shortcut.h"
 #include "ohos_local_shortcuts.h"
 #include "ohos_runtime.h"
 #include <set>
-#include <hilog/log.h>
 #include <atomic>
 
 namespace nativeapi {
@@ -56,8 +56,10 @@ bool RemoveVariants(const std::shared_ptr<Registration>& entry) {
   for (size_t i = 0; i < entry->natives.size(); ++i) {
     if (!entry->installed[i]) continue;
     const auto code = OH_Input_RemoveHotkeyMonitor(entry->natives[i].get(), entry->callback);
-    OH_LOG_Print(LOG_APP, code == INPUT_SUCCESS ? LOG_INFO : LOG_WARN, 1, "nativeapi-shortcut",
-                 "SDK hotkey variant %{public}zu unregister=%{public}d", i, int(code));
+    if (code != INPUT_SUCCESS) {
+      NATIVEAPI_LOG_WARN("ShortcutManager",
+                         "SDK hotkey variant " << i << " unregister=" << int(code));
+    }
     if (code == INPUT_SUCCESS) entry->installed[i] = false;
     else removed = false;
   }
@@ -194,7 +196,7 @@ class ShortcutManagerImpl final : public ShortcutManager::Impl {
     for (size_t i = 0; i < probe->natives.size(); ++i) {
       const auto code = OH_Input_AddHotkeyMonitor(probe->natives[i].get(), probe->callback);
       if (code != INPUT_SUCCESS) {
-        OH_LOG_Print(LOG_APP, LOG_INFO, 1, "nativeapi-shortcut", "SDK availability probe=%{public}d", int(code));
+        NATIVEAPI_LOG_DEBUG("ShortcutManager", "SDK availability probe=" << int(code));
         available = false;
         break;
       }
@@ -244,8 +246,10 @@ class ShortcutManagerImpl final : public ShortcutManager::Impl {
     }
     for (size_t i = 0; i < registration->natives.size(); ++i) {
       const auto result = OH_Input_AddHotkeyMonitor(registration->natives[i].get(), HotkeyActivated);
-      OH_LOG_Print(LOG_APP, result == INPUT_SUCCESS ? LOG_INFO : LOG_WARN, 1, "nativeapi-shortcut",
-                   "SDK hotkey variant %{public}zu register=%{public}d", i, int(result));
+      if (result != INPUT_SUCCESS) {
+        NATIVEAPI_LOG_WARN("ShortcutManager",
+                           "SDK hotkey variant " << i << " register=" << int(result));
+      }
       if (result != INPUT_SUCCESS) {
         // Roll back every modifier-side variant; never accept a partial chord.
         const bool removed = RemoveVariants(registration);

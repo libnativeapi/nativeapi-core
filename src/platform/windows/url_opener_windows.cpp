@@ -3,6 +3,7 @@
 
 #include <sstream>
 
+#include "../../foundation/log.h"
 #include "../../url_opener.h"
 
 namespace nativeapi {
@@ -17,6 +18,7 @@ class WindowsUrlOpenerImpl final : public UrlOpener::Impl {
         ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     const auto code = reinterpret_cast<intptr_t>(launch_result);
     if (code <= 32) {
+      NATIVEAPI_LOG_WARN("UrlOpener", "ShellExecuteA failed, code=" << code);
       std::ostringstream oss;
       oss << "ShellExecute failed with code " << code << ".";
       UrlOpenResult result;

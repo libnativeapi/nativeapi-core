@@ -11,6 +11,7 @@ using std::min;
 #include <string>
 #include <vector>
 #include "../../foundation/geometry.h"
+#include "../../foundation/log.h"
 #include "../../image.h"
 
 #pragma comment(lib, "gdiplus.lib")
@@ -163,6 +164,9 @@ std::shared_ptr<Image> Image::FromFile(const std::string& file_path) {
       }
     }
   } else {
+    NATIVEAPI_LOG_WARN("Image", "Bitmap::FromFile failed for '"
+                                    << file_path << "', status="
+                                    << (bitmap ? static_cast<int>(bitmap->GetLastStatus()) : -1));
     if (bitmap) {
       delete bitmap;
     }
@@ -216,7 +220,8 @@ std::shared_ptr<Image> Image::FromBase64(const std::string& base64_data) {
         GlobalUnlock(hMem);
 
         IStream* pStream = nullptr;
-        if (CreateStreamOnHGlobal(hMem, TRUE, &pStream) == S_OK) {
+        HRESULT hr = CreateStreamOnHGlobal(hMem, TRUE, &pStream);
+        if (hr == S_OK) {
           Gdiplus::Bitmap* bitmap = Gdiplus::Bitmap::FromStream(pStream);
           pStream->Release();
 
@@ -232,12 +237,18 @@ std::shared_ptr<Image> Image::FromBase64(const std::string& base64_data) {
             // Default assumption for base64 images
             image->pimpl_->format_ = "PNG";
           } else {
+            NATIVEAPI_LOG_WARN(
+                "Image", "Bitmap::FromStream failed, status="
+                             << (bitmap ? static_cast<int>(bitmap->GetLastStatus()) : -1));
             if (bitmap) {
               delete bitmap;
             }
             return nullptr;
           }
         } else {
+          NATIVEAPI_LOG_WARN("Image", "CreateStreamOnHGlobal failed, hr=0x"
+                                          << std::hex << static_cast<unsigned long>(hr)
+                                          << std::dec);
           GlobalFree(hMem);
           return nullptr;
         }
@@ -365,6 +376,7 @@ bool Image::SaveToFile(const std::string& file_path) const {
   // Get encoder CLSID
   CLSID encoderClsid;
   if (GetEncoderClsid(mimeType.c_str(), &encoderClsid) < 0) {
+    NATIVEAPI_LOG_WARN("Image", "SaveToFile failed: no GDI+ encoder for '" << file_path << "'");
     return false;
   }
 
@@ -375,6 +387,7 @@ bool Image::SaveToFile(const std::string& file_path) const {
   Gdiplus::EncoderParameters encoderParams;
   ULONG quality = 90;
 
+  Gdiplus::Status status;
   if (mimeType == L"image/jpeg") {
     encoderParams.Count = 1;
     encoderParams.Parameter[0].Guid = Gdiplus::EncoderQuality;
@@ -382,13 +395,16 @@ bool Image::SaveToFile(const std::string& file_path) const {
     encoderParams.Parameter[0].NumberOfValues = 1;
     encoderParams.Parameter[0].Value = &quality;
 
-    Gdiplus::Status status =
-        pimpl_->bitmap_->Save(wFilePath.c_str(), &encoderClsid, &encoderParams);
-    return status == Gdiplus::Ok;
+    status = pimpl_->bitmap_->Save(wFilePath.c_str(), &encoderClsid, &encoderParams);
   } else {
-    Gdiplus::Status status = pimpl_->bitmap_->Save(wFilePath.c_str(), &encoderClsid, NULL);
-    return status == Gdiplus::Ok;
+    status = pimpl_->bitmap_->Save(wFilePath.c_str(), &encoderClsid, NULL);
   }
+  if (status != Gdiplus::Ok) {
+    NATIVEAPI_LOG_WARN("Image", "Bitmap::Save failed for '" << file_path << "', status="
+                                                            << static_cast<int>(status));
+    return false;
+  }
+  return true;
 }
 
 void* Image::GetNativeObjectInternal() const {

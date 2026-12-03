@@ -6,6 +6,7 @@
 #include <thread>
 
 #include "../../keyboard_monitor.h"
+#include "../../foundation/log.h"
 
 // Import X11 headers after including the header to avoid conflicts
 // We'll need to undefine None to avoid conflicts with our enum
@@ -46,14 +47,14 @@ KeyboardMonitor::~KeyboardMonitor() {
 void KeyboardMonitor::Impl::InitializeXInput() {
   display_ = XOpenDisplay(nullptr);
   if (!display_) {
-    std::cerr << "Failed to open X display" << std::endl;
+    NATIVEAPI_LOG_WARN("KeyboardMonitor", "Failed to open X display");
     return;
   }
 
   // Check for XInput extension
   int event, error;
   if (!XQueryExtension(display_, "XInputExtension", &xi_opcode_, &event, &error)) {
-    std::cerr << "XInput extension not available" << std::endl;
+    NATIVEAPI_LOG_WARN("KeyboardMonitor", "XInput extension not available");
     XCloseDisplay(display_);
     display_ = nullptr;
     return;
@@ -62,7 +63,7 @@ void KeyboardMonitor::Impl::InitializeXInput() {
   // Check XInput version
   int major = 2, minor = 0;
   if (XIQueryVersion(display_, &major, &minor) != Success) {
-    std::cerr << "XInput 2.0 not available" << std::endl;
+    NATIVEAPI_LOG_WARN("KeyboardMonitor", "XInput 2.0 not available");
     XCloseDisplay(display_);
     display_ = nullptr;
     return;
@@ -81,7 +82,7 @@ void KeyboardMonitor::Impl::InitializeXInput() {
 
   Window root = DefaultRootWindow(display_);
   if (XISelectEvents(display_, root, &eventmask, 1) != Success) {
-    std::cerr << "Failed to select XI events" << std::endl;
+    NATIVEAPI_LOG_WARN("KeyboardMonitor", "Failed to select XI events");
     XCloseDisplay(display_);
     display_ = nullptr;
     return;
@@ -187,14 +188,13 @@ void KeyboardMonitor::Start() {
 
   impl_->InitializeXInput();
   if (!impl_->display_) {
-    std::cerr << "Failed to initialize X11 display for keyboard monitoring" << std::endl;
+    NATIVEAPI_LOG_WARN("KeyboardMonitor", "Failed to initialize X11 display for keyboard monitoring");
     return;
   }
 
   impl_->monitoring_ = true;
   impl_->monitoring_thread_ = std::thread(&KeyboardMonitor::Impl::MonitoringLoop, impl_.get());
 
-  std::cout << "Keyboard monitor started successfully" << std::endl;
 }
 
 void KeyboardMonitor::Stop() {
@@ -211,7 +211,6 @@ void KeyboardMonitor::Stop() {
 
   impl_->CleanupXInput();
 
-  std::cout << "Keyboard monitor stopped successfully" << std::endl;
 }
 
 bool KeyboardMonitor::IsMonitoring() const {

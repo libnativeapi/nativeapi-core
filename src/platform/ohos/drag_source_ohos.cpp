@@ -1,4 +1,5 @@
 #include "../../drag_source_impl.h"
+#include "../../foundation/log.h"
 
 #include <arkui/drag_and_drop.h>
 #include <database/udmf/udmf_err_code.h>
@@ -200,8 +201,10 @@ bool DragSource::Impl::Start() {
     auto* pixels = static_cast<OH_PixelmapNative*>(state->preview->GetNativeObject());
     if (!action || OH_ArkUI_DragAction_SetPointerId(action, 0) != 0 ||
         OH_ArkUI_DragAction_SetData(action, state->data.get()) != 0 ||
-        OH_ArkUI_DragAction_SetPixelMaps(action, &pixels, 1) != 0)
+        OH_ArkUI_DragAction_SetPixelMaps(action, &pixels, 1) != 0) {
+      NATIVEAPI_LOG_ERROR("DragSource", "Failed to create or configure ArkUI_DragAction");
       return;
+    }
     {
       std::lock_guard<std::mutex> lock(Platform::mutex);
       state->token = ++Platform::next_token;
@@ -232,13 +235,17 @@ bool DragSource::Impl::Start() {
           // distinguishes this origin fallback from an observed position.
           impl->Finish({}, result);
         }));
-    const bool submitted =
-        OH_ArkUI_DragAction_RegisterStatusListener(action, reinterpret_cast<void*>(state->token),
-                                                   Platform::Status) == 0 &&
-        OH_ArkUI_StartDrag(action) == 0;
+    const int32_t reg_status = OH_ArkUI_DragAction_RegisterStatusListener(
+        action, reinterpret_cast<void*>(state->token), Platform::Status);
+    const int32_t start_status = reg_status == 0 ? OH_ArkUI_StartDrag(action) : reg_status;
+    const bool submitted = reg_status == 0 && start_status == 0;
     // The public StartDrag wrapper may return zero even when the engine refused
     // the request. An immediate ENDED without STARTED is a failed submission.
     if (!submitted || (state->ended && !state->started)) {
+      NATIVEAPI_LOG_ERROR("DragSource", "OH_ArkUI_StartDrag failed (reg="
+                                            << reg_status << ", start=" << start_status
+                                            << ", immediate_end=" << (state->ended && !state->started)
+                                            << ")");
       state->active = false;
       state->impl = nullptr;
       platform->session.reset();

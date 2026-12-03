@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #include <dispatch/dispatch.h>
 #include "../../clipboard_impl.h"
+#include "../../foundation/log.h"
 
 namespace nativeapi {
 namespace {
@@ -103,7 +104,10 @@ void Clipboard::Impl::Read(unsigned mask, std::function<void(bool, ClipboardData
           }
         }
         ok = ok && revision == board.changeCount && clipboard_internal::ValidData(data);
-      } @catch (NSException*) {
+      } @catch (NSException* exception) {
+        NATIVEAPI_LOG_ERROR("Clipboard", "Exception reading pasteboard: "
+                                             << (exception.reason ? [exception.reason UTF8String]
+                                                                  : "unknown"));
         ok = false;
       }
       callback(ok, ok ? std::move(data) : ClipboardData{});
@@ -133,7 +137,10 @@ bool Clipboard::Impl::Write(const ClipboardData& data) {
           [items addObject:@{@"public.url" : [NSURL fileURLWithPath:NativeString(path)]}];
         UIPasteboard.generalPasteboard.items = items;
         result = true;
-      } @catch (NSException*) {
+      } @catch (NSException* exception) {
+        NATIVEAPI_LOG_ERROR("Clipboard", "Exception writing pasteboard: "
+                                             << (exception.reason ? [exception.reason UTF8String]
+                                                                  : "unknown"));
         result = false;
       }
     }

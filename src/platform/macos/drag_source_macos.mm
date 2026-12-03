@@ -1,5 +1,6 @@
 #include "../../drag_source_impl.h"
 
+#include "../../foundation/log.h"
 #include "../../image.h"
 #include "coordinate_utils_macos.h"
 #include "drag_drop_utils_macos.h"
@@ -268,6 +269,7 @@ bool DragSource::Impl::Start() {
                                                              event:DragEvent(ns_window)
                                                             source:delegate];
   if (!session) {
+    NATIVEAPI_LOG_WARN("DragSource", "NSView beginDraggingSessionWithItems returned nil");
     ReleaseIfManual(delegate);
     return false;
   }

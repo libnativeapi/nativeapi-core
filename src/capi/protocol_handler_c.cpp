@@ -4,6 +4,7 @@
 #include "protocol_handler_c.h"
 
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <new>
 #include <optional>
@@ -13,6 +14,7 @@
 
 #include "string_utils_c.h"
 #include "user_data.h"
+#include "../foundation/log.h"
 #include "event_delivery.h"
 #include "../foundation/handle_table.h"
 #include "../protocol_handler.h"
@@ -20,8 +22,11 @@
 bool native_protocol_handler_is_supported(void) {
   try {
     return nativeapi::ProtocolHandler::GetInstance().IsSupported();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_protocol_handler_is_supported: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_protocol_handler_is_supported");
+    NATIVEAPI_LOG_ERROR("CApi", "native_protocol_handler_is_supported: unexpected exception");
     return false;
   }
 }
@@ -29,8 +34,11 @@ bool native_protocol_handler_is_supported(void) {
 bool native_protocol_handler_register(const char* scheme) {
   try {
     return nativeapi::ProtocolHandler::GetInstance().Register(std::string(scheme ? scheme : ""));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_protocol_handler_register: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_protocol_handler_register");
+    NATIVEAPI_LOG_ERROR("CApi", "native_protocol_handler_register: unexpected exception");
     return false;
   }
 }
@@ -39,8 +47,11 @@ char* native_protocol_handler_get_initial_url(void) {
   try {
     const auto cpp_result = nativeapi::ProtocolHandler::GetInstance().GetInitialUrl();
     return cpp_result ? to_c_str(*cpp_result) : nullptr;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_protocol_handler_get_initial_url: unexpected exception: " << e.what());
+    return nullptr;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_protocol_handler_get_initial_url");
+    NATIVEAPI_LOG_ERROR("CApi", "native_protocol_handler_get_initial_url: unexpected exception");
     return nullptr;
   }
 }

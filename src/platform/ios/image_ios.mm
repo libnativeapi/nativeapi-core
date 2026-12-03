@@ -2,6 +2,7 @@
 #import <UIKit/UIKit.h>
 #include <memory>
 #include <string>
+#include "../../foundation/log.h"
 #include "../../image.h"
 
 namespace nativeapi {
@@ -64,6 +65,7 @@ std::shared_ptr<Image> Image::FromFile(const std::string& file_path) {
       image->pimpl_->format_ = "Unknown";
     }
   } else {
+    NATIVEAPI_LOG_WARN("Image", "UIImage imageWithContentsOfFile failed for: " << file_path);
     return nullptr;
   }
 
@@ -97,6 +99,7 @@ std::shared_ptr<Image> Image::FromBase64(const std::string& base64_data) {
     // Default assumption for base64 images
     image->pimpl_->format_ = "PNG";
   } else {
+    NATIVEAPI_LOG_WARN("Image", "UIImage imageWithData failed for base64 image");
     return nullptr;
   }
 
@@ -129,7 +132,11 @@ bool Image::SaveToFile(const std::string& file_path) const {
 
   NSData* pngData = UIImagePNGRepresentation(pimpl_->ui_image_);
   NSString* nsPath = [NSString stringWithUTF8String:file_path.c_str()];
-  return [pngData writeToFile:nsPath atomically:YES];
+  BOOL success = [pngData writeToFile:nsPath atomically:YES];
+  if (!success) {
+    NATIVEAPI_LOG_ERROR("Image", "Failed to write image to file: " << file_path);
+  }
+  return success == YES;
 }
 
 void* Image::GetNativeObjectInternal() const {

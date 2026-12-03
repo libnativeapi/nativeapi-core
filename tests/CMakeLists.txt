@@ -270,6 +270,11 @@ add_executable(id_allocator_test id_allocator_test.cpp)
 target_link_libraries(id_allocator_test PRIVATE nativeapi Threads::Threads)
 add_test(NAME id_allocator_test COMMAND id_allocator_test)
 
+add_executable(log_test log_test.cpp)
+target_link_libraries(log_test PRIVATE nativeapi)
+add_test(NAME log_test COMMAND log_test)
+set_tests_properties(log_test PROPERTIES TIMEOUT 10)
+
 add_executable(handle_table_test handle_table_test.cpp)
 target_link_libraries(handle_table_test PRIVATE nativeapi Threads::Threads)
 add_test(NAME handle_table_test COMMAND handle_table_test)

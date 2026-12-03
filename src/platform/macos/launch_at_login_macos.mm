@@ -9,6 +9,7 @@
 #import <mach-o/dyld.h>
 #include <unistd.h>
 
+#include "../../foundation/log.h"
 #include "../../launch_at_login.h"
 #include "string_utils_macos.h"
 
@@ -194,11 +195,20 @@ class LaunchAtLogin::Impl {
           return true;
         }
         if (status == SMAppServiceStatusRequiresApproval) {
+          NATIVEAPI_LOG_WARN("LaunchAtLogin", "SMAppService requires user approval");
           return false;
         }
 
         NSError* error = nil;
-        return [service registerAndReturnError:&error] == YES;
+        if ([service registerAndReturnError:&error] != YES) {
+          NATIVEAPI_LOG_ERROR("LaunchAtLogin",
+                              "SMAppService register failed: "
+                                  << (error && error.localizedDescription
+                                          ? [error.localizedDescription UTF8String]
+                                          : "unknown"));
+          return false;
+        }
+        return true;
       }
     }
 #endif
@@ -219,8 +229,16 @@ class LaunchAtLogin::Impl {
         }
 
         NSError* error = nil;
-        return [service unregisterAndReturnError:&error] == YES ||
-               service.status == SMAppServiceStatusNotRegistered;
+        if ([service unregisterAndReturnError:&error] == YES ||
+            service.status == SMAppServiceStatusNotRegistered) {
+          return true;
+        }
+        NATIVEAPI_LOG_ERROR("LaunchAtLogin",
+                            "SMAppService unregister failed: "
+                                << (error && error.localizedDescription
+                                        ? [error.localizedDescription UTF8String]
+                                        : "unknown"));
+        return false;
       }
     }
 #endif

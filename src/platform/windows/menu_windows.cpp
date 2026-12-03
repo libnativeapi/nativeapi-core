@@ -8,6 +8,7 @@
 #include <optional>
 #include <vector>
 #include "../../foundation/id_allocator.h"
+#include "../../foundation/log.h"
 #include "../../image.h"
 #include "../../menu.h"
 #include "../../window.h"
@@ -306,7 +307,6 @@ class MenuItem::Impl {
 
         // Check if this is our menu item
         if (menu_item_id == id_) {
-          std::cout << "MenuItem: Item clicked, ID = " << menu_item_id << std::endl;
           // Call the clicked callback to emit the event
           if (clicked_callback_) {
             clicked_callback_(id_);
@@ -738,6 +738,9 @@ Menu::Menu(void* native_menu)
 }
 
 Menu::Menu() : pimpl_(std::make_unique<Impl>(IdAllocator::Allocate<Menu>(), CreatePopupMenu())) {
+  if (!pimpl_->hmenu_) {
+    NATIVEAPI_LOG_ERROR("Menu", "CreatePopupMenu failed, error=" << GetLastError());
+  }
   // Set callbacks to emit events
   pimpl_->opened_callback_ = [this](MenuId id) { Emit<MenuOpenedEvent>(id); };
   pimpl_->closed_callback_ = [this](MenuId id) { Emit<MenuClosedEvent>(id); };
@@ -941,6 +944,7 @@ bool Menu::Open(const PositioningStrategy& strategy, Placement placement) {
   // Get the host window for menus
   HWND host_window = WindowMessageDispatcher::GetInstance().GetHostWindow();
   if (!host_window) {
+    NATIVEAPI_LOG_ERROR("Menu", "Open failed: host window unavailable");
     return false;
   }
 
@@ -1056,6 +1060,7 @@ bool Menu::Open(const PositioningStrategy& strategy, Placement placement) {
   // (The last error code cannot: TrackPopupMenu runs a whole modal loop, whose
   // internal calls leave one set on success too.)
   if (cmd == 0 && !pimpl_->shown_) {
+    NATIVEAPI_LOG_WARN("Menu", "TrackPopupMenu failed: menu did not appear");
     pimpl_->pending_closed_ = false;
     return false;
   }

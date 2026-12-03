@@ -34,6 +34,7 @@ using std::min;
 #include <winrt/Windows.UI.Text.h>
 #include <winrt/Windows.UI.h>
 
+#include "../../foundation/log.h"
 #include "view_internal_windows.h"
 #include "view_winui3_windows.h"
 #include "window_message_dispatcher.h"
@@ -57,7 +58,7 @@ const wchar_t* const kTextFieldTag = L"nativeapi.TextField";
 const wchar_t* const kImageViewTag = L"nativeapi.ImageView";
 
 void Log(const char* where, const winrt::hresult_error& error) {
-  std::cerr << "WinUI3 view (" << where << "): " << winrt::to_string(error.message()) << '\n';
+  NATIVEAPI_LOG_WARN("View", "WinUI3 view (" << where << "): " << winrt::to_string(error.message()));
 }
 
 // Runs `body`, turning a WinRT failure into a diagnostic: the public API does
@@ -69,7 +70,7 @@ void Guard(const char* where, Body&& body) {
   } catch (const winrt::hresult_error& error) {
     Log(where, error);
   } catch (...) {
-    std::cerr << "WinUI3 view (" << where << "): unexpected exception\n";
+    NATIVEAPI_LOG_WARN("View", "WinUI3 view (" << where << "): unexpected exception");
   }
 }
 
@@ -220,8 +221,8 @@ bool XamlView::IsActive() {
       Log("starting the Windows App Runtime; views on this thread use Win32 controls", error);
       g_runtime_state = -1;
     } catch (...) {
-      std::cerr << "WinUI3 view: the Windows App Runtime did not start; views on this "
-                   "thread use Win32 controls\n";
+      NATIVEAPI_LOG_WARN("View", "WinUI3 view: the Windows App Runtime did not start; views on this "
+                                 "thread use Win32 controls");
       g_runtime_state = -1;
     }
   }

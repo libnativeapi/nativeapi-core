@@ -1,9 +1,9 @@
 #ifdef __OHOS__
-#include <hilog/log.h>
 #endif
 #include <cmath>
 #include <array>
 #include <cstdio>
+#include <exception>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include "../../display_manager.h"
 #include "../../foundation/id_allocator.h"
+#include "../../foundation/log.h"
 #include "../../window.h"
 #include "../../window_manager.h"
 #include "../../window_property_dispatch.h"
@@ -698,8 +699,14 @@ bool Window::IsContentUnderTitleBar() const {
 bool Window::SetContentProtection(bool is_content_protected) {
   bool ok = false;
   ohos::UseWindow(pimpl_->state_, [&] {
-    ok =
-        OH_WindowManager_SetWindowPrivacyMode(pimpl_->state_->system_id, is_content_protected) == 0;
+    const auto status =
+        OH_WindowManager_SetWindowPrivacyMode(pimpl_->state_->system_id, is_content_protected);
+    ok = status == 0;
+    if (!ok) {
+      NATIVEAPI_LOG_WARN("Window",
+                         "OH_WindowManager_SetWindowPrivacyMode failed, status="
+                             << static_cast<int>(status));
+    }
   });
   return ok;
 }
@@ -835,8 +842,14 @@ void Window::SetBackgroundColor(const Color& color) {
   ohos::UseWindow(state, [&] {
     char hex[10];
     std::snprintf(hex, sizeof(hex), "#%08X", color.ToARGB());
-    if (OH_WindowManager_SetWindowBackgroundColor(state->system_id, hex) == 0)
+    const auto status = OH_WindowManager_SetWindowBackgroundColor(state->system_id, hex);
+    if (status == 0) {
       state->background = color;
+    } else {
+      NATIVEAPI_LOG_WARN("Window",
+                         "OH_WindowManager_SetWindowBackgroundColor failed, status="
+                             << static_cast<int>(status));
+    }
   });
 }
 
@@ -867,8 +880,14 @@ bool Window::SetIgnoreMouseEvents(bool is_ignore_mouse_events, bool forward) {
     return false;
   bool ok = false;
   ohos::UseWindow(pimpl_->state_, [&] {
-    ok = OH_WindowManager_SetWindowTouchable(pimpl_->state_->system_id, !is_ignore_mouse_events) ==
-         0;
+    const auto status =
+        OH_WindowManager_SetWindowTouchable(pimpl_->state_->system_id, !is_ignore_mouse_events);
+    ok = status == 0;
+    if (!ok) {
+      NATIVEAPI_LOG_WARN("Window",
+                         "OH_WindowManager_SetWindowTouchable failed, status="
+                             << static_cast<int>(status));
+    }
   });
   return ok;
 }
@@ -886,7 +905,13 @@ bool Window::IsMouseMoveForwardingSupported() {
 
 void Window::SetFocusable(bool is_focusable) {
   ohos::UseWindow(pimpl_->state_, [&] {
-    OH_WindowManager_SetWindowFocusable(pimpl_->state_->system_id, is_focusable);
+    const auto status =
+        OH_WindowManager_SetWindowFocusable(pimpl_->state_->system_id, is_focusable);
+    if (status != 0) {
+      NATIVEAPI_LOG_WARN("Window",
+                         "OH_WindowManager_SetWindowFocusable failed, status="
+                             << static_cast<int>(status));
+    }
   });
 }
 

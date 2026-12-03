@@ -4,6 +4,7 @@
 #include <mutex>
 #include <vector>
 #include "../../foundation/dispatcher.h"
+#include "../../foundation/log.h"
 #include "../../message_dialog.h"
 #include "../../window_manager.h"
 #include "../message_dialog_state.h"
@@ -193,8 +194,10 @@ struct DialogModel : std::enable_shared_from_this<DialogModel> {
       return false;
     state.result = result;
     closing = true;
-    if (ohos::DialogApi()->nativeDialogAPI1.close(controller) == 0)
+    const int32_t status = ohos::DialogApi()->nativeDialogAPI1.close(controller);
+    if (status == 0)
       return true;
+    NATIVEAPI_LOG_WARN("MessageDialog", "ArkUI native dialog close failed, status=" << status);
     closing = false;
     state.result = MessageDialogResult::None;
     return false;
@@ -292,11 +295,15 @@ struct DialogModel : std::enable_shared_from_this<DialogModel> {
       }) == 0;
     }
     if (!ok) {
+      NATIVEAPI_LOG_ERROR("MessageDialog", "Failed to build or configure ArkUI native dialog");
       Release();
       return false;
     }
     state.open = true;
-    if (api->nativeDialogAPI1.show(controller, false) != 0) {
+    const int32_t show_status = api->nativeDialogAPI1.show(controller, false);
+    if (show_status != 0) {
+      NATIVEAPI_LOG_ERROR("MessageDialog",
+                          "ArkUI native dialog show failed, status=" << show_status);
       Release();
       return false;
     }

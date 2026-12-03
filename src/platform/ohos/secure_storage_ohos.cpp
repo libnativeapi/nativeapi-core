@@ -1,3 +1,4 @@
+#include "../../foundation/log.h"
 #include "../../secure_storage.h"
 
 #include <asset/asset_api.h>
@@ -60,7 +61,12 @@ class SecureStorage::Impl {
     attrs.push_back(Bytes(ASSET_TAG_SECRET, secret));
     attrs.push_back(Number(ASSET_TAG_ACCESSIBILITY, ASSET_ACCESSIBILITY_DEVICE_FIRST_UNLOCKED));
     attrs.push_back(Number(ASSET_TAG_CONFLICT_RESOLUTION, ASSET_CONFLICT_OVERWRITE));
-    return OH_Asset_Add(attrs.data(), attrs.size()) == ASSET_SUCCESS;
+    const auto status = OH_Asset_Add(attrs.data(), attrs.size());
+    if (status != ASSET_SUCCESS) {
+      NATIVEAPI_LOG_ERROR("SecureStorage", "OH_Asset_Add failed, status=" << status);
+      return false;
+    }
+    return true;
   }
   std::optional<std::string> Read(const std::string& key) const {
     if (!ValidKey(key))
@@ -70,8 +76,14 @@ class SecureStorage::Impl {
     query.push_back(Bytes(ASSET_TAG_ALIAS, alias));
     query.push_back(Number(ASSET_TAG_RETURN_TYPE, ASSET_RETURN_ALL));
     Results result;
-    if (OH_Asset_Query(query.data(), query.size(), &result.value) != ASSET_SUCCESS ||
-        result.value.count != 1)
+    const auto status = OH_Asset_Query(query.data(), query.size(), &result.value);
+    if (status != ASSET_SUCCESS) {
+      if (status != ASSET_NOT_FOUND) {
+        NATIVEAPI_LOG_ERROR("SecureStorage", "OH_Asset_Query failed, status=" << status);
+      }
+      return std::nullopt;
+    }
+    if (result.value.count != 1)
       return std::nullopt;
     const auto secret = Blob(result.value.results[0], ASSET_TAG_SECRET);
     return secret && !secret->empty() && secret->front() == '\1'
@@ -89,14 +101,24 @@ class SecureStorage::Impl {
     auto query = Query();
     query.push_back(Bytes(ASSET_TAG_ALIAS, alias));
     const auto result = OH_Asset_Remove(query.data(), query.size());
-    return result == ASSET_SUCCESS;
+    if (result != ASSET_SUCCESS) {
+      if (result != ASSET_NOT_FOUND) {
+        NATIVEAPI_LOG_ERROR("SecureStorage", "OH_Asset_Remove failed, status=" << result);
+      }
+      return false;
+    }
+    return true;
   }
   bool Clear() {
     if (!ValidScope())
       return false;
     auto query = Query();
     const auto result = OH_Asset_Remove(query.data(), query.size());
-    return result == ASSET_SUCCESS || result == ASSET_NOT_FOUND;
+    if (result != ASSET_SUCCESS && result != ASSET_NOT_FOUND) {
+      NATIVEAPI_LOG_ERROR("SecureStorage", "OH_Asset_Remove (Clear) failed, status=" << result);
+      return false;
+    }
+    return true;
   }
   std::vector<std::string> GetKeys() const {
     if (!ValidScope())
@@ -104,8 +126,13 @@ class SecureStorage::Impl {
     auto query = Query();
     query.push_back(Number(ASSET_TAG_RETURN_TYPE, ASSET_RETURN_ATTRIBUTES));
     Results result;
-    if (OH_Asset_Query(query.data(), query.size(), &result.value) != ASSET_SUCCESS)
+    const auto status = OH_Asset_Query(query.data(), query.size(), &result.value);
+    if (status != ASSET_SUCCESS) {
+      if (status != ASSET_NOT_FOUND) {
+        NATIVEAPI_LOG_ERROR("SecureStorage", "OH_Asset_Query (GetKeys) failed, status=" << status);
+      }
       return {};
+    }
     std::vector<std::string> keys;
     for (uint32_t i = 0; i < result.value.count; ++i) {
       auto alias = Blob(result.value.results[i], ASSET_TAG_ALIAS);

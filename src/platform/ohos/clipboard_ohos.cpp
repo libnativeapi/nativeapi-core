@@ -1,5 +1,7 @@
 #include <cstring>
+#include <exception>
 #include "../../clipboard_impl.h"
+#include "../../foundation/log.h"
 #include "ohos_file_uri.h"
 #include "ohos_image.h"
 #include "ohos_runtime.h"
@@ -45,8 +47,15 @@ std::shared_ptr<Image> ReadImage(OH_UdmfRecord* record) {
   OH_PixelmapNative_CreateEmptyPixelmap(options, &raw);
   std::unique_ptr<OH_PixelmapNative, void (*)(OH_PixelmapNative*)> map(
       raw, [](OH_PixelmapNative* value) { OH_PixelmapNative_Destroy(&value); });
-  if (!map || OH_UdmfRecord_GetPixelMap(record, pixels.get()) != UDMF_E_OK)
+  if (!map) {
+    NATIVEAPI_LOG_ERROR("Clipboard", "OH_PixelmapNative_CreateEmptyPixelmap failed");
     return nullptr;
+  }
+  const int pixel_status = OH_UdmfRecord_GetPixelMap(record, pixels.get());
+  if (pixel_status != UDMF_E_OK) {
+    NATIVEAPI_LOG_ERROR("Clipboard", "OH_UdmfRecord_GetPixelMap failed, status=" << pixel_status);
+    return nullptr;
+  }
   OH_UdsPixelMap_GetPixelMap(pixels.get(), map.get());
   // Materialize independent pixels: clipboard buffers can expire after the read.
   return Image::FromBase64(ohos::EncodePixelmapPng(map.get()));
@@ -54,16 +63,20 @@ std::shared_ptr<Image> ReadImage(OH_UdmfRecord* record) {
 
 bool ReadData(unsigned mask, uint32_t revision, ClipboardData& result) {
   Pasteboard board(OH_Pasteboard_Create(), OH_Pasteboard_Destroy);
-  if (!board)
+  if (!board) {
+    NATIVEAPI_LOG_ERROR("Clipboard", "OH_Pasteboard_Create returned null");
     return false;
+  }
   if (revision != OH_Pasteboard_GetChangeCount(board.get()))
     return false;
   if (!OH_Pasteboard_HasData(board.get()))
     return revision == OH_Pasteboard_GetChangeCount(board.get());
   int status = ERR_INNER_ERROR;
   Data data(OH_Pasteboard_GetData(board.get(), &status), OH_UdmfData_Destroy);
-  if (status != ERR_OK || !data)
+  if (status != ERR_OK || !data) {
+    NATIVEAPI_LOG_ERROR("Clipboard", "OH_Pasteboard_GetData failed, status=" << status);
     return false;
+  }
   if ((mask & (1u << static_cast<unsigned>(ClipboardReadFormat::Text))) &&
       OH_UdmfData_HasType(data.get(), UDMF_META_PLAIN_TEXT)) {
     Text text(OH_UdsPlainText_Create(), OH_UdsPlainText_Destroy);
@@ -127,10 +140,18 @@ bool WriteData(const ClipboardData& value) {
     files.push_back(std::move(file));
   }
   Pasteboard board(OH_Pasteboard_Create(), OH_Pasteboard_Destroy);
-  if (!board)
+  if (!board) {
+    NATIVEAPI_LOG_ERROR("Clipboard", "OH_Pasteboard_Create returned null");
     return false;
-  if (!value.text && !value.html && !value.image && files.empty())
-    return OH_Pasteboard_ClearData(board.get()) == ERR_OK;
+  }
+  if (!value.text && !value.html && !value.image && files.empty()) {
+    const int status = OH_Pasteboard_ClearData(board.get());
+    if (status != ERR_OK) {
+      NATIVEAPI_LOG_ERROR("Clipboard", "OH_Pasteboard_ClearData failed, status=" << status);
+      return false;
+    }
+    return true;
+  }
   Data data(OH_UdmfData_Create(), OH_UdmfData_Destroy);
   Record record(OH_UdmfRecord_Create(), OH_UdmfRecord_Destroy);
   if (!data || !record)
@@ -168,7 +189,12 @@ bool WriteData(const ClipboardData& value) {
         OH_UdmfData_AddRecord(data.get(), file_record.get()) != UDMF_E_OK)
       return false;
   }
-  return OH_Pasteboard_SetData(board.get(), data.get()) == ERR_OK;
+  const int status = OH_Pasteboard_SetData(board.get(), data.get());
+  if (status != ERR_OK) {
+    NATIVEAPI_LOG_ERROR("Clipboard", "OH_Pasteboard_SetData failed, status=" << status);
+    return false;
+  }
+  return true;
 }
 }  // namespace
 
@@ -209,7 +235,10 @@ void Clipboard::Impl::Read(unsigned mask, std::function<void(bool, ClipboardData
         bool ok = false;
         try {
           ok = ready && ReadData(mask, revision, data);
+        } catch (const std::exception& e) {
+          NATIVEAPI_LOG_ERROR("Clipboard", "Read threw: " << e.what());
         } catch (...) {
+          NATIVEAPI_LOG_ERROR("Clipboard", "Read threw an unknown exception");
         }
         (*completion)(ok, ok ? std::move(data) : ClipboardData{});
       }) && generation == ohos::EnvironmentGeneration())
@@ -247,6 +276,8 @@ bool Clipboard::Impl::Start() {
   platform->board.reset(OH_Pasteboard_Create());
   platform->observer = OH_PasteboardObserver_Create();
   if (!platform->board || !platform->observer) {
+    NATIVEAPI_LOG_ERROR("Clipboard",
+                        "Failed to create OH_Pasteboard or OH_PasteboardObserver for monitoring");
     Stop();
     return false;
   }
@@ -262,29 +293,33 @@ bool Clipboard::Impl::Start() {
     return false;
   }
   auto* context = new std::shared_ptr<Platform::Listener>(platform->listener);
-  if (OH_PasteboardObserver_SetData(
-          platform->observer, context,
-          [](void* context, Pasteboard_NotifyType) {
-            auto listener = *static_cast<std::shared_ptr<Platform::Listener>*>(context);
-            // One guarded UI hop retains this subscription's epoch all the
-            // way to delivery. A second unguarded EmitAsync would let an old
-            // notice reach replacement listeners after Stop()/Start().
-            // Never call users on the SDK IPC thread if dispatch is unavailable.
-            RunOnMainThread([listener] {
-              if (listener->active.load() &&
-                  listener->generation == ohos::EnvironmentGeneration())
-                listener->deliver();
-            });
-          },
-          [](void* context) {
-            delete static_cast<std::shared_ptr<Platform::Listener>*>(context);
-          }) != ERR_OK) {
+  const int set_status = OH_PasteboardObserver_SetData(
+      platform->observer, context,
+      [](void* context, Pasteboard_NotifyType) {
+        auto listener = *static_cast<std::shared_ptr<Platform::Listener>*>(context);
+        // One guarded UI hop retains this subscription's epoch all the
+        // way to delivery. A second unguarded EmitAsync would let an old
+        // notice reach replacement listeners after Stop()/Start().
+        // Never call users on the SDK IPC thread if dispatch is unavailable.
+        RunOnMainThread([listener] {
+          if (listener->active.load() &&
+              listener->generation == ohos::EnvironmentGeneration())
+            listener->deliver();
+        });
+      },
+      [](void* context) {
+        delete static_cast<std::shared_ptr<Platform::Listener>*>(context);
+      });
+  if (set_status != ERR_OK) {
+    NATIVEAPI_LOG_ERROR("Clipboard", "OH_PasteboardObserver_SetData failed, status=" << set_status);
     delete context;
     Stop();
     return false;
   }
-  if (OH_Pasteboard_Subscribe(platform->board.get(), NOTIFY_LOCAL_DATA_CHANGE,
-                              platform->observer) != ERR_OK) {
+  const int sub_status =
+      OH_Pasteboard_Subscribe(platform->board.get(), NOTIFY_LOCAL_DATA_CHANGE, platform->observer);
+  if (sub_status != ERR_OK) {
+    NATIVEAPI_LOG_ERROR("Clipboard", "OH_Pasteboard_Subscribe failed, status=" << sub_status);
     Stop();
     return false;
   }

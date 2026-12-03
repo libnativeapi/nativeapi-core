@@ -2,6 +2,7 @@
 
 #include <string>
 
+#include "../../foundation/log.h"
 #include "../../url_opener.h"
 
 namespace nativeapi {
@@ -22,6 +23,7 @@ class LinuxUrlOpenerImpl final : public UrlOpener::Impl {
       if (error) {
         g_error_free(error);
       }
+      NATIVEAPI_LOG_WARN("UrlOpener", "g_app_info_launch_default_for_uri failed: " << message);
       UrlOpenResult result;
       result.success = false;
       result.error_code = UrlOpenErrorCode::kInvocationFailed;

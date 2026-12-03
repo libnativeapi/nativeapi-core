@@ -1,4 +1,5 @@
 #include "../../clipboard_impl.h"
+#include "../../foundation/log.h"
 #include "android_runtime.h"
 
 #include <stdexcept>
@@ -230,7 +231,10 @@ void Clipboard::Impl::Read(unsigned mask, std::function<void(bool, ClipboardData
             data = Snapshot(scope.get(), Board(scope.get()), mask);
             ok = true;
           }
+        } catch (const std::exception& e) {
+          NATIVEAPI_LOG_ERROR("Clipboard", "Read failed: " << e.what());
         } catch (...) {
+          NATIVEAPI_LOG_ERROR("Clipboard", "Read failed with unknown exception");
         }
         (*complete)(ok, ok ? std::move(data) : ClipboardData{});
       }))
@@ -262,8 +266,10 @@ bool Clipboard::Impl::Write(const ClipboardData& data) {
                   "content/ClipData;"
                 : "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;");
         Check(env);
-        if (!method)
+        if (!method) {
+          NATIVEAPI_LOG_ERROR("Clipboard", "ClipData factory method not found");
           return;
+        }
         auto label = android::ToJavaString(env, "nativeapi");
         auto text = android::ToJavaString(env, *data.text);
         if (!label || !text)
@@ -277,14 +283,19 @@ bool Clipboard::Impl::Write(const ClipboardData& data) {
         } else
           clip = env->CallStaticObjectMethod(cls, method, label, text);
         Check(env);
-        if (!clip)
+        if (!clip) {
+          NATIVEAPI_LOG_ERROR("Clipboard", "ClipData factory returned null");
           return;
+        }
         env->CallVoidMethod(
             board, Method(env, board, "setPrimaryClip", "(Landroid/content/ClipData;)V"), clip);
       }
       Check(env);
       result = true;
+    } catch (const std::exception& e) {
+      NATIVEAPI_LOG_ERROR("Clipboard", "Write failed: " << e.what());
     } catch (...) {
+      NATIVEAPI_LOG_ERROR("Clipboard", "Write failed with unknown exception");
     }
   });
   return result;
@@ -326,7 +337,10 @@ bool Clipboard::Impl::Start() {
         platform->revision = current;
         if (notify && changed)
           Changed();
+      } catch (const std::exception& e) {
+        NATIVEAPI_LOG_WARN("Clipboard", "Change polling failed: " << e.what());
       } catch (...) {
+        NATIVEAPI_LOG_WARN("Clipboard", "Change polling failed with unknown exception");
       }
     };
     sample(false);

@@ -4,6 +4,7 @@
 #include "tray_icon_c.h"
 
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <new>
 #include <optional>
@@ -13,6 +14,7 @@
 
 #include "string_utils_c.h"
 #include "user_data.h"
+#include "../foundation/log.h"
 #include "event_delivery.h"
 #include "../foundation/handle_table.h"
 #include "../foundation/geometry.h"
@@ -29,8 +31,11 @@ native_tray_icon_t native_tray_icon_create(void) {
   try {
     return nativeapi::HandleTable::GetInstance().Insert(
         std::make_shared<nativeapi::TrayIcon>());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_create: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_create");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_create: unexpected exception");
     return 0;
   }
 }
@@ -39,8 +44,11 @@ native_tray_icon_t native_tray_icon_create_with_identifier(const char* identifie
   try {
     return nativeapi::HandleTable::GetInstance().Insert(
         std::make_shared<nativeapi::TrayIcon>(std::string(identifier ? identifier : "")));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_create_with_identifier: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_create_with_identifier");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_create_with_identifier: unexpected exception");
     return 0;
   }
 }
@@ -49,8 +57,11 @@ native_tray_icon_t native_tray_icon_create_with_tray(void* tray) {
   try {
     return nativeapi::HandleTable::GetInstance().Insert(
         std::make_shared<nativeapi::TrayIcon>(tray));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_create_with_tray: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_create_with_tray");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_create_with_tray: unexpected exception");
     return 0;
   }
 }
@@ -62,8 +73,11 @@ native_tray_icon_id_t native_tray_icon_get_id(native_tray_icon_t tray_icon) {
   }
   try {
     return self->GetId();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_id: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_get_id");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_id: unexpected exception");
     return 0;
   }
 }
@@ -75,8 +89,11 @@ char* native_tray_icon_get_identifier(native_tray_icon_t tray_icon) {
   }
   try {
     return to_c_str(self->GetIdentifier());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_identifier: unexpected exception: " << e.what());
+    return nullptr;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_get_identifier");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_identifier: unexpected exception");
     return nullptr;
   }
 }
@@ -90,8 +107,11 @@ void native_tray_icon_set_icon(native_tray_icon_t tray_icon, native_image_t imag
     auto image_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Image>(image);
     self->SetIcon(image_cpp);
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_set_icon: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_set_icon");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_set_icon: unexpected exception");
     return;
   }
 }
@@ -103,8 +123,11 @@ native_image_t native_tray_icon_get_icon(native_tray_icon_t tray_icon) {
   }
   try {
     return nativeapi::HandleTable::GetInstance().Insert(self->GetIcon());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_icon: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_get_icon");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_icon: unexpected exception");
     return 0;
   }
 }
@@ -117,8 +140,11 @@ void native_tray_icon_set_icon_template(native_tray_icon_t tray_icon, bool is_ic
   try {
     self->SetIconTemplate(is_icon_template);
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_set_icon_template: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_set_icon_template");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_set_icon_template: unexpected exception");
     return;
   }
 }
@@ -130,8 +156,11 @@ bool native_tray_icon_is_icon_template(native_tray_icon_t tray_icon) {
   }
   try {
     return self->IsIconTemplate();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_is_icon_template: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_is_icon_template");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_is_icon_template: unexpected exception");
     return false;
   }
 }
@@ -145,8 +174,11 @@ void native_tray_icon_set_icon_size(native_tray_icon_t tray_icon, native_size_t 
     auto size_cpp = to_cpp_size(size);
     self->SetIconSize(size_cpp);
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_set_icon_size: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_set_icon_size");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_set_icon_size: unexpected exception");
     return;
   }
 }
@@ -160,8 +192,12 @@ native_size_t native_tray_icon_get_icon_size(native_tray_icon_t tray_icon) {
   try {
     const auto cpp_result = self->GetIconSize();
     return to_c_size(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_icon_size: unexpected exception: " << e.what());
+    native_size_t result = {};
+    return result;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_get_icon_size");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_icon_size: unexpected exception");
     native_size_t result = {};
     return result;
   }
@@ -175,8 +211,11 @@ void native_tray_icon_set_icon_position(native_tray_icon_t tray_icon, native_tra
   try {
     self->SetIconPosition(to_cpp_tray_icon_position(position));
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_set_icon_position: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_set_icon_position");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_set_icon_position: unexpected exception");
     return;
   }
 }
@@ -188,8 +227,11 @@ native_tray_icon_position_t native_tray_icon_get_icon_position(native_tray_icon_
   }
   try {
     return to_c_tray_icon_position(self->GetIconPosition());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_icon_position: unexpected exception: " << e.what());
+    return (native_tray_icon_position_t)NATIVE_TRAY_ICON_POSITION_LEFT;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_get_icon_position");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_icon_position: unexpected exception");
     return (native_tray_icon_position_t)NATIVE_TRAY_ICON_POSITION_LEFT;
   }
 }
@@ -206,8 +248,11 @@ void native_tray_icon_set_title(native_tray_icon_t tray_icon, const char* title)
     }
     self->SetTitle(title_cpp);
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_set_title: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_set_title");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_set_title: unexpected exception");
     return;
   }
 }
@@ -220,8 +265,11 @@ char* native_tray_icon_get_title(native_tray_icon_t tray_icon) {
   try {
     const auto cpp_result = self->GetTitle();
     return cpp_result ? to_c_str(*cpp_result) : nullptr;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_title: unexpected exception: " << e.what());
+    return nullptr;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_get_title");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_title: unexpected exception");
     return nullptr;
   }
 }
@@ -238,8 +286,11 @@ void native_tray_icon_set_tooltip(native_tray_icon_t tray_icon, const char* tool
     }
     self->SetTooltip(tooltip_cpp);
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_set_tooltip: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_set_tooltip");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_set_tooltip: unexpected exception");
     return;
   }
 }
@@ -252,8 +303,11 @@ char* native_tray_icon_get_tooltip(native_tray_icon_t tray_icon) {
   try {
     const auto cpp_result = self->GetTooltip();
     return cpp_result ? to_c_str(*cpp_result) : nullptr;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_tooltip: unexpected exception: " << e.what());
+    return nullptr;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_get_tooltip");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_tooltip: unexpected exception");
     return nullptr;
   }
 }
@@ -267,8 +321,11 @@ void native_tray_icon_set_content_view(native_tray_icon_t tray_icon, native_view
     auto view_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
     self->SetContentView(view_cpp);
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_set_content_view: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_set_content_view");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_set_content_view: unexpected exception");
     return;
   }
 }
@@ -280,8 +337,11 @@ native_view_t native_tray_icon_get_content_view(native_tray_icon_t tray_icon) {
   }
   try {
     return nativeapi::HandleTable::GetInstance().Insert(self->GetContentView());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_content_view: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_get_content_view");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_content_view: unexpected exception");
     return 0;
   }
 }
@@ -295,8 +355,11 @@ void native_tray_icon_set_context_menu(native_tray_icon_t tray_icon, native_menu
     auto menu_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(menu);
     self->SetContextMenu(menu_cpp);
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_set_context_menu: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_set_context_menu");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_set_context_menu: unexpected exception");
     return;
   }
 }
@@ -308,8 +371,11 @@ native_menu_t native_tray_icon_get_context_menu(native_tray_icon_t tray_icon) {
   }
   try {
     return nativeapi::HandleTable::GetInstance().Insert(self->GetContextMenu());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_context_menu: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_get_context_menu");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_context_menu: unexpected exception");
     return 0;
   }
 }
@@ -322,8 +388,11 @@ void native_tray_icon_set_context_menu_trigger(native_tray_icon_t tray_icon, nat
   try {
     self->SetContextMenuTrigger(to_cpp_context_menu_trigger(trigger));
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_set_context_menu_trigger: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_set_context_menu_trigger");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_set_context_menu_trigger: unexpected exception");
     return;
   }
 }
@@ -335,8 +404,11 @@ native_context_menu_trigger_t native_tray_icon_get_context_menu_trigger(native_t
   }
   try {
     return to_c_context_menu_trigger(self->GetContextMenuTrigger());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_context_menu_trigger: unexpected exception: " << e.what());
+    return (native_context_menu_trigger_t)NATIVE_CONTEXT_MENU_TRIGGER_NONE;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_get_context_menu_trigger");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_context_menu_trigger: unexpected exception");
     return (native_context_menu_trigger_t)NATIVE_CONTEXT_MENU_TRIGGER_NONE;
   }
 }
@@ -350,8 +422,12 @@ native_rectangle_t native_tray_icon_get_bounds(native_tray_icon_t tray_icon) {
   try {
     const auto cpp_result = self->GetBounds();
     return to_c_rectangle(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_bounds: unexpected exception: " << e.what());
+    native_rectangle_t result = {};
+    return result;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_get_bounds");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_bounds: unexpected exception");
     native_rectangle_t result = {};
     return result;
   }
@@ -364,8 +440,11 @@ bool native_tray_icon_set_visible(native_tray_icon_t tray_icon, bool visible) {
   }
   try {
     return self->SetVisible(visible);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_set_visible: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_set_visible");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_set_visible: unexpected exception");
     return false;
   }
 }
@@ -377,8 +456,11 @@ bool native_tray_icon_is_visible(native_tray_icon_t tray_icon) {
   }
   try {
     return self->IsVisible();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_is_visible: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_is_visible");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_is_visible: unexpected exception");
     return false;
   }
 }
@@ -390,8 +472,11 @@ bool native_tray_icon_open_context_menu(native_tray_icon_t tray_icon) {
   }
   try {
     return self->OpenContextMenu();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_open_context_menu: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_open_context_menu");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_open_context_menu: unexpected exception");
     return false;
   }
 }
@@ -403,8 +488,11 @@ bool native_tray_icon_close_context_menu(native_tray_icon_t tray_icon) {
   }
   try {
     return self->CloseContextMenu();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_close_context_menu: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_tray_icon_close_context_menu");
+    NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_close_context_menu: unexpected exception");
     return false;
   }
 }

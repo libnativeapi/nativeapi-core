@@ -1,6 +1,7 @@
 #include "window_winui3_windows.h"
 #include "winui3_runtime_windows.h"
 #undef GetCurrentTime
+#include "../../foundation/log.h"
 #include <winrt/Microsoft.UI.Interop.h>
 #include <winrt/Microsoft.UI.Windowing.h>
 #include <winrt/Windows.Foundation.h>
@@ -22,7 +23,11 @@ bool SetWinUI3Frameless(HWND window) {
     if (!presenter) return false;
     presenter.SetBorderAndTitleBar(false, false);
     return true;
-  } catch (const winrt::hresult_error&) { return false; }
+  } catch (const winrt::hresult_error& e) {
+    NATIVEAPI_LOG_WARN("Window",
+                       "SetWinUI3Frameless failed: " << winrt::to_string(e.message()));
+    return false;
+  }
 }
 bool SetWinUI3TitleBarStyle(HWND window, TitleBarStyle style) {
   try {
@@ -30,7 +35,11 @@ bool SetWinUI3TitleBarStyle(HWND window, TitleBarStyle style) {
     if (!presenter || (style != TitleBarStyle::Normal && style != TitleBarStyle::Hidden)) return false;
     presenter.SetBorderAndTitleBar(true, style == TitleBarStyle::Normal);
     return true;
-  } catch (const winrt::hresult_error&) { return false; }
+  } catch (const winrt::hresult_error& e) {
+    NATIVEAPI_LOG_WARN("Window",
+                       "SetWinUI3TitleBarStyle failed: " << winrt::to_string(e.message()));
+    return false;
+  }
 }
 bool SetWinUI3TitleBarColors(HWND window, const Color& background, const Color& foreground) {
   try {
@@ -44,7 +53,11 @@ bool SetWinUI3TitleBarColors(HWND window, const Color& background, const Color& 
     title.ButtonBackgroundColor(bg);
     title.ButtonForegroundColor(fg);
     return true;
-  } catch (const winrt::hresult_error&) { return false; }
+  } catch (const winrt::hresult_error& e) {
+    NATIVEAPI_LOG_WARN("Window",
+                       "SetWinUI3TitleBarColors failed: " << winrt::to_string(e.message()));
+    return false;
+  }
 }
 bool ResetWinUI3TitleBarColors(HWND window) {
   try {
@@ -56,6 +69,10 @@ bool ResetWinUI3TitleBarColors(HWND window) {
     title.ButtonBackgroundColor(nullptr);
     title.ButtonForegroundColor(nullptr);
     return true;
-  } catch (const winrt::hresult_error&) { return false; }
+  } catch (const winrt::hresult_error& e) {
+    NATIVEAPI_LOG_WARN("Window",
+                       "ResetWinUI3TitleBarColors failed: " << winrt::to_string(e.message()));
+    return false;
+  }
 }
 }

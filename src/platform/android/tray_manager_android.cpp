@@ -1,8 +1,5 @@
-#include <android/log.h>
 #include "../../tray_manager.h"
 
-#define LOG_TAG "NativeApi"
-#define ALOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 
 namespace nativeapi {
 
@@ -16,7 +13,6 @@ TrayManager::TrayManager() : pimpl_(std::make_unique<Impl>(this)), next_tray_id_
 TrayManager::~TrayManager() {}
 
 bool TrayManager::IsSupported() {
-  ALOGW("TrayManager::IsSupported - uses Android notifications");
   return true;
 }
 

@@ -205,7 +205,6 @@ struct State {
   }
 };
 inline void Decide(GtkWidget* widget, State* state);
-inline void Trace(const char* where, GtkWidget* widget, State* state);
 inline State* Get(GtkWidget* widget) {
   return widget ? static_cast<State*>(g_object_get_data(G_OBJECT(widget), kState)) : nullptr;
 }
@@ -438,7 +437,6 @@ inline void ClearGutterBackground(GtkWidget* widget) {
 // GDK would not shrink it now anyway. CSD follows GTK's own fitted geometry.
 inline gboolean StateChanged(GtkWidget* widget, GdkEventWindowState* event, gpointer data) {
   auto* state = static_cast<State*>(data);
-  Trace("state-event", widget, state);
   if (!state->decided) {
     // The compositor's first configure brings the states: a fitted one, or none, in
     // which case the focus GDK assumed on show goes away. GDK's own show-time event
@@ -538,21 +536,9 @@ inline void AddGutter(GtkWidget* widget, State* state) {
   gtk_window_resize(GTK_WINDOW(widget), width + extra * 2, height + extra * 2);
   gtk_window_move(GTK_WINDOW(widget), x - extra, y - extra);
 }
-inline void Trace(const char* where, GtkWidget* widget, State* state) {
-  static const bool on = g_getenv("NATIVEAPI_SHADOW_TRACE") != nullptr;
-  if (!on) return;
-  auto* window = gtk_widget_get_window(widget);
-  int w = 0, h = 0;
-  gtk_window_get_size(GTK_WINDOW(widget), &w, &h);
-  g_printerr("[shadow %ld] %s: state 0x%x mapped %d decided %d fitted %d gutter %d size %dx%d\n",
-             (long)(g_get_monotonic_time() / 1000), where,
-             window ? (unsigned)gdk_window_get_state(window) : 0u, gtk_widget_get_mapped(widget),
-             state->decided, state->fitted, state->gutter, w, h);
-}
 inline void Decide(GtkWidget* widget, State* state) {
   if (state->decided)
     return;
-  Trace("decide", widget, state);
   state->decided = true;
   if (state->decide_on_map) {
     g_signal_handler_disconnect(widget, state->decide_on_map);
@@ -570,7 +556,6 @@ inline void Decide(GtkWidget* widget, State* state) {
 inline gboolean DecideOnTimeout(gpointer data) {
   auto* state = static_cast<State*>(data);
   state->decide_timeout = 0;
-  Trace("timeout", state->target, state);
   Decide(state->target, state);
   return G_SOURCE_REMOVE;
 }
@@ -656,7 +641,6 @@ inline State* Ensure(GtkWidget* widget) {
     ClearGutterBackground(widget);
   // The gutter belongs to GTK, not the application's render tree. Keeping it
   // reserved while disabled avoids geometry changes when toggling the shadow.
-  Trace("ensure", widget, state);
   DecideWhenKnown(widget, state);
   return state;
 }

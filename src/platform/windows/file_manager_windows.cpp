@@ -5,6 +5,7 @@
 #include <string>
 
 #include "../../file_manager.h"
+#include "../../foundation/log.h"
 
 namespace nativeapi {
 namespace {
@@ -51,7 +52,12 @@ class WindowsFileManagerImpl final : public FileManager::Impl {
     const std::wstring args = L"/select,\"" + wide + L"\"";
     HINSTANCE result =
         ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
-    return reinterpret_cast<intptr_t>(result) > 32;
+    const auto code = reinterpret_cast<intptr_t>(result);
+    if (code <= 32) {
+      NATIVEAPI_LOG_WARN("FileManager", "ShellExecuteW(explorer.exe) failed, code=" << code);
+      return false;
+    }
+    return true;
   }
 
   bool OpenPath(const std::string& path) const override {
@@ -61,7 +67,12 @@ class WindowsFileManagerImpl final : public FileManager::Impl {
     }
     HINSTANCE result =
         ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    return reinterpret_cast<intptr_t>(result) > 32;
+    const auto code = reinterpret_cast<intptr_t>(result);
+    if (code <= 32) {
+      NATIVEAPI_LOG_WARN("FileManager", "ShellExecuteW failed, code=" << code);
+      return false;
+    }
+    return true;
   }
 };
 

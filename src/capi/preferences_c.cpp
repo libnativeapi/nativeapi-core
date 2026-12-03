@@ -4,6 +4,7 @@
 #include "preferences_c.h"
 
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <new>
 #include <optional>
@@ -13,6 +14,7 @@
 
 #include "string_utils_c.h"
 #include "user_data.h"
+#include "../foundation/log.h"
 #include "../foundation/handle_table.h"
 #include "../preferences.h"
 
@@ -20,8 +22,11 @@ native_preferences_t native_preferences_create(void) {
   try {
     return nativeapi::HandleTable::GetInstance().Insert(
         std::make_shared<nativeapi::Preferences>());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_preferences_create: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_preferences_create");
+    NATIVEAPI_LOG_ERROR("CApi", "native_preferences_create: unexpected exception");
     return 0;
   }
 }
@@ -30,8 +35,11 @@ native_preferences_t native_preferences_create_with_scope(const char* scope) {
   try {
     return nativeapi::HandleTable::GetInstance().Insert(
         std::make_shared<nativeapi::Preferences>(std::string(scope ? scope : "")));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_preferences_create_with_scope: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_preferences_create_with_scope");
+    NATIVEAPI_LOG_ERROR("CApi", "native_preferences_create_with_scope: unexpected exception");
     return 0;
   }
 }
@@ -43,8 +51,11 @@ bool native_preferences_set(native_preferences_t preferences, const char* key, c
   }
   try {
     return self->Set(std::string(key ? key : ""), std::string(value ? value : ""));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_preferences_set: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_preferences_set");
+    NATIVEAPI_LOG_ERROR("CApi", "native_preferences_set: unexpected exception");
     return false;
   }
 }
@@ -56,8 +67,11 @@ char* native_preferences_get(native_preferences_t preferences, const char* key, 
   }
   try {
     return to_c_str(self->Get(std::string(key ? key : ""), std::string(default_value ? default_value : "")));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_preferences_get: unexpected exception: " << e.what());
+    return nullptr;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_preferences_get");
+    NATIVEAPI_LOG_ERROR("CApi", "native_preferences_get: unexpected exception");
     return nullptr;
   }
 }
@@ -69,8 +83,11 @@ bool native_preferences_remove(native_preferences_t preferences, const char* key
   }
   try {
     return self->Remove(std::string(key ? key : ""));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_preferences_remove: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_preferences_remove");
+    NATIVEAPI_LOG_ERROR("CApi", "native_preferences_remove: unexpected exception");
     return false;
   }
 }
@@ -82,8 +99,11 @@ bool native_preferences_clear(native_preferences_t preferences) {
   }
   try {
     return self->Clear();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_preferences_clear: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_preferences_clear");
+    NATIVEAPI_LOG_ERROR("CApi", "native_preferences_clear: unexpected exception");
     return false;
   }
 }
@@ -95,8 +115,11 @@ bool native_preferences_contains(native_preferences_t preferences, const char* k
   }
   try {
     return self->Contains(std::string(key ? key : ""));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_preferences_contains: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_preferences_contains");
+    NATIVEAPI_LOG_ERROR("CApi", "native_preferences_contains: unexpected exception");
     return false;
   }
 }
@@ -109,8 +132,12 @@ native_string_list_t native_preferences_get_keys(native_preferences_t preference
   }
   try {
     return to_c_string_list(self->GetKeys());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_preferences_get_keys: unexpected exception: " << e.what());
+    native_string_list_t empty = {};
+    return empty;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_preferences_get_keys");
+    NATIVEAPI_LOG_ERROR("CApi", "native_preferences_get_keys: unexpected exception");
     native_string_list_t empty = {};
     return empty;
   }
@@ -123,8 +150,11 @@ unsigned long native_preferences_get_size(native_preferences_t preferences) {
   }
   try {
     return self->GetSize();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_preferences_get_size: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_preferences_get_size");
+    NATIVEAPI_LOG_ERROR("CApi", "native_preferences_get_size: unexpected exception");
     return 0;
   }
 }
@@ -137,8 +167,12 @@ native_string_map_t native_preferences_get_all(native_preferences_t preferences)
   }
   try {
     return to_c_string_map(self->GetAll());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_preferences_get_all: unexpected exception: " << e.what());
+    native_string_map_t empty = {};
+    return empty;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_preferences_get_all");
+    NATIVEAPI_LOG_ERROR("CApi", "native_preferences_get_all: unexpected exception");
     native_string_map_t empty = {};
     return empty;
   }
@@ -151,8 +185,11 @@ char* native_preferences_get_scope(native_preferences_t preferences) {
   }
   try {
     return to_c_str(self->GetScope());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_preferences_get_scope: unexpected exception: " << e.what());
+    return nullptr;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_preferences_get_scope");
+    NATIVEAPI_LOG_ERROR("CApi", "native_preferences_get_scope: unexpected exception");
     return nullptr;
   }
 }

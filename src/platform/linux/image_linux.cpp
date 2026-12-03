@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include "../../foundation/geometry.h"
+#include "../../foundation/log.h"
 #include "../../image.h"
 
 namespace nativeapi {
@@ -103,6 +104,9 @@ std::shared_ptr<Image> Image::FromFile(const std::string& file_path) {
       }
     }
   } else {
+    NATIVEAPI_LOG_ERROR("Image",
+                        "gdk_pixbuf_new_from_file failed for '"
+                            << file_path << "': " << (error ? error->message : "unknown"));
     if (error) {
       g_error_free(error);
     }
@@ -160,6 +164,9 @@ std::shared_ptr<Image> Image::FromBase64(const std::string& base64_data) {
       // Default assumption for base64 images
       image->pimpl_->format_ = "PNG";
     } else {
+      NATIVEAPI_LOG_ERROR("Image",
+                          "gdk_pixbuf_new_from_stream failed: "
+                              << (error ? error->message : "unknown"));
       if (error) {
         g_error_free(error);
       }
@@ -202,6 +209,9 @@ std::string Image::ToBase64() const {
       gdk_pixbuf_save_to_buffer(pimpl_->pixbuf_, &buffer, &buffer_size, "png", &error, nullptr);
 
   if (!success || !buffer) {
+    NATIVEAPI_LOG_ERROR("Image",
+                        "gdk_pixbuf_save_to_buffer failed: "
+                            << (error ? error->message : "unknown"));
     if (error) {
       g_error_free(error);
     }
@@ -258,6 +268,11 @@ bool Image::SaveToFile(const std::string& file_path) const {
     success = gdk_pixbuf_save(pimpl_->pixbuf_, file_path.c_str(), type.c_str(), &error, nullptr);
   }
 
+  if (!success) {
+    NATIVEAPI_LOG_ERROR("Image",
+                        "gdk_pixbuf_save failed for '"
+                            << file_path << "': " << (error ? error->message : "unknown"));
+  }
   if (error) {
     g_error_free(error);
   }

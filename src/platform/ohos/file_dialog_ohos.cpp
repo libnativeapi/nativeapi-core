@@ -1,7 +1,9 @@
 #include <condition_variable>
+#include <exception>
 #include <mutex>
 #include "../../file_dialog_impl.h"
 #include "../../foundation/dispatcher.h"
+#include "../../foundation/log.h"
 #include "../../window_manager.h"
 #include "ohos_arkui.h"
 #include "ohos_napi.h"
@@ -108,6 +110,8 @@ struct PickSession : std::enable_shared_from_this<PickSession> {
         else if (ohos::js::Property(env, args[0], "code", code_value))
           napi_get_value_int32(env, code_value, &code);
         auto message = ohos::js::StringProperty(env, args[0], "message");
+        NATIVEAPI_LOG_WARN("FileDialog",
+                           "System document picker failed (" << code << "): " << message);
         self->Finish(FileDialogResult::Failed, {},
                      "System document picker failed (" + std::to_string(code) + "): " + message);
       } else {
@@ -142,7 +146,11 @@ struct PickSession : std::enable_shared_from_this<PickSession> {
           }
         }
       }
+    } catch (const std::exception& e) {
+      NATIVEAPI_LOG_ERROR("FileDialog", "Picker completion callback threw: " << e.what());
+      self->Finish(FileDialogResult::Failed, {}, "Could not process the system picker result");
     } catch (...) {
+      NATIVEAPI_LOG_ERROR("FileDialog", "Picker completion callback threw an unknown exception");
       self->Finish(FileDialogResult::Failed, {}, "Could not process the system picker result");
     }
     napi_get_undefined(env, &ignored);
@@ -217,8 +225,12 @@ struct PickSession : std::enable_shared_from_this<PickSession> {
       delete holder;
       return false;
     }
-    return ohos::js::Call(env, instance, mode == FileDialogMode::SaveFile ? "save" : "select",
-                          {options, callback}, returned);
+    const char* method = mode == FileDialogMode::SaveFile ? "save" : "select";
+    if (!ohos::js::Call(env, instance, method, {options, callback}, returned)) {
+      NATIVEAPI_LOG_ERROR("FileDialog", "DocumentViewPicker." << method << " failed");
+      return false;
+    }
+    return true;
   }
 };
 }  // namespace

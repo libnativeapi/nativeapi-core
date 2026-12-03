@@ -4,6 +4,7 @@
 #include "shortcut_manager_c.h"
 
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <new>
 #include <optional>
@@ -13,6 +14,7 @@
 
 #include "string_utils_c.h"
 #include "user_data.h"
+#include "../foundation/log.h"
 #include "event_delivery.h"
 #include "../foundation/handle_table.h"
 #include "../shortcut.h"
@@ -22,8 +24,11 @@
 bool native_shortcut_manager_is_supported(void) {
   try {
     return nativeapi::ShortcutManager::GetInstance().IsSupported();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_is_supported: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_shortcut_manager_is_supported");
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_is_supported: unexpected exception");
     return false;
   }
 }
@@ -36,8 +41,11 @@ native_shortcut_t native_shortcut_manager_register_with_accelerator_and_callback
       callback_cpp = [callback, callback_holder]() { if (!callback_holder->revoked()) callback(callback_holder->get()); };
     }
     return nativeapi::HandleTable::GetInstance().Insert(nativeapi::ShortcutManager::GetInstance().Register(std::string(accelerator ? accelerator : ""), callback_cpp));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_register_with_accelerator_and_callback: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_shortcut_manager_register_with_accelerator_and_callback");
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_register_with_accelerator_and_callback: unexpected exception");
     return 0;
   }
 }
@@ -46,8 +54,11 @@ native_shortcut_t native_shortcut_manager_register_with_options(native_shortcut_
   try {
     auto options_cpp = to_cpp_shortcut_options(options);
     return nativeapi::HandleTable::GetInstance().Insert(nativeapi::ShortcutManager::GetInstance().Register(options_cpp));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_register_with_options: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_shortcut_manager_register_with_options");
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_register_with_options: unexpected exception");
     return 0;
   }
 }
@@ -56,8 +67,11 @@ native_shortcut_id_t native_shortcut_manager_request_registration(native_shortcu
   try {
     auto options_cpp = to_cpp_shortcut_options(options);
     return nativeapi::ShortcutManager::GetInstance().RequestRegistration(options_cpp, std::string(registration_key ? registration_key : ""));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_request_registration: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_shortcut_manager_request_registration");
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_request_registration: unexpected exception");
     return 0;
   }
 }
@@ -65,8 +79,11 @@ native_shortcut_id_t native_shortcut_manager_request_registration(native_shortcu
 bool native_shortcut_manager_cancel_registration(native_shortcut_id_t request_id) {
   try {
     return nativeapi::ShortcutManager::GetInstance().CancelRegistration(request_id);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_cancel_registration: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_shortcut_manager_cancel_registration");
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_cancel_registration: unexpected exception");
     return false;
   }
 }
@@ -74,8 +91,11 @@ bool native_shortcut_manager_cancel_registration(native_shortcut_id_t request_id
 unsigned long native_shortcut_manager_cancel_pending_registrations(const char* registration_key_prefix) {
   try {
     return nativeapi::ShortcutManager::GetInstance().CancelPendingRegistrations(std::string(registration_key_prefix ? registration_key_prefix : ""));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_cancel_pending_registrations: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_shortcut_manager_cancel_pending_registrations");
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_cancel_pending_registrations: unexpected exception");
     return 0;
   }
 }
@@ -83,8 +103,11 @@ unsigned long native_shortcut_manager_cancel_pending_registrations(const char* r
 bool native_shortcut_manager_is_registration_pending(native_shortcut_id_t request_id) {
   try {
     return nativeapi::ShortcutManager::GetInstance().IsRegistrationPending(request_id);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_is_registration_pending: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_shortcut_manager_is_registration_pending");
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_is_registration_pending: unexpected exception");
     return false;
   }
 }
@@ -92,8 +115,11 @@ bool native_shortcut_manager_is_registration_pending(native_shortcut_id_t reques
 bool native_shortcut_manager_unregister_with_id(native_shortcut_id_t id) {
   try {
     return nativeapi::ShortcutManager::GetInstance().Unregister(id);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_unregister_with_id: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_shortcut_manager_unregister_with_id");
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_unregister_with_id: unexpected exception");
     return false;
   }
 }
@@ -101,8 +127,11 @@ bool native_shortcut_manager_unregister_with_id(native_shortcut_id_t id) {
 bool native_shortcut_manager_unregister_with_accelerator(const char* accelerator) {
   try {
     return nativeapi::ShortcutManager::GetInstance().Unregister(std::string(accelerator ? accelerator : ""));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_unregister_with_accelerator: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_shortcut_manager_unregister_with_accelerator");
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_unregister_with_accelerator: unexpected exception");
     return false;
   }
 }
@@ -110,8 +139,11 @@ bool native_shortcut_manager_unregister_with_accelerator(const char* accelerator
 int native_shortcut_manager_unregister_all(void) {
   try {
     return nativeapi::ShortcutManager::GetInstance().UnregisterAll();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_unregister_all: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_shortcut_manager_unregister_all");
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_unregister_all: unexpected exception");
     return 0;
   }
 }
@@ -119,8 +151,11 @@ int native_shortcut_manager_unregister_all(void) {
 native_shortcut_t native_shortcut_manager_get_with_id(native_shortcut_id_t id) {
   try {
     return nativeapi::HandleTable::GetInstance().Insert(nativeapi::ShortcutManager::GetInstance().Get(id));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_get_with_id: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_shortcut_manager_get_with_id");
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_get_with_id: unexpected exception");
     return 0;
   }
 }
@@ -128,8 +163,11 @@ native_shortcut_t native_shortcut_manager_get_with_id(native_shortcut_id_t id) {
 native_shortcut_t native_shortcut_manager_get_with_accelerator(const char* accelerator) {
   try {
     return nativeapi::HandleTable::GetInstance().Insert(nativeapi::ShortcutManager::GetInstance().Get(std::string(accelerator ? accelerator : "")));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_get_with_accelerator: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_shortcut_manager_get_with_accelerator");
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_get_with_accelerator: unexpected exception");
     return 0;
   }
 }
@@ -150,8 +188,12 @@ native_shortcut_list_t native_shortcut_manager_get_all(void) {
     }
     list.count = static_cast<long>(items.size());
     return list;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_get_all: unexpected exception: " << e.what());
+    native_shortcut_list_t empty = {};
+    return empty;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_shortcut_manager_get_all");
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_get_all: unexpected exception");
     native_shortcut_list_t empty = {};
     return empty;
   }
@@ -173,8 +215,12 @@ native_shortcut_list_t native_shortcut_manager_get_by_scope(native_shortcut_scop
     }
     list.count = static_cast<long>(items.size());
     return list;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_get_by_scope: unexpected exception: " << e.what());
+    native_shortcut_list_t empty = {};
+    return empty;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_shortcut_manager_get_by_scope");
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_get_by_scope: unexpected exception");
     native_shortcut_list_t empty = {};
     return empty;
   }
@@ -183,8 +229,11 @@ native_shortcut_list_t native_shortcut_manager_get_by_scope(native_shortcut_scop
 bool native_shortcut_manager_is_available(const char* accelerator) {
   try {
     return nativeapi::ShortcutManager::GetInstance().IsAvailable(std::string(accelerator ? accelerator : ""));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_is_available: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_shortcut_manager_is_available");
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_is_available: unexpected exception");
     return false;
   }
 }
@@ -192,8 +241,11 @@ bool native_shortcut_manager_is_available(const char* accelerator) {
 bool native_shortcut_manager_is_valid_accelerator(const char* accelerator) {
   try {
     return nativeapi::ShortcutManager::GetInstance().IsValidAccelerator(std::string(accelerator ? accelerator : ""));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_is_valid_accelerator: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_shortcut_manager_is_valid_accelerator");
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_is_valid_accelerator: unexpected exception");
     return false;
   }
 }
@@ -202,8 +254,11 @@ void native_shortcut_manager_set_enabled(bool enabled) {
   try {
     nativeapi::ShortcutManager::GetInstance().SetEnabled(enabled);
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_set_enabled: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_shortcut_manager_set_enabled");
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_set_enabled: unexpected exception");
     return;
   }
 }
@@ -211,8 +266,11 @@ void native_shortcut_manager_set_enabled(bool enabled) {
 bool native_shortcut_manager_is_enabled(void) {
   try {
     return nativeapi::ShortcutManager::GetInstance().IsEnabled();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_is_enabled: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_shortcut_manager_is_enabled");
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_is_enabled: unexpected exception");
     return false;
   }
 }
@@ -221,8 +279,11 @@ void native_shortcut_manager_emit_shortcut_activated(native_shortcut_id_t id, co
   try {
     nativeapi::ShortcutManager::GetInstance().EmitShortcutActivated(id, std::string(accelerator ? accelerator : ""));
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_emit_shortcut_activated: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_shortcut_manager_emit_shortcut_activated");
+    NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_emit_shortcut_activated: unexpected exception");
     return;
   }
 }

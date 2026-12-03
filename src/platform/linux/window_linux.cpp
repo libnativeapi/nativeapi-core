@@ -6,6 +6,7 @@
 #include <mutex>
 #include <unordered_map>
 #include "../../foundation/id_allocator.h"
+#include "../../foundation/log.h"
 #include "../../window.h"
 #include "../../window_shape.h"
 #include "../../window_manager.h"
@@ -320,7 +321,11 @@ Window::Window(void* native_window) {
     widget = gtk_window_new();
     if (widget) {
       gtk_window_set_default_size(GTK_WINDOW(widget), 800, 600);
+    } else {
+      NATIVEAPI_LOG_ERROR("Window", "Failed to create GTK window");
     }
+  } else if (!native_window) {
+    NATIVEAPI_LOG_ERROR("Window", "No display available for window creation");
   }
 
   if (widget) {
@@ -2166,7 +2171,7 @@ Window::Window() {
   // Check if GTK is available
   GdkDisplay* display = gdk_display_get_default();
   if (!display) {
-    std::cerr << "No display available for window creation" << std::endl;
+    NATIVEAPI_LOG_ERROR("Window", "No display available for window creation");
     pimpl_ = std::make_unique<Impl>(nullptr, nullptr);
     return;
   }
@@ -2174,7 +2179,7 @@ Window::Window() {
   // Create a new GTK toplevel window
   GtkWidget* widget = gtk_window_new(GTK_WINDOW_TOPLEVEL);
   if (!widget) {
-    std::cerr << "Failed to create GTK window" << std::endl;
+    NATIVEAPI_LOG_ERROR("Window", "Failed to create GTK window");
     pimpl_ = std::make_unique<Impl>(nullptr, nullptr);
     return;
   }
@@ -2187,7 +2192,7 @@ Window::Window() {
   // Obtain GdkWindow
   GdkWindow* gdk_window = gtk_widget_get_window(widget);
   if (!gdk_window) {
-    std::cerr << "Failed to get GdkWindow from GTK widget" << std::endl;
+    NATIVEAPI_LOG_ERROR("Window", "Failed to get GdkWindow from GTK widget");
     gtk_widget_destroy(widget);
     pimpl_ = std::make_unique<Impl>(nullptr, nullptr);
     return;

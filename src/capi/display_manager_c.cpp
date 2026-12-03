@@ -4,6 +4,7 @@
 #include "display_manager_c.h"
 
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <new>
 #include <optional>
@@ -13,6 +14,7 @@
 
 #include "string_utils_c.h"
 #include "user_data.h"
+#include "../foundation/log.h"
 #include "event_delivery.h"
 #include "../foundation/handle_table.h"
 #include "../foundation/geometry.h"
@@ -37,8 +39,12 @@ native_display_list_t native_display_manager_get_all(void) {
     }
     list.count = static_cast<long>(items.size());
     return list;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_display_manager_get_all: unexpected exception: " << e.what());
+    native_display_list_t empty = {};
+    return empty;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_display_manager_get_all");
+    NATIVEAPI_LOG_ERROR("CApi", "native_display_manager_get_all: unexpected exception");
     native_display_list_t empty = {};
     return empty;
   }
@@ -47,8 +53,11 @@ native_display_list_t native_display_manager_get_all(void) {
 native_display_t native_display_manager_get_primary(void) {
   try {
     return nativeapi::HandleTable::GetInstance().Insert(nativeapi::DisplayManager::GetInstance().GetPrimary());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_display_manager_get_primary: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_display_manager_get_primary");
+    NATIVEAPI_LOG_ERROR("CApi", "native_display_manager_get_primary: unexpected exception");
     return 0;
   }
 }
@@ -57,8 +66,12 @@ native_point_t native_display_manager_get_cursor_position(void) {
   try {
     const auto cpp_result = nativeapi::DisplayManager::GetInstance().GetCursorPosition();
     return to_c_point(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_display_manager_get_cursor_position: unexpected exception: " << e.what());
+    native_point_t result = {};
+    return result;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_display_manager_get_cursor_position");
+    NATIVEAPI_LOG_ERROR("CApi", "native_display_manager_get_cursor_position: unexpected exception");
     native_point_t result = {};
     return result;
   }

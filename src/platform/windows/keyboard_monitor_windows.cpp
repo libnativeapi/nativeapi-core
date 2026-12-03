@@ -3,6 +3,7 @@
 #include <string>
 
 #include "../../foundation/keyboard.h"
+#include "../../foundation/log.h"
 #include "../../keyboard_monitor.h"
 
 namespace nativeapi {
@@ -93,7 +94,7 @@ void KeyboardMonitor::Start() {
       SetWindowsHookEx(WH_KEYBOARD_LL, LowLevelKeyboardProc, GetModuleHandle(nullptr), 0);
 
   if (impl_->hook_ == nullptr) {
-    std::cerr << "Failed to install keyboard hook. Error: " << GetLastError() << std::endl;
+    NATIVEAPI_LOG_WARN("KeyboardMonitor", "Failed to install keyboard hook. Error: " << GetLastError());
     return;
   }
 }
@@ -110,7 +111,7 @@ void KeyboardMonitor::Stop() {
   if (UnhookWindowsHookEx(impl_->hook_)) {
     impl_->hook_ = nullptr;
   } else {
-    std::cerr << "Failed to uninstall keyboard hook. Error: " << GetLastError() << std::endl;
+    NATIVEAPI_LOG_WARN("KeyboardMonitor", "Failed to uninstall keyboard hook. Error: " << GetLastError());
   }
 }
 

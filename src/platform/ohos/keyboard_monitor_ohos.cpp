@@ -1,7 +1,7 @@
+#include "../../foundation/log.h"
 #include "../../keyboard_monitor.h"
 #include "ohos_runtime.h"
 
-#include <hilog/log.h>
 #include <multimodalinput/oh_input_manager.h>
 #include <atomic>
 #include <mutex>
@@ -46,8 +46,9 @@ void KeyEvent(const Input_KeyEvent* event) {
   });
 }
 void LogResult(const char* operation, Input_Result result) {
-  OH_LOG_Print(LOG_APP, result == INPUT_SUCCESS ? LOG_INFO : LOG_WARN, 1,
-               "nativeapi-keyboard", "SDK monitor %{public}s=%{public}d", operation, int(result));
+  if (result != INPUT_SUCCESS) {
+    NATIVEAPI_LOG_WARN("KeyboardMonitor", "SDK monitor " << operation << "=" << int(result));
+  }
 }
 }  // namespace
 class KeyboardMonitor::Impl {

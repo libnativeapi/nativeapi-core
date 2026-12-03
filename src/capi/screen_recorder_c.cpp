@@ -4,6 +4,7 @@
 #include "screen_recorder_c.h"
 
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <new>
 #include <optional>
@@ -13,6 +14,7 @@
 
 #include "string_utils_c.h"
 #include "user_data.h"
+#include "../foundation/log.h"
 #include "event_delivery.h"
 #include "../foundation/handle_table.h"
 #include "../foundation/geometry.h"
@@ -34,8 +36,11 @@ native_screen_recorder_t native_screen_recorder_create(void) {
   try {
     return nativeapi::HandleTable::GetInstance().Insert(
         std::make_shared<nativeapi::ScreenRecorder>());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_create: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_screen_recorder_create");
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_create: unexpected exception");
     return 0;
   }
 }
@@ -43,8 +48,11 @@ native_screen_recorder_t native_screen_recorder_create(void) {
 bool native_screen_recorder_is_supported(void) {
   try {
     return nativeapi::ScreenRecorder::IsSupported();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_is_supported: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_screen_recorder_is_supported");
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_is_supported: unexpected exception");
     return false;
   }
 }
@@ -58,8 +66,11 @@ bool native_screen_recorder_start(native_screen_recorder_t screen_recorder, nati
     auto source_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::CaptureSource>(source);
     auto options_cpp = to_cpp_screen_recording_options(options);
     return self->Start(source_cpp, std::string(file_path ? file_path : ""), options_cpp);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_start: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_screen_recorder_start");
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_start: unexpected exception");
     return false;
   }
 }
@@ -71,8 +82,11 @@ bool native_screen_recorder_stop(native_screen_recorder_t screen_recorder) {
   }
   try {
     return self->Stop();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_stop: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_screen_recorder_stop");
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_stop: unexpected exception");
     return false;
   }
 }
@@ -84,8 +98,11 @@ bool native_screen_recorder_cancel(native_screen_recorder_t screen_recorder) {
   }
   try {
     return self->Cancel();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_cancel: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_screen_recorder_cancel");
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_cancel: unexpected exception");
     return false;
   }
 }
@@ -97,8 +114,11 @@ native_screen_recording_state_t native_screen_recorder_get_state(native_screen_r
   }
   try {
     return to_c_screen_recording_state(self->GetState());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_get_state: unexpected exception: " << e.what());
+    return (native_screen_recording_state_t)NATIVE_SCREEN_RECORDING_STATE_IDLE;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_screen_recorder_get_state");
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_get_state: unexpected exception");
     return (native_screen_recording_state_t)NATIVE_SCREEN_RECORDING_STATE_IDLE;
   }
 }
@@ -110,8 +130,11 @@ bool native_screen_recorder_is_active(native_screen_recorder_t screen_recorder) 
   }
   try {
     return self->IsActive();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_is_active: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_screen_recorder_is_active");
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_is_active: unexpected exception");
     return false;
   }
 }
@@ -123,8 +146,11 @@ double native_screen_recorder_get_duration(native_screen_recorder_t screen_recor
   }
   try {
     return self->GetDuration();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_get_duration: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_screen_recorder_get_duration");
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_get_duration: unexpected exception");
     return 0;
   }
 }
@@ -136,8 +162,11 @@ char* native_screen_recorder_get_file_path(native_screen_recorder_t screen_recor
   }
   try {
     return to_c_str(self->GetFilePath());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_get_file_path: unexpected exception: " << e.what());
+    return nullptr;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_screen_recorder_get_file_path");
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_get_file_path: unexpected exception");
     return nullptr;
   }
 }

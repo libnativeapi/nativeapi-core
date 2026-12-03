@@ -11,6 +11,7 @@
 
 #include "../../foundation/geometry.h"
 #include "../../foundation/id_allocator.h"
+#include "../../foundation/log.h"
 #include "../../image.h"
 #include "../../menu.h"
 #include "../../positioning_strategy.h"
@@ -218,7 +219,10 @@ class TrayIcon::Impl {
       nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_STATE;
       nid.dwState = visible_ ? 0 : NIS_HIDDEN;
       nid.dwStateMask = NIS_HIDDEN;
-      Shell_NotifyIconW(NIM_ADD, &nid);
+      if (!Shell_NotifyIconW(NIM_ADD, &nid)) {
+        NATIVEAPI_LOG_WARN("TrayIcon", "Shell_NotifyIconW(NIM_ADD) after taskbar restart failed, "
+                                           "error=" << GetLastError());
+      }
     }
   }
 
@@ -251,6 +255,10 @@ class TrayIcon::Impl {
     nid.dwState = visible_ ? 0 : NIS_HIDDEN;
     nid.dwStateMask = NIS_HIDDEN;
     registered_ = Shell_NotifyIconW(NIM_ADD, &nid) == TRUE;
+    if (!registered_) {
+      NATIVEAPI_LOG_WARN("TrayIcon",
+                         "Shell_NotifyIconW(NIM_ADD) failed, error=" << GetLastError());
+    }
   }
 
   // Shows or hides an icon that is already registered. Setting NIS_HIDDEN keeps
@@ -262,7 +270,12 @@ class TrayIcon::Impl {
     nid.uFlags = NIF_STATE;
     nid.dwState = visible_ ? 0 : NIS_HIDDEN;
     nid.dwStateMask = NIS_HIDDEN;
-    return Shell_NotifyIconW(NIM_MODIFY, &nid) == TRUE;
+    if (!Shell_NotifyIconW(NIM_MODIFY, &nid)) {
+      NATIVEAPI_LOG_WARN("TrayIcon",
+                         "Shell_NotifyIconW(NIM_MODIFY) failed, error=" << GetLastError());
+      return false;
+    }
+    return true;
   }
 
   void UpdateIcon() {
@@ -296,21 +309,16 @@ class TrayIcon::Impl {
   std::optional<LRESULT> HandleWindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == kTrayCallbackMessage && wparam == static_cast<WPARAM>(tray_icon_id_)) {
       if (lparam == WM_LBUTTONUP) {
-        std::cout << "TrayIcon: Left button clicked, tray_icon_id = " << tray_icon_id_ << std::endl;
         // Call clicked callback
         if (clicked_callback_) {
           clicked_callback_(tray_icon_id_);
         }
       } else if (lparam == WM_RBUTTONUP) {
-        std::cout << "TrayIcon: Right button clicked, tray_icon_id = " << tray_icon_id_
-                  << std::endl;
         // Call right clicked callback
         if (right_clicked_callback_) {
           right_clicked_callback_(tray_icon_id_);
         }
       } else if (lparam == WM_LBUTTONDBLCLK) {
-        std::cout << "TrayIcon: Left button double-clicked, tray_icon_id = " << tray_icon_id_
-                  << std::endl;
         // Call double clicked callback
         if (double_clicked_callback_) {
           double_clicked_callback_(tray_icon_id_);
@@ -425,6 +433,9 @@ TrayIcon::TrayIcon(void* native_tray_icon) {
         std::make_unique<Impl>(hwnd, std::move(clicked_callback), std::move(right_clicked_callback),
                                std::move(double_clicked_callback));
   } else {
+    if (native_tray_icon == nullptr) {
+      NATIVEAPI_LOG_ERROR("TrayIcon", "Failed to obtain host window for tray icon");
+    }
     // Failed to create window, create uninitialized Impl
     pimpl_ = std::make_unique<Impl>();
   }

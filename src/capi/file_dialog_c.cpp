@@ -4,6 +4,7 @@
 #include "file_dialog_c.h"
 
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <new>
 #include <optional>
@@ -13,6 +14,7 @@
 
 #include "string_utils_c.h"
 #include "user_data.h"
+#include "../foundation/log.h"
 #include "../foundation/handle_table.h"
 #include "../dialog.h"
 #include "dialog_c.h"
@@ -24,8 +26,11 @@ native_file_dialog_t native_file_dialog_create(native_file_dialog_mode_t mode) {
   try {
     return nativeapi::HandleTable::GetInstance().Insert(
         std::make_shared<nativeapi::FileDialog>(to_cpp_file_dialog_mode(mode)));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_create: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_file_dialog_create");
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_create: unexpected exception");
     return 0;
   }
 }
@@ -33,8 +38,11 @@ native_file_dialog_t native_file_dialog_create(native_file_dialog_mode_t mode) {
 bool native_file_dialog_is_supported(void) {
   try {
     return nativeapi::FileDialog::IsSupported();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_is_supported: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_file_dialog_is_supported");
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_is_supported: unexpected exception");
     return false;
   }
 }
@@ -47,8 +55,11 @@ bool native_file_dialog_set_parent_window(native_file_dialog_t file_dialog, nati
   try {
     auto window_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
     return self->SetParentWindow(window_cpp);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_set_parent_window: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_file_dialog_set_parent_window");
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_set_parent_window: unexpected exception");
     return false;
   }
 }
@@ -64,8 +75,11 @@ bool native_file_dialog_set_file_types(native_file_dialog_t file_dialog, native_
       extensions_cpp.emplace_back(extensions.items[i] ? extensions.items[i] : "");
     }
     return self->SetFileTypes(extensions_cpp);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_set_file_types: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_file_dialog_set_file_types");
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_set_file_types: unexpected exception");
     return false;
   }
 }
@@ -77,8 +91,11 @@ bool native_file_dialog_set_suggested_file_name(native_file_dialog_t file_dialog
   }
   try {
     return self->SetSuggestedFileName(std::string(name ? name : ""));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_set_suggested_file_name: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_file_dialog_set_suggested_file_name");
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_set_suggested_file_name: unexpected exception");
     return false;
   }
 }
@@ -90,8 +107,11 @@ native_dialog_modality_t native_file_dialog_get_modality(native_file_dialog_t fi
   }
   try {
     return to_c_dialog_modality(self->GetModality());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_get_modality: unexpected exception: " << e.what());
+    return (native_dialog_modality_t)0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_file_dialog_get_modality");
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_get_modality: unexpected exception");
     return (native_dialog_modality_t)0;
   }
 }
@@ -104,8 +124,11 @@ void native_file_dialog_set_modality(native_file_dialog_t file_dialog, native_di
   try {
     self->SetModality(to_cpp_dialog_modality(modality));
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_set_modality: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_file_dialog_set_modality");
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_set_modality: unexpected exception");
     return;
   }
 }
@@ -117,8 +140,11 @@ bool native_file_dialog_open(native_file_dialog_t file_dialog) {
   }
   try {
     return self->Open();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_open: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_file_dialog_open");
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_open: unexpected exception");
     return false;
   }
 }
@@ -130,8 +156,11 @@ bool native_file_dialog_close(native_file_dialog_t file_dialog) {
   }
   try {
     return self->Close();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_close: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_file_dialog_close");
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_close: unexpected exception");
     return false;
   }
 }
@@ -143,8 +172,11 @@ native_file_dialog_result_t native_file_dialog_get_result(native_file_dialog_t f
   }
   try {
     return to_c_file_dialog_result(self->GetResult());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_get_result: unexpected exception: " << e.what());
+    return (native_file_dialog_result_t)NATIVE_FILE_DIALOG_RESULT_NONE;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_file_dialog_get_result");
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_get_result: unexpected exception");
     return (native_file_dialog_result_t)NATIVE_FILE_DIALOG_RESULT_NONE;
   }
 }
@@ -157,8 +189,12 @@ native_string_list_t native_file_dialog_get_paths(native_file_dialog_t file_dial
   }
   try {
     return to_c_string_list(self->GetPaths());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_get_paths: unexpected exception: " << e.what());
+    native_string_list_t empty = {};
+    return empty;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_file_dialog_get_paths");
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_get_paths: unexpected exception");
     native_string_list_t empty = {};
     return empty;
   }
@@ -171,8 +207,11 @@ char* native_file_dialog_get_last_error(native_file_dialog_t file_dialog) {
   }
   try {
     return to_c_str(self->GetLastError());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_get_last_error: unexpected exception: " << e.what());
+    return nullptr;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_file_dialog_get_last_error");
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_get_last_error: unexpected exception");
     return nullptr;
   }
 }

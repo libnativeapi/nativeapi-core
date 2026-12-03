@@ -26,6 +26,7 @@ using std::min;
 #include <map>
 #include <set>
 #include "../../image.h"
+#include "../../foundation/log.h"
 
 namespace nativeapi {
 namespace {
@@ -286,10 +287,10 @@ bool WinUI3MenuSession::Open(Menu& menu, HWND owner, POINT anchor, Placement pla
     }
   } catch (const winrt::hresult_error& error) {
     success = false;
-    std::cerr << "WinUI3 menu: " << winrt::to_string(error.message()) << '\n';
+    NATIVEAPI_LOG_WARN("Menu", "WinUI3 menu: " << winrt::to_string(error.message()));
   } catch (const std::exception& error) {
     success = false;
-    std::cerr << "WinUI3 menu: " << error.what() << '\n';
+    NATIVEAPI_LOG_WARN("Menu", "WinUI3 menu: " << error.what());
   }
   try {
     if (impl.flyout) impl.flyout.Hide();
@@ -323,7 +324,7 @@ void WinUI3MenuSession::Refresh(MenuItem& item) {
   if (!Impl::active) return;
   try { Impl::active->Refresh(item); }
   catch (const winrt::hresult_error& error) {
-    std::cerr << "WinUI3 menu update: " << winrt::to_string(error.message()) << '\n';
+    NATIVEAPI_LOG_WARN("Menu", "WinUI3 menu update: " << winrt::to_string(error.message()));
   }
 }
 

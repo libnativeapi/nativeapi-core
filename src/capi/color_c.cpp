@@ -4,6 +4,7 @@
 #include "color_c.h"
 
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <new>
 #include <optional>
@@ -13,6 +14,7 @@
 
 #include "string_utils_c.h"
 #include "user_data.h"
+#include "../foundation/log.h"
 #include "../foundation/handle_table.h"
 #include "../foundation/color.h"
 
@@ -38,8 +40,12 @@ native_color_t native_color_from_rgba(unsigned char red, unsigned char green, un
   try {
     const auto cpp_result = nativeapi::Color::FromRGBA(red, green, blue, alpha);
     return to_c_color(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_color_from_rgba: unexpected exception: " << e.what());
+    native_color_t result = {};
+    return result;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_color_from_rgba");
+    NATIVEAPI_LOG_ERROR("CApi", "native_color_from_rgba: unexpected exception");
     native_color_t result = {};
     return result;
   }
@@ -49,8 +55,12 @@ native_color_t native_color_from_hex(const char* hex) {
   try {
     const auto cpp_result = nativeapi::Color::FromHex(hex);
     return to_c_color(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_color_from_hex: unexpected exception: " << e.what());
+    native_color_t result = {};
+    return result;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_color_from_hex");
+    NATIVEAPI_LOG_ERROR("CApi", "native_color_from_hex: unexpected exception");
     native_color_t result = {};
     return result;
   }
@@ -60,8 +70,11 @@ unsigned int native_color_to_rgba(native_color_t color) {
   try {
     const auto self = to_cpp_color(color);
     return self.ToRGBA();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_color_to_rgba: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_color_to_rgba");
+    NATIVEAPI_LOG_ERROR("CApi", "native_color_to_rgba: unexpected exception");
     return 0;
   }
 }
@@ -70,8 +83,11 @@ unsigned int native_color_to_argb(native_color_t color) {
   try {
     const auto self = to_cpp_color(color);
     return self.ToARGB();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_color_to_argb: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_color_to_argb");
+    NATIVEAPI_LOG_ERROR("CApi", "native_color_to_argb: unexpected exception");
     return 0;
   }
 }

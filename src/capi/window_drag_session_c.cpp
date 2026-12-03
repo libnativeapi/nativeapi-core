@@ -4,6 +4,7 @@
 #include "window_drag_session_c.h"
 
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <new>
 #include <optional>
@@ -13,6 +14,7 @@
 
 #include "string_utils_c.h"
 #include "user_data.h"
+#include "../foundation/log.h"
 #include "event_delivery.h"
 #include "../foundation/handle_table.h"
 #include "../foundation/geometry.h"
@@ -25,8 +27,11 @@ native_window_drag_session_t native_window_drag_session_create(void) {
   try {
     return nativeapi::HandleTable::GetInstance().Insert(
         std::make_shared<nativeapi::WindowDragSession>());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_drag_session_create: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_window_drag_session_create");
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_drag_session_create: unexpected exception");
     return 0;
   }
 }
@@ -40,8 +45,11 @@ bool native_window_drag_session_start(native_window_drag_session_t window_drag_s
     auto window_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
     auto anchor_cpp = to_cpp_point(anchor);
     return self->Start(window_cpp, anchor_cpp);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_drag_session_start: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_window_drag_session_start");
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_drag_session_start: unexpected exception");
     return false;
   }
 }
@@ -54,8 +62,11 @@ void native_window_drag_session_cancel(native_window_drag_session_t window_drag_
   try {
     self->Cancel();
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_drag_session_cancel: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_window_drag_session_cancel");
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_drag_session_cancel: unexpected exception");
     return;
   }
 }
@@ -67,8 +78,11 @@ bool native_window_drag_session_is_active(native_window_drag_session_t window_dr
   }
   try {
     return self->IsActive();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_drag_session_is_active: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_window_drag_session_is_active");
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_drag_session_is_active: unexpected exception");
     return false;
   }
 }
@@ -80,8 +94,11 @@ native_window_id_t native_window_drag_session_get_window_id(native_window_drag_s
   }
   try {
     return self->GetWindowId();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_drag_session_get_window_id: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_window_drag_session_get_window_id");
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_drag_session_get_window_id: unexpected exception");
     return 0;
   }
 }
@@ -95,8 +112,12 @@ native_point_t native_window_drag_session_get_anchor(native_window_drag_session_
   try {
     const auto cpp_result = self->GetAnchor();
     return to_c_point(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_drag_session_get_anchor: unexpected exception: " << e.what());
+    native_point_t result = {};
+    return result;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_window_drag_session_get_anchor");
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_drag_session_get_anchor: unexpected exception");
     native_point_t result = {};
     return result;
   }

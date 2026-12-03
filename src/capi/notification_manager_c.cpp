@@ -4,6 +4,7 @@
 #include "notification_manager_c.h"
 
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <new>
 #include <optional>
@@ -13,6 +14,7 @@
 
 #include "string_utils_c.h"
 #include "user_data.h"
+#include "../foundation/log.h"
 #include "event_delivery.h"
 #include "../foundation/handle_table.h"
 #include "../notification_manager.h"
@@ -20,8 +22,11 @@
 bool native_notification_manager_is_supported(void) {
   try {
     return nativeapi::NotificationManager::GetInstance().IsSupported();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_notification_manager_is_supported: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_notification_manager_is_supported");
+    NATIVEAPI_LOG_ERROR("CApi", "native_notification_manager_is_supported: unexpected exception");
     return false;
   }
 }
@@ -29,8 +34,11 @@ bool native_notification_manager_is_supported(void) {
 bool native_notification_manager_initialize(void) {
   try {
     return nativeapi::NotificationManager::GetInstance().Initialize();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_notification_manager_initialize: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_notification_manager_initialize");
+    NATIVEAPI_LOG_ERROR("CApi", "native_notification_manager_initialize: unexpected exception");
     return false;
   }
 }
@@ -39,8 +47,11 @@ void native_notification_manager_shutdown(void) {
   try {
     nativeapi::NotificationManager::GetInstance().Shutdown();
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_notification_manager_shutdown: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_notification_manager_shutdown");
+    NATIVEAPI_LOG_ERROR("CApi", "native_notification_manager_shutdown: unexpected exception");
     return;
   }
 }
@@ -48,8 +59,11 @@ void native_notification_manager_shutdown(void) {
 bool native_notification_manager_show(const char* title, const char* message, const char* tag, const char* button_label) {
   try {
     return nativeapi::NotificationManager::GetInstance().Show(std::string(title ? title : ""), std::string(message ? message : ""), std::string(tag ? tag : ""), std::string(button_label ? button_label : ""));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_notification_manager_show: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_notification_manager_show");
+    NATIVEAPI_LOG_ERROR("CApi", "native_notification_manager_show: unexpected exception");
     return false;
   }
 }
@@ -57,8 +71,11 @@ bool native_notification_manager_show(const char* title, const char* message, co
 bool native_notification_manager_remove(const char* tag) {
   try {
     return nativeapi::NotificationManager::GetInstance().Remove(std::string(tag ? tag : ""));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_notification_manager_remove: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_notification_manager_remove");
+    NATIVEAPI_LOG_ERROR("CApi", "native_notification_manager_remove: unexpected exception");
     return false;
   }
 }
@@ -66,8 +83,11 @@ bool native_notification_manager_remove(const char* tag) {
 char* native_notification_manager_get_last_error(void) {
   try {
     return to_c_str(nativeapi::NotificationManager::GetInstance().GetLastError());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_notification_manager_get_last_error: unexpected exception: " << e.what());
+    return nullptr;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_notification_manager_get_last_error");
+    NATIVEAPI_LOG_ERROR("CApi", "native_notification_manager_get_last_error: unexpected exception");
     return nullptr;
   }
 }

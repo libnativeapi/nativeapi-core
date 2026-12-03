@@ -5,6 +5,7 @@
 #include <sstream>
 #include <string>
 #include "../../foundation/geometry.h"
+#include "../../foundation/log.h"
 #include "../../image.h"
 
 namespace nativeapi {
@@ -84,6 +85,7 @@ std::shared_ptr<Image> Image::FromFile(const std::string& file_path) {
       image->pimpl_->format_ = "Unknown";
     }
   } else {
+    NATIVEAPI_LOG_WARN("Image", "NSImage initWithContentsOfFile failed for: " << file_path);
     return nullptr;
   }
 
@@ -118,9 +120,11 @@ std::shared_ptr<Image> Image::FromBase64(const std::string& base64_data) {
       // Default assumption for base64 images
       image->pimpl_->format_ = "PNG";
     } else {
+      NATIVEAPI_LOG_WARN("Image", "NSImage initWithData failed for base64 image");
       return nullptr;
     }
   } else {
+    NATIVEAPI_LOG_WARN("Image", "Failed to decode base64 image data");
     return nullptr;
   }
 
@@ -190,16 +194,21 @@ bool Image::SaveToFile(const std::string& file_path) const {
   NSBitmapImageRep* bitmapRep =
       [[NSBitmapImageRep alloc] initWithData:[pimpl_->ns_image_ TIFFRepresentation]];
   if (!bitmapRep) {
+    NATIVEAPI_LOG_ERROR("Image", "Failed to create NSBitmapImageRep for: " << file_path);
     return false;
   }
 
   NSData* imageData = [bitmapRep representationUsingType:fileType properties:properties];
 
   if (!imageData) {
+    NATIVEAPI_LOG_ERROR("Image", "Failed to encode image representation for: " << file_path);
     return false;
   }
 
   BOOL success = [imageData writeToFile:nsFilePath atomically:YES];
+  if (!success) {
+    NATIVEAPI_LOG_ERROR("Image", "Failed to write image to file: " << file_path);
+  }
   return success == YES;
 }
 

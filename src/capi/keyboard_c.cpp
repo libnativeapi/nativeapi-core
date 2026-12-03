@@ -4,6 +4,7 @@
 #include "keyboard_c.h"
 
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <new>
 #include <optional>
@@ -13,6 +14,7 @@
 
 #include "string_utils_c.h"
 #include "user_data.h"
+#include "../foundation/log.h"
 #include "../foundation/handle_table.h"
 #include "../foundation/keyboard.h"
 
@@ -20,8 +22,11 @@ char* native_keyboard_accelerator_to_string(native_keyboard_accelerator_t keyboa
   try {
     const auto self = to_cpp_keyboard_accelerator(keyboard_accelerator);
     return to_c_str(self.ToString());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_keyboard_accelerator_to_string: unexpected exception: " << e.what());
+    return nullptr;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_keyboard_accelerator_to_string");
+    NATIVEAPI_LOG_ERROR("CApi", "native_keyboard_accelerator_to_string: unexpected exception");
     return nullptr;
   }
 }
@@ -30,8 +35,11 @@ bool native_keyboard_accelerator_is_empty(native_keyboard_accelerator_t keyboard
   try {
     const auto self = to_cpp_keyboard_accelerator(keyboard_accelerator);
     return self.IsEmpty();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_keyboard_accelerator_is_empty: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_keyboard_accelerator_is_empty");
+    NATIVEAPI_LOG_ERROR("CApi", "native_keyboard_accelerator_is_empty: unexpected exception");
     return false;
   }
 }

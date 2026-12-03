@@ -2,6 +2,7 @@
 #ifdef NATIVEAPI_ENABLE_WINUI3
 #include <windows.h>
 #undef GetCurrentTime
+#include "../../foundation/log.h"
 #include "winui3_runtime_windows.h"
 #include "winrt_wait_windows.h"
 #include <winrt/Microsoft.Windows.AppNotifications.h>
@@ -63,6 +64,7 @@ bool NotificationManager::Initialize() {
     return true;
   } catch (const winrt::hresult_error& e) {
     pimpl_->error = winrt::to_string(e.message());
+    NATIVEAPI_LOG_ERROR("NotificationManager", "Initialize failed: " << pimpl_->error);
     Shutdown();
     return false;
   }
@@ -82,7 +84,10 @@ void NotificationManager::Shutdown() {
       if (pimpl_->token.value) pimpl_->manager.NotificationInvoked(pimpl_->token);
       if (pimpl_->registered) pimpl_->manager.Unregister();
     }
-  } catch (const winrt::hresult_error& e) { pimpl_->error = winrt::to_string(e.message()); }
+  } catch (const winrt::hresult_error& e) {
+    pimpl_->error = winrt::to_string(e.message());
+    NATIVEAPI_LOG_WARN("NotificationManager", "Shutdown failed: " << pimpl_->error);
+  }
   pimpl_->manager = nullptr;
   pimpl_->token = {};
   pimpl_->registered = false;
@@ -117,9 +122,16 @@ bool NotificationManager::Show(const std::string& title, const std::string& mess
     notification.Tag(winrt::to_hstring(tag));
     notification.Group(L"nativeapi");
     pimpl_->manager.Show(notification);
-    if (!notification.Id()) { pimpl_->error = "Windows did not assign a notification ID"; return false; }
+    if (!notification.Id()) {
+      pimpl_->error = "Windows did not assign a notification ID";
+      NATIVEAPI_LOG_WARN("NotificationManager", "Show failed: " << pimpl_->error);
+      return false;
+    }
     return true;
-  } catch (const winrt::hresult_error& e) { pimpl_->error = winrt::to_string(e.message()); }
+  } catch (const winrt::hresult_error& e) {
+    pimpl_->error = winrt::to_string(e.message());
+    NATIVEAPI_LOG_ERROR("NotificationManager", "Show failed: " << pimpl_->error);
+  }
 #else
   pimpl_->error = "System notifications require the Windows WinUI3 build";
 #endif
@@ -137,7 +149,10 @@ bool NotificationManager::Remove(const std::string& tag) {
     operation.GetResults();
     pimpl_->error.clear();
     return true;
-  } catch (const winrt::hresult_error& e) { pimpl_->error = winrt::to_string(e.message()); }
+  } catch (const winrt::hresult_error& e) {
+    pimpl_->error = winrt::to_string(e.message());
+    NATIVEAPI_LOG_WARN("NotificationManager", "Remove failed: " << pimpl_->error);
+  }
 #else
   pimpl_->error = "System notifications require the Windows WinUI3 build";
 #endif

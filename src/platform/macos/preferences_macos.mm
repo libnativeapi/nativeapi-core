@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#include "../../foundation/log.h"
 #include "../../preferences.h"
 
 namespace nativeapi {
@@ -13,6 +14,8 @@ class Preferences::Impl {
 
     if (!user_defaults_) {
       // Fallback to standard user defaults
+      NATIVEAPI_LOG_WARN("Preferences", "NSUserDefaults initWithSuiteName failed for scope '"
+                                            << scope << "', falling back to standardUserDefaults");
       user_defaults_ = [NSUserDefaults standardUserDefaults];
     }
   }

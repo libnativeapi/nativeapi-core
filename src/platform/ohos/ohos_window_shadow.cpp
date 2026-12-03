@@ -2,8 +2,10 @@
 #include <multimedia/image_framework/image/pixelmap_native.h>
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <mutex>
 #include <optional>
+#include "../../foundation/log.h"
 #include "../window_shadow_blur.h"
 #include "ohos_napi.h"
 #include "ohos_runtime.h"
@@ -215,12 +217,19 @@ struct RenderWork {
       auto status = OH_PixelmapNative_CreatePixelmap(bytes.data(), bytes.size(), init, &map);
       OH_PixelmapInitializationOptions_Release(init);
       if (status != IMAGE_SUCCESS || !map) {
+        NATIVEAPI_LOG_ERROR("Window",
+                            "OH_PixelmapNative_CreatePixelmap failed for custom shadow, status="
+                                << status);
         request->Finish(false);
         return;
       }
       status = OH_PixelmapNative_ConvertPixelmapNativeToNapi(env, map, &pixels);
       OH_PixelmapNative_Destroy(&map);
       if (status != IMAGE_SUCCESS) {
+        NATIVEAPI_LOG_ERROR(
+            "Window",
+            "OH_PixelmapNative_ConvertPixelmapNativeToNapi failed for custom shadow, status="
+                << status);
         js::ClearException(env);
         request->Finish(false);
         return;
@@ -345,23 +354,35 @@ bool Start(const std::shared_ptr<WindowState>& state,
             [](napi_env, void* p) {
               try {
                 static_cast<RenderWork*>(p)->Render();
+              } catch (const std::exception& e) {
+                NATIVEAPI_LOG_ERROR("Window", "Custom shadow raster threw: " << e.what());
               } catch (...) {
+                NATIVEAPI_LOG_ERROR("Window", "Custom shadow raster threw an unknown exception");
               }
             },
             [](napi_env env, napi_status status, void* p) {
               std::unique_ptr<RenderWork> job(static_cast<RenderWork*>(p));
               try {
-                if (status == napi_ok)
+                if (status == napi_ok) {
                   job->Publish(env);
-                else
+                } else {
+                  NATIVEAPI_LOG_ERROR("Window",
+                                      "Custom shadow async work failed, status=" << status);
                   job->request->Finish(false);
+                }
+              } catch (const std::exception& e) {
+                NATIVEAPI_LOG_ERROR("Window", "Custom shadow publish threw: " << e.what());
+                job->request->Finish(false);
               } catch (...) {
+                NATIVEAPI_LOG_ERROR("Window",
+                                    "Custom shadow publish threw an unknown exception");
                 job->request->Finish(false);
               }
               napi_delete_async_work(env, job->work);
             },
             job.get(), &job->work) != napi_ok ||
         napi_queue_async_work(state->env, job->work) != napi_ok) {
+      NATIVEAPI_LOG_ERROR("Window", "Failed to create or queue custom shadow async work");
       if (job->work)
         napi_delete_async_work(state->env, job->work);
       request->Finish(false);

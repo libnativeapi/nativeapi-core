@@ -18,6 +18,7 @@ asm(".linker_option \"-framework\", \"ScreenCaptureKit\"");
 
 #include "../../display.h"
 #include "../../foundation/dispatcher.h"
+#include "../../foundation/log.h"
 #include "../../image.h"
 #include "../../screen_capture_backend.h"
 #include "../../window.h"
@@ -110,6 +111,7 @@ struct FrameMailbox {
   if (!mailbox->stopped) {
     mailbox->error = nativeapi::ToStdString(error.localizedDescription);
     if (mailbox->error.empty()) mailbox->error = "Screen capture stopped unexpectedly";
+    NATIVEAPI_LOG_ERROR("ScreenCapturer", "SCStream stopped with error: " << mailbox->error);
   }
   mailbox->changed.notify_all();
 }
@@ -175,6 +177,7 @@ struct FrameMailbox {
       if (!mailbox->stopped) mailbox->latest = std::move(frame);
       mailbox->changed.notify_all();
     } catch (...) {
+      NATIVEAPI_LOG_ERROR("ScreenCapturer", "Exception copying captured frame");
       std::lock_guard<std::mutex> lock(mailbox->mutex);
       mailbox->error = "Cannot copy the captured frame";
       mailbox->changed.notify_all();
@@ -213,7 +216,9 @@ class MacStream : public CaptureStream {
       NSError* failure = nil;
       if (![stream_.get() addStreamOutput:output_.get() type:SCStreamOutputTypeScreen
           sampleHandlerQueue:queue_ error:&failure]) {
-        error = ToStdString(failure.localizedDescription); return false;
+        error = ToStdString(failure.localizedDescription);
+        NATIVEAPI_LOG_ERROR("ScreenCapturer", "SCStream addStreamOutput failed: " << error);
+        return false;
       }
       auto completion = std::make_shared<Completion>();
       [stream_.get() startCaptureWithCompletionHandler:^(NSError* failure) { completion->Complete(failure); }];
@@ -377,6 +382,11 @@ class MacEncoder : public CaptureEncoder {
   if (!stream && completion) completion(true, filter);
 }
 - (void)contentSharingPickerStartDidFailWithError:(NSError*)error {
+  NATIVEAPI_LOG_ERROR("ScreenCapturer",
+                      "SCContentSharingPicker failed to start: "
+                          << (error && error.localizedDescription
+                                  ? [error.localizedDescription UTF8String]
+                                  : "unknown"));
   if (completion) completion(false, nil);
 }
 @end
@@ -473,7 +483,10 @@ void SelectCaptureTarget(const CaptureSourceSelectionOptions& options,
     [picker addObserver:pending_picker.get()];
     @try {
       [picker present];
-    } @catch (NSException*) {
+    } @catch (NSException* exception) {
+      NATIVEAPI_LOG_ERROR("ScreenCapturer",
+                          "Exception presenting SCContentSharingPicker: "
+                              << (exception.reason ? [exception.reason UTF8String] : "unknown"));
       [picker removeObserver:pending_picker.get()];
       picker.defaultConfiguration = old.get();
       pending_picker = Obj<NativeAPICapturePicker*>();
@@ -505,7 +518,11 @@ std::unique_ptr<CaptureEncoder> CreateCaptureEncoder(const std::string& path, in
     NSError* failure = nil;
     encoder->writer = Obj<AVAssetWriter*>(Autorelease([[AVAssetWriter alloc]
         initWithURL:[NSURL fileURLWithPath:ToNSString(path)] fileType:AVFileTypeMPEG4 error:&failure]));
-    if (!encoder->writer.get()) { error = ToStdString(failure.localizedDescription); return nullptr; }
+    if (!encoder->writer.get()) {
+      error = ToStdString(failure.localizedDescription);
+      NATIVEAPI_LOG_ERROR("ScreenCapturer", "AVAssetWriter init failed: " << error);
+      return nullptr;
+    }
     NSMutableDictionary* compression = [NSMutableDictionary dictionary];
     if (options.video_bitrate) compression[AVVideoAverageBitRateKey] = @(options.video_bitrate);
     compression[AVVideoExpectedSourceFrameRateKey] = @(options.frame_rate);
@@ -531,7 +548,9 @@ std::unique_ptr<CaptureEncoder> CreateCaptureEncoder(const std::string& path, in
     }
     [encoder->writer.get() addInput:encoder->input.get()];
     if (![encoder->writer.get() startWriting]) {
-      error = ToStdString(encoder->writer.get().error.localizedDescription); return nullptr;
+      error = ToStdString(encoder->writer.get().error.localizedDescription);
+      NATIVEAPI_LOG_ERROR("ScreenCapturer", "AVAssetWriter startWriting failed: " << error);
+      return nullptr;
     }
     [encoder->writer.get() startSessionAtSourceTime:kCMTimeZero];
     return encoder;

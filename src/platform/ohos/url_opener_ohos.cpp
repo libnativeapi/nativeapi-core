@@ -1,8 +1,10 @@
 #include <algorithm>
 #include <cctype>
 #include <condition_variable>
+#include <exception>
 #include <mutex>
 #include "../../foundation/dispatcher.h"
+#include "../../foundation/log.h"
 #include "../../url_opener.h"
 #include "ohos_napi.h"
 #include "ohos_runtime.h"
@@ -114,10 +116,18 @@ struct Dispatch : std::enable_shared_from_this<Dispatch> {
           type == napi_number && napi_get_value_int32(env, error, &code) == napi_ok && code == 0;
       if (type == napi_object && !is_null && ohos::js::Property(env, error, "code", code_value))
         zero = napi_get_value_int32(env, code_value, &code) == napi_ok && code == 0;
-      self->Finish(type == napi_undefined || is_null || zero
-                       ? UrlOpenResult{true, UrlOpenErrorCode::kNone, {}}
-                       : Failure(Error(env, error)));
+      if (type == napi_undefined || is_null || zero) {
+        self->Finish(UrlOpenResult{true, UrlOpenErrorCode::kNone, {}});
+      } else {
+        auto detail = Error(env, error);
+        NATIVEAPI_LOG_WARN("UrlOpener", detail);
+        self->Finish(Failure(detail));
+      }
+    } catch (const std::exception& e) {
+      NATIVEAPI_LOG_ERROR("UrlOpener", "Completed callback threw: " << e.what());
+      self->Finish(Failure("Could not process the URL dispatch result"));
     } catch (...) {
+      NATIVEAPI_LOG_ERROR("UrlOpener", "Completed callback threw an unknown exception");
       self->Finish(Failure("Could not process the URL dispatch result"));
     }
     napi_get_undefined(env, &ignored);
@@ -154,8 +164,13 @@ struct Dispatch : std::enable_shared_from_this<Dispatch> {
       bool pending = false;
       napi_is_exception_pending(env, &pending);
       napi_value error = nullptr;
-      if (pending && napi_get_and_clear_last_exception(env, &error) == napi_ok)
-        Finish(Failure(Error(env, error)));
+      if (pending && napi_get_and_clear_last_exception(env, &error) == napi_ok) {
+        auto detail = Error(env, error);
+        NATIVEAPI_LOG_ERROR("UrlOpener", detail);
+        Finish(Failure(detail));
+      } else {
+        NATIVEAPI_LOG_ERROR("UrlOpener", "startAbility call failed");
+      }
       return false;
     }
     return true;
@@ -206,7 +221,11 @@ class OhosUrlOpenerImpl final : public UrlOpener::Impl {
       std::unique_lock<std::mutex> lock(session->mutex);
       session->changed.wait(lock, [&] { return session->done; });
       return session->result;
+    } catch (const std::exception& e) {
+      NATIVEAPI_LOG_ERROR("UrlOpener", "Open threw: " << e.what());
+      return Failure("Unexpected URL dispatch failure");
     } catch (...) {
+      NATIVEAPI_LOG_ERROR("UrlOpener", "Open threw an unknown exception");
       return Failure("Unexpected URL dispatch failure");
     }
   }

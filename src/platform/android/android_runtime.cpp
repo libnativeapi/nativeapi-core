@@ -1,7 +1,7 @@
+#include "../../foundation/log.h"
 #include "android_runtime.h"
 #include "../../foundation/dispatcher.h"
 
-#include <android/log.h>
 #include <android/looper.h>
 #include <sys/eventfd.h>
 #include <sys/timerfd.h>
@@ -44,7 +44,7 @@ int DrainTasks(int fd, int, void*) {
     try {
       ready.front()();
     } catch (...) {
-      __android_log_print(ANDROID_LOG_ERROR, "nativeapi", "Android UI task failed");
+      NATIVEAPI_LOG_ERROR("Android", "UI task threw an exception");
     }
     ready.pop_front();
   }
@@ -93,18 +93,25 @@ bool Initialize(ANativeActivity* activity) {
     return false;
   auto* env = activity->env;
   auto* current_looper = ALooper_forThread();
-  if (!current_looper)
+  if (!current_looper) {
+    NATIVEAPI_LOG_ERROR("Android", "ALooper_forThread returned null during Initialize");
     return false;
+  }
   auto cls = env->GetObjectClass(activity->clazz);
   auto method = env->GetMethodID(cls, "getApplicationContext", "()Landroid/content/Context;");
   auto app = method ? env->CallObjectMethod(activity->clazz, method) : nullptr;
-  if (ClearException(env) || !app || env->GetJavaVM(&vm) != JNI_OK)
+  if (ClearException(env) || !app || env->GetJavaVM(&vm) != JNI_OK) {
+    NATIVEAPI_LOG_ERROR("Android",
+                        "Initialize failed to acquire application Context or JavaVM");
     return false;
+  }
   auto retained = env->NewGlobalRef(app);
   env->DeleteLocalRef(app);
   env->DeleteLocalRef(cls);
-  if (ClearException(env) || !retained)
+  if (ClearException(env) || !retained) {
+    NATIVEAPI_LOG_ERROR("Android", "NewGlobalRef failed for application Context");
     return false;
+  }
   const int wake = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
   const int timer = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
   if (wake < 0 || timer < 0 ||
@@ -112,6 +119,10 @@ bool Initialize(ANativeActivity* activity) {
                     nullptr) != 1 ||
       ALooper_addFd(current_looper, timer, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT,
                     PollClipboard, nullptr) != 1) {
+    const int err = errno;
+    NATIVEAPI_LOG_ERROR("Android",
+                        "Initialize failed to set up eventfd/timerfd on ALooper (wake="
+                            << wake << ", timer=" << timer << ", errno=" << err << ")");
     if (wake >= 0) {
       ALooper_removeFd(current_looper, wake);
       close(wake);
@@ -151,16 +162,21 @@ Environment::Environment() {
     return;
   const jint result = vm->GetEnv(reinterpret_cast<void**>(&env_), JNI_VERSION_1_6);
   if (result == JNI_EDETACHED) {
-    if (vm->AttachCurrentThread(&env_, nullptr) != JNI_OK) {
+    const jint attach_result = vm->AttachCurrentThread(&env_, nullptr);
+    if (attach_result != JNI_OK) {
+      NATIVEAPI_LOG_ERROR("Android", "AttachCurrentThread failed, status=" << attach_result);
       env_ = nullptr;
       return;
     }
     attached_ = true;
   } else if (result != JNI_OK) {
+    NATIVEAPI_LOG_ERROR("Android", "GetEnv failed, status=" << result);
     env_ = nullptr;
     return;
   }
-  if (env_->PushLocalFrame(64) != JNI_OK) {
+  const jint frame_result = env_->PushLocalFrame(64);
+  if (frame_result != JNI_OK) {
+    NATIVEAPI_LOG_ERROR("Android", "PushLocalFrame failed, status=" << frame_result);
     ClearException(env_);
     if (attached_)
       vm->DetachCurrentThread();
@@ -197,6 +213,8 @@ bool Post(std::function<void()> work) {
   // A full eventfd is already readable, so EAGAIN does not lose the wakeup.
   if (written == sizeof(signal) || (written < 0 && errno == EAGAIN))
     return true;
+  const int err = errno;
+  NATIVEAPI_LOG_ERROR("Android", "eventfd write failed, errno=" << err);
   tasks.pop_back();
   return false;
 }
@@ -229,8 +247,11 @@ bool SetClipboardPoll(std::function<void()> callback) {
     interval.it_value.tv_nsec = 100000000;
     interval.it_interval = interval.it_value;
   }
-  if (timerfd_settime(timer_fd, 0, &interval, nullptr) != 0)
+  if (timerfd_settime(timer_fd, 0, &interval, nullptr) != 0) {
+    const int err = errno;
+    NATIVEAPI_LOG_WARN("Android", "timerfd_settime failed, errno=" << err);
     return false;
+  }
   clipboard_poll = std::move(callback);
   return true;
 }
@@ -241,7 +262,11 @@ jbyteArray ToJavaBytes(JNIEnv* env, const std::vector<unsigned char>& value) {
   auto bytes = env->NewByteArray(static_cast<jsize>(value.size()));
   if (bytes && !value.empty())
     env->SetByteArrayRegion(bytes, 0, value.size(), reinterpret_cast<const jbyte*>(value.data()));
-  return ClearException(env) ? nullptr : bytes;
+  if (ClearException(env) || !bytes) {
+    NATIVEAPI_LOG_WARN("Android", "ToJavaBytes JNI call failed");
+    return nullptr;
+  }
+  return bytes;
 }
 std::vector<unsigned char> FromJavaBytes(JNIEnv* env, jbyteArray value) {
   if (!value)
@@ -249,7 +274,11 @@ std::vector<unsigned char> FromJavaBytes(JNIEnv* env, jbyteArray value) {
   std::vector<unsigned char> result(env->GetArrayLength(value));
   if (!result.empty())
     env->GetByteArrayRegion(value, 0, result.size(), reinterpret_cast<jbyte*>(result.data()));
-  return ClearException(env) ? std::vector<unsigned char>{} : result;
+  if (ClearException(env)) {
+    NATIVEAPI_LOG_WARN("Android", "FromJavaBytes JNI call failed");
+    return {};
+  }
+  return result;
 }
 jstring ToJavaString(JNIEnv* env, const std::string& value) {
   // JNI's NewStringUTF is modified UTF-8: it does not accept ordinary emoji.
@@ -257,10 +286,16 @@ jstring ToJavaString(JNIEnv* env, const std::string& value) {
   auto cls = env->FindClass("java/lang/String");
   auto ctor = cls ? env->GetMethodID(cls, "<init>", "([BLjava/lang/String;)V") : nullptr;
   auto charset = env->NewStringUTF("UTF-8");
-  if (ClearException(env) || !bytes || !ctor || !charset)
+  if (ClearException(env) || !bytes || !ctor || !charset) {
+    NATIVEAPI_LOG_WARN("Android", "ToJavaString failed to prepare java/lang/String constructor");
     return nullptr;
+  }
   auto result = static_cast<jstring>(env->NewObject(cls, ctor, bytes, charset));
-  return ClearException(env) ? nullptr : result;
+  if (ClearException(env) || !result) {
+    NATIVEAPI_LOG_WARN("Android", "ToJavaString NewObject failed");
+    return nullptr;
+  }
+  return result;
 }
 std::string FromJavaString(JNIEnv* env, jstring value) {
   if (!value)

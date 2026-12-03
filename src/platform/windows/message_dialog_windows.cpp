@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "../../dialog.h"
+#include "../../foundation/log.h"
 #include "../../message_dialog.h"
 #include "string_utils_windows.h"
 
@@ -275,6 +276,9 @@ class MessageDialog::Impl {
     HRESULT hr = fn(&config, &pressed_button, nullptr,
                     state_.checkbox.empty() ? nullptr : &verification_checked);
     if (FAILED(hr)) {
+      NATIVEAPI_LOG_ERROR("MessageDialog",
+                          "TaskDialogIndirect failed, hr=0x"
+                              << std::hex << static_cast<unsigned long>(hr) << std::dec);
       return false;
     }
 
@@ -309,6 +313,7 @@ class MessageDialog::Impl {
       state_.result = MessageDialogResult::Close;
       return true;
     }
+    NATIVEAPI_LOG_ERROR("MessageDialog", "MessageBoxW failed, error=" << GetLastError());
     return false;
   }
 

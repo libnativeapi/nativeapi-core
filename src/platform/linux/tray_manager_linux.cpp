@@ -2,6 +2,7 @@
 #include <memory>
 #include <mutex>
 
+#include "../../foundation/log.h"
 #include "../../tray_icon.h"
 #include "../../tray_manager.h"
 
@@ -25,11 +26,16 @@ bool TrayManager::IsSupported() {
   static bool checked = false;
   static bool supported = false;
   if (!checked) {
-    GDBusConnection* conn = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr);
+    GError* error = nullptr;
+    GDBusConnection* conn = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
     if (conn) {
       g_object_unref(conn);
       supported = true;
+    } else {
+      NATIVEAPI_LOG_WARN("TrayManager",
+                         "g_bus_get_sync failed: " << (error ? error->message : "unknown"));
     }
+    g_clear_error(&error);
     checked = true;
   }
   return supported;

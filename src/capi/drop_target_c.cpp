@@ -4,6 +4,7 @@
 #include "drop_target_c.h"
 
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <new>
 #include <optional>
@@ -13,6 +14,7 @@
 
 #include "string_utils_c.h"
 #include "user_data.h"
+#include "../foundation/log.h"
 #include "event_delivery.h"
 #include "../foundation/handle_table.h"
 #include "../foundation/geometry.h"
@@ -28,8 +30,11 @@ native_drop_target_t native_drop_target_create(native_window_t window) {
     auto window_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
     return nativeapi::HandleTable::GetInstance().Insert(
         std::make_shared<nativeapi::DropTarget>(window_cpp));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_create: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_drop_target_create");
+    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_create: unexpected exception");
     return 0;
   }
 }
@@ -37,8 +42,11 @@ native_drop_target_t native_drop_target_create(native_window_t window) {
 bool native_drop_target_is_supported(void) {
   try {
     return nativeapi::DropTarget::IsSupported();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_is_supported: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_drop_target_is_supported");
+    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_is_supported: unexpected exception");
     return false;
   }
 }
@@ -50,8 +58,11 @@ native_window_id_t native_drop_target_get_window_id(native_drop_target_t drop_ta
   }
   try {
     return self->GetWindowId();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_get_window_id: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_drop_target_get_window_id");
+    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_get_window_id: unexpected exception");
     return 0;
   }
 }
@@ -64,8 +75,11 @@ void native_drop_target_set_drop_operation(native_drop_target_t drop_target, nat
   try {
     self->SetDropOperation(to_cpp_drag_operation(operation));
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_set_drop_operation: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_drop_target_set_drop_operation");
+    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_set_drop_operation: unexpected exception");
     return;
   }
 }
@@ -77,8 +91,11 @@ native_drag_operation_t native_drop_target_get_drop_operation(native_drop_target
   }
   try {
     return to_c_drag_operation(self->GetDropOperation());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_get_drop_operation: unexpected exception: " << e.what());
+    return (native_drag_operation_t)0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_drop_target_get_drop_operation");
+    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_get_drop_operation: unexpected exception");
     return (native_drag_operation_t)0;
   }
 }
@@ -90,8 +107,11 @@ bool native_drop_target_is_active(native_drop_target_t drop_target) {
   }
   try {
     return self->IsActive();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_is_active: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_drop_target_is_active");
+    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_is_active: unexpected exception");
     return false;
   }
 }

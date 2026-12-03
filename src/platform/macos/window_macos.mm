@@ -3,6 +3,7 @@
 #include <iostream>
 #include <string>
 #include "../../foundation/id_allocator.h"
+#include "../../foundation/log.h"
 #include "../../window.h"
 #include "../../window_shape.h"
 #include "../../window_manager.h"
@@ -907,7 +908,10 @@ void Window::SetFullScreenable(bool is_full_screenable) {
   }
   @try {
     window.collectionBehavior = behavior;
-  } @catch (NSException*) {
+  } @catch (NSException* exception) {
+    NATIVEAPI_LOG_WARN("Window", "Failed to set collectionBehavior in SetFullScreenable: "
+                                     << (exception.reason ? [exception.reason UTF8String]
+                                                          : "unknown"));
   }
 }
 
@@ -1152,8 +1156,14 @@ bool Window::IsContentUnderTitleBar() const {
 bool Window::SetContentProtection(bool is_content_protected) {
   NSWindow* window = pimpl_->ns_window_;
   if (!window) return false;
-  window.sharingType = is_content_protected ? NSWindowSharingNone : NSWindowSharingReadOnly;
-  return window.sharingType == (is_content_protected ? NSWindowSharingNone : NSWindowSharingReadOnly);
+  const NSWindowSharingType expected =
+      is_content_protected ? NSWindowSharingNone : NSWindowSharingReadOnly;
+  window.sharingType = expected;
+  if (window.sharingType != expected) {
+    NATIVEAPI_LOG_WARN("Window", "Failed to set NSWindow sharingType for content protection");
+    return false;
+  }
+  return true;
 }
 
 bool Window::IsContentProtected() const {
@@ -1411,7 +1421,10 @@ static bool SetCollectionFlag(NSWindow* window, bool enabled,
   }
   @try {
     window.collectionBehavior = behavior;
-  } @catch (NSException*) {
+  } @catch (NSException* exception) {
+    NATIVEAPI_LOG_WARN("Window", "Failed to set collectionBehavior: "
+                                     << (exception.reason ? [exception.reason UTF8String]
+                                                          : "unknown"));
     return false;
   }
   objc_setAssociatedObject(window, key, enabled ? baseline : nil,

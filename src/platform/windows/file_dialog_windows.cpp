@@ -3,6 +3,7 @@
 #include <shobjidl.h>
 #include <wrl/client.h>
 #include "../../file_dialog_impl.h"
+#include "../../foundation/log.h"
 #include "string_utils_windows.h"
 #ifdef NATIVEAPI_ENABLE_WINUI3
 #include "winui3_runtime_windows.h"
@@ -46,9 +47,16 @@ FileDialog::Impl::~Impl() = default;
 bool FileDialog::Impl::Close() {
   try { return open && cancel && cancel(); }
 #ifdef NATIVEAPI_ENABLE_WINUI3
-  catch (const winrt::hresult_error& e) { error = winrt::to_string(e.message()) + " (HRESULT " + std::to_string(static_cast<int32_t>(e.code())) + ")"; }
+  catch (const winrt::hresult_error& e) {
+    error = winrt::to_string(e.message()) + " (HRESULT " +
+            std::to_string(static_cast<int32_t>(e.code())) + ")";
+    NATIVEAPI_LOG_WARN("FileDialog", "Close failed: " << error);
+  }
 #endif
-  catch (const std::exception& e) { error = e.what(); }
+  catch (const std::exception& e) {
+    error = e.what();
+    NATIVEAPI_LOG_WARN("FileDialog", "Close failed: " << error);
+  }
   return false;
 }
 bool FileDialog::Impl::Open() {
@@ -187,9 +195,14 @@ bool FileDialog::Impl::Open() {
       result = FileDialogResult::Cancelled;
       return true;
     }
-    error = std::string(phase) + ": " + winrt::to_string(e.message()) + " (HRESULT " + std::to_string(static_cast<int32_t>(e.code())) + ")";
+    error = std::string(phase) + ": " + winrt::to_string(e.message()) + " (HRESULT " +
+            std::to_string(static_cast<int32_t>(e.code())) + ")";
+    NATIVEAPI_LOG_ERROR("FileDialog", "Open failed: " << error);
 #endif
-  } catch (const std::exception& e) { error = e.what(); }
+  } catch (const std::exception& e) {
+    error = e.what();
+    NATIVEAPI_LOG_ERROR("FileDialog", "Open failed: " << error);
+  }
   paths.clear();
   result = FileDialogResult::Failed;
   return false;

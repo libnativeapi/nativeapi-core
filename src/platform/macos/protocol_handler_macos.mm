@@ -1,6 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import <CoreServices/CoreServices.h>
 
+#include "../../foundation/log.h"
 #include "../../protocol_handler_dispatch.h"
 
 // kAEGetURL is the Apple event LaunchServices sends for a URL of one of the
@@ -112,7 +113,10 @@ bool Register(const std::string& scheme) {
         if ([declared isKindOfClass:[NSString class]] &&
             [declared caseInsensitiveCompare:wanted] == NSOrderedSame) {
           // A freshly built bundle may not be known to LaunchServices yet.
-          LSRegisterURL((__bridge CFURLRef)bundle.bundleURL, false);
+          OSStatus status = LSRegisterURL((__bridge CFURLRef)bundle.bundleURL, false);
+          if (status != noErr) {
+            NATIVEAPI_LOG_WARN("ProtocolHandler", "LSRegisterURL failed, status=" << status);
+          }
           return true;
         }
       }

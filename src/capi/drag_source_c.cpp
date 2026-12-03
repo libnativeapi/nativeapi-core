@@ -4,6 +4,7 @@
 #include "drag_source_c.h"
 
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <new>
 #include <optional>
@@ -13,6 +14,7 @@
 
 #include "string_utils_c.h"
 #include "user_data.h"
+#include "../foundation/log.h"
 #include "event_delivery.h"
 #include "../foundation/handle_table.h"
 #include "../foundation/geometry.h"
@@ -27,8 +29,11 @@ native_drag_source_t native_drag_source_create(void) {
   try {
     return nativeapi::HandleTable::GetInstance().Insert(
         std::make_shared<nativeapi::DragSource>());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_create: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_drag_source_create");
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_create: unexpected exception");
     return 0;
   }
 }
@@ -36,8 +41,11 @@ native_drag_source_t native_drag_source_create(void) {
 bool native_drag_source_is_supported(void) {
   try {
     return nativeapi::DragSource::IsSupported();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_is_supported: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_drag_source_is_supported");
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_is_supported: unexpected exception");
     return false;
   }
 }
@@ -45,8 +53,11 @@ bool native_drag_source_is_supported(void) {
 bool native_drag_source_is_position_supported(void) {
   try {
     return nativeapi::DragSource::IsPositionSupported();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_is_position_supported: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_drag_source_is_position_supported");
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_is_position_supported: unexpected exception");
     return false;
   }
 }
@@ -54,8 +65,11 @@ bool native_drag_source_is_position_supported(void) {
 bool native_drag_source_is_operation_selection_supported(void) {
   try {
     return nativeapi::DragSource::IsOperationSelectionSupported();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_is_operation_selection_supported: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_drag_source_is_operation_selection_supported");
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_is_operation_selection_supported: unexpected exception");
     return false;
   }
 }
@@ -72,8 +86,11 @@ void native_drag_source_set_file_paths(native_drag_source_t drag_source, native_
     }
     self->SetFilePaths(file_paths_cpp);
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_set_file_paths: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_drag_source_set_file_paths");
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_set_file_paths: unexpected exception");
     return;
   }
 }
@@ -86,8 +103,12 @@ native_string_list_t native_drag_source_get_file_paths(native_drag_source_t drag
   }
   try {
     return to_c_string_list(self->GetFilePaths());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_get_file_paths: unexpected exception: " << e.what());
+    native_string_list_t empty = {};
+    return empty;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_drag_source_get_file_paths");
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_get_file_paths: unexpected exception");
     native_string_list_t empty = {};
     return empty;
   }
@@ -105,8 +126,11 @@ void native_drag_source_set_text(native_drag_source_t drag_source, const char* t
     }
     self->SetText(text_cpp);
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_set_text: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_drag_source_set_text");
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_set_text: unexpected exception");
     return;
   }
 }
@@ -119,8 +143,11 @@ char* native_drag_source_get_text(native_drag_source_t drag_source) {
   try {
     const auto cpp_result = self->GetText();
     return cpp_result ? to_c_str(*cpp_result) : nullptr;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_get_text: unexpected exception: " << e.what());
+    return nullptr;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_drag_source_get_text");
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_get_text: unexpected exception");
     return nullptr;
   }
 }
@@ -134,8 +161,11 @@ void native_drag_source_set_image(native_drag_source_t drag_source, native_image
     auto image_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Image>(image);
     self->SetImage(image_cpp);
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_set_image: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_drag_source_set_image");
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_set_image: unexpected exception");
     return;
   }
 }
@@ -147,8 +177,11 @@ native_image_t native_drag_source_get_image(native_drag_source_t drag_source) {
   }
   try {
     return nativeapi::HandleTable::GetInstance().Insert(self->GetImage());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_get_image: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_drag_source_get_image");
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_get_image: unexpected exception");
     return 0;
   }
 }
@@ -161,8 +194,11 @@ void native_drag_source_set_drag_operation(native_drag_source_t drag_source, nat
   try {
     self->SetDragOperation(to_cpp_drag_operation(operation));
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_set_drag_operation: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_drag_source_set_drag_operation");
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_set_drag_operation: unexpected exception");
     return;
   }
 }
@@ -174,8 +210,11 @@ native_drag_operation_t native_drag_source_get_drag_operation(native_drag_source
   }
   try {
     return to_c_drag_operation(self->GetDragOperation());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_get_drag_operation: unexpected exception: " << e.what());
+    return (native_drag_operation_t)NATIVE_DRAG_OPERATION_NONE;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_drag_source_get_drag_operation");
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_get_drag_operation: unexpected exception");
     return (native_drag_operation_t)NATIVE_DRAG_OPERATION_NONE;
   }
 }
@@ -188,8 +227,11 @@ bool native_drag_source_start_dragging(native_drag_source_t drag_source, native_
   try {
     auto window_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
     return self->StartDragging(window_cpp);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_start_dragging: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_drag_source_start_dragging");
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_start_dragging: unexpected exception");
     return false;
   }
 }
@@ -201,8 +243,11 @@ bool native_drag_source_is_dragging(native_drag_source_t drag_source) {
   }
   try {
     return self->IsDragging();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_is_dragging: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_drag_source_is_dragging");
+    NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_is_dragging: unexpected exception");
     return false;
   }
 }

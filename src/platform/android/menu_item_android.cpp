@@ -1,8 +1,5 @@
-#include <android/log.h>
 #include "../../menu.h"
 
-#define LOG_TAG "NativeApi"
-#define ALOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 
 namespace nativeapi {
 
@@ -12,7 +9,6 @@ class MenuItem::Impl {
 };
 
 MenuItem::MenuItem(const std::string& label, MenuItemType type) : pimpl_(std::make_unique<Impl>()) {
-  ALOGW("MenuItem created on Android");
 }
 
 MenuItem::MenuItem(void* native_item) : pimpl_(std::make_unique<Impl>()) {}
@@ -32,7 +28,6 @@ MenuItemType MenuItem::GetType() const {
 }
 
 void MenuItem::SetLabel(const std::optional<std::string>& label) {
-  ALOGW("MenuItem::SetLabel not implemented on Android");
 }
 
 std::optional<std::string> MenuItem::GetLabel() const {
@@ -40,7 +35,6 @@ std::optional<std::string> MenuItem::GetLabel() const {
 }
 
 void MenuItem::SetIcon(std::shared_ptr<Image> image) {
-  ALOGW("MenuItem::SetIcon not implemented on Android");
 }
 
 std::shared_ptr<Image> MenuItem::GetIcon() const {
@@ -48,7 +42,6 @@ std::shared_ptr<Image> MenuItem::GetIcon() const {
 }
 
 void MenuItem::SetTooltip(const std::optional<std::string>& tooltip) {
-  ALOGW("MenuItem::SetTooltip not implemented on Android");
 }
 
 std::optional<std::string> MenuItem::GetTooltip() const {
@@ -56,7 +49,6 @@ std::optional<std::string> MenuItem::GetTooltip() const {
 }
 
 void MenuItem::SetAccelerator(const std::optional<KeyboardAccelerator>& accelerator) {
-  ALOGW("MenuItem::SetAccelerator not implemented on Android");
 }
 
 KeyboardAccelerator MenuItem::GetAccelerator() const {
@@ -64,7 +56,6 @@ KeyboardAccelerator MenuItem::GetAccelerator() const {
 }
 
 void MenuItem::SetEnabled(bool enabled) {
-  ALOGW("MenuItem::SetEnabled not implemented on Android");
 }
 
 bool MenuItem::IsEnabled() const {
@@ -72,7 +63,6 @@ bool MenuItem::IsEnabled() const {
 }
 
 void MenuItem::SetState(MenuItemState state) {
-  ALOGW("MenuItem::SetState not implemented on Android");
 }
 
 MenuItemState MenuItem::GetState() const {
@@ -80,7 +70,6 @@ MenuItemState MenuItem::GetState() const {
 }
 
 void MenuItem::SetRadioGroup(int group_id) {
-  ALOGW("MenuItem::SetRadioGroup not implemented on Android");
 }
 
 int MenuItem::GetRadioGroup() const {
@@ -88,7 +77,6 @@ int MenuItem::GetRadioGroup() const {
 }
 
 void MenuItem::SetSubmenu(std::shared_ptr<Menu> submenu) {
-  ALOGW("MenuItem::SetSubmenu not implemented on Android");
 }
 
 std::shared_ptr<Menu> MenuItem::GetSubmenu() const {

@@ -1,4 +1,5 @@
 #include "../../drop_target_impl.h"
+#include "../../foundation/log.h"
 
 #include <arkui/drag_and_drop.h>
 #include <database/udmf/udmf_err_code.h>
@@ -99,8 +100,16 @@ struct DropTarget::Impl::Platform {
   static bool Read(ArkUI_DragEvent* event, std::vector<std::string>& files, std::string& text) {
     std::unique_ptr<OH_UdmfData, decltype(&OH_UdmfData_Destroy)> data(OH_UdmfData_Create(),
                                                                       OH_UdmfData_Destroy);
-    if (!data || OH_ArkUI_DragEvent_GetUdmfData(event, data.get()) != UDMF_E_OK)
+    if (!data) {
+      NATIVEAPI_LOG_WARN("DropTarget", "OH_UdmfData_Create returned null");
       return false;
+    }
+    const int udmf_status = OH_ArkUI_DragEvent_GetUdmfData(event, data.get());
+    if (udmf_status != UDMF_E_OK) {
+      NATIVEAPI_LOG_WARN("DropTarget",
+                         "OH_ArkUI_DragEvent_GetUdmfData failed, status=" << udmf_status);
+      return false;
+    }
     bool has_data = false;
     if (OH_UdmfData_HasType(data.get(), UDMF_META_PLAIN_TEXT)) {
       std::unique_ptr<OH_UdsPlainText, decltype(&OH_UdsPlainText_Destroy)> plain(
@@ -249,6 +258,8 @@ bool DropTarget::Impl::Register() {
         ++lease->events;
     }
     if (!ok) {
+      NATIVEAPI_LOG_ERROR("DropTarget",
+                          "Failed to register ArkUI drop data types or drag event listeners");
       Platform::Remove(lease);
       return;
     }

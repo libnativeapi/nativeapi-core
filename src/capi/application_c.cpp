@@ -4,6 +4,7 @@
 #include "application_c.h"
 
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <new>
 #include <optional>
@@ -13,6 +14,7 @@
 
 #include "string_utils_c.h"
 #include "user_data.h"
+#include "../foundation/log.h"
 #include "event_delivery.h"
 #include "../foundation/handle_table.h"
 #include "../foundation/event_request.h"
@@ -26,8 +28,11 @@
 int native_application_run(void) {
   try {
     return nativeapi::Application::GetInstance().Run();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_run: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_run");
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_run: unexpected exception");
     return 0;
   }
 }
@@ -36,8 +41,11 @@ int native_application_run_with_window(native_window_t window) {
   try {
     auto window_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
     return nativeapi::Application::GetInstance().Run(window_cpp);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_run_with_window: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_run_with_window");
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_run_with_window: unexpected exception");
     return 0;
   }
 }
@@ -46,8 +54,11 @@ void native_application_quit(int exit_code) {
   try {
     nativeapi::Application::GetInstance().Quit(exit_code);
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_quit: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_quit");
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_quit: unexpected exception");
     return;
   }
 }
@@ -55,8 +66,11 @@ void native_application_quit(int exit_code) {
 bool native_application_is_running(void) {
   try {
     return nativeapi::Application::GetInstance().IsRunning();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_is_running: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_is_running");
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_is_running: unexpected exception");
     return false;
   }
 }
@@ -64,8 +78,11 @@ bool native_application_is_running(void) {
 bool native_application_is_single_instance(void) {
   try {
     return nativeapi::Application::GetInstance().IsSingleInstance();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_is_single_instance: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_is_single_instance");
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_is_single_instance: unexpected exception");
     return false;
   }
 }
@@ -77,8 +94,11 @@ bool native_application_request_single_instance_lock(const char* identifier, nat
       arguments_cpp.emplace_back(arguments.items[i] ? arguments.items[i] : "");
     }
     return nativeapi::Application::GetInstance().RequestSingleInstanceLock(std::string(identifier ? identifier : ""), arguments_cpp);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_request_single_instance_lock: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_request_single_instance_lock");
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_request_single_instance_lock: unexpected exception");
     return false;
   }
 }
@@ -86,8 +106,11 @@ bool native_application_request_single_instance_lock(const char* identifier, nat
 bool native_application_has_single_instance_lock(void) {
   try {
     return nativeapi::Application::GetInstance().HasSingleInstanceLock();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_has_single_instance_lock: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_has_single_instance_lock");
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_has_single_instance_lock: unexpected exception");
     return false;
   }
 }
@@ -96,8 +119,11 @@ void native_application_release_single_instance_lock(void) {
   try {
     nativeapi::Application::GetInstance().ReleaseSingleInstanceLock();
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_release_single_instance_lock: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_release_single_instance_lock");
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_release_single_instance_lock: unexpected exception");
     return;
   }
 }
@@ -105,8 +131,11 @@ void native_application_release_single_instance_lock(void) {
 bool native_application_show(void) {
   try {
     return nativeapi::Application::GetInstance().Show();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_show: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_show");
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_show: unexpected exception");
     return false;
   }
 }
@@ -114,8 +143,11 @@ bool native_application_show(void) {
 bool native_application_hide(void) {
   try {
     return nativeapi::Application::GetInstance().Hide();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_hide: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_hide");
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_hide: unexpected exception");
     return false;
   }
 }
@@ -123,8 +155,11 @@ bool native_application_hide(void) {
 bool native_application_is_visible(void) {
   try {
     return nativeapi::Application::GetInstance().IsVisible();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_is_visible: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_is_visible");
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_is_visible: unexpected exception");
     return false;
   }
 }
@@ -132,8 +167,11 @@ bool native_application_is_visible(void) {
 bool native_application_set_icon(const char* icon_path) {
   try {
     return nativeapi::Application::GetInstance().SetIcon(std::string(icon_path ? icon_path : ""));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_set_icon: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_set_icon");
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_set_icon: unexpected exception");
     return false;
   }
 }
@@ -141,8 +179,11 @@ bool native_application_set_icon(const char* icon_path) {
 bool native_application_set_dock_icon_visible(bool visible) {
   try {
     return nativeapi::Application::GetInstance().SetDockIconVisible(visible);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_set_dock_icon_visible: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_set_dock_icon_visible");
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_set_dock_icon_visible: unexpected exception");
     return false;
   }
 }
@@ -150,8 +191,11 @@ bool native_application_set_dock_icon_visible(bool visible) {
 bool native_application_set_progress_bar(double progress) {
   try {
     return nativeapi::Application::GetInstance().SetProgressBar(progress);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_set_progress_bar: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_set_progress_bar");
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_set_progress_bar: unexpected exception");
     return false;
   }
 }
@@ -159,8 +203,11 @@ bool native_application_set_progress_bar(double progress) {
 bool native_application_set_badge_label(const char* label) {
   try {
     return nativeapi::Application::GetInstance().SetBadgeLabel(std::string(label ? label : ""));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_set_badge_label: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_set_badge_label");
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_set_badge_label: unexpected exception");
     return false;
   }
 }
@@ -168,8 +215,11 @@ bool native_application_set_badge_label(const char* label) {
 bool native_application_set_brightness(native_brightness_t brightness) {
   try {
     return nativeapi::Application::GetInstance().SetBrightness(to_cpp_brightness(brightness));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_set_brightness: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_set_brightness");
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_set_brightness: unexpected exception");
     return false;
   }
 }
@@ -177,8 +227,11 @@ bool native_application_set_brightness(native_brightness_t brightness) {
 native_brightness_t native_application_get_system_brightness(void) {
   try {
     return to_c_brightness(nativeapi::Application::GetInstance().GetSystemBrightness());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_get_system_brightness: unexpected exception: " << e.what());
+    return (native_brightness_t)NATIVE_BRIGHTNESS_SYSTEM;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_get_system_brightness");
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_get_system_brightness: unexpected exception");
     return (native_brightness_t)NATIVE_BRIGHTNESS_SYSTEM;
   }
 }
@@ -187,8 +240,11 @@ bool native_application_set_menu_bar(native_menu_t menu) {
   try {
     auto menu_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(menu);
     return nativeapi::Application::GetInstance().SetMenuBar(menu_cpp);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_set_menu_bar: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_set_menu_bar");
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_set_menu_bar: unexpected exception");
     return false;
   }
 }
@@ -196,8 +252,11 @@ bool native_application_set_menu_bar(native_menu_t menu) {
 native_window_t native_application_get_primary_window(void) {
   try {
     return nativeapi::HandleTable::GetInstance().Insert(nativeapi::Application::GetInstance().GetPrimaryWindow());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_get_primary_window: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_get_primary_window");
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_get_primary_window: unexpected exception");
     return 0;
   }
 }
@@ -207,8 +266,11 @@ void native_application_set_primary_window(native_window_t window) {
     auto window_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
     nativeapi::Application::GetInstance().SetPrimaryWindow(window_cpp);
     return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_set_primary_window: unexpected exception: " << e.what());
+    return;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_set_primary_window");
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_set_primary_window: unexpected exception");
     return;
   }
 }
@@ -229,8 +291,12 @@ native_window_list_t native_application_get_all_windows(void) {
     }
     list.count = static_cast<long>(items.size());
     return list;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_get_all_windows: unexpected exception: " << e.what());
+    native_window_list_t empty = {};
+    return empty;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_application_get_all_windows");
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_get_all_windows: unexpected exception");
     native_window_list_t empty = {};
     return empty;
   }

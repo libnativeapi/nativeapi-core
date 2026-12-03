@@ -4,6 +4,7 @@
 #include "positioning_strategy_c.h"
 
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <new>
 #include <optional>
@@ -13,6 +14,7 @@
 
 #include "string_utils_c.h"
 #include "user_data.h"
+#include "../foundation/log.h"
 #include "../foundation/handle_table.h"
 #include "../foundation/geometry.h"
 #include "geometry_c.h"
@@ -25,8 +27,11 @@ native_positioning_strategy_t native_positioning_strategy_absolute(native_point_
     auto point_cpp = to_cpp_point(point);
     return nativeapi::HandleTable::GetInstance().Insert(
         std::make_shared<nativeapi::PositioningStrategy>(nativeapi::PositioningStrategy::Absolute(point_cpp)));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_positioning_strategy_absolute: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_positioning_strategy_absolute");
+    NATIVEAPI_LOG_ERROR("CApi", "native_positioning_strategy_absolute: unexpected exception");
     return 0;
   }
 }
@@ -35,8 +40,11 @@ native_positioning_strategy_t native_positioning_strategy_cursor_position(void) 
   try {
     return nativeapi::HandleTable::GetInstance().Insert(
         std::make_shared<nativeapi::PositioningStrategy>(nativeapi::PositioningStrategy::CursorPosition()));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_positioning_strategy_cursor_position: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_positioning_strategy_cursor_position");
+    NATIVEAPI_LOG_ERROR("CApi", "native_positioning_strategy_cursor_position: unexpected exception");
     return 0;
   }
 }
@@ -47,8 +55,11 @@ native_positioning_strategy_t native_positioning_strategy_relative_with_rect_and
     auto offset_cpp = to_cpp_point(offset);
     return nativeapi::HandleTable::GetInstance().Insert(
         std::make_shared<nativeapi::PositioningStrategy>(nativeapi::PositioningStrategy::Relative(rect_cpp, offset_cpp)));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_positioning_strategy_relative_with_rect_and_offset: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_positioning_strategy_relative_with_rect_and_offset");
+    NATIVEAPI_LOG_ERROR("CApi", "native_positioning_strategy_relative_with_rect_and_offset: unexpected exception");
     return 0;
   }
 }
@@ -59,8 +70,11 @@ native_positioning_strategy_t native_positioning_strategy_relative_with_window_a
     auto offset_cpp = to_cpp_point(offset);
     return nativeapi::HandleTable::GetInstance().Insert(
         std::make_shared<nativeapi::PositioningStrategy>(nativeapi::PositioningStrategy::Relative(window_cpp, offset_cpp)));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_positioning_strategy_relative_with_window_and_offset: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_positioning_strategy_relative_with_window_and_offset");
+    NATIVEAPI_LOG_ERROR("CApi", "native_positioning_strategy_relative_with_window_and_offset: unexpected exception");
     return 0;
   }
 }
@@ -72,8 +86,11 @@ native_positioning_strategy_type_t native_positioning_strategy_get_type(native_p
   }
   try {
     return to_c_positioning_strategy_type(self->GetType());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_positioning_strategy_get_type: unexpected exception: " << e.what());
+    return (native_positioning_strategy_type_t)NATIVE_POSITIONING_STRATEGY_TYPE_ABSOLUTE;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_positioning_strategy_get_type");
+    NATIVEAPI_LOG_ERROR("CApi", "native_positioning_strategy_get_type: unexpected exception");
     return (native_positioning_strategy_type_t)NATIVE_POSITIONING_STRATEGY_TYPE_ABSOLUTE;
   }
 }
@@ -87,8 +104,12 @@ native_point_t native_positioning_strategy_get_absolute_position(native_position
   try {
     const auto cpp_result = self->GetAbsolutePosition();
     return to_c_point(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_positioning_strategy_get_absolute_position: unexpected exception: " << e.what());
+    native_point_t result = {};
+    return result;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_positioning_strategy_get_absolute_position");
+    NATIVEAPI_LOG_ERROR("CApi", "native_positioning_strategy_get_absolute_position: unexpected exception");
     native_point_t result = {};
     return result;
   }
@@ -103,8 +124,12 @@ native_rectangle_t native_positioning_strategy_get_relative_rectangle(native_pos
   try {
     const auto cpp_result = self->GetRelativeRectangle();
     return to_c_rectangle(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_positioning_strategy_get_relative_rectangle: unexpected exception: " << e.what());
+    native_rectangle_t result = {};
+    return result;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_positioning_strategy_get_relative_rectangle");
+    NATIVEAPI_LOG_ERROR("CApi", "native_positioning_strategy_get_relative_rectangle: unexpected exception");
     native_rectangle_t result = {};
     return result;
   }
@@ -119,8 +144,12 @@ native_point_t native_positioning_strategy_get_relative_offset(native_positionin
   try {
     const auto cpp_result = self->GetRelativeOffset();
     return to_c_point(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_positioning_strategy_get_relative_offset: unexpected exception: " << e.what());
+    native_point_t result = {};
+    return result;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_positioning_strategy_get_relative_offset");
+    NATIVEAPI_LOG_ERROR("CApi", "native_positioning_strategy_get_relative_offset: unexpected exception");
     native_point_t result = {};
     return result;
   }
@@ -133,8 +162,11 @@ native_window_t native_positioning_strategy_get_relative_window(native_positioni
   }
   try {
     return nativeapi::HandleTable::GetInstance().Insert(self->GetRelativeWindow());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_positioning_strategy_get_relative_window: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_positioning_strategy_get_relative_window");
+    NATIVEAPI_LOG_ERROR("CApi", "native_positioning_strategy_get_relative_window: unexpected exception");
     return 0;
   }
 }

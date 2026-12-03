@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 
 #include "../../file_manager.h"
+#include "../../foundation/log.h"
 
 namespace nativeapi {
 namespace {
@@ -35,7 +36,11 @@ class MacosFileManagerImpl final : public FileManager::Impl {
       if (!url) {
         return false;
       }
-      return [[NSWorkspace sharedWorkspace] openURL:url] == YES;
+      if (![[NSWorkspace sharedWorkspace] openURL:url]) {
+        NATIVEAPI_LOG_WARN("FileManager", "NSWorkspace openURL failed for path: " << path);
+        return false;
+      }
+      return true;
     }
   }
 };

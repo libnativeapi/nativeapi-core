@@ -3,6 +3,7 @@
 
 #include "../../display_manager.h"
 #include "gtk_x11_compat_linux.h"
+#include "../../foundation/log.h"
 
 namespace nativeapi {
 
@@ -27,6 +28,7 @@ bool DisplayManager::EnumerateNativeDisplays(std::vector<NativeDisplayInfo>& nat
   natives.clear();
   GdkDisplay* display = gdk_display_get_default();
   if (!display) {
+    NATIVEAPI_LOG_WARN("DisplayManager", "gdk_display_get_default returned null");
     return false;
   }
 

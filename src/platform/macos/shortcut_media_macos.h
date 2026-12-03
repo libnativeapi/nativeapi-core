@@ -16,6 +16,7 @@
 #include <vector>
 #include "../../shortcut_manager.h"
 #include "../../foundation/dispatcher.h"
+#include "../../foundation/log.h"
 
 namespace nativeapi::detail {
 
@@ -85,9 +86,20 @@ class MacMediaShortcuts {
     if (scope == ShortcutScope::Global && !group.tap) {
       group.tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap,
           kCGEventTapOptionDefault, CGEventMaskBit(NX_SYSDEFINED), TapCallback, state.get());
-      if (!group.tap) { RetireIfEmpty(group); return false; }
+      if (!group.tap) {
+        NATIVEAPI_LOG_ERROR("ShortcutManager", "CGEventTapCreate failed for media shortcuts");
+        RetireIfEmpty(group);
+        return false;
+      }
       group.source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, group.tap, 0);
-      if (!group.source) { CFRelease(group.tap); group.tap = nullptr; RetireIfEmpty(group); return false; }
+      if (!group.source) {
+        NATIVEAPI_LOG_ERROR("ShortcutManager",
+                            "CFMachPortCreateRunLoopSource failed for media shortcuts");
+        CFRelease(group.tap);
+        group.tap = nullptr;
+        RetireIfEmpty(group);
+        return false;
+      }
       {
         std::lock_guard<std::mutex> lock(state->mutex);
         state->tap = group.tap;
@@ -102,7 +114,11 @@ class MacMediaShortcuts {
       }
       CFRunLoopAddSource(CFRunLoopGetMain(), group.source, kCFRunLoopCommonModes);
       CGEventTapEnable(group.tap, true);
-      if (!CGEventTapIsEnabled(group.tap)) { Retire(group); return false; }
+      if (!CGEventTapIsEnabled(group.tap)) {
+        NATIVEAPI_LOG_ERROR("ShortcutManager", "CGEventTap could not be enabled for media shortcuts");
+        Retire(group);
+        return false;
+      }
     }
     if (!group.local) {
       group.local = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskSystemDefined
@@ -110,7 +126,12 @@ class MacMediaShortcuts {
             state->Handle(event, scope);
             return event;
           }];
-      if (!group.local) { RetireIfEmpty(group); return false; }
+      if (!group.local) {
+        NATIVEAPI_LOG_ERROR("ShortcutManager",
+                            "NSEvent addLocalMonitorForEventsMatchingMask failed for media shortcuts");
+        RetireIfEmpty(group);
+        return false;
+      }
       if (scope == ShortcutScope::Application) {
         group.focus_observer = [NSNotificationCenter.defaultCenter
             addObserverForName:NSApplicationDidResignActiveNotification object:NSApp queue:nil
@@ -174,6 +195,8 @@ class MacMediaShortcuts {
       dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         const bool granted = state->permission_check();
         if (!granted) {
+          NATIVEAPI_LOG_WARN("ShortcutManager",
+                             "Media shortcut permission revoked; disabling event tap");
           CFMachPortRef tap = nullptr;
           std::vector<ShortcutId> ids;
           { std::lock_guard<std::mutex> lock(state->mutex);

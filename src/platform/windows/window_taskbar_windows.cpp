@@ -23,6 +23,7 @@ using std::min;
 #include <utility>
 #include <vector>
 
+#include "../../foundation/log.h"
 #include "../../window_taskbar_impl.h"
 #include "dpi_utils_windows.h"
 #include "string_utils_windows.h"
@@ -931,19 +932,27 @@ class TaskbarState : public std::enable_shared_from_this<TaskbarState> {
     if (SUCCEEDED(com_hr)) {
       com_initialized_ = true;
     } else if (com_hr != RPC_E_CHANGED_MODE) {
+      NATIVEAPI_LOG_ERROR("Window", "CoInitializeEx for taskbar failed, hr=0x"
+                                        << std::hex << static_cast<unsigned long>(com_hr)
+                                        << std::dec);
       return nullptr;
     }
     ITaskbarList3* list = nullptr;
     HRESULT hr = CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER,
                                   IID_PPV_ARGS(&list));
     if (FAILED(hr) || !list) {
+      NATIVEAPI_LOG_ERROR("Window", "CoCreateInstance(CLSID_TaskbarList) failed, hr=0x"
+                                        << std::hex << static_cast<unsigned long>(hr) << std::dec);
       if (com_initialized_) {
         CoUninitialize();
         com_initialized_ = false;
       }
       return nullptr;
     }
-    if (FAILED(list->HrInit())) {
+    hr = list->HrInit();
+    if (FAILED(hr)) {
+      NATIVEAPI_LOG_ERROR("Window", "ITaskbarList3::HrInit failed, hr=0x"
+                                        << std::hex << static_cast<unsigned long>(hr) << std::dec);
       list->Release();
       if (com_initialized_) {
         CoUninitialize();

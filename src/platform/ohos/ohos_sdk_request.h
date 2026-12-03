@@ -1,13 +1,13 @@
 #pragma once
 
 // Private promise request shared by UI-thread submissions and waiting workers.
-#include <hilog/log.h>
 #include <condition_variable>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
+#include "../../foundation/log.h"
 #include "../../foundation/dispatcher.h"
 #include "ohos_napi.h"
 
@@ -88,8 +88,7 @@ struct SdkRequest : std::enable_shared_from_this<SdkRequest> {
       napi_value value = nullptr;
       if (ohos::js::Property(env, arg, "code", value))
         napi_get_value_int32(env, value, &code);
-      OH_LOG_Print(LOG_APP, LOG_WARN, 1, "NativeApi", "%{public}s SDK rejected %{public}d",
-                   self->name.c_str(), code);
+      NATIVEAPI_LOG_WARN("OHOS", self->name << " SDK rejected " << code);
     }
     bool success = reaction.success;
     if (success && self->read_result) {

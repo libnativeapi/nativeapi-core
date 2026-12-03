@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "../../drop_target_impl.h"
+#include "../../foundation/log.h"
 #include "dpi_utils_windows.h"
 #include "drag_drop_utils_windows.h"
 #include "string_utils_windows.h"
@@ -345,6 +346,7 @@ bool DropTarget::Impl::Register() {
     }
     plat->ole.emplace();
     if (!plat->ole->Succeeded()) {
+      NATIVEAPI_LOG_ERROR("DropTarget", "OleInitialize failed");
       plat->ole.reset();
       return false;
     }
@@ -357,6 +359,9 @@ bool DropTarget::Impl::Register() {
       hr = RegisterDragDrop(hwnd, com);
     }
     if (FAILED(hr)) {
+      NATIVEAPI_LOG_ERROR("DropTarget", "RegisterDragDrop failed, hr=0x"
+                                            << std::hex << static_cast<unsigned long>(hr)
+                                            << std::dec);
       com->Detach();
       com->Release();
       plat->ole.reset();

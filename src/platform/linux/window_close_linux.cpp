@@ -1,5 +1,6 @@
 #include "gtk_compat_linux.h"
 #include <new>
+#include "../../foundation/log.h"
 #include "../../window_close_dispatch.h"
 
 namespace nativeapi::detail {
@@ -222,8 +223,10 @@ std::shared_ptr<Policy> GetPolicy(void* native, WindowId id) {
   static gulong hook = g_signal_add_emission_hook(g_signal_lookup("delete-event", GTK_TYPE_WIDGET),
                                                   0, BeforeDelete, nullptr, nullptr);
 #endif
-  if (!hook)
+  if (!hook) {
+    NATIVEAPI_LOG_ERROR("Window", "g_signal_add_emission_hook failed for close gate");
     return nullptr;
+  }
   auto policy = std::make_shared<Policy>();
   policy->widget = widget;
   policy->id = id;

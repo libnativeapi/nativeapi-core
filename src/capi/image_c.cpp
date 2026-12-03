@@ -4,6 +4,7 @@
 #include "image_c.h"
 
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <new>
 #include <optional>
@@ -13,6 +14,7 @@
 
 #include "string_utils_c.h"
 #include "user_data.h"
+#include "../foundation/log.h"
 #include "../foundation/handle_table.h"
 #include "../foundation/geometry.h"
 #include "geometry_c.h"
@@ -21,8 +23,11 @@
 native_image_t native_image_from_file(const char* file_path) {
   try {
     return nativeapi::HandleTable::GetInstance().Insert(nativeapi::Image::FromFile(std::string(file_path ? file_path : "")));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_image_from_file: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_image_from_file");
+    NATIVEAPI_LOG_ERROR("CApi", "native_image_from_file: unexpected exception");
     return 0;
   }
 }
@@ -30,8 +35,11 @@ native_image_t native_image_from_file(const char* file_path) {
 native_image_t native_image_from_base64(const char* base64_data) {
   try {
     return nativeapi::HandleTable::GetInstance().Insert(nativeapi::Image::FromBase64(std::string(base64_data ? base64_data : "")));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_image_from_base64: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_image_from_base64");
+    NATIVEAPI_LOG_ERROR("CApi", "native_image_from_base64: unexpected exception");
     return 0;
   }
 }
@@ -45,8 +53,12 @@ native_size_t native_image_get_size(native_image_t image) {
   try {
     const auto cpp_result = self->GetSize();
     return to_c_size(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_image_get_size: unexpected exception: " << e.what());
+    native_size_t result = {};
+    return result;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_image_get_size");
+    NATIVEAPI_LOG_ERROR("CApi", "native_image_get_size: unexpected exception");
     native_size_t result = {};
     return result;
   }
@@ -59,8 +71,11 @@ char* native_image_get_format(native_image_t image) {
   }
   try {
     return to_c_str(self->GetFormat());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_image_get_format: unexpected exception: " << e.what());
+    return nullptr;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_image_get_format");
+    NATIVEAPI_LOG_ERROR("CApi", "native_image_get_format: unexpected exception");
     return nullptr;
   }
 }
@@ -72,8 +87,11 @@ char* native_image_to_base64(native_image_t image) {
   }
   try {
     return to_c_str(self->ToBase64());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_image_to_base64: unexpected exception: " << e.what());
+    return nullptr;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_image_to_base64");
+    NATIVEAPI_LOG_ERROR("CApi", "native_image_to_base64: unexpected exception");
     return nullptr;
   }
 }
@@ -85,8 +103,11 @@ bool native_image_save_to_file(native_image_t image, const char* file_path) {
   }
   try {
     return self->SaveToFile(std::string(file_path ? file_path : ""));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_image_save_to_file: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_image_save_to_file");
+    NATIVEAPI_LOG_ERROR("CApi", "native_image_save_to_file: unexpected exception");
     return false;
   }
 }

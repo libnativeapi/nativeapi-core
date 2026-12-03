@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "../../drop_target_impl.h"
+#include "../../foundation/log.h"
 
 namespace nativeapi {
 namespace {
@@ -118,6 +119,9 @@ struct DropTarget::Impl::Platform {
           text = s;
         }
       }
+    }
+    if (err) {
+      NATIVEAPI_LOG_WARN("DropTarget", "gdk_drop_read_value_finish failed: " << err->message);
     }
     g_clear_error(&err);
     const bool ok = !file_paths.empty() || !text.empty();

@@ -1,13 +1,9 @@
-#include <android/log.h>
 #include <android/native_window.h>
 #include <iostream>
+#include "../../foundation/log.h"
 #include "../../window.h"
 #include "../../window_manager.h"
 
-#define LOG_TAG "NativeApi"
-#define ALOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
-#define ALOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
-#define ALOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 
 namespace nativeapi {
 
@@ -58,14 +54,12 @@ void Window::Focus() {
   if (pimpl_->native_window_) {
     // On Android, focus is managed by the Activity lifecycle
     // This is a no-op as the Activity manager handles focus
-    ALOGI("Window focus requested");
   }
 }
 
 void Window::Blur() {
   if (pimpl_->native_window_) {
     // On Android, blur is managed by the Activity lifecycle
-    ALOGI("Window blur requested");
   }
 }
 
@@ -79,7 +73,6 @@ void Window::Show() {
   if (pimpl_->native_window_) {
     // On Android, visibility is managed by the Activity lifecycle
     // This would typically trigger onWindowShown callback in Java
-    ALOGI("Window show requested");
   }
 }
 
@@ -93,7 +86,6 @@ void Window::ShowInactive() {
 void Window::Hide() {
   if (pimpl_->native_window_) {
     // On Android, visibility is managed by the Activity lifecycle
-    ALOGI("Window hide requested");
   }
 }
 
@@ -111,12 +103,10 @@ bool Window::IsOcclusionStateSupported() {
 
 void Window::Maximize() {
   // Maximize is not applicable to Android Activities
-  ALOGW("Maximize not supported on Android");
 }
 
 void Window::Unmaximize() {
   // Unmaximize is not applicable to Android Activities
-  ALOGW("Unmaximize not supported on Android");
 }
 
 bool Window::IsMaximized() const {
@@ -127,14 +117,12 @@ bool Window::IsMaximized() const {
 void Window::Minimize() {
   // On Android, this would move the Activity to background
   if (pimpl_->native_window_) {
-    ALOGI("Window minimize requested");
   }
 }
 
 void Window::Restore() {
   // On Android, restore would bring Activity to foreground
   if (pimpl_->native_window_) {
-    ALOGI("Window restore requested");
   }
 }
 
@@ -146,7 +134,6 @@ bool Window::IsMinimized() const {
 void Window::SetFullScreen(bool is_full_screen) {
   // On Android, fullscreen is managed through Activity flags
   if (pimpl_->native_window_) {
-    ALOGI("Fullscreen set to: %d", is_full_screen);
   }
 }
 
@@ -157,8 +144,6 @@ bool Window::IsFullScreen() const {
 
 void Window::SetBounds(Rectangle bounds) {
   if (pimpl_->native_window_) {
-    ALOGI("SetBounds called: x=%f, y=%f, w=%f, h=%f", bounds.x, bounds.y, bounds.width,
-          bounds.height);
     // Android windows resize is handled by the system
   }
 }
@@ -171,13 +156,16 @@ Rectangle Window::GetBounds() const {
   // Get window dimensions from ANativeWindow
   int32_t width = ANativeWindow_getWidth(pimpl_->native_window_);
   int32_t height = ANativeWindow_getHeight(pimpl_->native_window_);
+  if (width < 0 || height < 0) {
+    NATIVEAPI_LOG_WARN("Window", "ANativeWindow_getWidth/Height failed: width="
+                                     << width << " height=" << height);
+  }
 
   return Rectangle{0.0, 0.0, static_cast<double>(width), static_cast<double>(height)};
 }
 
 void Window::SetSize(Size size, bool animate) {
   if (pimpl_->native_window_) {
-    ALOGI("SetSize called: w=%f, h=%f", size.width, size.height);
     // Size is managed by the Activity/View system
   }
 }
@@ -189,6 +177,10 @@ Size Window::GetSize() const {
 
   int32_t width = ANativeWindow_getWidth(pimpl_->native_window_);
   int32_t height = ANativeWindow_getHeight(pimpl_->native_window_);
+  if (width < 0 || height < 0) {
+    NATIVEAPI_LOG_WARN("Window", "ANativeWindow_getWidth/Height failed: width="
+                                     << width << " height=" << height);
+  }
 
   return Size{static_cast<double>(width), static_cast<double>(height)};
 }
@@ -213,7 +205,6 @@ Rectangle Window::GetContentBounds() const {
 }
 
 void Window::SetMinimumSize(Size size) {
-  ALOGW("SetMinimumSize not fully supported on Android");
 }
 
 Size Window::GetMinimumSize() const {
@@ -221,7 +212,6 @@ Size Window::GetMinimumSize() const {
 }
 
 void Window::SetMaximumSize(Size size) {
-  ALOGW("SetMaximumSize not fully supported on Android");
 }
 
 Size Window::GetMaximumSize() const {
@@ -229,7 +219,6 @@ Size Window::GetMaximumSize() const {
 }
 
 void Window::SetResizable(bool is_resizable) {
-  ALOGW("SetResizable not supported on Android");
 }
 
 bool Window::IsResizable() const {
@@ -237,7 +226,6 @@ bool Window::IsResizable() const {
 }
 
 void Window::SetMovable(bool is_movable) {
-  ALOGW("SetMovable not supported on Android");
 }
 
 bool Window::IsMovable() const {
@@ -245,7 +233,6 @@ bool Window::IsMovable() const {
 }
 
 void Window::SetMinimizable(bool is_minimizable) {
-  ALOGW("SetMinimizable not supported on Android");
 }
 
 bool Window::IsMinimizable() const {
@@ -253,7 +240,6 @@ bool Window::IsMinimizable() const {
 }
 
 void Window::SetMaximizable(bool is_maximizable) {
-  ALOGW("SetMaximizable not supported on Android");
 }
 
 bool Window::IsMaximizable() const {
@@ -261,7 +247,6 @@ bool Window::IsMaximizable() const {
 }
 
 void Window::SetFullScreenable(bool is_full_screenable) {
-  ALOGW("SetFullScreenable not supported on Android");
 }
 
 bool Window::IsFullScreenable() const {
@@ -269,7 +254,6 @@ bool Window::IsFullScreenable() const {
 }
 
 void Window::SetClosable(bool is_closable) {
-  ALOGW("SetClosable not supported on Android");
 }
 
 bool Window::IsClosable() const {
@@ -286,7 +270,6 @@ bool Window::IsWindowControlButtonsVisible() const {
 }
 
 void Window::SetAlwaysOnTop(bool is_always_on_top) {
-  ALOGW("SetAlwaysOnTop not fully supported on Android");
 }
 
 bool Window::IsAlwaysOnTop() const {
@@ -294,7 +277,6 @@ bool Window::IsAlwaysOnTop() const {
 }
 
 void Window::SetAlwaysOnBottom(bool is_always_on_bottom) {
-  ALOGW("SetAlwaysOnBottom not supported on Android");
 }
 
 bool Window::IsAlwaysOnBottom() const {
@@ -311,7 +293,6 @@ std::shared_ptr<Window> Window::GetParentWindow() const {
 }
 
 void Window::SetAspectRatio(double aspect_ratio) {
-  ALOGW("SetAspectRatio not supported on Android");
 }
 
 double Window::GetAspectRatio() const {
@@ -319,7 +300,6 @@ double Window::GetAspectRatio() const {
 }
 
 void Window::SetNonActivating(bool is_non_activating) {
-  ALOGW("SetNonActivating not supported on Android");
 }
 
 bool Window::IsNonActivating() const {
@@ -327,7 +307,6 @@ bool Window::IsNonActivating() const {
 }
 
 void Window::SetPosition(Point point) {
-  ALOGW("SetPosition not supported on Android");
 }
 
 Point Window::GetPosition() const {
@@ -337,11 +316,9 @@ Point Window::GetPosition() const {
 void Window::Center() {
   // On Android, window positioning is not supported
   // Activities are automatically managed by the system
-  ALOGW("Center not supported on Android - Activities are managed by the system");
 }
 
 void Window::SetTitle(std::string title) {
-  ALOGW("SetTitle not supported on Android (use Activity title)");
 }
 
 std::string Window::GetTitle() const {
@@ -355,7 +332,6 @@ bool Window::IsFrameless() const {
 }
 
 void Window::SetTitleBarStyle(TitleBarStyle style) {
-  ALOGW("SetTitleBarStyle not supported on Android (use system UI visibility flags)");
 }
 
 TitleBarStyle Window::GetTitleBarStyle() const {
@@ -399,7 +375,6 @@ bool Window::IsContentUnderTitleBarSupported() {
 }
 
 void Window::SetHasShadow(bool has_shadow) {
-  ALOGW("SetHasShadow not supported on Android");
 }
 
 bool Window::HasShadow() const {
@@ -407,7 +382,6 @@ bool Window::HasShadow() const {
 }
 
 void Window::SetOpacity(float opacity) {
-  ALOGW("SetOpacity not supported on Android");
 }
 
 float Window::GetOpacity() const {
@@ -427,7 +401,6 @@ bool Window::IsVisualEffectSupported(VisualEffect effect) {
 }
 
 void Window::SetBackgroundColor(const Color& color) {
-  ALOGW("SetBackgroundColor not supported on Android");
 }
 
 Color Window::GetBackgroundColor() const {
@@ -435,7 +408,6 @@ Color Window::GetBackgroundColor() const {
 }
 
 void Window::SetVisibleOnAllWorkspaces(bool is_visible_on_all_workspaces) {
-  ALOGW("SetVisibleOnAllWorkspaces not supported on Android");
 }
 
 bool Window::IsVisibleOnAllWorkspaces() const {
@@ -443,7 +415,6 @@ bool Window::IsVisibleOnAllWorkspaces() const {
 }
 
 void Window::SetVisibleInTaskbar(bool is_visible_in_taskbar) {
-  ALOGW("SetVisibleInTaskbar not supported on Android");
 }
 
 bool Window::IsVisibleInTaskbar() const {
@@ -459,7 +430,6 @@ bool Window::IsMouseMoveForwardingEnabled() const { return false; }
 bool Window::IsMouseMoveForwardingSupported() { return false; }
 
 void Window::SetFocusable(bool is_focusable) {
-  ALOGW("SetFocusable not supported on Android");
 }
 
 bool Window::IsFocusable() const {
@@ -491,11 +461,9 @@ bool Window::PerformTitleBarDoubleClick() {
 }
 
 void Window::StartDragging() {
-  ALOGW("StartDragging not supported on Android");
 }
 
 void Window::StartResizing(ResizeEdge edge) {
-  ALOGW("StartResizing not supported on Android");
 }
 
 void* Window::GetNativeObjectInternal() const {

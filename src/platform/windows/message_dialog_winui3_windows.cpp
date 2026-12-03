@@ -5,6 +5,7 @@
 #undef GetCurrentTime
 
 #include "../../message_dialog.h"
+#include "../../foundation/log.h"
 #include "winui3_runtime_windows.h"
 #include <winrt/Microsoft.UI.Content.h>
 #include <winrt/Microsoft.UI.Interop.h>
@@ -149,7 +150,7 @@ class MessageDialog::Impl {
           dialog_.XamlRoot(root_.XamlRoot());
           operation_ = dialog_.ShowAsync();
         } catch (const winrt::hresult_error& e) {
-          std::cerr << "WinUI3 dialog: " << winrt::to_string(e.message()) << '\n';
+          NATIVEAPI_LOG_WARN("MessageDialog", "WinUI3 dialog: " << winrt::to_string(e.message()));
           failed_ = true;
           Finish();
         }
@@ -197,11 +198,11 @@ class MessageDialog::Impl {
       }
       return presented_ && !failed_;
     } catch (const winrt::hresult_error& e) {
-      std::cerr << "WinUI3 dialog: " << winrt::to_string(e.message()) << '\n';
+      NATIVEAPI_LOG_WARN("MessageDialog", "WinUI3 dialog: " << winrt::to_string(e.message()));
       Reset();
       return false;
     } catch (const std::exception& e) {
-      std::cerr << "WinUI3 dialog: " << e.what() << '\n';
+      NATIVEAPI_LOG_WARN("MessageDialog", "WinUI3 dialog: " << e.what());
       Reset();
       return false;
     }
@@ -214,7 +215,7 @@ class MessageDialog::Impl {
       else Finish();
       return true;
     } catch (const winrt::hresult_error& e) {
-      std::cerr << "WinUI3 dialog close: " << winrt::to_string(e.message()) << '\n';
+      NATIVEAPI_LOG_WARN("MessageDialog", "WinUI3 dialog close: " << winrt::to_string(e.message()));
       return false;
     }
   }

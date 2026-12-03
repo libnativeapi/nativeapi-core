@@ -1,3 +1,4 @@
+#include "../../foundation/log.h"
 #include "../../preferences.h"
 
 #include <database/preferences/oh_preferences.h>
@@ -19,7 +20,10 @@ struct PreferenceStore {
 
   explicit PreferenceStore(const std::string& scope) {
     auto* options = OH_PreferencesOption_Create();
-    if (!options) return;
+    if (!options) {
+      NATIVEAPI_LOG_ERROR("Preferences", "OH_PreferencesOption_Create returned null");
+      return;
+    }
     // Byte encoding preserves exact scope identity and cannot escape the sandbox.
     static constexpr char hex[] = "0123456789abcdef";
     std::string filename = "nativeapi_";
@@ -28,8 +32,17 @@ struct PreferenceStore {
       filename += hex[c & 15];
     }
     int error = PREFERENCES_ERROR_INVALID_PARAM;
-    if (OH_PreferencesOption_SetFileName(options, filename.c_str()) == PREFERENCES_OK)
+    const int set_name_status = OH_PreferencesOption_SetFileName(options, filename.c_str());
+    if (set_name_status == PREFERENCES_OK) {
       preferences = OH_Preferences_Open(options, &error);
+      if (!preferences) {
+        NATIVEAPI_LOG_ERROR("Preferences",
+                            "OH_Preferences_Open failed for scope=" << scope << ", error=" << error);
+      }
+    } else {
+      NATIVEAPI_LOG_ERROR("Preferences",
+                          "OH_PreferencesOption_SetFileName failed, status=" << set_name_status);
+    }
     OH_PreferencesOption_Destroy(options);
   }
 
@@ -76,9 +89,19 @@ class Preferences::Impl {
 
   bool Set(const std::string& key, const std::string& value) {
     std::lock_guard<std::mutex> lock(store_->mutex);
-    return store_->preferences && Valid(key) && Valid(value) &&
-           OH_Preferences_SetString(store_->preferences, key.c_str(), value.c_str()) == PREFERENCES_OK &&
-           OH_Preferences_Flush(store_->preferences) == PREFERENCES_OK;
+    if (!store_->preferences || !Valid(key) || !Valid(value))
+      return false;
+    int status = OH_Preferences_SetString(store_->preferences, key.c_str(), value.c_str());
+    if (status != PREFERENCES_OK) {
+      NATIVEAPI_LOG_ERROR("Preferences", "OH_Preferences_SetString failed, status=" << status);
+      return false;
+    }
+    status = OH_Preferences_Flush(store_->preferences);
+    if (status != PREFERENCES_OK) {
+      NATIVEAPI_LOG_ERROR("Preferences", "OH_Preferences_Flush failed, status=" << status);
+      return false;
+    }
+    return true;
   }
 
   std::string Get(const std::string& key, const std::string& default_value) const {
@@ -96,15 +119,36 @@ class Preferences::Impl {
   bool Remove(const std::string& key) {
     std::lock_guard<std::mutex> lock(store_->mutex);
     // The NDK treats deleting a missing key as success; Storage::Remove does not.
-    return store_->preferences && Valid(key) && OH_Preferences_HasKey(store_->preferences, key.c_str()) &&
-           OH_Preferences_Delete(store_->preferences, key.c_str()) == PREFERENCES_OK &&
-           OH_Preferences_Flush(store_->preferences) == PREFERENCES_OK;
+    if (!store_->preferences || !Valid(key) || !OH_Preferences_HasKey(store_->preferences, key.c_str()))
+      return false;
+    int status = OH_Preferences_Delete(store_->preferences, key.c_str());
+    if (status != PREFERENCES_OK) {
+      NATIVEAPI_LOG_ERROR("Preferences", "OH_Preferences_Delete failed, status=" << status);
+      return false;
+    }
+    status = OH_Preferences_Flush(store_->preferences);
+    if (status != PREFERENCES_OK) {
+      NATIVEAPI_LOG_ERROR("Preferences", "OH_Preferences_Flush failed after delete, status=" << status);
+      return false;
+    }
+    return true;
   }
 
   bool Clear() {
     std::lock_guard<std::mutex> lock(store_->mutex);
-    return store_->preferences && OH_Preferences_ClearCache(store_->preferences) == PREFERENCES_OK &&
-           OH_Preferences_Flush(store_->preferences) == PREFERENCES_OK;
+    if (!store_->preferences)
+      return false;
+    int status = OH_Preferences_ClearCache(store_->preferences);
+    if (status != PREFERENCES_OK) {
+      NATIVEAPI_LOG_ERROR("Preferences", "OH_Preferences_ClearCache failed, status=" << status);
+      return false;
+    }
+    status = OH_Preferences_Flush(store_->preferences);
+    if (status != PREFERENCES_OK) {
+      NATIVEAPI_LOG_ERROR("Preferences", "OH_Preferences_Flush failed after clear, status=" << status);
+      return false;
+    }
+    return true;
   }
 
   bool Contains(const std::string& key) const {
@@ -125,8 +169,13 @@ class Preferences::Impl {
     std::lock_guard<std::mutex> lock(store_->mutex);
     OH_PreferencesPair* pairs = nullptr;
     uint32_t count = 0;
-    if (!store_->preferences || OH_Preferences_GetAll(store_->preferences, &pairs, &count) != PREFERENCES_OK)
+    if (!store_->preferences)
       return {};
+    const int status = OH_Preferences_GetAll(store_->preferences, &pairs, &count);
+    if (status != PREFERENCES_OK) {
+      NATIVEAPI_LOG_ERROR("Preferences", "OH_Preferences_GetAll failed, status=" << status);
+      return {};
+    }
     // Native pairs and strings are independent allocations.
     auto cleanup = [count](OH_PreferencesPair* p) { OH_PreferencesPair_Destroy(p, count); };
     std::unique_ptr<OH_PreferencesPair, decltype(cleanup)> owned(pairs, cleanup);

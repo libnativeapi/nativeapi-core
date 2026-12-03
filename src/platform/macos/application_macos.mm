@@ -10,6 +10,7 @@
 #include "../../application.h"
 #include "../../application_quit_dispatch.h"
 #include "../../foundation/dispatcher.h"
+#include "../../foundation/log.h"
 #include "../../menu.h"
 #include "../../window_manager.h"
 #include "../single_instance_posix.h"
@@ -48,6 +49,7 @@
       self.app->Emit(event);
   } catch (...) {
     // A terminal observer cannot stop an already required native exit.
+    NATIVEAPI_LOG_ERROR("Application", "Exception in applicationWillTerminate");
   }
 }
 
@@ -173,12 +175,14 @@ class Application::Impl {
       return true;
     // Ensure we're on the main thread
     if (![NSThread isMainThread]) {
+      NATIVEAPI_LOG_ERROR("Application", "Initialize must be called on the main thread");
       return false;
     }
 
     // Get or create NSApplication instance
     NSApplication* ns_app = [NSApplication sharedApplication];
     if (!ns_app) {
+      NATIVEAPI_LOG_ERROR("Application", "NSApplication sharedApplication returned nil");
       return false;
     }
 
@@ -266,6 +270,7 @@ class Application::Impl {
     NSImage* icon = [[NSImage alloc] initWithContentsOfFile:path];
 
     if (!icon) {
+      NATIVEAPI_LOG_WARN("Application", "Failed to load application icon from: " << icon_path);
       return false;
     }
 
@@ -445,6 +450,8 @@ class Application::Impl {
                         app->Emit<ApplicationExitingEvent>(app->exit_code_);
                       } catch (...) {
                         // Preserve the host's mandatory termination notification.
+                        NATIVEAPI_LOG_ERROR("Application",
+                                            "Exception in applicationWillTerminate notification");
                       }
                     }
                   }];

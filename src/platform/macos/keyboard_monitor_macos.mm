@@ -3,6 +3,7 @@
 #include <string>
 
 #include "../../keyboard_monitor.h"
+#include "../../foundation/log.h"
 
 // Import Cocoa headers
 #import <Cocoa/Cocoa.h>
@@ -92,7 +93,7 @@ void KeyboardMonitor::Start() {
                        this);  // Pass this pointer as user data
 
   if (impl_->eventTap == nullptr) {
-    std::cerr << "Failed to create event tap" << std::endl;
+    NATIVEAPI_LOG_WARN("KeyboardMonitor", "Failed to create event tap");
     return;
   }
 

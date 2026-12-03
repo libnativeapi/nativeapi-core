@@ -3,6 +3,7 @@
 #include <map>
 #include <set>
 #include "../../foundation/dispatcher_common.h"
+#include "../../foundation/log.h"
 #include "../../image.h"
 #include "../../menu.h"
 #include "../../window_manager.h"
@@ -365,10 +366,16 @@ bool AttachMenuHost(napi_env env, napi_value window, napi_value host) {
       return false;
   }
   napi_ref reference = nullptr;
-  if (napi_create_reference(env, host, 1, &reference) != napi_ok)
+  napi_status status = napi_create_reference(env, host, 1, &reference);
+  if (status != napi_ok) {
+    NATIVEAPI_LOG_ERROR("Menu", "AttachMenuHost napi_create_reference failed, status=" << status);
     return false;
+  }
   if (!environments.count(env)) {
-    if (napi_add_env_cleanup_hook(env, Cleanup, env) != napi_ok) {
+    status = napi_add_env_cleanup_hook(env, Cleanup, env);
+    if (status != napi_ok) {
+      NATIVEAPI_LOG_ERROR("Menu",
+                          "AttachMenuHost napi_add_env_cleanup_hook failed, status=" << status);
       napi_delete_reference(env, reference);
       return false;
     }
@@ -560,8 +567,10 @@ bool Menu::Open(const PositioningStrategy& strategy, Placement placement) {
     accepted =
         CallHost(session, "show",
                  {model, position, ohos::Number(env, static_cast<int>(placement)), callback});
-    if (!accepted)
+    if (!accepted) {
+      NATIVEAPI_LOG_WARN("Menu", "Menu host show() failed for menu id=" << root->id);
       End(session, false);
+    }
   });
   return accepted;
 }

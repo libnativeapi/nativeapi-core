@@ -1,4 +1,5 @@
 #include "screen_capturer.h"
+#include "foundation/log.h"
 
 #include <atomic>
 #include <thread>
@@ -86,7 +87,18 @@ void ScreenCapturer::Capture(std::shared_ptr<CaptureSource> source,
               image = detail::CaptureFrameImage(cropped);
             break;
           }
-          if (!stream->Stop(error) || !error.empty()) image.reset();
+          if (!stream->Stop(error) || !error.empty()) {
+            NATIVEAPI_LOG_ERROR("ScreenCapturer",
+                                "Capture stream failed: "
+                                    << (error.empty() ? "Stop returned false" : error));
+            image.reset();
+          } else if (!image) {
+            NATIVEAPI_LOG_ERROR("ScreenCapturer", "Capture timed out or failed to produce frame");
+          }
+        } else {
+          NATIVEAPI_LOG_ERROR("ScreenCapturer",
+                              "Failed to open capture stream: "
+                                  << (error.empty() ? "unknown error" : error));
         }
       } catch (...) { image.reset(); }
       Deliver([lease = std::move(lease), callback, image]() mutable {

@@ -4,6 +4,7 @@
 #include "launch_at_login_c.h"
 
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <new>
 #include <optional>
@@ -13,6 +14,7 @@
 
 #include "string_utils_c.h"
 #include "user_data.h"
+#include "../foundation/log.h"
 #include "../foundation/handle_table.h"
 #include "../launch_at_login.h"
 
@@ -20,8 +22,11 @@ native_launch_at_login_t native_launch_at_login_create(void) {
   try {
     return nativeapi::HandleTable::GetInstance().Insert(
         std::make_shared<nativeapi::LaunchAtLogin>());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_create: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_launch_at_login_create");
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_create: unexpected exception");
     return 0;
   }
 }
@@ -30,8 +35,11 @@ native_launch_at_login_t native_launch_at_login_create_with_id(const char* id) {
   try {
     return nativeapi::HandleTable::GetInstance().Insert(
         std::make_shared<nativeapi::LaunchAtLogin>(std::string(id ? id : "")));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_create_with_id: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_launch_at_login_create_with_id");
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_create_with_id: unexpected exception");
     return 0;
   }
 }
@@ -40,8 +48,11 @@ native_launch_at_login_t native_launch_at_login_create_with_id_and_display_name(
   try {
     return nativeapi::HandleTable::GetInstance().Insert(
         std::make_shared<nativeapi::LaunchAtLogin>(std::string(id ? id : ""), std::string(display_name ? display_name : "")));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_create_with_id_and_display_name: unexpected exception: " << e.what());
+    return 0;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_launch_at_login_create_with_id_and_display_name");
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_create_with_id_and_display_name: unexpected exception");
     return 0;
   }
 }
@@ -49,8 +60,11 @@ native_launch_at_login_t native_launch_at_login_create_with_id_and_display_name(
 bool native_launch_at_login_is_supported(void) {
   try {
     return nativeapi::LaunchAtLogin::IsSupported();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_is_supported: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_launch_at_login_is_supported");
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_is_supported: unexpected exception");
     return false;
   }
 }
@@ -62,8 +76,11 @@ char* native_launch_at_login_get_id(native_launch_at_login_t launch_at_login) {
   }
   try {
     return to_c_str(self->GetId());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_get_id: unexpected exception: " << e.what());
+    return nullptr;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_launch_at_login_get_id");
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_get_id: unexpected exception");
     return nullptr;
   }
 }
@@ -75,8 +92,11 @@ char* native_launch_at_login_get_display_name(native_launch_at_login_t launch_at
   }
   try {
     return to_c_str(self->GetDisplayName());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_get_display_name: unexpected exception: " << e.what());
+    return nullptr;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_launch_at_login_get_display_name");
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_get_display_name: unexpected exception");
     return nullptr;
   }
 }
@@ -88,8 +108,11 @@ bool native_launch_at_login_set_display_name(native_launch_at_login_t launch_at_
   }
   try {
     return self->SetDisplayName(std::string(display_name ? display_name : ""));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_set_display_name: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_launch_at_login_set_display_name");
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_set_display_name: unexpected exception");
     return false;
   }
 }
@@ -105,8 +128,11 @@ bool native_launch_at_login_set_program(native_launch_at_login_t launch_at_login
       arguments_cpp.emplace_back(arguments.items[i] ? arguments.items[i] : "");
     }
     return self->SetProgram(std::string(executable_path ? executable_path : ""), arguments_cpp);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_set_program: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_launch_at_login_set_program");
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_set_program: unexpected exception");
     return false;
   }
 }
@@ -118,8 +144,11 @@ char* native_launch_at_login_get_executable_path(native_launch_at_login_t launch
   }
   try {
     return to_c_str(self->GetExecutablePath());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_get_executable_path: unexpected exception: " << e.what());
+    return nullptr;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_launch_at_login_get_executable_path");
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_get_executable_path: unexpected exception");
     return nullptr;
   }
 }
@@ -132,8 +161,12 @@ native_string_list_t native_launch_at_login_get_arguments(native_launch_at_login
   }
   try {
     return to_c_string_list(self->GetArguments());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_get_arguments: unexpected exception: " << e.what());
+    native_string_list_t empty = {};
+    return empty;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_launch_at_login_get_arguments");
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_get_arguments: unexpected exception");
     native_string_list_t empty = {};
     return empty;
   }
@@ -146,8 +179,11 @@ bool native_launch_at_login_enable(native_launch_at_login_t launch_at_login) {
   }
   try {
     return self->Enable();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_enable: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_launch_at_login_enable");
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_enable: unexpected exception");
     return false;
   }
 }
@@ -159,8 +195,11 @@ bool native_launch_at_login_disable(native_launch_at_login_t launch_at_login) {
   }
   try {
     return self->Disable();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_disable: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_launch_at_login_disable");
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_disable: unexpected exception");
     return false;
   }
 }
@@ -172,8 +211,11 @@ bool native_launch_at_login_is_enabled(native_launch_at_login_t launch_at_login)
   }
   try {
     return self->IsEnabled();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_is_enabled: unexpected exception: " << e.what());
+    return false;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_launch_at_login_is_enabled");
+    NATIVEAPI_LOG_ERROR("CApi", "native_launch_at_login_is_enabled: unexpected exception");
     return false;
   }
 }

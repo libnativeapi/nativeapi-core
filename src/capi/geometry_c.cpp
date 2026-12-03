@@ -4,6 +4,7 @@
 #include "geometry_c.h"
 
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <new>
 #include <optional>
@@ -13,6 +14,7 @@
 
 #include "string_utils_c.h"
 #include "user_data.h"
+#include "../foundation/log.h"
 #include "../foundation/handle_table.h"
 #include "../foundation/geometry.h"
 
@@ -38,8 +40,12 @@ native_edge_insets_t native_edge_insets_all(double value) {
   try {
     const auto cpp_result = nativeapi::EdgeInsets::All(value);
     return to_c_edge_insets(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_edge_insets_all: unexpected exception: " << e.what());
+    native_edge_insets_t result = {};
+    return result;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_edge_insets_all");
+    NATIVEAPI_LOG_ERROR("CApi", "native_edge_insets_all: unexpected exception");
     native_edge_insets_t result = {};
     return result;
   }
@@ -49,8 +55,12 @@ native_edge_insets_t native_edge_insets_symmetric(double vertical, double horizo
   try {
     const auto cpp_result = nativeapi::EdgeInsets::Symmetric(vertical, horizontal);
     return to_c_edge_insets(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_edge_insets_symmetric: unexpected exception: " << e.what());
+    native_edge_insets_t result = {};
+    return result;
   } catch (...) {
-    fprintf(stderr, "[nativeapi] %s: unexpected exception\n", "native_edge_insets_symmetric");
+    NATIVEAPI_LOG_ERROR("CApi", "native_edge_insets_symmetric: unexpected exception");
     native_edge_insets_t result = {};
     return result;
   }

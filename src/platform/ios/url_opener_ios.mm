@@ -3,6 +3,7 @@
 
 #include <dispatch/dispatch.h>
 
+#include "../../foundation/log.h"
 #include "../../url_opener.h"
 
 namespace nativeapi {
@@ -58,6 +59,7 @@ completionHandler:^(BOOL success) {
       const long wait_result =
           dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
       if (wait_result != 0) {
+        NATIVEAPI_LOG_WARN("UrlOpener", "Timed out waiting for UIApplication openURL completion");
         UrlOpenResult result;
         result.success = false;
         result.error_code = UrlOpenErrorCode::kInvocationFailed;
@@ -65,6 +67,7 @@ completionHandler:^(BOOL success) {
         return result;
       }
       if (!open_result) {
+        NATIVEAPI_LOG_WARN("UrlOpener", "UIApplication openURL failed");
         UrlOpenResult result;
         result.success = false;
         result.error_code = UrlOpenErrorCode::kInvocationFailed;
@@ -82,6 +85,7 @@ completionHandler:^(BOOL success) {
     const BOOL opened = [app openURL:target];
 #pragma clang diagnostic pop
     if (!opened) {
+      NATIVEAPI_LOG_WARN("UrlOpener", "UIApplication openURL failed");
       UrlOpenResult result;
       result.success = false;
       result.error_code = UrlOpenErrorCode::kInvocationFailed;

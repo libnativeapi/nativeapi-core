@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <optional>
 #include "../../foundation/geometry.h"
+#include "../../foundation/log.h"
 #include "../../image.h"
 #include "../../menu.h"
 #include "../../positioning_strategy.h"
@@ -314,6 +315,9 @@ TrayIcon::TrayIcon(void* tray) {
     // Create platform-specific NSStatusItem
     NSStatusBar* status_bar = [NSStatusBar systemStatusBar];
     status_item = [status_bar statusItemWithLength:NSVariableStatusItemLength];
+    if (!status_item) {
+      NATIVEAPI_LOG_ERROR("TrayIcon", "NSStatusBar statusItemWithLength returned nil");
+    }
   } else {
     status_item = (__bridge NSStatusItem*)tray;
   }

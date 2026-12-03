@@ -4,6 +4,7 @@
 #include "../../drag_source_impl.h"
 #include "../../image.h"
 #include "gtk_x11_compat_linux.h"
+#include "../../foundation/log.h"
 
 namespace nativeapi {
 
@@ -211,6 +212,7 @@ bool DragSource::Impl::Start() {
   GdkDrag* drag = gdk_drag_begin(surface, pointer, content, ToGdkAction(operation), 0.0, 0.0);
   g_object_unref(content);
   if (!drag) {
+    NATIVEAPI_LOG_WARN("DragSource", "gdk_drag_begin failed");
     return false;
   }
 
@@ -363,6 +365,7 @@ bool DragSource::Impl::Start() {
   }
   gtk_target_list_unref(targets);
   if (!context) {
+    NATIVEAPI_LOG_WARN("DragSource", "gtk_drag_begin_with_coordinates failed");
     p->Disconnect();
     return false;
   }

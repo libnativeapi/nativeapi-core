@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "../../application.h"
+#include "../../foundation/log.h"
 #include "../../foundation/dispatcher.h"
 #include "../../menu.h"
 #include "../../window_manager.h"
@@ -41,6 +42,7 @@ class Application::Impl {
     gtk_app_ = gtk_application_new("com.nativeapi.application", kFlags);
 
     if (!gtk_app_) {
+      NATIVEAPI_LOG_ERROR("Application", "gtk_application_new failed");
       return false;
     }
 
@@ -121,8 +123,7 @@ class Application::Impl {
     if (g_application_register(G_APPLICATION(gtk_app_), nullptr, &error)) {
       return true;
     }
-    std::cerr << "Failed to register application: " << (error ? error->message : "unknown error")
-              << std::endl;
+    NATIVEAPI_LOG_WARN("Application", "Failed to register application: " << (error ? error->message : "unknown error"));
     g_clear_error(&error);
     return false;
   }
@@ -133,8 +134,13 @@ class Application::Impl {
     }
 
     // Load icon from file
-    GdkPixbuf* pixbuf = gdk_pixbuf_new_from_file(icon_path.c_str(), nullptr);
+    GError* error = nullptr;
+    GdkPixbuf* pixbuf = gdk_pixbuf_new_from_file(icon_path.c_str(), &error);
     if (!pixbuf) {
+      NATIVEAPI_LOG_WARN("Application",
+                         "gdk_pixbuf_new_from_file failed for '"
+                             << icon_path << "': " << (error ? error->message : "unknown"));
+      g_clear_error(&error);
       return false;
     }
 
@@ -282,8 +288,13 @@ class Application::Impl {
       return;
     }
     last_system_brightness_ = GetSystemBrightness();
-    portal_bus_ = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr);
+    GError* error = nullptr;
+    portal_bus_ = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
     if (!portal_bus_) {
+      NATIVEAPI_LOG_WARN("Application",
+                         "g_bus_get_sync failed for brightness monitoring: "
+                             << (error ? error->message : "unknown"));
+      g_clear_error(&error);
       return;
     }
     portal_signal_id_ = g_dbus_connection_signal_subscribe(
@@ -396,8 +407,13 @@ class Application::Impl {
     if (!program_name) {
       return false;
     }
-    GDBusConnection* bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr);
+    GError* error = nullptr;
+    GDBusConnection* bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
     if (!bus) {
+      NATIVEAPI_LOG_WARN("Application",
+                         "g_bus_get_sync failed for launcher entry update: "
+                             << (error ? error->message : "unknown"));
+      g_clear_error(&error);
       return false;
     }
 
@@ -413,7 +429,13 @@ class Application::Impl {
     GVariant* parameters = g_variant_new("(sa{sv})", app_uri, &builder);
 
     gboolean ok = g_dbus_connection_emit_signal(bus, nullptr, "/", "com.canonical.Unity.LauncherEntry",
-                                                "Update", parameters, nullptr);
+                                                "Update", parameters, &error);
+    if (!ok) {
+      NATIVEAPI_LOG_WARN("Application",
+                         "Failed to emit LauncherEntry Update signal: "
+                             << (error ? error->message : "unknown"));
+      g_clear_error(&error);
+    }
     g_free(app_uri);
     g_object_unref(bus);
     return ok;

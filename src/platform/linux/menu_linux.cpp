@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <vector>
 #include "../../foundation/id_allocator.h"
+#include "../../foundation/log.h"
 #include "../../image.h"
 #include "../../menu.h"
 #include "../../window.h"
@@ -414,7 +415,7 @@ bool Menu::Open(const PositioningStrategy& strategy, Placement placement) {
   }
 
   if (strategy.GetType() == PositioningStrategy::Type::Absolute) {
-    std::cerr << "Warning: Absolute positioning strategy is not supported on Linux" << std::endl;
+    NATIVEAPI_LOG_DEBUG("Menu", "Absolute positioning strategy is not supported on Linux");
     return false;
   }
 
@@ -449,6 +450,7 @@ bool Menu::Open(const PositioningStrategy& strategy, Placement placement) {
     }
   }
   if (!parent_widget) {
+    NATIVEAPI_LOG_WARN("Menu", "No parent window available to show popover menu");
     return false;
   }
 
@@ -1259,6 +1261,7 @@ bool Menu::Open(const PositioningStrategy& strategy, Placement placement) {
   }
   if (!gdk_window) {
     // No window available (e.g., Wayland without root window) → cannot show
+    NATIVEAPI_LOG_WARN("Menu", "No GdkWindow available to show menu");
     return false;
   }
 
@@ -1267,7 +1270,7 @@ bool Menu::Open(const PositioningStrategy& strategy, Placement placement) {
   switch (strategy.GetType()) {
     case PositioningStrategy::Type::Absolute:
       // Linux does not support Absolute positioning strategy
-      std::cerr << "Warning: Absolute positioning strategy is not supported on Linux" << std::endl;
+      NATIVEAPI_LOG_DEBUG("Menu", "Absolute positioning strategy is not supported on Linux");
       return false;
 
     case PositioningStrategy::Type::CursorPosition: {

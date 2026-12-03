@@ -1,5 +1,7 @@
 #include "shortcut_portal_linux.h"
 
+#include "../../foundation/log.h"
+
 #include <gio/gio.h>
 #include <algorithm>
 #include <mutex>
@@ -220,7 +222,11 @@ struct ShortcutPortalLinux::State : std::enable_shared_from_this<State> {
     });
     Call(entry, kInterface, method, args, G_VARIANT_TYPE("(o)"),
          [this, entry, predicted_path](GVariant* reply, GError* error) {
-      if (error) { Close(entry, error->message); return; }
+      if (error) {
+        NATIVEAPI_LOG_WARN("ShortcutManager", "Portal request failed: " << error->message);
+        Close(entry, error->message);
+        return;
+      }
       const gchar* path = nullptr;
       g_variant_get(reply, "(&o)", &path);
       // The handle_token contract makes this path predictable and race-free.
@@ -364,7 +370,12 @@ struct ShortcutPortalLinux::State : std::enable_shared_from_this<State> {
     Call(entry, "org.freedesktop.DBus.Properties", "Get",
          g_variant_new("(ss)", kInterface, "version"), G_VARIANT_TYPE("(v)"),
          [this, entry](GVariant* reply, GError* error) {
-      if (error) { Close(entry, error->message); return; }
+      if (error) {
+        NATIVEAPI_LOG_WARN("ShortcutManager",
+                           "Portal GlobalShortcuts version query failed: " << error->message);
+        Close(entry, error->message);
+        return;
+      }
       GVariant* version = nullptr;
       g_variant_get(reply, "(v)", &version);
       const bool supported = g_variant_is_of_type(version, G_VARIANT_TYPE_UINT32) &&
@@ -387,7 +398,12 @@ struct ShortcutPortalLinux::State : std::enable_shared_from_this<State> {
         const bool old_portal = name &&
             (g_str_has_suffix(name, ".UnknownMethod") || g_str_has_suffix(name, ".UnknownInterface"));
         g_free(name);
-        if (!old_portal) { Close(entry, error->message); return; }
+        if (!old_portal) {
+          NATIVEAPI_LOG_WARN("ShortcutManager",
+                             "Portal host registration failed: " << error->message);
+          Close(entry, error->message);
+          return;
+        }
       }
       CheckVersion(entry);
     });
@@ -399,7 +415,14 @@ struct ShortcutPortalLinux::State : std::enable_shared_from_this<State> {
     }
     GError* error = nullptr;
     gchar* address = g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SESSION, entry->transport, &error);
-    if (!address) { Close(entry, error ? error->message : "No desktop session bus"); g_clear_error(&error); return; }
+    if (!address) {
+      NATIVEAPI_LOG_WARN("ShortcutManager",
+                         "g_dbus_address_get_for_bus_sync failed: "
+                             << (error ? error->message : "unknown"));
+      Close(entry, error ? error->message : "No desktop session bus");
+      g_clear_error(&error);
+      return;
+    }
     ++outstanding;
     g_dbus_connection_new_for_address(address,
         static_cast<GDBusConnectionFlags>(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT |
@@ -413,6 +436,10 @@ struct ShortcutPortalLinux::State : std::enable_shared_from_this<State> {
           if (auto self = item->owner.lock()) {
             --self->outstanding;
             if (item->closed.load() || self->stopping.load() || !connection) {
+              if (!connection && error) {
+                NATIVEAPI_LOG_WARN("ShortcutManager",
+                                   "g_dbus_connection_new_for_address failed: " << error->message);
+              }
               if (connection) { self->CloseConnection(connection); g_object_unref(connection); }
               self->Close(item, error ? error->message : "Registration cancelled");
             } else {

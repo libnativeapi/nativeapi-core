@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "../../foundation/id_allocator.h"
+#include "../../foundation/log.h"
 #include "../../image.h"
 #include "../../menu.h"
 #include "../../tray_icon.h"
@@ -488,8 +489,7 @@ class TrayIcon::Impl {
     }
     if (!connection_) {
       if (error) {
-        std::cerr << "[nativeapi] SNI: D-Bus session connection failed: " << error->message
-                  << std::endl;
+        NATIVEAPI_LOG_WARN("TrayIcon", "SNI: D-Bus session connection failed: " << error->message);
         g_error_free(error);
       }
       return false;
@@ -503,7 +503,7 @@ class TrayIcon::Impl {
     GDBusNodeInfo* node_info = g_dbus_node_info_new_for_xml(kSniIntrospectionXml, &error);
     if (!node_info) {
       if (error) {
-        std::cerr << "[nativeapi] SNI: Bad introspection XML: " << error->message << std::endl;
+        NATIVEAPI_LOG_WARN("TrayIcon", "SNI: Bad introspection XML: " << error->message);
         g_error_free(error);
       }
       return false;
@@ -527,8 +527,7 @@ class TrayIcon::Impl {
 
     if (registration_id_ == 0) {
       if (error) {
-        std::cerr << "[nativeapi] SNI: Object registration failed: " << error->message
-                  << std::endl;
+        NATIVEAPI_LOG_WARN("TrayIcon", "SNI: Object registration failed: " << error->message);
         g_error_free(error);
       }
       return false;
@@ -538,8 +537,7 @@ class TrayIcon::Impl {
         g_dbus_node_info_new_for_xml(kDbusMenuIntrospectionXml, &error);
     if (!menu_node_info) {
       if (error) {
-        std::cerr << "[nativeapi] SNI: Bad dbusmenu introspection XML: " << error->message
-                  << std::endl;
+        NATIVEAPI_LOG_WARN("TrayIcon", "SNI: Bad dbusmenu introspection XML: " << error->message);
         g_error_free(error);
       }
       return false;
@@ -561,8 +559,7 @@ class TrayIcon::Impl {
 
     if (menu_registration_id_ == 0) {
       if (error) {
-        std::cerr << "[nativeapi] SNI: dbusmenu object registration failed: " << error->message
-                  << std::endl;
+        NATIVEAPI_LOG_WARN("TrayIcon", "SNI: dbusmenu object registration failed: " << error->message);
         g_error_free(error);
       }
       return false;
@@ -622,7 +619,11 @@ class TrayIcon::Impl {
     GError* error = nullptr;
     g_dbus_connection_emit_signal(connection_, nullptr, "/StatusNotifierItem",
                                    "org.kde.StatusNotifierItem", signal_name, params, &error);
-    if (error) g_error_free(error);
+    if (error) {
+      NATIVEAPI_LOG_WARN("TrayIcon",
+                         "SNI: failed to emit signal '" << signal_name << "': " << error->message);
+      g_error_free(error);
+    }
   }
 
   // The host shows an exported menu itself, on a secondary click (and on GNOME
@@ -663,7 +664,11 @@ class TrayIcon::Impl {
         g_variant_new("(s@a{sv}@as)", "org.kde.StatusNotifierItem",
                       g_variant_builder_end(&changed), g_variant_builder_end(&invalidated)),
         &error);
-    if (error) g_error_free(error);
+    if (error) {
+      NATIVEAPI_LOG_WARN("TrayIcon",
+                         "SNI: failed to emit PropertiesChanged: " << error->message);
+      g_error_free(error);
+    }
   }
 
   // ── D-Bus name callbacks ──────────────────────────────────────────────────
@@ -678,7 +683,7 @@ class TrayIcon::Impl {
   static void OnNameLost(GDBusConnection*, const gchar* name, gpointer user_data) {
     Impl* self = static_cast<Impl*>(user_data);
     if (self) self->name_acquired_ = false;
-    std::cerr << "[nativeapi] SNI: lost D-Bus name " << (name ? name : "(null)") << std::endl;
+    NATIVEAPI_LOG_WARN("TrayIcon", "SNI: lost D-Bus name " << (name ? name : "(null)"));
   }
 
   static void OnWatcherAppeared(GDBusConnection* conn, const gchar*, const gchar* name_owner,
@@ -718,8 +723,7 @@ class TrayIcon::Impl {
       g_object_unref(reply);
       if (registered) return;
     }
-    std::cerr << "[nativeapi] SNI: no StatusNotifierWatcher found; tray icon may not appear"
-              << std::endl;
+    NATIVEAPI_LOG_WARN("TrayIcon", "SNI: no StatusNotifierWatcher found; tray icon may not appear");
   }
 
   // ── D-Bus method-call handler ─────────────────────────────────────────────
@@ -1383,8 +1387,7 @@ TrayIcon::TrayIcon(const std::string& identifier)
   if (pimpl_->Init()) {
     pimpl_->visible_ = true;
   } else {
-    std::cerr << "[nativeapi] TrayIcon: D-Bus initialisation failed; icon will not appear"
-              << std::endl;
+    NATIVEAPI_LOG_WARN("TrayIcon", "D-Bus initialisation failed; icon will not appear");
   }
 }
 
@@ -1521,8 +1524,9 @@ bool TrayIcon::OpenContextMenu() {
 #if NATIVEAPI_GTK4
   GdkDisplay* display = gdk_display_get_default();
   if (!linux_gtk::IsX11Display(display)) {
-    g_warning("TrayIcon::OpenContextMenu requires X11; on Wayland use "
-              "ContextMenuTrigger::Clicked or RightClicked so the tray host displays the menu");
+    NATIVEAPI_LOG_DEBUG("TrayIcon", "OpenContextMenu requires X11; on Wayland use "
+                                   "ContextMenuTrigger::Clicked or RightClicked so the tray host "
+                                   "displays the menu");
     return false;
   }
   pimpl_->local_popup_ = menu;
@@ -1530,8 +1534,9 @@ bool TrayIcon::OpenContextMenu() {
 #else
   GdkDisplay* display = gdk_display_get_default();
   if (!linux_gtk::IsX11Display(display)) {
-    g_warning("TrayIcon::OpenContextMenu requires X11; on Wayland use "
-              "ContextMenuTrigger::Clicked or RightClicked so the tray host displays the menu");
+    NATIVEAPI_LOG_DEBUG("TrayIcon", "OpenContextMenu requires X11; on Wayland use "
+                                   "ContextMenuTrigger::Clicked or RightClicked so the tray host "
+                                   "displays the menu");
     return false;
   }
   auto* widget = static_cast<GtkWidget*>(menu->GetNativeObject());
