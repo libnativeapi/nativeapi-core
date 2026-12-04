@@ -1281,6 +1281,26 @@ std::shared_ptr<Window> WindowManager::Get(WindowId id) {
   return WindowRegistry::GetInstance().Get(id);
 }
 
+// Queries a same-process window's title length without blocking indefinitely
+// when the window belongs to another thread that is not pumping messages
+// (e.g. a WinRT MediaPlayer SMTC helper window owned by a blocked worker
+// thread). Calling GetWindowTextLengthW across threads in the same process
+// dispatches WM_GETTEXTLENGTH via synchronous SendMessageW and can deadlock.
+static int TryGetWindowTextLength(HWND hwnd) {
+  if (!hwnd || !IsWindow(hwnd)) {
+    return 0;
+  }
+  if (GetWindowThreadProcessId(hwnd, nullptr) == GetCurrentThreadId()) {
+    return GetWindowTextLengthW(hwnd);
+  }
+  DWORD_PTR length = 0;
+  if (!SendMessageTimeoutW(hwnd, WM_GETTEXTLENGTH, 0, 0,
+                           SMTO_ABORTIFHUNG | SMTO_NORMAL, 50, &length)) {
+    return 0;
+  }
+  return static_cast<int>(length);
+}
+
 // Callback for EnumWindows to collect all top-level windows
 static BOOL CALLBACK EnumWindowsCallback(HWND hwnd, LPARAM lParam) {
   auto* windows = reinterpret_cast<std::vector<HWND>*>(lParam);
@@ -1288,7 +1308,7 @@ static BOOL CALLBACK EnumWindowsCallback(HWND hwnd, LPARAM lParam) {
   // Only include this process's visible windows that have a title (filters out
   // helper/background windows and every other application's windows).
   if (IsOwnProcessWindow(hwnd) && IsWindowVisible(hwnd)) {
-    int length = GetWindowTextLengthW(hwnd);
+    int length = TryGetWindowTextLength(hwnd);
     if (length > 0) {
       // Check if it's a normal window (not tool window, etc.)
       LONG exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
@@ -1348,11 +1368,15 @@ BOOL CALLBACK FindCurrentWindowCandidates(HWND hwnd, LPARAM data) {
   if (ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) {
     return TRUE;
   }
-  if (!GetPropW(hwnd, kWindowIdProperty) && GetWindowTextLengthW(hwnd) <= 0) {
+  auto* candidates = reinterpret_cast<CurrentWindowCandidates*>(data);
+  const bool visible = IsWindowVisible(hwnd) != FALSE;
+  if (!visible && (candidates->first_visible || candidates->first_hidden)) {
     return TRUE;
   }
-  auto* candidates = reinterpret_cast<CurrentWindowCandidates*>(data);
-  if (IsWindowVisible(hwnd)) {
+  if (!GetPropW(hwnd, kWindowIdProperty) && TryGetWindowTextLength(hwnd) <= 0) {
+    return TRUE;
+  }
+  if (visible) {
     if (!candidates->first_visible) {
       candidates->first_visible = hwnd;
     }
