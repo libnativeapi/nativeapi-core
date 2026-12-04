@@ -23,6 +23,9 @@ HBRUSH g_green_brush = nullptr;
 int g_size_count = 0;
 int g_last_size_w = 0;
 int g_last_size_h = 0;
+int g_flutter_view_size_count = 0;
+int g_flutter_view_last_w = 0;
+int g_flutter_view_last_h = 0;
 bool g_watching_top_band = false;
 bool g_top_band_polluted = false;
 
@@ -50,6 +53,16 @@ LRESULT CALLBACK OuterWatchProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp, U
     }
   }
   return r;
+}
+
+LRESULT CALLBACK FlutterViewProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
+  if (message == WM_SIZE) {
+    ++g_flutter_view_size_count;
+    g_flutter_view_last_w = LOWORD(lp);
+    g_flutter_view_last_h = HIWORD(lp);
+    return 0;
+  }
+  return DefWindowProcW(hwnd, message, wp, lp);
 }
 
 LRESULT CALLBACK HostProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
@@ -241,6 +254,42 @@ int main() {
             (post_max_client.bottom - post_max_client.top) == max_h,
         "maximized -> fullscreen -> maximized restores child surface to work area");
 
+  // 4. Regression for libnativeapi/nativeapi#79: FLUTTERVIEW child must receive
+  //    a deferred WM_SIZE on the next message-loop turn (after SetFullScreen
+  //    returns) and again after WM_DWMNCRENDERINGCHANGED, even when its HWND
+  //    rect already matches the parent client area.
+  ShowWindow(hwnd, SW_RESTORE);
+  Pump();
+  WNDCLASSW fv_cls = {};
+  fv_cls.lpfnWndProc = FlutterViewProc;
+  fv_cls.hInstance = cls.hInstance;
+  fv_cls.lpszClassName = L"FLUTTERVIEW";
+  RegisterClassW(&fv_cls);
+  HWND flutter_view = CreateWindowW(L"FLUTTERVIEW", L"", WS_CHILD, 0, 0, 100, 100, hwnd, nullptr,
+                                    cls.hInstance, nullptr);
+  Check(flutter_view != nullptr, "created FLUTTERVIEW child window");
+
+  g_flutter_view_size_count = 0;
+  window.SetFullScreen(true);
+  const int fv_count_after_sync_enter = g_flutter_view_size_count;
+  Pump();
+  const int fv_count_after_deferred_enter = g_flutter_view_size_count;
+  Check(fv_count_after_sync_enter > 0 && fv_count_after_deferred_enter > fv_count_after_sync_enter &&
+            g_flutter_view_last_w == mon_w && g_flutter_view_last_h == mon_h &&
+            ChildMatchesClient(hwnd, flutter_view),
+        "enter fullscreen delivers both immediate and deferred WM_SIZE to FLUTTERVIEW");
+
+  window.SetFullScreen(false);
+  const int fv_count_after_sync_exit = g_flutter_view_size_count;
+  Pump();
+  const int fv_count_after_deferred_exit = g_flutter_view_size_count;
+  Check(fv_count_after_sync_exit > fv_count_after_deferred_enter &&
+            fv_count_after_deferred_exit > fv_count_after_sync_exit &&
+            g_flutter_view_last_w == initial_w && g_flutter_view_last_h == initial_h &&
+            ChildMatchesClient(hwnd, flutter_view),
+        "exit fullscreen delivers both immediate and deferred WM_SIZE to FLUTTERVIEW");
+
+  DestroyWindow(flutter_view);
   DestroyWindow(hwnd);
   DeleteObject(g_green_brush);
   return failures ? 1 : 0;
