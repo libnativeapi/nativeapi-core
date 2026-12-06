@@ -110,12 +110,38 @@ class WindowManager : public EventEmitter<WindowEvent> {
   std::vector<std::shared_ptr<Window>> GetAll();
 
   /**
-   * @brief Get the currently active/focused window
+   * @brief Get the currently active/focused window of this application
    *
-   * Returns the window that currently has keyboard focus and is active.
-   * This is typically the window that the user is currently interacting with.
+   * Selects the application's active/focused window when one exists, and on
+   * desktop platforms falls back to another application window when the app is
+   * unfocused or before the first window is shown.
    *
-   * @return Shared pointer to the current Window instance, or nullptr if no window is active
+   * Platform selection rules:
+   * - macOS: Returns the application's main `NSWindow`, falling back to the
+   *   first window in `NSApplication.windows` when no window is main (such as
+   *   when the app is unfocused). Returns nullptr if the app has no windows.
+   * - Windows: Prefers the thread's active window, then the process's
+   *   foreground root window, then the last focused window tracked by this
+   *   process; otherwise falls back to the first visible and then first hidden
+   *   top-level application window (ignoring tool and no-activate windows).
+   *   Returns nullptr if no matching top-level window exists.
+   * - Linux (GTK3/GTK4): Prefers the active top-level `GtkWindow`, falling
+   *   back to the first visible and then first hidden realized top-level
+   *   window. Returns nullptr if no GDK display or realized top-level window
+   *   exists.
+   * - iOS: Returns the first focused (key) window in the registry, or nullptr
+   *   when no window is focused.
+   * - Android: Returns the first registered window, or nullptr if none is
+   *   registered.
+   * - OpenHarmony: Prefers the focused attached window, falling back to the
+   *   main window, or nullptr if no window is attached.
+   *
+   * In multi-window applications, the returned window changes as focus moves
+   * and may fall back to an arbitrary window when unfocused. Obtain and pass a
+   * specific Window handle explicitly when targeting a known window.
+   *
+   * @return Shared pointer to the selected Window instance, or nullptr if no
+   *         eligible window is available
    *
    * @code
    * auto current = WindowManager::GetInstance().GetCurrent();
@@ -169,24 +195,60 @@ class WindowManager : public EventEmitter<WindowEvent> {
   using WindowWillShowHook = std::function<void(WindowId)>;
   using WindowWillHideHook = std::function<void(WindowId)>;
 
-  // Set or clear single hooks (pass std::nullopt to clear)
+  /**
+   * @brief Sets or clears the hook invoked before a native window is shown.
+   * @param hook Callback receiving the target WindowId, or std::nullopt to clear.
+   */
   void SetWillShowHook(std::optional<WindowWillShowHook> hook);
+
+  /**
+   * @brief Sets or clears the hook invoked before a native window is hidden.
+   * @param hook Callback receiving the target WindowId, or std::nullopt to clear.
+   */
   void SetWillHideHook(std::optional<WindowWillHideHook> hook);
 
-  // Check if hooks are set
+  /**
+   * @brief Checks whether a will-show hook is currently registered.
+   * @return true if a will-show hook is set, false otherwise.
+   */
   bool HasWillShowHook() const;
+
+  /**
+   * @brief Checks whether a will-hide hook is currently registered.
+   * @return true if a will-hide hook is set, false otherwise.
+   */
   bool HasWillHideHook() const;
 
-  // Called by platform layer BEFORE the actual show/hide happens
+  /**
+   * @brief Invokes the registered will-show hook for a window, if any.
+   *
+   * Called by the platform layer before the native show operation runs.
+   * @param id The WindowId of the window about to be shown.
+   */
   void HandleWillShow(WindowId id);
+
+  /**
+   * @brief Invokes the registered will-hide hook for a window, if any.
+   *
+   * Called by the platform layer before the native hide operation runs.
+   * @param id The WindowId of the window about to be hidden.
+   */
   void HandleWillHide(WindowId id);
 
   /**
-   * Call the platform's original show/hide implementations for a window,
-   * bypassing swizzled paths. Returns true if successfully invoked.
-   * On unsupported platforms, these return false.
+   * @brief Calls the platform's original show implementation for a window,
+   *        bypassing swizzled hook paths.
+   * @param id The WindowId of the window to show.
+   * @return true if successfully invoked, false on unsupported platforms or failure.
    */
   bool CallOriginalShow(WindowId id);
+
+  /**
+   * @brief Calls the platform's original hide implementation for a window,
+   *        bypassing swizzled hook paths.
+   * @param id The WindowId of the window to hide.
+   * @return true if successfully invoked, false on unsupported platforms or failure.
+   */
   bool CallOriginalHide(WindowId id);
 
  protected:

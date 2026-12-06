@@ -346,21 +346,38 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
   Window();
 
   /**
-   * @brief Constructor that wraps an existing native window object.
+   * @brief Wraps an existing platform-specific native window handle.
    *
-   * @param window Pointer to an existing platform-specific window object
-   * @note The Window instance takes ownership of the native window object.
-   *       On OpenHarmony the argument is a borrowed opaque token returned by
-   *       an attached Window's GetNativeObject(), not an OHNativeWindow surface
-   *       or a napi_value. The host retains native ownership.
+   * Creates a Window wrapper around an already-existing native window rather
+   * than creating a new OS window. Wrapping reuses the WindowId already
+   * attached to the native window (or allocates and attaches one on first
+   * wrap), so the resulting wrapper compares equal by ID to windows returned
+   * by WindowManager.
+   *
+   * Accepted handle types by platform:
+   * - macOS: `NSWindow*`
+   * - Windows: `HWND`
+   * - Linux: `GtkWindow*` (`GtkWidget*`; GTK3 also accepts `GdkWindow*`)
+   * - iOS: `UIWindow*`
+   * - Android: `ANativeWindow*`
+   * - OpenHarmony: borrowed opaque token returned by an attached Window's
+   *   GetNativeObject(), not an `OHNativeWindow` surface or a `napi_value`
+   *
+   * @param native_window Pointer to an existing platform-specific window handle.
+   * @note Ownership and lifecycle: The caller or host (for example, a Flutter
+   *       runner or window controller) retains ownership of the underlying
+   *       native window. Destroying or disposing the wrapper releases only the
+   *       wrapper handle, its event listeners, and per-wrapper hooks (on macOS,
+   *       dropping the wrapper's retain on the `NSWindow`); it does not close
+   *       or destroy the native window. Call Close() to request closing it.
    */
   Window(void* native_window);
 
   /**
-   * @brief Virtual destructor ensures proper cleanup of resources.
+   * @brief Virtual destructor releases the wrapper and its event listeners.
    *
-   * Destroys the window and releases all associated resources including
-   * the native window object.
+   * Shuts down the wrapper's event emitter and unregisters per-wrapper hooks
+   * without closing or destroying the underlying native window.
    */
   virtual ~Window();
   Window(const Window&) = delete;
@@ -1386,6 +1403,11 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
    * Returns false when unsupported or the native window has been destroyed.
    */
   bool SetTitleBarColors(const Color& background, const Color& foreground);
+
+  /** Resets custom caption and caption-button colors to the system defaults.
+   * Windows WinUI3 backend only.
+   * Returns false when unsupported or the native window has been destroyed.
+   */
   bool ResetTitleBarColors();
 
   /**
@@ -2592,6 +2614,10 @@ class WindowCloseRequestedEvent : public WindowEvent {
  public:
   WindowCloseRequestedEvent(WindowId window_id, std::shared_ptr<EventRequest> request)
       : WindowEvent(window_id), request_(std::move(request)) {}
+  /**
+   * Returns the shared close request, which observers can cancel or hold when
+   * cancelable.
+   */
   std::shared_ptr<EventRequest> GetRequest() const { return request_; }
   std::string GetTypeName() const override { return "WindowCloseRequestedEvent"; }
  private:

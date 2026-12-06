@@ -6,7 +6,9 @@ namespace nativeapi {
  * Point is a 2D point in the coordinate system.
  */
 struct Point {
+  /** Horizontal coordinate, in logical pixels. */
   double x;
+  /** Vertical coordinate, in logical pixels. */
   double y;
 };
 
@@ -14,7 +16,9 @@ struct Point {
  * Size is a 2D size in the coordinate system.
  */
 struct Size {
+  /** Horizontal extent, in logical pixels. */
   double width;
+  /** Vertical extent, in logical pixels. */
   double height;
 };
 
@@ -22,9 +26,13 @@ struct Size {
  * Rectangle is a 2D rectangle in the coordinate system.
  */
 struct Rectangle {
+  /** Horizontal coordinate of the top-left corner, in logical pixels. */
   double x;
+  /** Vertical coordinate of the top-left corner, in logical pixels. */
   double y;
+  /** Width of the rectangle, in logical pixels. */
   double width;
+  /** Height of the rectangle, in logical pixels. */
   double height;
 };
 
@@ -33,9 +41,13 @@ struct Rectangle {
  * points: the space a View keeps between its edges and its content.
  */
 struct EdgeInsets {
+  /** Distance from the top edge, in logical points. */
   double top;
+  /** Distance from the right edge, in logical points. */
   double right;
+  /** Distance from the bottom edge, in logical points. */
   double bottom;
+  /** Distance from the left edge, in logical points. */
   double left;
 
   /** The same inset on every edge. */
