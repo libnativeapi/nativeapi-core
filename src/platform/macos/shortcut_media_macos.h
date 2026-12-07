@@ -5,7 +5,9 @@
 #import <Carbon/Carbon.h>
 #import <IOKit/hidsystem/ev_keymap.h>
 #import <IOKit/hidsystem/IOLLEvent.h>
+#if !defined(NATIVEAPI_EXCLUDE_SHORTCUT_MEDIA)
 #import <IOKit/hidsystem/IOHIDLib.h>
+#endif
 
 #include <charconv>
 #include <functional>
@@ -62,6 +64,20 @@ inline UInt32 MacMediaModifiers(NSEventModifierFlags flags) {
   if (flags & NSEventModifierFlagFunction) result |= kEventKeyModifierFnMask;
   return result;
 }
+
+#if defined(NATIVEAPI_EXCLUDE_SHORTCUT_MEDIA)
+
+class MacMediaShortcuts {
+ public:
+  using Delivery = std::function<bool(ShortcutId, int)>;
+  explicit MacMediaShortcuts(Delivery) {}
+  ~MacMediaShortcuts() = default;
+
+  bool Add(ShortcutId, uint32_t, UInt32, ShortcutScope) { return false; }
+  bool Remove(ShortcutId) { return false; }
+};
+
+#else
 
 class MacMediaShortcuts {
  public:
@@ -361,4 +377,6 @@ class MacMediaShortcuts {
   Group global_;
   Group application_;
 };
+
+#endif
 }  // namespace nativeapi::detail

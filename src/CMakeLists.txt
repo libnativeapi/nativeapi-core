@@ -8,6 +8,8 @@ project(nativeapi VERSION 0.0.1 LANGUAGES CXX)
 option(NATIVEAPI_ENABLE_WINUI3 "Use WinUI 3 for Windows UI components (MSVC only)" OFF)
 set(NATIVEAPI_LINUX_BACKEND "GTK4" CACHE STRING "Linux GTK backend (GTK4 or GTK3)")
 set_property(CACHE NATIVEAPI_LINUX_BACKEND PROPERTY STRINGS GTK4 GTK3)
+set(NATIVEAPI_INCLUDE_MODULES "" CACHE STRING "Comma/semicolon-separated module stems to include (with automatic dependency resolution)")
+set(NATIVEAPI_EXCLUDE_MODULES "" CACHE STRING "Comma/semicolon-separated module stems or features to exclude")
 
 # Enable Objective-C++
 if(APPLE)
@@ -64,12 +66,26 @@ else()
     set(PLATFORM_SOURCES "")
 endif()
 
+# Apply optional module include/exclude filtering before creating the library target.
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ModuleFilter.cmake")
+nativeapi_filter_modules(
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  COMMON_SOURCES
+  CAPI_SOURCES
+  PLATFORM_SOURCES
+  NATIVEAPI_MODULE_DEFINES
+)
+
 # Add library target
 add_library(nativeapi STATIC
   ${COMMON_SOURCES}
   ${PLATFORM_SOURCES}
   ${CAPI_SOURCES}
 )
+
+if(NATIVEAPI_MODULE_DEFINES)
+  target_compile_definitions(nativeapi PUBLIC ${NATIVEAPI_MODULE_DEFINES})
+endif()
 
 if(NATIVEAPI_ENABLE_WINUI3)
   include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/WinUI3.cmake")
