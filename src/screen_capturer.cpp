@@ -24,7 +24,8 @@ bool ScreenCapturer::IsSourceSelectionSupported() {
   catch (...) { return false; }
 }
 bool ScreenCapturer::IsDirectCaptureSupported(CaptureSourceType type) {
-  return (type == CaptureSourceType::Display || type == CaptureSourceType::Window) && IsSupported();
+  try { return IsSupported() && detail::CaptureDirectSupported(type); }
+  catch (...) { return false; }
 }
 void ScreenCapturer::SelectSource(const CaptureSourceSelectionOptions& options,
     std::function<void(bool, std::shared_ptr<CaptureSource>)> callback) {

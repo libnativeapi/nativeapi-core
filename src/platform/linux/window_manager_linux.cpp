@@ -172,13 +172,21 @@ static void OnGtk4SurfaceStateChanged(GdkToplevel* toplevel, GParamSpec*, gpoint
   }
 }
 
-static void OnGtk4SurfaceSizeChanged(GdkSurface* surface, GParamSpec*, gpointer data) {
-  auto* win = static_cast<GtkWindow*>(data);
+static void GetGtk4WindowSize(GtkWindow* win, int& w, int& h) {
+  w = gtk_widget_get_width(GTK_WIDGET(win));
+  h = gtk_widget_get_height(GTK_WIDGET(win));
+  if (w <= 0 || h <= 0) {
+    gtk_window_get_default_size(win, &w, &h);
+  }
+}
+
+static void EmitGtk4WindowResizedIfChanged(GtkWindow* win) {
   auto it = g_tracked_windows.find(win);
   if (it == g_tracked_windows.end()) return;
-  const int w = gdk_surface_get_width(surface);
-  const int h = gdk_surface_get_height(surface);
-  if (w == it->second.width && h == it->second.height) return;
+  int w = 0;
+  int h = 0;
+  GetGtk4WindowSize(win, w, h);
+  if (w <= 0 || h <= 0 || (w == it->second.width && h == it->second.height)) return;
   it->second.width = w;
   it->second.height = h;
   if (g_window_signal_fn && g_window_signal_context) {
@@ -186,12 +194,19 @@ static void OnGtk4SurfaceSizeChanged(GdkSurface* surface, GParamSpec*, gpointer 
   }
 }
 
+static void OnGtk4WindowSizeChanged(GtkWindow* win, GParamSpec*, gpointer) {
+  EmitGtk4WindowResizedIfChanged(win);
+}
+
+static void OnGtk4SurfaceSizeChanged(GdkSurface*, GParamSpec*, gpointer data) {
+  EmitGtk4WindowResizedIfChanged(static_cast<GtkWindow*>(data));
+}
+
 static void AttachSurfaceHandlers(GtkWindow* win, TrackedWindow& info) {
   GdkSurface* surface = gtk_native_get_surface(GTK_NATIVE(win));
   if (!surface || surface == info.surface) return;
   info.surface = surface;
-  info.width = gdk_surface_get_width(surface);
-  info.height = gdk_surface_get_height(surface);
+  GetGtk4WindowSize(win, info.width, info.height);
   if (GDK_IS_TOPLEVEL(surface)) {
     info.minimized = (gdk_toplevel_get_state(GDK_TOPLEVEL(surface)) & GDK_TOPLEVEL_STATE_MINIMIZED) != 0;
     info.surface_handlers.push_back(
@@ -226,6 +241,7 @@ static void TrackGtk4Window(GtkWindow* win, bool seed_existing) {
   info.maximized = gtk_window_is_maximized(win) != FALSE;
   info.fullscreened = gtk_window_is_fullscreen(win) != FALSE;
   info.scale = gtk_widget_get_scale_factor(GTK_WIDGET(win));
+  GetGtk4WindowSize(win, info.width, info.height);
   info.shown = seed_existing && gtk_widget_get_mapped(GTK_WIDGET(win)) != FALSE;
   info.window_handlers.push_back(
       g_signal_connect(win, "notify::is-active", G_CALLBACK(OnGtk4WindowActiveChanged), nullptr));
@@ -235,6 +251,10 @@ static void TrackGtk4Window(GtkWindow* win, bool seed_existing) {
       g_signal_connect(win, "notify::fullscreened", G_CALLBACK(OnGtk4WindowFullscreenedChanged), nullptr));
   info.window_handlers.push_back(
       g_signal_connect(win, "notify::scale-factor", G_CALLBACK(OnGtk4WindowScaleChanged), nullptr));
+  info.window_handlers.push_back(
+      g_signal_connect(win, "notify::default-width", G_CALLBACK(OnGtk4WindowSizeChanged), nullptr));
+  info.window_handlers.push_back(
+      g_signal_connect(win, "notify::default-height", G_CALLBACK(OnGtk4WindowSizeChanged), nullptr));
   info.window_handlers.push_back(
       g_signal_connect(win, "map", G_CALLBACK(OnGtk4WindowMap), nullptr));
   if (gtk_widget_get_realized(GTK_WIDGET(win))) {

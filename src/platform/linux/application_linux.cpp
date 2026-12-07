@@ -27,7 +27,9 @@ class Application::Impl {
   bool Initialize() {
     // Initialize GTK
 #if NATIVEAPI_GTK4
-    linux_gtk::InitCheck();
+    if (linux_gtk::InitCheck()) {
+      linux_gtk::TryInitLibadwaita();
+    }
 #else
     gtk_init(nullptr, nullptr);
 #endif
@@ -85,6 +87,11 @@ class Application::Impl {
     GtkWidget* widget = static_cast<GtkWidget*>(window->GetNativeObject());
     if (widget && GTK_IS_WINDOW(widget)) {
       gtk_application_add_window(GTK_APPLICATION(gtk_app_), GTK_WINDOW(widget));
+#if NATIVEAPI_GTK4
+      if (menubar_ && GTK_IS_APPLICATION_WINDOW(widget)) {
+        gtk_application_window_set_show_menubar(GTK_APPLICATION_WINDOW(widget), TRUE);
+      }
+#endif
     } else {
       // No window to keep it alive: fall back to an explicit hold.
       g_application_hold(G_APPLICATION(gtk_app_));
@@ -183,6 +190,45 @@ class Application::Impl {
   }
 
   bool SetBrightness(Brightness brightness) {
+#if NATIVEAPI_GTK4
+    linux_gtk::TryInitLibadwaita();
+    if (linux_gtk::HasLibadwaita()) {
+      // AdwColorScheme: 0 = DEFAULT, 1 = FORCE_LIGHT, 4 = FORCE_DARK
+      int adw_scheme = 0;
+      if (brightness == Brightness::Light) {
+        adw_scheme = 1;
+      } else if (brightness == Brightness::Dark) {
+        adw_scheme = 4;
+      }
+      if (linux_gtk::SetLibadwaitaColorScheme(adw_scheme)) {
+        return true;
+      }
+    }
+
+    GtkSettings* settings = gtk_settings_get_default();
+    if (!settings) {
+      return false;
+    }
+
+#if GTK_CHECK_VERSION(4, 20, 0)
+    GtkInterfaceColorScheme scheme = GTK_INTERFACE_COLOR_SCHEME_DEFAULT;
+    if (brightness == Brightness::Light) {
+      scheme = GTK_INTERFACE_COLOR_SCHEME_LIGHT;
+    } else if (brightness == Brightness::Dark) {
+      scheme = GTK_INTERFACE_COLOR_SCHEME_DARK;
+    }
+    g_object_set(settings, "gtk-interface-color-scheme", scheme, nullptr);
+    return true;
+#else
+    if (brightness == Brightness::System) {
+      gtk_settings_reset_property(settings, "gtk-application-prefer-dark-theme");
+      return true;
+    }
+    const gboolean dark = brightness == Brightness::Dark;
+    g_object_set(settings, "gtk-application-prefer-dark-theme", dark, nullptr);
+    return true;
+#endif
+#else
     GtkSettings* settings = gtk_settings_get_default();
     if (!settings) {
       return false;
@@ -217,6 +263,7 @@ class Application::Impl {
       g_free(theme_name);
     }
     return true;
+#endif
   }
 
   Brightness GetSystemBrightness() const {
@@ -319,6 +366,35 @@ class Application::Impl {
       return false;
     }
 
+#if NATIVEAPI_GTK4
+    if (!gtk_app_) {
+      return false;
+    }
+    if (!g_application_get_is_registered(G_APPLICATION(gtk_app_)) && !Register()) {
+      return false;
+    }
+
+    linux_gtk::UnbindMenuBarFromApplication(gtk_app_, menubar_actions_);
+    if (!linux_gtk::BindMenuBarToApplication(gtk_app_, menu, menubar_actions_)) {
+      return false;
+    }
+
+    void* native = menu->GetNativeObject();
+    if (!native || !G_IS_MENU_MODEL(native)) {
+      linux_gtk::UnbindMenuBarFromApplication(gtk_app_, menubar_actions_);
+      return false;
+    }
+
+    gtk_application_set_menubar(gtk_app_, G_MENU_MODEL(native));
+    menubar_ = std::move(menu);
+
+    for (GList* l = gtk_application_get_windows(gtk_app_); l != nullptr; l = l->next) {
+      if (GTK_IS_APPLICATION_WINDOW(l->data)) {
+        gtk_application_window_set_show_menubar(GTK_APPLICATION_WINDOW(l->data), TRUE);
+      }
+    }
+    return true;
+#else
     // Get the native menu handle
     GtkWidget* gtk_menu = static_cast<GtkWidget*>(menu->GetNativeObject());
     if (!gtk_menu) {
@@ -332,6 +408,7 @@ class Application::Impl {
     // TODO: Consider implementing GMenuModel-based menus in the future.
 
     return false;  // Not supported with legacy GtkMenu
+#endif
   }
 
   void CleanupEventMonitoring() {
@@ -340,6 +417,11 @@ class Application::Impl {
     single_instance_.ReleaseLock();
 
     if (gtk_app_) {
+#if NATIVEAPI_GTK4
+      linux_gtk::UnbindMenuBarFromApplication(gtk_app_, menubar_actions_);
+      gtk_application_set_menubar(gtk_app_, nullptr);
+      menubar_.reset();
+#endif
       g_object_unref(gtk_app_);
       gtk_app_ = nullptr;
     }
@@ -370,6 +452,10 @@ class Application::Impl {
   GDBusConnection* portal_bus_ = nullptr;
   guint portal_signal_id_ = 0;
   Brightness last_system_brightness_ = Brightness::System;
+#if NATIVEAPI_GTK4
+  std::shared_ptr<Menu> menubar_;
+  std::vector<std::string> menubar_actions_;
+#endif
 
   static void OnPortalSettingChanged(GDBusConnection*,
                                      const gchar*,

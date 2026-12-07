@@ -166,33 +166,96 @@ cairo_region_t* BuildPolygonRegion(const std::shared_ptr<WindowShape>& shape) {
   return cairo_region_create_rectangle(&rect);
 }
 
+std::string FormatCssRgba(const Color& color) {
+  gchar alpha_buf[G_ASCII_DTOSTR_BUF_SIZE];
+  g_ascii_formatd(alpha_buf, sizeof(alpha_buf), "%.4f", color.a / 255.0);
+  return "rgba(" + std::to_string(color.r) + ", " + std::to_string(color.g) + ", " +
+         std::to_string(color.b) + ", " + alpha_buf + ")";
+}
+
 }  // namespace
 
 class Window::Impl {
  public:
-  explicit Impl(GtkWidget* widget) : widget_(widget) {
+  explicit Impl(GtkWidget* widget, WindowId window_id) : widget_(widget) {
     if (widget_) {
       g_object_add_weak_pointer(G_OBJECT(widget_), reinterpret_cast<gpointer*>(&widget_));
       map_handler_id_ = g_signal_connect(widget_, "map", G_CALLBACK(OnMap), this);
+      if (window_id != IdAllocator::kInvalidId) {
+        window_css_class_ = "nativeapi-win-" + std::to_string(window_id);
+        gtk_widget_add_css_class(widget_, window_css_class_.c_str());
+      }
     }
   }
 
   ~Impl() {
-    if (bg_css_provider_) {
-      if (widget_ && GTK_IS_WIDGET(widget_)) {
-        G_GNUC_BEGIN_IGNORE_DEPRECATIONS
-        gtk_style_context_remove_provider(gtk_widget_get_style_context(widget_),
-                                          GTK_STYLE_PROVIDER(bg_css_provider_));
-        G_GNUC_END_IGNORE_DEPRECATIONS
-      }
-      g_object_unref(bg_css_provider_);
-      bg_css_provider_ = nullptr;
-    }
+    RemoveDisplayProvider(bg_css_provider_, bg_css_display_);
+    RemoveDisplayProvider(titlebar_css_provider_, titlebar_css_display_);
     if (widget_) {
       if (map_handler_id_ && g_signal_handler_is_connected(widget_, map_handler_id_)) {
         g_signal_handler_disconnect(widget_, map_handler_id_);
       }
       g_object_remove_weak_pointer(G_OBJECT(widget_), reinterpret_cast<gpointer*>(&widget_));
+    }
+  }
+
+  void RemoveDisplayProvider(GtkCssProvider*& provider, GdkDisplay*& display) {
+    if (provider) {
+      if (display && GDK_IS_DISPLAY(display)) {
+        gtk_style_context_remove_provider_for_display(display, GTK_STYLE_PROVIDER(provider));
+      }
+      g_object_unref(provider);
+      provider = nullptr;
+    }
+    if (display) {
+      g_object_remove_weak_pointer(G_OBJECT(display), reinterpret_cast<gpointer*>(&display));
+      display = nullptr;
+    }
+  }
+
+  bool EnsureDisplayProvider(GtkCssProvider*& provider, GdkDisplay*& display, guint priority) {
+    if (!widget_ || !GTK_IS_WIDGET(widget_)) {
+      return false;
+    }
+    if (provider) {
+      return true;
+    }
+    GdkDisplay* widget_display = gtk_widget_get_display(widget_);
+    if (!widget_display) {
+      widget_display = gdk_display_get_default();
+    }
+    if (!widget_display) {
+      return false;
+    }
+    provider = gtk_css_provider_new();
+    display = widget_display;
+    g_object_add_weak_pointer(G_OBJECT(display), reinterpret_cast<gpointer*>(&display));
+    gtk_style_context_add_provider_for_display(display, GTK_STYLE_PROVIDER(provider), priority);
+    return true;
+  }
+
+  void SyncHeaderBar() {
+    if (!widget_ || !GTK_IS_WINDOW(widget_)) {
+      return;
+    }
+    GtkWindow* win = GTK_WINDOW(widget_);
+    const bool hidden =
+        (title_bar_style_ == TitleBarStyle::Hidden) || (gtk_window_get_decorated(win) == FALSE);
+    if (hidden) {
+      if (gtk_window_get_titlebar(win) != nullptr) {
+        gtk_window_set_titlebar(win, nullptr);
+      }
+      return;
+    }
+
+    GtkWidget* titlebar = gtk_window_get_titlebar(win);
+    if (!titlebar && (linux_gtk::HasLibadwaita() || has_titlebar_colors_)) {
+      titlebar = gtk_header_bar_new();
+      gtk_window_set_titlebar(win, titlebar);
+    }
+    if (titlebar && GTK_IS_HEADER_BAR(titlebar)) {
+      gtk_header_bar_set_show_title_buttons(GTK_HEADER_BAR(titlebar),
+                                            control_buttons_visible_ ? TRUE : FALSE);
     }
   }
 
@@ -257,7 +320,12 @@ class Window::Impl {
 
   GtkWidget* widget_ = nullptr;
   gulong map_handler_id_ = 0;
+  std::string window_css_class_;
   GtkCssProvider* bg_css_provider_ = nullptr;
+  GdkDisplay* bg_css_display_ = nullptr;
+  GtkCssProvider* titlebar_css_provider_ = nullptr;
+  GdkDisplay* titlebar_css_display_ = nullptr;
+  bool has_titlebar_colors_ = false;
 
   Size min_size_{0, 0};
   Size max_size_{0, 0};
@@ -314,12 +382,25 @@ Window::Window(void* native_window) {
   if (!gdk_display_get_default()) {
     linux_gtk::InitCheck();
   }
+  if (gdk_display_get_default()) {
+    linux_gtk::TryInitLibadwaita();
+  }
   GtkWidget* widget = nullptr;
+  bool created_new_window = false;
   if (native_window && GTK_IS_WINDOW(native_window)) {
     widget = GTK_WIDGET(native_window);
   } else if (gdk_display_get_default()) {
-    widget = gtk_window_new();
+    GApplication* def_app = g_application_get_default();
+    if (def_app && GTK_IS_APPLICATION(def_app)) {
+      widget = gtk_application_window_new(GTK_APPLICATION(def_app));
+      if (widget && gtk_application_get_menubar(GTK_APPLICATION(def_app)) != nullptr) {
+        gtk_application_window_set_show_menubar(GTK_APPLICATION_WINDOW(widget), TRUE);
+      }
+    } else {
+      widget = gtk_window_new();
+    }
     if (widget) {
+      created_new_window = true;
       gtk_window_set_default_size(GTK_WINDOW(widget), 800, 600);
     } else {
       NATIVEAPI_LOG_ERROR("Window", "Failed to create GTK window");
@@ -328,6 +409,7 @@ Window::Window(void* native_window) {
     NATIVEAPI_LOG_ERROR("Window", "No display available for window creation");
   }
 
+  WindowId allocated_id = IdAllocator::kInvalidId;
   if (widget) {
     gpointer existing_id = g_object_get_data(G_OBJECT(widget), kWindowIdKey);
     if (!existing_id) {
@@ -336,10 +418,16 @@ Window::Window(void* native_window) {
         g_object_set_data(G_OBJECT(widget), kWindowIdKey,
                           reinterpret_cast<gpointer>(static_cast<uintptr_t>(id)));
       }
+      allocated_id = id;
+    } else {
+      allocated_id = static_cast<WindowId>(reinterpret_cast<uintptr_t>(existing_id));
     }
   }
 
-  pimpl_ = std::make_unique<Impl>(widget);
+  pimpl_ = std::make_unique<Impl>(widget, allocated_id);
+  if (created_new_window) {
+    pimpl_->SyncHeaderBar();
+  }
   ObserveGtk4WindowProperties(widget);
   detail::WindowPropertyDispatch::Refresh(*this);
   detail::WindowPropertyDispatch::RefreshOcclusion(*this);
@@ -805,11 +893,52 @@ std::string Window::GetTitle() const {
   return "";
 }
 
+bool Window::SetTitleBarColors(const Color& background, const Color& foreground) {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_) ||
+      gtk_widget_in_destruction(pimpl_->widget_)) {
+    return false;
+  }
+  pimpl_->has_titlebar_colors_ = true;
+  pimpl_->SyncHeaderBar();
+  if (!pimpl_->EnsureDisplayProvider(pimpl_->titlebar_css_provider_, pimpl_->titlebar_css_display_,
+                                     GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1)) {
+    return false;
+  }
+  const std::string selector =
+      pimpl_->window_css_class_.empty() ? "window" : ("window." + pimpl_->window_css_class_);
+  const std::string bg = FormatCssRgba(background);
+  const std::string fg = FormatCssRgba(foreground);
+  const std::string css =
+      selector + " headerbar, " + selector + " headerbar.titlebar { background-color: " + bg +
+      "; background-image: none; color: " + fg + "; } " + selector + " headerbar .title, " +
+      selector + " headerbar label, " + selector + " headerbar windowcontrols button { color: " +
+      fg + "; }";
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  gtk_css_provider_load_from_data(pimpl_->titlebar_css_provider_, css.c_str(), -1);
+  G_GNUC_END_IGNORE_DEPRECATIONS
+  return true;
+}
+
+bool Window::ResetTitleBarColors() {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_) ||
+      gtk_widget_in_destruction(pimpl_->widget_)) {
+    return false;
+  }
+  pimpl_->has_titlebar_colors_ = false;
+  pimpl_->RemoveDisplayProvider(pimpl_->titlebar_css_provider_, pimpl_->titlebar_css_display_);
+  return true;
+}
+
 bool Window::SetFrameless(bool is_frameless) {
   if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
     return false;
   }
+  pimpl_->title_bar_style_ = is_frameless ? TitleBarStyle::Hidden : TitleBarStyle::Normal;
+  g_object_set_data(G_OBJECT(pimpl_->widget_), "NativeAPIGtk4TitleBarStyle",
+                    GINT_TO_POINTER(static_cast<int>(pimpl_->title_bar_style_) + 1));
   gtk_window_set_decorated(GTK_WINDOW(pimpl_->widget_), is_frameless ? FALSE : TRUE);
+  pimpl_->SyncHeaderBar();
+  detail::WindowPropertyDispatch::Refresh(*this);
   return true;
 }
 
@@ -828,6 +957,7 @@ void Window::SetTitleBarStyle(TitleBarStyle style) {
   } else {
     gtk_window_set_decorated(GTK_WINDOW(pimpl_->widget_), TRUE);
   }
+  pimpl_->SyncHeaderBar();
   detail::WindowPropertyDispatch::Refresh(*this);
 }
 
@@ -895,20 +1025,16 @@ bool Window::IsVisualEffectSupported(VisualEffect effect) { return effect == Vis
 
 void Window::SetBackgroundColor(const Color& color) {
   pimpl_->background_color_ = color;
-  if (!pimpl_->widget_) return;
-  if (!pimpl_->bg_css_provider_) {
-    pimpl_->bg_css_provider_ = gtk_css_provider_new();
-    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
-    gtk_style_context_add_provider(gtk_widget_get_style_context(pimpl_->widget_),
-                                   GTK_STYLE_PROVIDER(pimpl_->bg_css_provider_),
-                                   GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-    G_GNUC_END_IGNORE_DEPRECATIONS
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) return;
+  if (!pimpl_->EnsureDisplayProvider(pimpl_->bg_css_provider_, pimpl_->bg_css_display_,
+                                     GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1)) {
+    return;
   }
-  gchar alpha_buf[G_ASCII_DTOSTR_BUF_SIZE];
-  g_ascii_formatd(alpha_buf, sizeof(alpha_buf), "%.3f", color.a / 255.0);
-  std::string css = "window { background-color: rgba(" + std::to_string(color.r) + "," +
-                    std::to_string(color.g) + "," + std::to_string(color.b) + "," + alpha_buf +
-                    "); background-image: none; }";
+  const std::string selector =
+      pimpl_->window_css_class_.empty() ? "window" : ("window." + pimpl_->window_css_class_);
+  const std::string rgba = FormatCssRgba(color);
+  const std::string css = selector + ", " + selector + ".background { background-color: " + rgba +
+                          "; background-image: none; }";
   G_GNUC_BEGIN_IGNORE_DEPRECATIONS
   gtk_css_provider_load_from_data(pimpl_->bg_css_provider_, css.c_str(), -1);
   G_GNUC_END_IGNORE_DEPRECATIONS
@@ -4101,11 +4227,9 @@ bool Window::IsKeyboardGrabbed() const {
       gdk_display_get_default_seat(gdk_window_get_display(surface)), surface);
 }
 
+bool Window::SetTitleBarColors(const Color&, const Color&) { return false; }
+bool Window::ResetTitleBarColors() { return false; }
+
 #endif
 
 }  // namespace nativeapi
-
-namespace nativeapi {
-bool Window::SetTitleBarColors(const Color&, const Color&) { return false; }
-bool Window::ResetTitleBarColors() { return false; }
-}

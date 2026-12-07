@@ -51,6 +51,7 @@ class CaptureEncoder {
 };
 
 bool CaptureBackendSupported();
+bool CaptureDirectSupported(CaptureSourceType type);
 bool CapturePickerSupported();
 bool CaptureEncodingSupported();
 std::shared_ptr<CaptureTarget> CaptureDisplayTarget(std::shared_ptr<Display> display);

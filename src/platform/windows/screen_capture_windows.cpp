@@ -387,6 +387,10 @@ bool CaptureBackendSupported() {
     return false;
   }
 }
+bool CaptureDirectSupported(CaptureSourceType type) {
+  return (type == CaptureSourceType::Display || type == CaptureSourceType::Window) &&
+      CaptureBackendSupported();
+}
 bool CapturePickerSupported() { return CaptureBackendSupported(); }
 bool CaptureEncodingSupported() {
   Apartment apartment;

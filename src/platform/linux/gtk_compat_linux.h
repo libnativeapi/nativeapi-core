@@ -21,6 +21,10 @@
 #endif
 
 #if NATIVEAPI_GTK4
+#include <dlfcn.h>
+#include <memory>
+#include <string>
+#include <vector>
 #ifdef GDK_WINDOWING_WAYLAND
 #include <gdk/wayland/gdkwayland.h>
 #endif
@@ -30,7 +34,77 @@
 #endif
 #endif
 
+namespace nativeapi {
+class Menu;
+}
+
 namespace nativeapi::linux_gtk {
+
+#if NATIVEAPI_GTK4
+struct LibadwaitaRuntime {
+  using AdwInitFn = void (*)(void);
+  using AdwStyleManagerGetDefaultFn = void* (*)(void);
+  using AdwStyleManagerSetColorSchemeFn = void (*)(void*, int);
+
+  bool probed = false;
+  bool available = false;
+  AdwStyleManagerGetDefaultFn get_default = nullptr;
+  AdwStyleManagerSetColorSchemeFn set_color_scheme = nullptr;
+};
+
+inline LibadwaitaRuntime& GetLibadwaitaRuntime() {
+  static LibadwaitaRuntime runtime;
+  return runtime;
+}
+
+inline bool TryInitLibadwaita() {
+  LibadwaitaRuntime& rt = GetLibadwaitaRuntime();
+  if (rt.available) {
+    return true;
+  }
+  if (rt.probed || !gdk_display_get_default()) {
+    return false;
+  }
+  rt.probed = true;
+  void* handle = dlopen("libadwaita-1.so.0", RTLD_LAZY | RTLD_GLOBAL);
+  if (!handle) {
+    return false;
+  }
+  auto init_fn = reinterpret_cast<LibadwaitaRuntime::AdwInitFn>(dlsym(handle, "adw_init"));
+  if (!init_fn) {
+    return false;
+  }
+  init_fn();
+  rt.get_default = reinterpret_cast<LibadwaitaRuntime::AdwStyleManagerGetDefaultFn>(
+      dlsym(handle, "adw_style_manager_get_default"));
+  rt.set_color_scheme = reinterpret_cast<LibadwaitaRuntime::AdwStyleManagerSetColorSchemeFn>(
+      dlsym(handle, "adw_style_manager_set_color_scheme"));
+  rt.available = true;
+  return true;
+}
+
+inline bool HasLibadwaita() {
+  return GetLibadwaitaRuntime().available;
+}
+
+inline bool SetLibadwaitaColorScheme(int adw_scheme) {
+  LibadwaitaRuntime& rt = GetLibadwaitaRuntime();
+  if (!rt.available || !rt.get_default || !rt.set_color_scheme) {
+    return false;
+  }
+  if (void* manager = rt.get_default()) {
+    rt.set_color_scheme(manager, adw_scheme);
+    return true;
+  }
+  return false;
+}
+
+bool BindMenuBarToApplication(GtkApplication* gtk_app,
+                              const std::shared_ptr<nativeapi::Menu>& menu,
+                              std::vector<std::string>& registered_actions);
+void UnbindMenuBarFromApplication(GtkApplication* gtk_app,
+                                  std::vector<std::string>& registered_actions);
+#endif
 
 inline bool InitCheck() {
 #if NATIVEAPI_GTK4

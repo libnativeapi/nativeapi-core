@@ -425,6 +425,10 @@ Obj<NativeAPICapturePicker*> pending_picker;
 }  // namespace
 
 bool CaptureBackendSupported() { if (@available(macOS 14.0, *)) return true; return false; }
+bool CaptureDirectSupported(CaptureSourceType type) {
+  return (type == CaptureSourceType::Display || type == CaptureSourceType::Window) &&
+      CaptureBackendSupported();
+}
 bool CapturePickerSupported() { return CaptureBackendSupported(); }
 bool CaptureEncodingSupported() {
   @autoreleasepool {

@@ -2,6 +2,7 @@
 
 namespace nativeapi::detail {
 bool CaptureBackendSupported() { return false; }
+bool CaptureDirectSupported(CaptureSourceType) { return false; }
 bool CapturePickerSupported() { return false; }
 bool CaptureEncodingSupported() { return false; }
 std::shared_ptr<CaptureTarget> CaptureDisplayTarget(std::shared_ptr<Display>) { return nullptr; }

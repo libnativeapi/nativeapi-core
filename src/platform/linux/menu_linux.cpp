@@ -18,6 +18,353 @@ namespace nativeapi {
 
 #if NATIVEAPI_GTK4
 
+namespace {
+
+std::string FormatGtkAccelerator(const KeyboardAccelerator& accel) {
+  if (accel.IsEmpty()) {
+    return "";
+  }
+
+  std::string result;
+  if ((accel.modifiers & ModifierKey::Ctrl) != ModifierKey::None) {
+    result += "<Control>";
+  }
+  if ((accel.modifiers & ModifierKey::Shift) != ModifierKey::None) {
+    result += "<Shift>";
+  }
+  if ((accel.modifiers & ModifierKey::Alt) != ModifierKey::None) {
+    result += "<Alt>";
+  }
+  if ((accel.modifiers & ModifierKey::Meta) != ModifierKey::None) {
+    result += "<Super>";
+  }
+
+  std::string key = accel.key;
+  std::string lower = key;
+  std::transform(lower.begin(), lower.end(), lower.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+  if (key.size() == 1) {
+    const char c = key[0];
+    if (c >= 'A' && c <= 'Z') {
+      key = std::string(1, static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    } else if (c == ' ') {
+      key = "space";
+    } else if (c == '+') {
+      key = "plus";
+    } else if (c == '-') {
+      key = "minus";
+    } else if (c == '=') {
+      key = "equal";
+    } else if (c == ',') {
+      key = "comma";
+    } else if (c == '.') {
+      key = "period";
+    } else if (c == '/') {
+      key = "slash";
+    } else if (c == '\\') {
+      key = "backslash";
+    } else if (c == '[') {
+      key = "bracketleft";
+    } else if (c == ']') {
+      key = "bracketright";
+    } else if (c == ';') {
+      key = "semicolon";
+    } else if (c == '\'') {
+      key = "apostrophe";
+    } else if (c == '`') {
+      key = "grave";
+    }
+  } else if (lower == "enter" || lower == "return") {
+    key = "Return";
+  } else if (lower == "esc" || lower == "escape") {
+    key = "Escape";
+  } else if (lower == "tab") {
+    key = "Tab";
+  } else if (lower == "space") {
+    key = "space";
+  } else if (lower == "backspace") {
+    key = "BackSpace";
+  } else if (lower == "delete" || lower == "del") {
+    key = "Delete";
+  } else if (lower == "insert" || lower == "ins") {
+    key = "Insert";
+  } else if (lower == "home") {
+    key = "Home";
+  } else if (lower == "end") {
+    key = "End";
+  } else if (lower == "pageup" || lower == "page_up") {
+    key = "Page_Up";
+  } else if (lower == "pagedown" || lower == "page_down") {
+    key = "Page_Down";
+  } else if (lower == "up" || lower == "arrowup") {
+    key = "Up";
+  } else if (lower == "down" || lower == "arrowdown") {
+    key = "Down";
+  } else if (lower == "left" || lower == "arrowleft") {
+    key = "Left";
+  } else if (lower == "right" || lower == "arrowright") {
+    key = "Right";
+  } else if (lower == "plus") {
+    key = "plus";
+  } else if (lower == "minus") {
+    key = "minus";
+  } else if (lower == "equal") {
+    key = "equal";
+  } else if (lower == "comma") {
+    key = "comma";
+  } else if (lower == "period") {
+    key = "period";
+  } else if (lower == "slash") {
+    key = "slash";
+  } else if (lower == "backslash") {
+    key = "backslash";
+  }
+
+  result += key;
+
+  guint keyval = 0;
+  GdkModifierType mods = static_cast<GdkModifierType>(0);
+  if (!gtk_accelerator_parse(result.c_str(), &keyval, &mods) || keyval == 0) {
+    return "";
+  }
+  return result;
+}
+
+void ApplyAcceleratorToApp(GtkApplication* app,
+                           const std::string& action_name,
+                           const KeyboardAccelerator& accel) {
+  if (!app || !GTK_IS_APPLICATION(app) || action_name.empty()) {
+    return;
+  }
+  const std::string full_action = "app." + action_name;
+  const std::string gtk_accel = FormatGtkAccelerator(accel);
+  if (gtk_accel.empty()) {
+    const char* empty[] = {nullptr};
+    gtk_application_set_accels_for_action(app, full_action.c_str(), empty);
+  } else {
+    const char* accels[] = {gtk_accel.c_str(), nullptr};
+    gtk_application_set_accels_for_action(app, full_action.c_str(), accels);
+  }
+}
+
+struct BoundMenuItemAction {
+  GtkApplication* app = nullptr;
+  GSimpleAction* action = nullptr;
+  std::string action_name;
+
+  BoundMenuItemAction() = default;
+  ~BoundMenuItemAction() { ClearWeakPointers(); }
+  BoundMenuItemAction(const BoundMenuItemAction&) = delete;
+  BoundMenuItemAction& operator=(const BoundMenuItemAction&) = delete;
+
+  void ClearWeakPointers() {
+    if (app) {
+      g_object_remove_weak_pointer(G_OBJECT(app), reinterpret_cast<gpointer*>(&app));
+      app = nullptr;
+    }
+    if (action) {
+      g_object_remove_weak_pointer(G_OBJECT(action), reinterpret_cast<gpointer*>(&action));
+      action = nullptr;
+    }
+  }
+
+  void Bind(GtkApplication* gtk_app, GSimpleAction* simple_action, std::string name) {
+    ClearWeakPointers();
+    app = gtk_app;
+    action = simple_action;
+    action_name = std::move(name);
+    if (app) {
+      g_object_add_weak_pointer(G_OBJECT(app), reinterpret_cast<gpointer*>(&app));
+    }
+    if (action) {
+      g_object_add_weak_pointer(G_OBJECT(action), reinterpret_cast<gpointer*>(&action));
+    }
+  }
+};
+
+std::unordered_map<MenuItemId, std::unique_ptr<BoundMenuItemAction>>& BoundActionsMap() {
+  static auto* map = new std::unordered_map<MenuItemId, std::unique_ptr<BoundMenuItemAction>>();
+  return *map;
+}
+
+void UnregisterBoundActionForItem(MenuItemId id, bool remove_from_app) {
+  auto& map = BoundActionsMap();
+  auto it = map.find(id);
+  if (it == map.end()) {
+    return;
+  }
+  auto& bound = *it->second;
+  if (remove_from_app && bound.app && GTK_IS_APPLICATION(bound.app) && !bound.action_name.empty()) {
+    const std::string full_action = "app." + bound.action_name;
+    const char* empty[] = {nullptr};
+    gtk_application_set_accels_for_action(bound.app, full_action.c_str(), empty);
+    g_action_map_remove_action(G_ACTION_MAP(bound.app), bound.action_name.c_str());
+  }
+  map.erase(it);
+}
+
+void PopulateAppGMenu(GMenu* target,
+                      const std::vector<std::shared_ptr<MenuItem>>& items,
+                      GtkApplication* gtk_app,
+                      const std::shared_ptr<std::vector<std::weak_ptr<MenuItem>>>& all_items,
+                      std::vector<std::string>& registered_actions) {
+  g_menu_remove_all(target);
+  GMenu* section = g_menu_new();
+  auto flush_section = [&]() {
+    if (g_menu_model_get_n_items(G_MENU_MODEL(section)) > 0) {
+      g_menu_append_section(target, nullptr, G_MENU_MODEL(section));
+      g_object_unref(section);
+      section = g_menu_new();
+    }
+  };
+
+  for (const auto& item : items) {
+    if (!item) {
+      continue;
+    }
+    if (item->GetType() == MenuItemType::Separator) {
+      flush_section();
+      continue;
+    }
+    const std::string label = item->GetLabel().value_or("");
+    if (auto sub = item->GetSubmenu()) {
+      GMenu* sub_model = g_menu_new();
+      PopulateAppGMenu(sub_model, sub->GetAllItems(), gtk_app, all_items, registered_actions);
+      g_menu_append_submenu(section, label.c_str(), G_MENU_MODEL(sub_model));
+      g_object_unref(sub_model);
+      continue;
+    }
+
+    const MenuItemId item_id = item->GetId();
+    const std::string action_name = "nativeapi-item-" + std::to_string(item_id);
+    const std::string full_action = "app." + action_name;
+
+    GSimpleAction* action = nullptr;
+    if (item->GetType() == MenuItemType::Checkbox || item->GetType() == MenuItemType::Radio) {
+      const gboolean active = item->GetState() == MenuItemState::Checked ? TRUE : FALSE;
+      action = g_simple_action_new_stateful(action_name.c_str(), nullptr,
+                                            g_variant_new_boolean(active));
+    } else {
+      action = g_simple_action_new(action_name.c_str(), nullptr);
+    }
+    g_simple_action_set_enabled(action, item->IsEnabled() ? TRUE : FALSE);
+
+    struct AppActionCtx {
+      std::weak_ptr<MenuItem> item;
+      std::shared_ptr<std::vector<std::weak_ptr<MenuItem>>> all_items;
+    };
+    auto* ctx = new AppActionCtx{item, all_items};
+    g_signal_connect_data(
+        action, "activate",
+        G_CALLBACK(+[](GSimpleAction* act, GVariant*, gpointer data) {
+          auto* c = static_cast<AppActionCtx*>(data);
+          auto mi = c->item.lock();
+          if (!mi) {
+            return;
+          }
+          if (mi->GetType() == MenuItemType::Checkbox) {
+            const bool now_checked = mi->GetState() != MenuItemState::Checked;
+            mi->SetState(now_checked ? MenuItemState::Checked : MenuItemState::Unchecked);
+            g_simple_action_set_state(act, g_variant_new_boolean(now_checked ? TRUE : FALSE));
+            mi->Emit(MenuItemClickedEvent(mi->GetId()));
+          } else if (mi->GetType() == MenuItemType::Radio) {
+            const int group_id = mi->GetRadioGroup();
+            if (group_id >= 0 && c->all_items) {
+              for (const auto& sibling_weak : *c->all_items) {
+                if (auto sibling = sibling_weak.lock()) {
+                  if (sibling.get() != mi.get() && sibling->GetType() == MenuItemType::Radio &&
+                      sibling->GetRadioGroup() == group_id) {
+                    sibling->SetState(MenuItemState::Unchecked);
+                  }
+                }
+              }
+            }
+            mi->SetState(MenuItemState::Checked);
+            g_simple_action_set_state(act, g_variant_new_boolean(TRUE));
+            mi->Emit(MenuItemClickedEvent(mi->GetId()));
+          } else {
+            mi->Emit(MenuItemClickedEvent(mi->GetId()));
+          }
+        }),
+        ctx, +[](gpointer data, GClosure*) { delete static_cast<AppActionCtx*>(data); },
+        static_cast<GConnectFlags>(0));
+
+    g_action_map_add_action(G_ACTION_MAP(gtk_app), G_ACTION(action));
+    auto bound = std::make_unique<BoundMenuItemAction>();
+    bound->Bind(gtk_app, action, action_name);
+    BoundActionsMap()[item_id] = std::move(bound);
+    g_object_unref(action);
+
+    ApplyAcceleratorToApp(gtk_app, action_name, item->GetAccelerator());
+    registered_actions.push_back(action_name);
+    all_items->push_back(item);
+
+    GMenuItem* gitem = g_menu_item_new(label.c_str(), full_action.c_str());
+    g_menu_append_item(section, gitem);
+    g_object_unref(gitem);
+  }
+
+  if (g_menu_model_get_n_items(G_MENU_MODEL(section)) > 0) {
+    if (g_menu_model_get_n_items(G_MENU_MODEL(target)) == 0) {
+      GMenuModel* src = G_MENU_MODEL(section);
+      const gint n = g_menu_model_get_n_items(src);
+      for (gint i = 0; i < n; ++i) {
+        GMenuItem* copy = g_menu_item_new_from_model(src, i);
+        g_menu_append_item(target, copy);
+        g_object_unref(copy);
+      }
+    } else {
+      g_menu_append_section(target, nullptr, G_MENU_MODEL(section));
+    }
+  }
+  g_object_unref(section);
+}
+
+}  // namespace
+
+namespace linux_gtk {
+
+bool BindMenuBarToApplication(GtkApplication* gtk_app,
+                              const std::shared_ptr<Menu>& menu,
+                              std::vector<std::string>& registered_actions) {
+  if (!gtk_app || !GTK_IS_APPLICATION(gtk_app) || !menu) {
+    return false;
+  }
+  void* native = menu->GetNativeObject();
+  if (!native || !G_IS_MENU(native)) {
+    return false;
+  }
+  GMenu* gmenu = G_MENU(native);
+  auto all_items = std::make_shared<std::vector<std::weak_ptr<MenuItem>>>();
+  PopulateAppGMenu(gmenu, menu->GetAllItems(), gtk_app, all_items, registered_actions);
+  return true;
+}
+
+void UnbindMenuBarFromApplication(GtkApplication* gtk_app,
+                                  std::vector<std::string>& registered_actions) {
+  if (gtk_app && GTK_IS_APPLICATION(gtk_app)) {
+    const char* empty[] = {nullptr};
+    for (const auto& action_name : registered_actions) {
+      const std::string full_action = "app." + action_name;
+      gtk_application_set_accels_for_action(gtk_app, full_action.c_str(), empty);
+      g_action_map_remove_action(G_ACTION_MAP(gtk_app), action_name.c_str());
+    }
+  }
+  auto& map = BoundActionsMap();
+  for (auto it = map.begin(); it != map.end();) {
+    if (std::find(registered_actions.begin(), registered_actions.end(), it->second->action_name) !=
+        registered_actions.end()) {
+      it = map.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  registered_actions.clear();
+}
+
+}  // namespace linux_gtk
+
 class MenuItem::Impl {
  public:
   Impl(MenuItemId id, MenuItemType type)
@@ -41,6 +388,7 @@ class MenuItem::Impl {
   GMenuItem* gmenu_item_ = nullptr;
 
   ~Impl() {
+    UnregisterBoundActionForItem(id_, true);
     if (gmenu_item_) {
       g_object_unref(gmenu_item_);
       gmenu_item_ = nullptr;
@@ -98,14 +446,37 @@ void MenuItem::SetAccelerator(const std::optional<KeyboardAccelerator>& accelera
   } else {
     pimpl_->accelerator_ = KeyboardAccelerator("", ModifierKey::None);
   }
+  auto& map = BoundActionsMap();
+  auto it = map.find(pimpl_->id_);
+  if (it != map.end() && it->second->app) {
+    ApplyAcceleratorToApp(it->second->app, it->second->action_name, pimpl_->accelerator_);
+  }
 }
 
 KeyboardAccelerator MenuItem::GetAccelerator() const { return pimpl_->accelerator_; }
 
-void MenuItem::SetEnabled(bool enabled) { pimpl_->enabled_ = enabled; }
+void MenuItem::SetEnabled(bool enabled) {
+  pimpl_->enabled_ = enabled;
+  auto& map = BoundActionsMap();
+  auto it = map.find(pimpl_->id_);
+  if (it != map.end() && it->second->action) {
+    g_simple_action_set_enabled(it->second->action, enabled ? TRUE : FALSE);
+  }
+}
 bool MenuItem::IsEnabled() const { return pimpl_->enabled_; }
 
-void MenuItem::SetState(MenuItemState state) { pimpl_->state_ = state; }
+void MenuItem::SetState(MenuItemState state) {
+  pimpl_->state_ = state;
+  if (pimpl_->type_ == MenuItemType::Checkbox || pimpl_->type_ == MenuItemType::Radio) {
+    auto& map = BoundActionsMap();
+    auto it = map.find(pimpl_->id_);
+    if (it != map.end() && it->second->action) {
+      g_simple_action_set_state(
+          it->second->action,
+          g_variant_new_boolean(state == MenuItemState::Checked ? TRUE : FALSE));
+    }
+  }
+}
 MenuItemState MenuItem::GetState() const { return pimpl_->state_; }
 
 void MenuItem::SetRadioGroup(int group_id) { pimpl_->radio_group_ = group_id; }
@@ -241,6 +612,10 @@ class Menu::Impl {
       action_items_.push_back(item);
 
       GMenuItem* gitem = g_menu_item_new(label.c_str(), full_action.c_str());
+      const std::string gtk_accel = FormatGtkAccelerator(item->GetAccelerator());
+      if (!gtk_accel.empty()) {
+        g_menu_item_set_attribute(gitem, "accel", "s", gtk_accel.c_str());
+      }
       g_menu_append_item(section, gitem);
       g_object_unref(gitem);
     }
