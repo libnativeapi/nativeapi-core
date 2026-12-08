@@ -4,10 +4,9 @@
 #   NATIVEAPI_INCLUDE_MODULES  - Comma/semicolon-separated module stems to include.
 #                                Automatically resolves transitive local #include
 #                                dependencies across core/src, capi, and platform.
-#   NATIVEAPI_EXCLUDE_MODULES  - Comma/semicolon-separated module stems (or feature
-#                                names such as shortcut_media) to exclude. Removes
-#                                matching source files and defines
-#                                NATIVEAPI_EXCLUDE_<UPPER_NAME>=1.
+#   NATIVEAPI_EXCLUDE_MODULES  - Comma/semicolon-separated module stems to
+#                                exclude. Removes matching source files and
+#                                defines NATIVEAPI_EXCLUDE_<UPPER_NAME>=1.
 
 function(_nativeapi_normalize_module_list raw_value out_var)
   set(_items "")
