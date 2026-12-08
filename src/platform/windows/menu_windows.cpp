@@ -295,6 +295,87 @@ class MenuItem::Impl {
     // destroyed
   }
 
+  void ApplyIconToMenu() {
+    HICON new_icon = nullptr;
+    HBITMAP new_bitmap = nullptr;
+
+    if (image_ && parent_menu_) {
+      // Use 32x32 for menu icons
+      const int iconSize = 32;
+
+      // Convert image to HICON first for proper transparency support
+      HICON hIcon = ImageToHICON(image_.get(), iconSize, iconSize);
+      if (hIcon) {
+        HDC hdc = GetDC(nullptr);
+
+        // Create BITMAPINFO for 32-bit ARGB
+        BITMAPINFO bmi = {};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = iconSize;
+        bmi.bmiHeader.biHeight = -iconSize;  // Negative for top-down DIB
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+
+        void* pBits = nullptr;
+        HBITMAP hBmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &pBits, nullptr, 0);
+        if (hBmp && pBits) {
+          // Fill with fully transparent pixels (all-zero ARGB).
+          // On Windows Vista+, MIIM_BITMAP with a 32-bit ARGB DIB section
+          // respects the alpha channel for proper transparency.
+          memset(pBits, 0, iconSize * iconSize * sizeof(DWORD));
+
+          HDC hdcMem = CreateCompatibleDC(hdc);
+          HBITMAP hOldBmp = (HBITMAP)SelectObject(hdcMem, hBmp);
+          DrawIconEx(hdcMem, 0, 0, hIcon, iconSize, iconSize, 0, nullptr, DI_NORMAL);
+          SelectObject(hdcMem, hOldBmp);
+          DeleteDC(hdcMem);
+
+          new_icon = hIcon;
+          new_bitmap = hBmp;
+        } else {
+          if (hBmp) {
+            DeleteObject(hBmp);
+          }
+          DestroyIcon(hIcon);
+        }
+
+        ReleaseDC(nullptr, hdc);
+      }
+    }
+
+    if (parent_menu_) {
+      // Update the menu item before destroying the previous bitmap so HMENU
+      // never holds a deleted HBITMAP handle.
+      MENUITEMINFOW mii = {};
+      mii.cbSize = sizeof(MENUITEMINFOW);
+      mii.fMask = MIIM_BITMAP;
+      mii.hbmpItem = new_bitmap;
+      if (!SetMenuItemInfoW(parent_menu_, static_cast<UINT>(id_), FALSE, &mii) && submenu_) {
+        HMENU sub_hmenu = static_cast<HMENU>(submenu_->GetNativeObject());
+        int count = GetMenuItemCount(parent_menu_);
+        for (int i = 0; i < count; ++i) {
+          MENUITEMINFOW probe = {};
+          probe.cbSize = sizeof(MENUITEMINFOW);
+          probe.fMask = MIIM_SUBMENU;
+          if (GetMenuItemInfoW(parent_menu_, i, TRUE, &probe) && probe.hSubMenu == sub_hmenu) {
+            SetMenuItemInfoW(parent_menu_, i, TRUE, &mii);
+            break;
+          }
+        }
+      }
+    }
+
+    if (menu_icon_) {
+      DestroyIcon(menu_icon_);
+    }
+    if (menu_bitmap_) {
+      DeleteObject(menu_bitmap_);
+    }
+    menu_icon_ = new_icon;
+    menu_bitmap_ = new_bitmap;
+  }
+
   // Handle window procedure delegate for menu item clicks
   std::optional<LRESULT> HandleWindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == WM_COMMAND) {
@@ -384,75 +465,8 @@ std::optional<std::string> MenuItem::GetLabel() const {
 }
 
 void MenuItem::SetIcon(std::shared_ptr<Image> image) {
-  // Clean up previous resources
-  if (pimpl_->menu_icon_) {
-    DestroyIcon(pimpl_->menu_icon_);
-    pimpl_->menu_icon_ = nullptr;
-  }
-  if (pimpl_->menu_bitmap_) {
-    DeleteObject(pimpl_->menu_bitmap_);
-    pimpl_->menu_bitmap_ = nullptr;
-  }
-
-  pimpl_->image_ = image;
-
-  if (image && pimpl_->parent_menu_) {
-    // Use 32x32 for menu icons
-    const int iconSize = 32;
-
-    // Convert image to HICON first for proper transparency support
-    HICON hIcon = ImageToHICON(image.get(), iconSize, iconSize);
-
-    if (hIcon) {
-      pimpl_->menu_icon_ = hIcon;
-
-      // Create a 32-bit ARGB bitmap
-      HDC hdc = GetDC(nullptr);
-
-      // Create BITMAPINFO for 32-bit ARGB
-      BITMAPINFO bmi = {};
-      bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-      bmi.bmiHeader.biWidth = iconSize;
-      bmi.bmiHeader.biHeight = -iconSize;  // Negative for top-down DIB
-      bmi.bmiHeader.biPlanes = 1;
-      bmi.bmiHeader.biBitCount = 32;
-      bmi.bmiHeader.biCompression = BI_RGB;
-
-      void* pBits = nullptr;
-      HBITMAP hBmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &pBits, nullptr, 0);
-
-      if (hBmp && pBits) {
-        // Fill with fully transparent pixels (all-zero ARGB)
-        // This ensures the icon blends seamlessly with the menu background.
-        // On Windows Vista+, MIIM_BITMAP with a 32-bit ARGB DIB section
-        // respects the alpha channel for proper transparency.
-        DWORD* pixels = static_cast<DWORD*>(pBits);
-        memset(pixels, 0, iconSize * iconSize * sizeof(DWORD));
-
-        // Draw the icon on the bitmap
-        HDC hdcMem = CreateCompatibleDC(hdc);
-        HBITMAP hOldBmp = (HBITMAP)SelectObject(hdcMem, hBmp);
-
-        // Draw icon with proper blending
-        DrawIconEx(hdcMem, 0, 0, hIcon, iconSize, iconSize, 0, nullptr, DI_NORMAL);
-
-        SelectObject(hdcMem, hOldBmp);
-        DeleteDC(hdcMem);
-
-        // Store the bitmap for cleanup
-        pimpl_->menu_bitmap_ = hBmp;
-
-        // Set the bitmap on the menu item
-        MENUITEMINFOW mii = {};
-        mii.cbSize = sizeof(MENUITEMINFOW);
-        mii.fMask = MIIM_BITMAP;
-        mii.hbmpItem = hBmp;
-        SetMenuItemInfoW(pimpl_->parent_menu_, pimpl_->id_, FALSE, &mii);
-      }
-
-      ReleaseDC(nullptr, hdc);
-    }
-  }
+  pimpl_->image_ = std::move(image);
+  pimpl_->ApplyIconToMenu();
 #ifdef NATIVEAPI_ENABLE_WINUI3
   WinUI3MenuSession::Refresh(*this);
 #endif
@@ -761,42 +775,52 @@ MenuId Menu::GetId() const {
   return pimpl_->id_;
 }
 
+namespace {
+
+void InsertNativeMenuItem(HMENU hmenu, UINT position, const std::shared_ptr<MenuItem>& item) {
+  MENUITEMINFOW mii = {};
+  mii.cbSize = sizeof(MENUITEMINFOW);
+  mii.wID = static_cast<UINT>(item->GetId());
+
+  std::wstring w_label_str;
+  if (item->GetType() == MenuItemType::Separator) {
+    mii.fMask = MIIM_ID | MIIM_FTYPE;
+    mii.fType = MFT_SEPARATOR;
+  } else {
+    mii.fMask = MIIM_ID | MIIM_FTYPE | MIIM_STATE | MIIM_STRING;
+    mii.fType = MFT_STRING;
+    mii.fState = item->IsEnabled() ? MFS_ENABLED : MFS_GRAYED;
+    if (item->GetType() == MenuItemType::Checkbox || item->GetType() == MenuItemType::Radio) {
+      mii.fState |= (item->GetState() == MenuItemState::Checked) ? MFS_CHECKED : MFS_UNCHECKED;
+    }
+    if (item->GetSubmenu()) {
+      mii.fMask |= MIIM_SUBMENU;
+      mii.hSubMenu = static_cast<HMENU>(item->GetSubmenu()->GetNativeObject());
+    }
+    auto label_opt = item->GetLabel();
+    std::string label_str = label_opt.has_value() ? *label_opt : "";
+    w_label_str = StringToWString(label_str);
+    mii.dwTypeData = const_cast<LPWSTR>(w_label_str.c_str());
+  }
+
+  InsertMenuItemW(hmenu, position, TRUE, &mii);
+}
+
+}  // namespace
+
 void Menu::AddItem(std::shared_ptr<MenuItem> item) {
   if (!item)
     return;
 
+  UINT position = static_cast<UINT>(pimpl_->items_.size());
   pimpl_->items_.push_back(item);
+  InsertNativeMenuItem(pimpl_->hmenu_, position, item);
 
-  UINT flags = MF_STRING;
-  if (item->GetType() == MenuItemType::Separator) {
-    flags = MF_SEPARATOR;
-  } else if (item->GetType() == MenuItemType::Checkbox) {
-    flags |= (item->GetState() == MenuItemState::Checked) ? MF_CHECKED
-                                                           : MF_UNCHECKED;
-  } else if (item->GetType() == MenuItemType::Radio) {
-    flags |= (item->GetState() == MenuItemState::Checked) ? MF_CHECKED
-                                                           : MF_UNCHECKED;
-  }
-
-  if (!item->IsEnabled()) {
-    flags |= MF_GRAYED;
-  }
-
-  UINT_PTR menu_id = item->GetId();
-  HMENU sub_menu = nullptr;
-  if (item->GetSubmenu()) {
-    sub_menu = static_cast<HMENU>(item->GetSubmenu()->GetNativeObject());
-    flags |= MF_POPUP;
-    menu_id = reinterpret_cast<UINT_PTR>(sub_menu);
-  }
-
-  auto label_opt = item->GetLabel();
-  std::string label_str = label_opt.has_value() ? *label_opt : "";
-  std::wstring w_label_str = StringToWString(label_str);
-  AppendMenuW(pimpl_->hmenu_, flags, menu_id, w_label_str.c_str());
-
-  // Update the item's impl with menu info
+  // Update the item's impl with menu info and apply any icon set before attachment.
   item->pimpl_->parent_menu_ = pimpl_->hmenu_;
+  if (item->pimpl_->image_) {
+    item->pimpl_->ApplyIconToMenu();
+  }
 }
 
 void Menu::InsertItem(size_t index, std::shared_ptr<MenuItem> item) {
@@ -809,37 +833,12 @@ void Menu::InsertItem(size_t index, std::shared_ptr<MenuItem> item) {
   }
 
   pimpl_->items_.insert(pimpl_->items_.begin() + index, item);
-
-  UINT flags = MF_STRING | MF_BYPOSITION;
-  if (item->GetType() == MenuItemType::Separator) {
-    flags = MF_SEPARATOR | MF_BYPOSITION;
-  } else if (item->GetType() == MenuItemType::Checkbox) {
-    flags |= (item->GetState() == MenuItemState::Checked) ? MF_CHECKED
-                                                           : MF_UNCHECKED;
-  } else if (item->GetType() == MenuItemType::Radio) {
-    flags |= (item->GetState() == MenuItemState::Checked) ? MF_CHECKED
-                                                           : MF_UNCHECKED;
-  }
-
-  if (!item->IsEnabled()) {
-    flags |= MF_GRAYED;
-  }
-
-  UINT_PTR menu_id = item->GetId();
-  if (item->GetSubmenu()) {
-    auto sub_menu =
-        static_cast<HMENU>(item->GetSubmenu()->GetNativeObject());
-    flags |= MF_POPUP;
-    menu_id = reinterpret_cast<UINT_PTR>(sub_menu);
-  }
-
-  auto label_opt = item->GetLabel();
-  std::string label_str = label_opt.has_value() ? *label_opt : "";
-  std::wstring w_label_str = StringToWString(label_str);
-  InsertMenuW(pimpl_->hmenu_, static_cast<UINT>(index), flags, menu_id,
-              w_label_str.c_str());
+  InsertNativeMenuItem(pimpl_->hmenu_, static_cast<UINT>(index), item);
 
   item->pimpl_->parent_menu_ = pimpl_->hmenu_;
+  if (item->pimpl_->image_) {
+    item->pimpl_->ApplyIconToMenu();
+  }
 }
 
 bool Menu::RemoveItem(std::shared_ptr<MenuItem> item) {
@@ -849,6 +848,7 @@ bool Menu::RemoveItem(std::shared_ptr<MenuItem> item) {
   auto it = std::find(pimpl_->items_.begin(), pimpl_->items_.end(), item);
   if (it != pimpl_->items_.end()) {
     RemoveMenu(pimpl_->hmenu_, item->GetId(), MF_BYCOMMAND);
+    item->pimpl_->parent_menu_ = nullptr;
     pimpl_->items_.erase(it);
     return true;
   }
@@ -859,6 +859,7 @@ bool Menu::RemoveItemById(MenuItemId item_id) {
   for (auto it = pimpl_->items_.begin(); it != pimpl_->items_.end(); ++it) {
     if ((*it)->GetId() == item_id) {
       RemoveMenu(pimpl_->hmenu_, item_id, MF_BYCOMMAND);
+      (*it)->pimpl_->parent_menu_ = nullptr;
       pimpl_->items_.erase(it);
       return true;
     }
@@ -871,6 +872,7 @@ bool Menu::RemoveItemAt(size_t index) {
     return false;
 
   RemoveMenu(pimpl_->hmenu_, static_cast<UINT>(index), MF_BYPOSITION);
+  pimpl_->items_[index]->pimpl_->parent_menu_ = nullptr;
   pimpl_->items_.erase(pimpl_->items_.begin() + index);
   return true;
 }
@@ -878,6 +880,11 @@ bool Menu::RemoveItemAt(size_t index) {
 void Menu::Clear() {
   while (GetMenuItemCount(pimpl_->hmenu_) > 0) {
     RemoveMenu(pimpl_->hmenu_, 0, MF_BYPOSITION);
+  }
+  for (auto& item : pimpl_->items_) {
+    if (item) {
+      item->pimpl_->parent_menu_ = nullptr;
+    }
   }
   pimpl_->items_.clear();
 }
