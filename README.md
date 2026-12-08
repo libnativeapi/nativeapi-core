@@ -31,6 +31,25 @@ WebAssembly compilation of the C++ API and C ABI is supported with Emscripten.
 This is a compile-only backend; native desktop services are unavailable. See
 [docs/wasm.md](docs/wasm.md) for build commands, embedding and limitations.
 
+### Filtering modules
+
+Use `NATIVEAPI_INCLUDE_MODULES` and `NATIVEAPI_EXCLUDE_MODULES` (CMake cache variables or environment variables, comma- or semicolon-separated `core/src/` stems) to trim what gets compiled:
+
+```bash
+# Exclude specific modules or sub-features (e.g. Mac App Store builds)
+cmake -S . -B build -DNATIVEAPI_EXCLUDE_MODULES="accessibility_manager,keyboard_monitor,shortcut_media"
+
+# Include only selected modules (transitive local #include dependencies are resolved automatically)
+cmake -S . -B build -DNATIVEAPI_INCLUDE_MODULES="tray_icon,shortcut_manager"
+
+# Combine both
+cmake -S . -B build \
+  -DNATIVEAPI_INCLUDE_MODULES="application,window,tray_icon,shortcut_manager" \
+  -DNATIVEAPI_EXCLUDE_MODULES="shortcut_media"
+```
+
+Each excluded entry `<name>` omits matching source files and defines `NATIVEAPI_EXCLUDE_<UPPER_NAME>=1` (for example, `shortcut_media` compiles out macOS media-key `CGEventTap` / `IOHIDCheckAccess` usage while keeping regular global shortcuts).
+
 ## Quick Start
 
 ```cpp
