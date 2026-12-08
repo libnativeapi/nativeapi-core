@@ -74,7 +74,24 @@ static UINT SyncFullScreenClientMessage() {
   static const UINT message = RegisterWindowMessageW(L"NativeAPISyncFullScreenClient");
   return message;
 }
+static UINT ApplyFullScreenMessage() {
+  static const UINT message = RegisterWindowMessageW(L"NativeAPIApplyFullScreen");
+  return message;
+}
 static void SyncFullScreenClientArea(HWND hwnd, bool schedule_deferred = false);
+static bool EnterFullScreen(HWND hwnd);
+static bool ExitFullScreen(HWND hwnd, bool restore_maximized, bool sync_client);
+
+// For windows hosting a FLUTTERVIEW child, Flutter 3.29+ merges the platform
+// and Dart UI threads onto the Win32 UI thread. Executing SetWindowPos /
+// SetWindowPlacement / WM_SIZE synchronously inside SetFullScreen causes
+// FlutterWindowsView::OnResize() to synchronously re-enter
+// PlatformDispatcher._drawFrame() while Dart is still inside the FFI call
+// (crashing SchedulerBinding.handleDrawFrame when called from
+// addPostFrameCallback and stalling ResizeSynchronizer on NVIDIA DWM
+// transitions). Defer the Win32 transition to the next message-loop turn while
+// reporting the desired state immediately from IsFullScreen().
+static std::unordered_map<HWND, bool> g_pending_full_screen_target;
 
 struct MouseInputPolicy {
   bool forward = false;
@@ -916,6 +933,7 @@ static LRESULT WindowLifetimeMessage(HWND hwnd, UINT message, WPARAM wp, LPARAM 
     RemovePropW(hwnd, kDwmNcDisabledProperty);
     RemovePropW(hwnd, kFullScreenSyncPendingProperty);
     RemovePropW(hwnd, kFullScreenDwmSyncProperty);
+    g_pending_full_screen_target.erase(hwnd);
     g_full_screen_windows.erase(hwnd);
     const auto result = DefSubclassProc(hwnd, message, wp, lp);
     WindowRegistry::GetInstance().Remove(static_cast<WindowId>(reference));
@@ -946,6 +964,21 @@ static LRESULT WindowLifetimeMessage(HWND hwnd, UINT message, WPARAM wp, LPARAM 
   }
   if (message == ShowMaximizedMessage()) {
     if (RemovePropW(hwnd, kShowMaximizedProperty)) ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+    return 0;
+  }
+  if (message == ApplyFullScreenMessage()) {
+    auto it = g_pending_full_screen_target.find(hwnd);
+    if (it != g_pending_full_screen_target.end()) {
+      const bool target = it->second;
+      g_pending_full_screen_target.erase(it);
+      Window window(hwnd);
+      detail::WindowPropertyScope property_scope(window);
+      if (target) {
+        EnterFullScreen(hwnd);
+      } else {
+        ExitFullScreen(hwnd, /*restore_maximized=*/true, /*sync_client=*/true);
+      }
+    }
     return 0;
   }
   if (message == SyncFullScreenClientMessage()) {
@@ -1509,22 +1542,17 @@ bool Window::IsMinimized() const {
 static void SyncFullScreenClientArea(HWND hwnd, bool schedule_deferred) {
   if (!hwnd || !IsWindow(hwnd) || IsIconic(hwnd))
     return;
+  HWND flutter_view = FindWindowExW(hwnd, nullptr, L"FLUTTERVIEW", nullptr);
   RECT client = {};
   if (GetClientRect(hwnd, &client)) {
     const int width = client.right - client.left;
     const int height = client.bottom - client.top;
-    const WPARAM size_type = IsZoomed(hwnd) ? SIZE_MAXIMIZED : SIZE_RESTORED;
-    const LPARAM size_param = MAKELPARAM(width, height);
-    SendMessageW(hwnd, WM_SIZE, size_type, size_param);
-
-    // Win32's MoveWindow/SetWindowPos skips WM_SIZE on a child whose HWND
-    // rect already matches (width, height), even if the child's swapchain or
-    // Flutter view missed or timed out an earlier resize while Dart was
-    // blocked inside the synchronous FFI call or while DWM was transitioning
-    // fullscreen state. Ensure any FLUTTERVIEW child both matches the final
-    // client rect and receives WM_SIZE directly.
-    HWND flutter_view = FindWindowExW(hwnd, nullptr, L"FLUTTERVIEW", nullptr);
     if (flutter_view && IsWindow(flutter_view)) {
+      // Avoid redundant synchronous WM_SIZE / RDW_UPDATENOW on FLUTTERVIEW:
+      // SetWindowPos / SetWindowPlacement already delivered WM_SIZE, and extra
+      // synchronous resize/paint calls trip Flutter's ResizeSynchronizer
+      // timeout during NVIDIA DWM fullscreen transitions. Only resize the
+      // child if its client rect drifted, and invalidate asynchronously.
       RECT view_rect = {};
       if (!GetClientRect(flutter_view, &view_rect) ||
           (view_rect.right - view_rect.left) != width ||
@@ -1532,29 +1560,61 @@ static void SyncFullScreenClientArea(HWND hwnd, bool schedule_deferred) {
         SetWindowPos(flutter_view, nullptr, client.left, client.top, width, height,
                      SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
       }
-      SendMessageW(flutter_view, WM_SIZE, size_type, size_param);
-      RedrawWindow(flutter_view, nullptr, nullptr,
-                   RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW);
+      InvalidateRect(flutter_view, nullptr, FALSE);
       if (GetForegroundWindow() == hwnd) {
         HWND focused = GetFocus();
         if (!focused || GetAncestor(focused, GA_ROOT) != hwnd)
           SetFocus(flutter_view);
       }
+    } else {
+      const WPARAM size_type = IsZoomed(hwnd) ? SIZE_MAXIMIZED : SIZE_RESTORED;
+      SendMessageW(hwnd, WM_SIZE, size_type, MAKELPARAM(width, height));
     }
   }
-  UINT flags = RDW_INVALIDATE | RDW_NOERASE | RDW_ALLCHILDREN | RDW_UPDATENOW;
-  if (!GetPropW(hwnd, kTitleBarHiddenProperty))
-    flags |= RDW_FRAME;
-  RedrawWindow(hwnd, nullptr, nullptr, flags);
+  if (flutter_view && IsWindow(flutter_view)) {
+    UINT flags = RDW_INVALIDATE | RDW_NOERASE;
+    if (!GetPropW(hwnd, kTitleBarHiddenProperty))
+      flags |= RDW_FRAME;
+    RedrawWindow(hwnd, nullptr, nullptr, flags);
+  } else {
+    UINT flags = RDW_INVALIDATE | RDW_NOERASE | RDW_ALLCHILDREN | RDW_UPDATENOW;
+    if (!GetPropW(hwnd, kTitleBarHiddenProperty))
+      flags |= RDW_FRAME;
+    RedrawWindow(hwnd, nullptr, nullptr, flags);
+  }
 
   if (schedule_deferred) {
-    // Re-sync on the next message-loop turn (after SetFullScreen returns and
-    // unblocks the caller's thread/isolate) and again once dwm.exe delivers
-    // its asynchronous WM_DWMNCRENDERINGCHANGED notification.
-    SetPropW(hwnd, kFullScreenSyncPendingProperty, reinterpret_cast<HANDLE>(1));
+    // Re-sync asynchronously once dwm.exe delivers WM_DWMNCRENDERINGCHANGED.
     SetPropW(hwnd, kFullScreenDwmSyncProperty, reinterpret_cast<HANDLE>(1));
-    PostMessageW(hwnd, SyncFullScreenClientMessage(), 0, 0);
   }
+}
+
+static bool EnterFullScreen(HWND hwnd) {
+  if (!hwnd || !IsWindow(hwnd))
+    return false;
+  if (g_full_screen_windows.find(hwnd) != g_full_screen_windows.end())
+    return false;
+
+  MONITORINFO monitor = {sizeof(monitor)};
+  if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor))
+    return false;
+
+  FullScreenState state = {};
+  state.placement.length = sizeof(state.placement);
+  GetWindowPlacement(hwnd, &state.placement);
+  state.style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+  state.ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+  g_full_screen_windows[hwnd] = state;
+
+  SetWindowLongPtrW(hwnd, GWL_STYLE, state.style & ~kFullScreenRemovedStyle);
+  SetWindowLongPtrW(hwnd, GWL_EXSTYLE, state.ex_style & ~kFullScreenRemovedExStyle);
+  SetWindowPos(hwnd, nullptr, monitor.rcMonitor.left, monitor.rcMonitor.top,
+               monitor.rcMonitor.right - monitor.rcMonitor.left,
+               monitor.rcMonitor.bottom - monitor.rcMonitor.top,
+               SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_FRAMECHANGED);
+  SyncFullScreenClientArea(hwnd, /*schedule_deferred=*/true);
+  NotifyWindowFullScreenChanged(hwnd, true);
+  return true;
 }
 
 static bool ExitFullScreen(HWND hwnd, bool restore_maximized, bool sync_client) {
@@ -1610,6 +1670,7 @@ static bool ExitFullScreen(HWND hwnd, bool restore_maximized, bool sync_client) 
 static bool RestoreWindowForGeometryChange(Window& window, HWND hwnd) {
   if (!hwnd || !::IsWindow(hwnd))
     return false;
+  g_pending_full_screen_target.erase(hwnd);
   bool exited_full_screen = false;
   if (g_full_screen_windows.find(hwnd) != g_full_screen_windows.end()) {
     detail::WindowPropertyScope property_scope(window);
@@ -1644,36 +1705,21 @@ void Window::SetFullScreen(bool is_full_screen) {
     });
     return;
   }
-  detail::WindowPropertyScope property_scope(*this);
   if (!pimpl_->hwnd_)
     return;
 
   HWND hwnd = pimpl_->hwnd_;
-  const auto saved = g_full_screen_windows.find(hwnd);
+  if (FindWindowExW(hwnd, nullptr, L"FLUTTERVIEW", nullptr) != nullptr) {
+    if (IsFullScreen() == is_full_screen)
+      return;
+    g_pending_full_screen_target[hwnd] = is_full_screen;
+    PostMessageW(hwnd, ApplyFullScreenMessage(), 0, 0);
+    return;
+  }
 
+  detail::WindowPropertyScope property_scope(*this);
   if (is_full_screen) {
-    if (saved != g_full_screen_windows.end())
-      return;
-
-    MONITORINFO monitor = {sizeof(monitor)};
-    if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor))
-      return;
-
-    FullScreenState state = {};
-    state.placement.length = sizeof(state.placement);
-    GetWindowPlacement(hwnd, &state.placement);
-    state.style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-    state.ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    g_full_screen_windows[hwnd] = state;
-
-    SetWindowLongPtrW(hwnd, GWL_STYLE, state.style & ~kFullScreenRemovedStyle);
-    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, state.ex_style & ~kFullScreenRemovedExStyle);
-    SetWindowPos(hwnd, nullptr, monitor.rcMonitor.left, monitor.rcMonitor.top,
-                 monitor.rcMonitor.right - monitor.rcMonitor.left,
-                 monitor.rcMonitor.bottom - monitor.rcMonitor.top,
-                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_FRAMECHANGED);
-    SyncFullScreenClientArea(hwnd, /*schedule_deferred=*/true);
-    NotifyWindowFullScreenChanged(hwnd, true);
+    EnterFullScreen(hwnd);
     return;
   }
 
@@ -1688,7 +1734,12 @@ bool Window::IsFullScreen() const {
       return window.IsFullScreen();
     });
   }
-  return pimpl_->hwnd_ && g_full_screen_windows.count(pimpl_->hwnd_) != 0;
+  if (!pimpl_->hwnd_)
+    return false;
+  const auto pending = g_pending_full_screen_target.find(pimpl_->hwnd_);
+  if (pending != g_pending_full_screen_target.end())
+    return pending->second;
+  return g_full_screen_windows.count(pimpl_->hwnd_) != 0;
 }
 
 // Moves and sizes a window to a physical rectangle. Moving it onto a monitor
