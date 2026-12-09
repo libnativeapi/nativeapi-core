@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include "../../window_close_dispatch.h"
 #include <iostream>
@@ -896,12 +897,53 @@ void Window::SetContentBounds(Rectangle bounds) {
 }
 
 Rectangle Window::GetContentBounds() const {
+  if (!pimpl_->ns_window_) {
+    return {0.0, 0.0, 0.0, 0.0};
+  }
   NSRect contentRect = [pimpl_->ns_window_ contentRectForFrameRect:[pimpl_->ns_window_ frame]];
   // Convert from bottom-left (macOS default) to top-left coordinate system
   CGPoint topLeft = NSRectExt::topLeft(contentRect);
   Rectangle bounds = {topLeft.x, topLeft.y, static_cast<double>(contentRect.size.width),
                       static_cast<double>(contentRect.size.height)};
   return bounds;
+}
+
+Point Window::ClientToScreen(Point client_point) const {
+  if (!pimpl_->ns_window_ || [NSScreen screens].count == 0) {
+    return {0.0, 0.0};
+  }
+  NSRect content_rect = [pimpl_->ns_window_ contentRectForFrameRect:[pimpl_->ns_window_ frame]];
+  NSPoint screen_bottom_left =
+      NSMakePoint(content_rect.origin.x + client_point.x,
+                  content_rect.origin.y + content_rect.size.height - client_point.y);
+  CGPoint screen_top_left = NSPointExt::topLeft(screen_bottom_left);
+  return {static_cast<double>(screen_top_left.x), static_cast<double>(screen_top_left.y)};
+}
+
+Point Window::ScreenToClient(Point screen_point) const {
+  if (!pimpl_->ns_window_ || [NSScreen screens].count == 0) {
+    return {0.0, 0.0};
+  }
+  NSRect content_rect = [pimpl_->ns_window_ contentRectForFrameRect:[pimpl_->ns_window_ frame]];
+  NSPoint screen_bottom_left = NSPointExt::bottomLeft(CGPointMake(screen_point.x, screen_point.y));
+  return {static_cast<double>(screen_bottom_left.x - content_rect.origin.x),
+          static_cast<double>(content_rect.origin.y + content_rect.size.height -
+                              screen_bottom_left.y)};
+}
+
+EdgeInsets Window::GetFrameInsets() const {
+  if (!pimpl_->ns_window_) {
+    return {0.0, 0.0, 0.0, 0.0};
+  }
+  NSRect frame = [pimpl_->ns_window_ frame];
+  NSRect content = [pimpl_->ns_window_ contentRectForFrameRect:frame];
+  const double left = static_cast<double>(content.origin.x - frame.origin.x);
+  const double bottom = static_cast<double>(content.origin.y - frame.origin.y);
+  const double right = static_cast<double>((frame.origin.x + frame.size.width) -
+                                           (content.origin.x + content.size.width));
+  const double top = static_cast<double>((frame.origin.y + frame.size.height) -
+                                         (content.origin.y + content.size.height));
+  return {std::max(0.0, top), std::max(0.0, right), std::max(0.0, bottom), std::max(0.0, left)};
 }
 
 void Window::SetMinimumSize(Size size) {
@@ -1596,6 +1638,7 @@ bool Window::SetIgnoreMouseEvents(bool is_ignore_mouse_events, bool forward) {
 }
 
 bool Window::IsIgnoreMouseEvents() const {
+  if (!pimpl_->ns_window_) return false;
   return [pimpl_->ns_window_ ignoresMouseEvents];
 }
 

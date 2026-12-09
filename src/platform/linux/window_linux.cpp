@@ -140,7 +140,89 @@ void ApplyX11SizeHints(GtkWidget* widget, Size max_size, double aspect_ratio) {
   XFree(hints);
   XFlush(xdisplay);
 }
+
+bool GetX11NetFrameExtents(GdkSurface* surface, GtkWidget* widget, EdgeInsets* out) {
+  if (!surface || !GDK_IS_X11_SURFACE(surface) || !widget || !out) {
+    return false;
+  }
+  GdkDisplay* display = gdk_surface_get_display(surface);
+  if (!display || !GDK_IS_X11_DISPLAY(display)) {
+    return false;
+  }
+  ::Display* xdisplay = gdk_x11_display_get_xdisplay(display);
+  ::Window xid = gdk_x11_surface_get_xid(surface);
+  if (!xdisplay || !xid) {
+    return false;
+  }
+  Atom extents_atom = XInternAtom(xdisplay, "_NET_FRAME_EXTENTS", False);
+  Atom actual_type = 0;
+  int actual_format = 0;
+  unsigned long nitems = 0;
+  unsigned long bytes_after = 0;
+  unsigned char* data = nullptr;
+  bool ok = false;
+  if (XGetWindowProperty(xdisplay, xid, extents_atom, 0, 4, False, XA_CARDINAL, &actual_type,
+                         &actual_format, &nitems, &bytes_after, &data) == Success &&
+      data) {
+    if (actual_type == XA_CARDINAL && actual_format == 32 && nitems >= 4) {
+      const auto* values = reinterpret_cast<const unsigned long*>(data);
+      const double scale = static_cast<double>(std::max(1, gtk_widget_get_scale_factor(widget)));
+      out->left = static_cast<double>(values[0]) / scale;
+      out->right = static_cast<double>(values[1]) / scale;
+      out->top = static_cast<double>(values[2]) / scale;
+      out->bottom = static_cast<double>(values[3]) / scale;
+      ok = true;
+    }
+    XFree(data);
+  }
+  return ok;
+}
 #endif
+
+EdgeInsets GetGtk4ClientInsets(GtkWidget* widget) {
+  if (!widget || !GTK_IS_WINDOW(widget) || gtk_widget_in_destruction(widget)) {
+    return {0.0, 0.0, 0.0, 0.0};
+  }
+  const int win_w = gtk_widget_get_width(widget);
+  const int win_h = gtk_widget_get_height(widget);
+  GtkWidget* child = gtk_window_get_child(GTK_WINDOW(widget));
+  if (child && gtk_widget_get_mapped(child) && win_w > 0 && win_h > 0) {
+#if GTK_CHECK_VERSION(4, 12, 0)
+    graphene_rect_t bounds{};
+    if (gtk_widget_compute_bounds(child, widget, &bounds)) {
+      const double left = std::max(0.0, static_cast<double>(bounds.origin.x));
+      const double top = std::max(0.0, static_cast<double>(bounds.origin.y));
+      const double right = std::max(
+          0.0, static_cast<double>(win_w) -
+                   (static_cast<double>(bounds.origin.x) + static_cast<double>(bounds.size.width)));
+      const double bottom =
+          std::max(0.0, static_cast<double>(win_h) - (static_cast<double>(bounds.origin.y) +
+                                                      static_cast<double>(bounds.size.height)));
+      return {top, right, bottom, left};
+    }
+#else
+    double cx = 0.0;
+    double cy = 0.0;
+    if (gtk_widget_translate_coordinates(child, widget, 0.0, 0.0, &cx, &cy)) {
+      const double cw = static_cast<double>(gtk_widget_get_width(child));
+      const double ch = static_cast<double>(gtk_widget_get_height(child));
+      const double left = std::max(0.0, cx);
+      const double top = std::max(0.0, cy);
+      const double right = std::max(0.0, static_cast<double>(win_w) - (cx + cw));
+      const double bottom = std::max(0.0, static_cast<double>(win_h) - (cy + ch));
+      return {top, right, bottom, left};
+    }
+#endif
+  }
+  GtkWidget* titlebar = gtk_window_get_titlebar(GTK_WINDOW(widget));
+  if (titlebar && gtk_widget_get_visible(titlebar)) {
+    const int titlebar_h = gtk_widget_get_height(titlebar);
+    if (titlebar_h > 0) {
+      return {static_cast<double>(titlebar_h), 0.0, 0.0, 0.0};
+    }
+  }
+  return {0.0, 0.0, 0.0, 0.0};
+}
 
 cairo_region_t* BuildPolygonRegion(const std::shared_ptr<WindowShape>& shape) {
   if (!shape || shape->GetPointCount() < 3) {
@@ -592,6 +674,43 @@ Size Window::GetContentSize() const { return GetSize(); }
 void Window::SetContentBounds(Rectangle bounds) { SetBounds(bounds); }
 
 Rectangle Window::GetContentBounds() const { return GetBounds(); }
+
+Point Window::ClientToScreen(Point client_point) const {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_) ||
+      gtk_widget_in_destruction(pimpl_->widget_)) {
+    return {0.0, 0.0};
+  }
+  const Point origin = GetPosition();
+  const EdgeInsets csd = GetGtk4ClientInsets(pimpl_->widget_);
+  return {origin.x + csd.left + client_point.x, origin.y + csd.top + client_point.y};
+}
+
+Point Window::ScreenToClient(Point screen_point) const {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_) ||
+      gtk_widget_in_destruction(pimpl_->widget_)) {
+    return {0.0, 0.0};
+  }
+  const Point origin = GetPosition();
+  const EdgeInsets csd = GetGtk4ClientInsets(pimpl_->widget_);
+  return {screen_point.x - origin.x - csd.left, screen_point.y - origin.y - csd.top};
+}
+
+EdgeInsets Window::GetFrameInsets() const {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_) ||
+      gtk_widget_in_destruction(pimpl_->widget_)) {
+    return {0.0, 0.0, 0.0, 0.0};
+  }
+  EdgeInsets insets = GetGtk4ClientInsets(pimpl_->widget_);
+  if (insets.top == 0.0 && insets.right == 0.0 && insets.bottom == 0.0 && insets.left == 0.0 &&
+      gtk_window_get_decorated(GTK_WINDOW(pimpl_->widget_))) {
+#ifdef GDK_WINDOWING_X11
+    if (GdkSurface* surface = pimpl_->Surface(); surface && GDK_IS_X11_SURFACE(surface)) {
+      GetX11NetFrameExtents(surface, pimpl_->widget_, &insets);
+    }
+#endif
+  }
+  return insets;
+}
 
 void Window::SetMinimumSize(Size size) {
   pimpl_->min_size_ = size;
@@ -1079,13 +1198,26 @@ bool Window::IsVisibleInTaskbar() const {
 }
 
 bool Window::SetIgnoreMouseEvents(bool is_ignore_mouse_events, bool forward) {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_) ||
+      gtk_widget_in_destruction(pimpl_->widget_)) {
+    return false;
+  }
+  if (is_ignore_mouse_events && forward) {
+    return false;
+  }
   pimpl_->ignore_mouse_events_ = is_ignore_mouse_events;
-  pimpl_->forward_mouse_events_ = is_ignore_mouse_events && forward;
+  pimpl_->forward_mouse_events_ = false;
   pimpl_->ApplyInputRegion();
   return true;
 }
 
-bool Window::IsIgnoreMouseEvents() const { return pimpl_->ignore_mouse_events_; }
+bool Window::IsIgnoreMouseEvents() const {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_) ||
+      gtk_widget_in_destruction(pimpl_->widget_)) {
+    return false;
+  }
+  return pimpl_->ignore_mouse_events_;
+}
 bool Window::IsMouseMoveForwardingEnabled() const { return pimpl_->forward_mouse_events_; }
 bool Window::IsMouseMoveForwardingSupported() { return false; }
 
@@ -2998,6 +3130,31 @@ Rectangle Window::GetContentBounds() const {
   return {static_cast<double>(layout.content.x), static_cast<double>(layout.content.y),
           static_cast<double>(layout.content.width),
           static_cast<double>(layout.content.height)};
+}
+
+Point Window::ClientToScreen(Point client_point) const {
+  if (!pimpl_->gdk_window_ || gdk_window_is_destroyed(pimpl_->gdk_window_)) {
+    return {0.0, 0.0};
+  }
+  const Rectangle content = GetContentBounds();
+  return {content.x + client_point.x, content.y + client_point.y};
+}
+
+Point Window::ScreenToClient(Point screen_point) const {
+  if (!pimpl_->gdk_window_ || gdk_window_is_destroyed(pimpl_->gdk_window_)) {
+    return {0.0, 0.0};
+  }
+  const Rectangle content = GetContentBounds();
+  return {screen_point.x - content.x, screen_point.y - content.y};
+}
+
+EdgeInsets Window::GetFrameInsets() const {
+  if (!pimpl_->gdk_window_ || gdk_window_is_destroyed(pimpl_->gdk_window_)) {
+    return {0.0, 0.0, 0.0, 0.0};
+  }
+  const Decorations decorations = GetDecorations(pimpl_->widget_, pimpl_->gdk_window_);
+  return {static_cast<double>(decorations.top), static_cast<double>(decorations.right),
+          static_cast<double>(decorations.bottom), static_cast<double>(decorations.left)};
 }
 
 void Window::SetMinimumSize(Size size) {

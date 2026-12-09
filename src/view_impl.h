@@ -76,6 +76,12 @@ class View::Impl {
   Size IntrinsicSize() const;
   /// What a Row or Column parent needs to know about this view.
   LayoutChild AsLayoutChild() const;
+  /// Deterministic cross-platform text measurement fallback when no native
+  /// text engine is available (Android, iOS, WASI, or uninitialized OHOS).
+  static Size MeasureTextFallback(const std::string& text, const TextMeasureOptions& options);
+  /// Accumulates native frames along the parent chain up to `root`. Used as a
+  /// fallback when a native widget is not yet realized or has pending moves.
+  Rectangle AccumulateBoundsInRoot(const Impl& root) const;
   /// Called by a platform that replaced the native view: keeps `native` and
   /// the tree's z-order bookkeeping consistent.
   void NativeReplaced(void* replacement) { native = replacement; }
@@ -131,6 +137,8 @@ class View::Impl {
   static void BeginNativeUpdates();
   static void EndNativeUpdates(bool redraw);
   bool RequestNativeUpdate();
+  /// Measures formatted UTF-8 text with the platform's native text engine.
+  static Size MeasureNativeText(const std::string& text, const TextMeasureOptions& options);
 
   /// Creates the native container for a plain View.
   static void* CreateNativeContainer();
@@ -139,6 +147,9 @@ class View::Impl {
   /// its parent pointer; the platform detaches or parks the native child).
   void SetNativeFrame(Rectangle frame);
   Rectangle GetNativeFrame() const;
+  /// Measures this view's actual bounds relative to `root`'s top-left corner
+  /// in logical points.
+  Rectangle GetNativeBoundsInRoot(const Impl& root) const;
   /// The size the native control wants; zero for a container, whose size
   /// comes from its content instead (IntrinsicSize()).
   Size GetNativeIntrinsicSize() const;

@@ -61,6 +61,15 @@ void Window::SetContentBounds(Rectangle bounds) {}
 Rectangle Window::GetContentBounds() const {
   return {};
 }
+Point Window::ClientToScreen(Point /*client_point*/) const {
+  return {0.0, 0.0};
+}
+Point Window::ScreenToClient(Point /*screen_point*/) const {
+  return {0.0, 0.0};
+}
+EdgeInsets Window::GetFrameInsets() const {
+  return {0.0, 0.0, 0.0, 0.0};
+}
 void Window::SetMinimumSize(Size size) {}
 Size Window::GetMinimumSize() const {
   return {};

@@ -13,6 +13,10 @@ bool View::Impl::RequestNativeUpdate() {
   return false;
 }
 
+Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
+  return MeasureTextFallback(text, options);
+}
+
 struct View::Impl::Platform {};
 
 View::Impl::Impl(View* owner, void* native, bool owned)
@@ -29,6 +33,10 @@ void* View::Impl::CreateNativeContainer() {
 void View::Impl::SetNativeFrame(Rectangle) {}
 
 Rectangle View::Impl::GetNativeFrame() const {
+  return Rectangle{0, 0, 0, 0};
+}
+
+Rectangle View::Impl::GetNativeBoundsInRoot(const Impl&) const {
   return Rectangle{0, 0, 0, 0};
 }
 

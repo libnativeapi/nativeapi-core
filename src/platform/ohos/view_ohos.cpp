@@ -403,6 +403,62 @@ Rectangle View::Impl::GetNativeFrame() const {
   }
   return result;
 }
+Rectangle View::Impl::GetNativeBoundsInRoot(const Impl& root) const {
+  if (!Main() || !native)
+    return {};
+  return AccumulateBoundsInRoot(root);
+}
+Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
+  if (Main() && text.find('\0') == text.npos &&
+      options.font_family.find('\0') == options.font_family.npos) {
+    auto host = WindowManager::GetInstance().GetCurrent();
+    auto state = host ? ohos::FindWindowState(host->GetNativeObject()) : nullptr;
+    Size result{};
+    bool ok = false;
+    ohos::UseWindow(state, [&] {
+      napi_value context, measure, js_options, measured, value;
+      const auto env = state->env;
+      if (!ohos::js::Call(env, ohos::WindowObject(state), "getUIContext", {}, context) ||
+          !ohos::js::Call(env, context, "getMeasureUtils", {}, measure))
+        return;
+      napi_create_object(env, &js_options);
+      napi_set_named_property(env, js_options, "textContent", ohos::String(env, text));
+      napi_set_named_property(env, js_options, "fontSize",
+                              ohos::Number(env, options.font_size > 0 ? options.font_size : 16));
+      napi_set_named_property(env, js_options, "fontWeight",
+                              ohos::Number(env, options.font_weight));
+      if (!options.font_family.empty() && options.font_family != "system-ui") {
+        napi_set_named_property(env, js_options, "fontFamily",
+                                ohos::String(env, options.font_family));
+      }
+      if (options.max_width > 0.0) {
+        napi_set_named_property(env, js_options, "constraintWidth",
+                                ohos::Number(env, options.max_width));
+      }
+      if (options.line_limit > 0) {
+        napi_set_named_property(env, js_options, "maxLines",
+                                ohos::Number(env, options.line_limit));
+      }
+      if (options.tracking != 0.0) {
+        napi_set_named_property(env, js_options, "letterSpacing",
+                                ohos::Number(env, options.tracking));
+      }
+      if (!ohos::js::Call(env, measure, "measureTextSize", {js_options}, measured))
+        return;
+      if (ohos::js::Property(env, measured, "width", value))
+        napi_get_value_double(env, value, &result.width);
+      if (ohos::js::Property(env, measured, "height", value))
+        napi_get_value_double(env, value, &result.height);
+      const auto scale = ohos::WindowScale(state);
+      result.width = std::max(0.0, result.width / scale);
+      result.height = std::max(0.0, result.height / scale);
+      ok = true;
+    });
+    if (ok)
+      return result;
+  }
+  return MeasureTextFallback(text, options);
+}
 Size View::Impl::GetNativeIntrinsicSize() const {
   if (!Main() || !native)
     return {};

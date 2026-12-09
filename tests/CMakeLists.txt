@@ -7,7 +7,7 @@ if(WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
   add_test(NAME wasi_smoke_test COMMAND wasi_smoke_test)
 
   # These tests exercise shared arithmetic without desktop APIs or threads.
-  foreach(test window_shape view_layout screen_layout ohos_window_mask window_shadow_blur)
+  foreach(test window_shape view_layout screen_layout positioning_strategy ohos_window_mask window_shadow_blur)
     add_executable(${test}_test ${test}_test.cpp)
     target_link_libraries(${test}_test PRIVATE nativeapi)
     add_test(NAME ${test}_test COMMAND ${test}_test)
@@ -47,6 +47,10 @@ add_test(NAME ohos_window_mask_test COMMAND ohos_window_mask_test)
 add_executable(view_layout_test view_layout_test.cpp)
 target_link_libraries(view_layout_test PRIVATE nativeapi)
 add_test(NAME view_layout_test COMMAND view_layout_test)
+
+add_executable(positioning_strategy_test positioning_strategy_test.cpp)
+target_link_libraries(positioning_strategy_test PRIVATE nativeapi)
+add_test(NAME positioning_strategy_test COMMAND positioning_strategy_test)
 
 if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS"))
   add_executable(view_api_test view_api_test.cpp)

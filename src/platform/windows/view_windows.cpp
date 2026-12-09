@@ -3,6 +3,7 @@
 // clang-format off
 #include <windows.h>
 #include <commctrl.h>
+#include <dwrite_1.h>
 #include <objidl.h>
 #include <oleacc.h>
 #include <algorithm>
@@ -15,8 +16,10 @@ using std::min;
 #include <cmath>
 #include <cstdint>
 #include <cwchar>
+#include <limits>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/log.h"
@@ -997,6 +1000,260 @@ bool View::Impl::RequestNativeUpdate() {
          detail::ScheduleViewUpdate(owner->weak_from_this().lock());
 }
 
+namespace {
+
+IDWriteFactory* GetDirectWriteFactory() {
+  static IDWriteFactory* factory = []() -> IDWriteFactory* {
+    HMODULE module = LoadLibraryW(L"dwrite.dll");
+    if (!module) {
+      return nullptr;
+    }
+    using DWriteCreateFactoryFn = HRESULT(WINAPI*)(DWRITE_FACTORY_TYPE, REFIID, IUnknown**);
+    auto create_fn =
+        reinterpret_cast<DWriteCreateFactoryFn>(GetProcAddress(module, "DWriteCreateFactory"));
+    if (!create_fn) {
+      return nullptr;
+    }
+    IUnknown* unknown = nullptr;
+    if (FAILED(create_fn(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), &unknown)) ||
+        !unknown) {
+      return nullptr;
+    }
+    return static_cast<IDWriteFactory*>(unknown);
+  }();
+  return factory;
+}
+
+std::wstring ResolveWindowsFontFamily(const std::string& family) {
+  if (family.empty() || family == "system-ui") {
+    NONCLIENTMETRICSW metrics = {};
+    metrics.cbSize = sizeof(metrics);
+    if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0) &&
+        metrics.lfMessageFont.lfFaceName[0] != L'\0') {
+      return metrics.lfMessageFont.lfFaceName;
+    }
+    return L"Segoe UI";
+  }
+  if (family == "monospace" || family == "ui-monospace") {
+    return L"Consolas";
+  }
+  if (family == "serif" || family == "ui-serif") {
+    return L"Georgia";
+  }
+  if (family == "sans-serif") {
+    return L"Segoe UI";
+  }
+  std::wstring wide = StringToWString(family);
+  return wide.empty() ? L"Segoe UI" : wide;
+}
+
+FLOAT ResolveWindowsFontSizeDips(double font_size) {
+  if (font_size > 0.0) {
+    return static_cast<FLOAT>(font_size);
+  }
+  if (View::GetDefaultBackend() == ViewBackend::WinUI3) {
+    return 14.0f;
+  }
+  NONCLIENTMETRICSW metrics = {};
+  metrics.cbSize = sizeof(metrics);
+  if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0) &&
+      metrics.lfMessageFont.lfHeight != 0) {
+    const double scale = ScaleFor(nullptr);
+    const double dips = std::abs(static_cast<double>(metrics.lfMessageFont.lfHeight)) / scale;
+    if (dips > 0.0) {
+      return static_cast<FLOAT>(dips);
+    }
+  }
+  return 12.0f;
+}
+
+bool MeasureTextWithDirectWrite(const std::string& text,
+                                const TextMeasureOptions& options,
+                                Size* out_size) {
+  IDWriteFactory* factory = GetDirectWriteFactory();
+  if (!factory) {
+    return false;
+  }
+  const std::wstring wide = StringToWString(text);
+  if (wide.empty()) {
+    *out_size = Size{0.0, 0.0};
+    return true;
+  }
+  const std::wstring family = ResolveWindowsFontFamily(options.font_family);
+  const FLOAT font_size = ResolveWindowsFontSizeDips(options.font_size);
+  const auto weight = static_cast<DWRITE_FONT_WEIGHT>(options.font_weight);
+  const DWRITE_FONT_STYLE style =
+      options.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
+
+  IDWriteTextFormat* format = nullptr;
+  HRESULT hr = factory->CreateTextFormat(family.c_str(), nullptr, weight, style,
+                                         DWRITE_FONT_STRETCH_NORMAL, font_size, L"", &format);
+  if (FAILED(hr) || !format) {
+    return false;
+  }
+  format->SetWordWrapping(options.max_width > 0.0 ? DWRITE_WORD_WRAPPING_WRAP
+                                                  : DWRITE_WORD_WRAPPING_NO_WRAP);
+
+  const FLOAT max_w = options.max_width > 0.0 ? static_cast<FLOAT>(options.max_width)
+                                              : (std::numeric_limits<float>::max)();
+  const FLOAT max_h = (std::numeric_limits<float>::max)();
+
+  auto create_layout = [&](const wchar_t* str, UINT32 len) -> IDWriteTextLayout* {
+    IDWriteTextLayout* layout = nullptr;
+    if (FAILED(factory->CreateTextLayout(str, len, format, max_w, max_h, &layout)) || !layout) {
+      return nullptr;
+    }
+    if (options.tracking != 0.0 && len > 0) {
+      IDWriteTextLayout1* layout1 = nullptr;
+      if (SUCCEEDED(layout->QueryInterface(__uuidof(IDWriteTextLayout1),
+                                           reinterpret_cast<void**>(&layout1))) &&
+          layout1) {
+        const DWRITE_TEXT_RANGE range{0, len};
+        layout1->SetCharacterSpacing(0.0f, static_cast<FLOAT>(options.tracking), 0.0f, range);
+        layout1->Release();
+      }
+    }
+    return layout;
+  };
+
+  IDWriteTextLayout* layout = create_layout(wide.c_str(), static_cast<UINT32>(wide.size()));
+  if (!layout) {
+    format->Release();
+    return false;
+  }
+
+  DWRITE_TEXT_METRICS metrics = {};
+  hr = layout->GetMetrics(&metrics);
+  if (FAILED(hr)) {
+    layout->Release();
+    format->Release();
+    return false;
+  }
+
+  double width = metrics.width > 0.0f ? static_cast<double>(metrics.width)
+                                      : static_cast<double>(metrics.widthIncludingTrailingWhitespace);
+  double height = static_cast<double>(metrics.height);
+  UINT32 effective_lines = metrics.lineCount;
+
+  if (options.line_limit > 0 && metrics.lineCount > static_cast<UINT32>(options.line_limit)) {
+    std::vector<DWRITE_LINE_METRICS> line_metrics(metrics.lineCount);
+    UINT32 actual_count = 0;
+    if (SUCCEEDED(layout->GetLineMetrics(line_metrics.data(), metrics.lineCount, &actual_count)) &&
+        actual_count > 0) {
+      const UINT32 cap = (std::min)(actual_count, static_cast<UINT32>(options.line_limit));
+      effective_lines = cap;
+      double capped_height = 0.0;
+      UINT32 prefix_len = 0;
+      for (UINT32 i = 0; i < cap; ++i) {
+        capped_height += static_cast<double>(line_metrics[i].height);
+        prefix_len += line_metrics[i].length;
+      }
+      if (cap > 0 && prefix_len >= line_metrics[cap - 1].newlineLength) {
+        prefix_len -= line_metrics[cap - 1].newlineLength;
+      }
+      height = capped_height;
+      if (prefix_len > 0 && prefix_len < wide.size()) {
+        if (IDWriteTextLayout* sub_layout = create_layout(wide.c_str(), prefix_len)) {
+          DWRITE_TEXT_METRICS sub_metrics = {};
+          if (SUCCEEDED(sub_layout->GetMetrics(&sub_metrics))) {
+            width = sub_metrics.width > 0.0f
+                        ? static_cast<double>(sub_metrics.width)
+                        : static_cast<double>(sub_metrics.widthIncludingTrailingWhitespace);
+          }
+          sub_layout->Release();
+        }
+      }
+    }
+  }
+
+  if (effective_lines > 1 && options.line_spacing != 0.0) {
+    height += static_cast<double>(effective_lines - 1) * options.line_spacing;
+  }
+
+  layout->Release();
+  format->Release();
+  *out_size = Size{(std::max)(0.0, width), (std::max)(0.0, height)};
+  return true;
+}
+
+bool EnsureGdiPlusStarted() {
+  static bool started = []() -> bool {
+    ULONG_PTR token = 0;
+    Gdiplus::GdiplusStartupInput input;
+    return Gdiplus::GdiplusStartup(&token, &input, nullptr) == Gdiplus::Ok;
+  }();
+  return started;
+}
+
+bool MeasureTextWithGdiPlus(const std::string& text,
+                            const TextMeasureOptions& options,
+                            Size* out_size) {
+  if (!EnsureGdiPlusStarted()) {
+    return false;
+  }
+  const std::wstring wide = StringToWString(text);
+  if (wide.empty()) {
+    *out_size = Size{0.0, 0.0};
+    return true;
+  }
+  HDC hdc = GetDC(nullptr);
+  if (!hdc) {
+    return false;
+  }
+  Gdiplus::Graphics graphics(hdc);
+  const std::wstring family_name = ResolveWindowsFontFamily(options.font_family);
+  const Gdiplus::FontFamily family(family_name.c_str());
+  const FLOAT font_size = ResolveWindowsFontSizeDips(options.font_size);
+  INT style = Gdiplus::FontStyleRegular;
+  if (options.font_weight >= 600) {
+    style |= Gdiplus::FontStyleBold;
+  }
+  if (options.italic) {
+    style |= Gdiplus::FontStyleItalic;
+  }
+  Gdiplus::Font font(family.IsAvailable() ? &family : Gdiplus::FontFamily::GenericSansSerif(),
+                     font_size, style, Gdiplus::UnitPixel);
+  Gdiplus::StringFormat format(Gdiplus::StringFormat::GenericTypographic());
+  if (options.max_width <= 0.0) {
+    format.SetFormatFlags(format.GetFormatFlags() | Gdiplus::StringFormatFlagsNoWrap);
+  }
+  const Gdiplus::RectF layout_rect(
+      0.0f, 0.0f,
+      options.max_width > 0.0 ? static_cast<Gdiplus::REAL>(options.max_width) : 1.0e7f, 1.0e7f);
+  Gdiplus::RectF bounds;
+  INT lines_filled = 0;
+  const Gdiplus::Status status = graphics.MeasureString(
+      wide.c_str(), static_cast<INT>(wide.size()), &font, layout_rect, &format, &bounds, nullptr,
+      &lines_filled);
+  ReleaseDC(nullptr, hdc);
+  if (status != Gdiplus::Ok) {
+    return false;
+  }
+  double height = static_cast<double>(bounds.Height);
+  if (options.line_limit > 0 && lines_filled > options.line_limit && lines_filled > 0) {
+    height = height * static_cast<double>(options.line_limit) / static_cast<double>(lines_filled);
+    lines_filled = options.line_limit;
+  }
+  if (lines_filled > 1 && options.line_spacing != 0.0) {
+    height += static_cast<double>(lines_filled - 1) * options.line_spacing;
+  }
+  *out_size = Size{(std::max)(0.0, static_cast<double>(bounds.Width)), (std::max)(0.0, height)};
+  return true;
+}
+
+}  // namespace
+
+Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
+  Size size{0.0, 0.0};
+  if (MeasureTextWithDirectWrite(text, options, &size)) {
+    return size;
+  }
+  if (MeasureTextWithGdiPlus(text, options, &size)) {
+    return size;
+  }
+  return MeasureTextFallback(text, options);
+}
+
 void View::Impl::EndNativeUpdates(bool redraw) {
   // A transaction must not send synchronous erase/paint work to other windows
   // while publishing geometry. Leave it to the final invalidation boundary.
@@ -1112,6 +1369,38 @@ Rectangle View::Impl::GetNativeFrame() const {
   if (HWND parent = GetAncestor(hwnd, GA_PARENT)) {
     MapWindowPoints(nullptr, parent, reinterpret_cast<POINT*>(&rect), 2);
   }
+  return Rectangle{rect.left / scale, rect.top / scale, (rect.right - rect.left) / scale,
+                   (rect.bottom - rect.top) / scale};
+}
+
+Rectangle View::Impl::GetNativeBoundsInRoot(const Impl& root) const {
+  NATIVEAPI_VIEW_XAML(*this, GetBoundsInRoot(root.platform ? root.platform->xaml.get() : nullptr))
+  HWND hwnd = platform->hwnd;
+  HWND root_hwnd = root.platform ? root.platform->hwnd : nullptr;
+  if (!hwnd || !root_hwnd || !IsWindow(hwnd) || !IsWindow(root_hwnd)) {
+    return Rectangle{0.0, 0.0, 0.0, 0.0};
+  }
+  if (this == &root || hwnd == root_hwnd) {
+    const Rectangle own = GetNativeFrame();
+    return Rectangle{0.0, 0.0, own.width, own.height};
+  }
+  if (native_updates && !native_updates->moves.empty()) {
+    const Impl* current = this;
+    while (current && current != &root) {
+      if (current->platform && current->platform->hwnd &&
+          native_updates->moves.find(current->platform->hwnd) != native_updates->moves.end()) {
+        return AccumulateBoundsInRoot(root);
+      }
+      auto parent_view = current->parent.lock();
+      current = parent_view ? &ViewInternal::Of(*parent_view) : nullptr;
+    }
+  }
+  RECT rect = {};
+  if (!GetWindowRect(hwnd, &rect)) {
+    return AccumulateBoundsInRoot(root);
+  }
+  MapWindowPoints(nullptr, root_hwnd, reinterpret_cast<POINT*>(&rect), 2);
+  const double scale = ScaleFor(root_hwnd);
   return Rectangle{rect.left / scale, rect.top / scale, (rect.right - rect.left) / scale,
                    (rect.bottom - rect.top) / scale};
 }

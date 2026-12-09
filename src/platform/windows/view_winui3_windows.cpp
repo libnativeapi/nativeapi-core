@@ -394,6 +394,36 @@ Rectangle XamlView::GetFrame() const {
   return frame;
 }
 
+Rectangle XamlView::GetBoundsInRoot(const XamlView* root) const {
+  auto& s = *state_;
+  if (!root || this == root) {
+    const Rectangle own = GetFrame();
+    return Rectangle{0.0, 0.0, own.width, own.height};
+  }
+  if (s.element && root->state_->element) {
+    bool resolved = false;
+    Rectangle bounds{0.0, 0.0, 0.0, 0.0};
+    Guard("GetBoundsInRoot", [&] {
+      if (s.element.IsLoaded() && root->state_->element.IsLoaded()) {
+        auto transform = s.element.TransformToVisual(root->state_->element);
+        auto origin = transform.TransformPoint(winrt::Windows::Foundation::Point{0.0f, 0.0f});
+        double width = s.element.ActualWidth();
+        double height = s.element.ActualHeight();
+        if (width == 0.0 && height == 0.0 && s.has_frame) {
+          width = s.frame.width;
+          height = s.frame.height;
+        }
+        bounds = Rectangle{origin.X, origin.Y, width, height};
+        resolved = true;
+      }
+    });
+    if (resolved) {
+      return bounds;
+    }
+  }
+  return s.impl->AccumulateBoundsInRoot(*root->state_->impl);
+}
+
 Size XamlView::GetIntrinsicSize() const {
   auto& s = *state_;
   if (s.kind == ViewKind::Container || s.window) return Size{0, 0};

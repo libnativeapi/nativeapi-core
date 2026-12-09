@@ -1,5 +1,6 @@
 #ifdef __OHOS__
 #endif
+#include <algorithm>
 #include <cmath>
 #include <array>
 #include <cstdio>
@@ -354,6 +355,52 @@ void Window::SetContentBounds(Rectangle bounds) {
 
 Rectangle Window::GetContentBounds() const {
   return ohos::WindowBounds(pimpl_->state_, true);
+}
+
+Point Window::ClientToScreen(Point client_point) const {
+  WindowManager_WindowProperties p{};
+  if (!ohos::ReadWindow(pimpl_->state_, p)) {
+    return {0.0, 0.0};
+  }
+  const double scale = ohos::WindowScale(pimpl_->state_);
+  const double content_x =
+      (static_cast<double>(p.windowRect.posX) + static_cast<double>(p.drawableRect.posX)) / scale;
+  const double content_y =
+      (static_cast<double>(p.windowRect.posY) + static_cast<double>(p.drawableRect.posY)) / scale;
+  return {content_x + client_point.x, content_y + client_point.y};
+}
+
+Point Window::ScreenToClient(Point screen_point) const {
+  WindowManager_WindowProperties p{};
+  if (!ohos::ReadWindow(pimpl_->state_, p)) {
+    return {0.0, 0.0};
+  }
+  const double scale = ohos::WindowScale(pimpl_->state_);
+  const double content_x =
+      (static_cast<double>(p.windowRect.posX) + static_cast<double>(p.drawableRect.posX)) / scale;
+  const double content_y =
+      (static_cast<double>(p.windowRect.posY) + static_cast<double>(p.drawableRect.posY)) / scale;
+  return {screen_point.x - content_x, screen_point.y - content_y};
+}
+
+EdgeInsets Window::GetFrameInsets() const {
+  WindowManager_WindowProperties p{};
+  if (!ohos::ReadWindow(pimpl_->state_, p)) {
+    return {0.0, 0.0, 0.0, 0.0};
+  }
+  const double scale = ohos::WindowScale(pimpl_->state_);
+  const double left = std::max(0.0, static_cast<double>(p.drawableRect.posX) / scale);
+  const double top = std::max(0.0, static_cast<double>(p.drawableRect.posY) / scale);
+  const double right = std::max(
+      0.0, (static_cast<double>(p.windowRect.width) -
+            (static_cast<double>(p.drawableRect.posX) + static_cast<double>(p.drawableRect.width))) /
+               scale);
+  const double bottom =
+      std::max(0.0, (static_cast<double>(p.windowRect.height) -
+                     (static_cast<double>(p.drawableRect.posY) +
+                      static_cast<double>(p.drawableRect.height))) /
+                        scale);
+  return {top, right, bottom, left};
 }
 
 void Window::SetMinimumSize(Size size) {

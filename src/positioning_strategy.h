@@ -1,11 +1,33 @@
 #pragma once
 #include <memory>
 #include "foundation/geometry.h"
+#include "placement.h"
 
 namespace nativeapi {
 
 // Forward declaration
 class Window;
+
+/**
+ * @brief Result of computing an anchored popup's screen layout.
+ *
+ * Holds the final clamped popup rectangle, the effective placement after
+ * primary-axis flip evaluation, and the projected arrow offset along the
+ * popup edge facing the anchor.
+ */
+struct PopupLayoutResult {
+  /** Final popup bounds in screen logical points. */
+  Rectangle bounds{0.0, 0.0, 0.0, 0.0};
+
+  /** Effective placement after flip evaluation. */
+  Placement resolved_edge = Placement::Top;
+
+  /** Logical offset of the arrow along the anchor axis from popup origin. */
+  double arrow_offset = 0.0;
+
+  /** True when the primary axis flipped to the opposite edge. */
+  bool flipped = false;
+};
 
 /**
  * @brief Strategy for determining where to position UI elements.
@@ -124,6 +146,47 @@ class PositioningStrategy {
    * ```
    */
   static PositioningStrategy Relative(std::shared_ptr<Window> window, Point offset = {0, 0});
+
+  /**
+   * @brief Computes screen bounds, resolved edge, and arrow offset for an anchored popup.
+   *
+   * Places a popup relative to @p anchor_screen_rect along @p preferred_placement
+   * separated by @p gap, flips the primary axis (preserving cross-axis alignment)
+   * when the preferred side overflows the safe work area and the opposite side
+   * fits or offers strictly more space, clamps the result on both axes within
+   * @p work_area inset by @p margin, and projects the anchor center onto the
+   * popup's anchor-facing edge for @c arrow_offset.
+   *
+   * All coordinates and sizes are in virtual desktop logical points with a
+   * top-left origin (x increasing right, y increasing down) and may be negative
+   * on secondary displays positioned left of or above the primary display.
+   * When the popup exceeds the inset work area on an axis, it is anchored to
+   * that axis's safe origin while preserving its requested width or height.
+   *
+   * @param anchor_screen_rect Anchor bounds in screen logical points.
+   * @param popup_size Desired popup dimensions in logical points.
+   * @param preferred_placement Preferred primary edge and cross-axis alignment.
+   * @param work_area Target display work area in screen logical points.
+   * @param margin Minimum inset kept from every edge of @p work_area, in logical points.
+   * @param gap Separation between the anchor edge and the popup edge, in logical points.
+   * @return Resolved popup layout including clamped bounds, effective placement,
+   *         clamped arrow offset along the anchor edge, and whether a flip occurred.
+   *
+   * @code
+   * Rectangle anchor{400.0, 720.0, 80.0, 28.0};
+   * Size popup{240.0, 160.0};
+   * Rectangle work_area{0.0, 0.0, 1440.0, 900.0};
+   * PopupLayoutResult layout = PositioningStrategy::ComputeAnchoredPopupLayout(
+   *     anchor, popup, Placement::BottomStart, work_area);
+   * @endcode
+   */
+  static PopupLayoutResult ComputeAnchoredPopupLayout(
+      const Rectangle& anchor_screen_rect,
+      const Size& popup_size,
+      Placement preferred_placement,
+      const Rectangle& work_area,
+      double margin = 4.0,
+      double gap = 6.0);
 
   /**
    * @brief Get the type of this positioning strategy.

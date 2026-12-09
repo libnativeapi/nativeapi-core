@@ -1,6 +1,7 @@
 #include "view.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <unordered_set>
 
@@ -254,6 +255,182 @@ bool View::IsUpdating() {
   return g_update_depth > 0 || g_flushing_updates;
 }
 
+Size View::MeasureText(const std::string& text, const TextMeasureOptions& options) {
+  if (text.empty()) {
+    return Size{0.0, 0.0};
+  }
+  TextMeasureOptions normalized = options;
+  if (!std::isfinite(normalized.font_size) || normalized.font_size < 0.0) {
+    normalized.font_size = 0.0;
+  }
+  if (normalized.font_weight <= 0) {
+    normalized.font_weight = 400;
+  } else {
+    normalized.font_weight = std::clamp(normalized.font_weight, 100, 900);
+  }
+  if (!std::isfinite(normalized.max_width) || normalized.max_width <= 0.0) {
+    normalized.max_width = 0.0;
+  }
+  if (normalized.line_limit < 0) {
+    normalized.line_limit = 0;
+  }
+  if (!std::isfinite(normalized.line_spacing)) {
+    normalized.line_spacing = 0.0;
+  }
+  if (!std::isfinite(normalized.tracking)) {
+    normalized.tracking = 0.0;
+  }
+  return Impl::MeasureNativeText(text, normalized);
+}
+
+namespace {
+
+bool IsWideCodePoint(uint32_t cp) {
+  return (cp >= 0x1100 && cp <= 0x115F) || (cp >= 0x2E80 && cp <= 0xA4CF) ||
+         (cp >= 0xAC00 && cp <= 0xD7A3) || (cp >= 0xF900 && cp <= 0xFAFF) ||
+         (cp >= 0xFE10 && cp <= 0xFE6F) || (cp >= 0xFF00 && cp <= 0xFF60) ||
+         (cp >= 0xFFE0 && cp <= 0xFFE6) || (cp >= 0x20000 && cp <= 0x2FFFD);
+}
+
+uint32_t DecodeUtf8(const std::string& text, size_t& index) {
+  const auto byte0 = static_cast<unsigned char>(text[index]);
+  if (byte0 < 0x80) {
+    ++index;
+    return byte0;
+  }
+  auto next_cont = [&](size_t offset) -> unsigned char {
+    if (index + offset >= text.size()) {
+      return 0;
+    }
+    return static_cast<unsigned char>(text[index + offset]);
+  };
+  if ((byte0 & 0xE0) == 0xC0 && index + 1 < text.size()) {
+    const unsigned char b1 = next_cont(1);
+    if ((b1 & 0xC0) == 0x80) {
+      index += 2;
+      return ((byte0 & 0x1Fu) << 6) | (b1 & 0x3Fu);
+    }
+  } else if ((byte0 & 0xF0) == 0xE0 && index + 2 < text.size()) {
+    const unsigned char b1 = next_cont(1);
+    const unsigned char b2 = next_cont(2);
+    if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80) {
+      index += 3;
+      return ((byte0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+    }
+  } else if ((byte0 & 0xF8) == 0xF0 && index + 3 < text.size()) {
+    const unsigned char b1 = next_cont(1);
+    const unsigned char b2 = next_cont(2);
+    const unsigned char b3 = next_cont(3);
+    if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80) {
+      index += 4;
+      return ((byte0 & 0x07u) << 18) | ((b1 & 0x3Fu) << 12) | ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
+    }
+  }
+  ++index;
+  return 0xFFFD;
+}
+
+double FallbackGlyphAdvance(uint32_t cp, double font_size, bool monospace, double weight_scale) {
+  if (cp == '\t') {
+    return font_size * (monospace ? 2.4 : 2.2) * weight_scale;
+  }
+  if (IsWideCodePoint(cp)) {
+    return font_size * weight_scale;
+  }
+  if (monospace) {
+    return font_size * 0.6 * weight_scale;
+  }
+  if (cp == ' ') {
+    return font_size * 0.28 * weight_scale;
+  }
+  if (cp == 'i' || cp == 'l' || cp == 'I' || cp == '.' || cp == ',' || cp == ':' || cp == ';' ||
+      cp == '!' || cp == '|') {
+    return font_size * 0.30 * weight_scale;
+  }
+  if (cp == 'm' || cp == 'w' || cp == 'M' || cp == 'W') {
+    return font_size * 0.78 * weight_scale;
+  }
+  return font_size * 0.55 * weight_scale;
+}
+
+}  // namespace
+
+Size View::Impl::MeasureTextFallback(const std::string& text, const TextMeasureOptions& options) {
+  if (text.empty()) {
+    return Size{0.0, 0.0};
+  }
+  const double font_size = options.font_size > 0.0 ? options.font_size : 14.0;
+  const double line_height = font_size * 1.25;
+  const bool monospace =
+      options.font_family == "monospace" || options.font_family == "ui-monospace";
+  const double weight_scale = options.font_weight >= 600 ? 1.04 : 1.0;
+  const double max_width = options.max_width > 0.0 ? options.max_width : 0.0;
+  const int line_limit = options.line_limit > 0 ? options.line_limit : 0;
+
+  double max_line_width = 0.0;
+  double current_line_width = 0.0;
+  size_t current_line_chars = 0;
+  int line_count = 1;
+
+  auto finish_line = [&]() -> bool {
+    max_line_width = std::max(max_line_width, current_line_width);
+    if (line_limit > 0 && line_count >= line_limit) {
+      return false;
+    }
+    ++line_count;
+    current_line_width = 0.0;
+    current_line_chars = 0;
+    return true;
+  };
+
+  size_t i = 0;
+  while (i < text.size()) {
+    const uint32_t cp = DecodeUtf8(text, i);
+    if (cp == '\r') {
+      continue;
+    }
+    if (cp == '\n') {
+      if (!finish_line()) {
+        break;
+      }
+      continue;
+    }
+    const double glyph_w = FallbackGlyphAdvance(cp, font_size, monospace, weight_scale);
+    const double step = current_line_chars > 0 ? (glyph_w + options.tracking) : glyph_w;
+    if (max_width > 0.0 && current_line_chars > 0 && current_line_width + step > max_width) {
+      if (!finish_line()) {
+        break;
+      }
+      current_line_width = glyph_w;
+      current_line_chars = 1;
+    } else {
+      current_line_width += step;
+      ++current_line_chars;
+    }
+  }
+  max_line_width = std::max(max_line_width, current_line_width);
+  const double height = line_count * line_height +
+                        (line_count > 1 ? (line_count - 1) * options.line_spacing : 0.0);
+  return Size{std::max(0.0, max_line_width), std::max(0.0, height)};
+}
+
+Rectangle View::Impl::AccumulateBoundsInRoot(const Impl& root) const {
+  const Rectangle own = GetNativeFrame();
+  if (this == &root) {
+    return Rectangle{0.0, 0.0, own.width, own.height};
+  }
+  double x = own.x;
+  double y = own.y;
+  auto current = parent.lock();
+  while (current && current->pimpl_.get() != &root) {
+    const Rectangle frame = current->pimpl_->GetNativeFrame();
+    x += frame.x;
+    y += frame.y;
+    current = current->pimpl_->parent.lock();
+  }
+  return Rectangle{x, y, own.width, own.height};
+}
+
 bool View::RequestUpdate() {
   if (pimpl_->update_pending)
     return true;
@@ -404,6 +581,17 @@ void View::SetFrame(Rectangle frame) {
 
 Rectangle View::GetFrame() const {
   return pimpl_->GetNativeFrame();
+}
+
+Rectangle View::GetBoundsInRoot() const {
+  if (!pimpl_->native) {
+    return Rectangle{0.0, 0.0, 0.0, 0.0};
+  }
+  const View* root = pimpl_->Root();
+  if (!root || !root->pimpl_ || !root->pimpl_->native) {
+    return Rectangle{0.0, 0.0, 0.0, 0.0};
+  }
+  return pimpl_->GetNativeBoundsInRoot(*root->pimpl_);
 }
 
 void View::SetPreferredSize(Size size) {

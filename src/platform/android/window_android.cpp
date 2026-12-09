@@ -204,6 +204,24 @@ Rectangle Window::GetContentBounds() const {
   return GetBounds();
 }
 
+Point Window::ClientToScreen(Point client_point) const {
+  if (!pimpl_->native_window_) {
+    return {0.0, 0.0};
+  }
+  return client_point;
+}
+
+Point Window::ScreenToClient(Point screen_point) const {
+  if (!pimpl_->native_window_) {
+    return {0.0, 0.0};
+  }
+  return screen_point;
+}
+
+EdgeInsets Window::GetFrameInsets() const {
+  return {0.0, 0.0, 0.0, 0.0};
+}
+
 void Window::SetMinimumSize(Size size) {
 }
 

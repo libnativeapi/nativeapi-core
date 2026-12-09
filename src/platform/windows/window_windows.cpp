@@ -1749,7 +1749,7 @@ void Window::SetContentBounds(Rectangle bounds) {
     RECT window_rect, client_rect;
     POINT client_origin = {0, 0};
     if (!GetWindowRect(hwnd, &window_rect) || !GetClientRect(hwnd, &client_rect) ||
-        !ClientToScreen(hwnd, &client_origin))
+        !::ClientToScreen(hwnd, &client_origin))
       break;
     if (attempt > 0 && client_origin.x == content.left && client_origin.y == content.top &&
         client_rect.right == content.right - content.left &&
@@ -1771,11 +1771,69 @@ Rectangle Window::GetContentBounds() const {
   RECT client_rect;
   POINT origin = {0, 0};
   if (!pimpl_->hwnd_ || !GetClientRect(pimpl_->hwnd_, &client_rect) ||
-      !ClientToScreen(pimpl_->hwnd_, &origin))
+      !::ClientToScreen(pimpl_->hwnd_, &origin))
     return {0, 0, 0, 0};
   const RECT screen = {origin.x, origin.y, origin.x + client_rect.right,
                        origin.y + client_rect.bottom};
   return PhysicalToLogicalRect(screen, GetScaleFactorForWindow(pimpl_->hwnd_));
+}
+
+Point Window::ClientToScreen(Point client_point) const {
+  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_)) {
+    return {0.0, 0.0};
+  }
+  double scale = GetScaleFactorForWindow(pimpl_->hwnd_);
+  if (scale <= 0.0) {
+    scale = 1.0;
+  }
+  POINT pt = {static_cast<LONG>(std::lround(client_point.x * scale)),
+              static_cast<LONG>(std::lround(client_point.y * scale))};
+  if (!::ClientToScreen(pimpl_->hwnd_, &pt)) {
+    return {0.0, 0.0};
+  }
+  return PhysicalToLogicalPoint(pt);
+}
+
+Point Window::ScreenToClient(Point screen_point) const {
+  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_)) {
+    return {0.0, 0.0};
+  }
+  POINT pt = LogicalToPhysicalPoint(screen_point);
+  if (!::ScreenToClient(pimpl_->hwnd_, &pt)) {
+    return {0.0, 0.0};
+  }
+  double scale = GetScaleFactorForWindow(pimpl_->hwnd_);
+  if (scale <= 0.0) {
+    scale = 1.0;
+  }
+  return {static_cast<double>(pt.x) / scale, static_cast<double>(pt.y) / scale};
+}
+
+EdgeInsets Window::GetFrameInsets() const {
+  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_)) {
+    return {0.0, 0.0, 0.0, 0.0};
+  }
+  RECT window_rect{};
+  RECT client_rect{};
+  POINT client_origin = {0, 0};
+  if (!GetWindowRect(pimpl_->hwnd_, &window_rect) ||
+      !GetClientRect(pimpl_->hwnd_, &client_rect) ||
+      !::ClientToScreen(pimpl_->hwnd_, &client_origin)) {
+    return {0.0, 0.0, 0.0, 0.0};
+  }
+  double scale = GetScaleFactorForWindow(pimpl_->hwnd_);
+  if (scale <= 0.0) {
+    scale = 1.0;
+  }
+  const double top = std::max(0.0, static_cast<double>(client_origin.y - window_rect.top) / scale);
+  const double right = std::max(
+      0.0, static_cast<double>(window_rect.right - (client_origin.x + client_rect.right)) / scale);
+  const double bottom = std::max(
+      0.0,
+      static_cast<double>(window_rect.bottom - (client_origin.y + client_rect.bottom)) / scale);
+  const double left =
+      std::max(0.0, static_cast<double>(client_origin.x - window_rect.left) / scale);
+  return {top, right, bottom, left};
 }
 
 // Helper function: resolves the nativeapi Window that owns an HWND via the
@@ -2935,7 +2993,7 @@ bool Window::ShowSystemMenu(Point position) {
   HMENU menu = GetSystemMenu(hwnd, FALSE);
   if (!menu || !(GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_SYSMENU)) return false;
   POINT origin = {};
-  if (!ClientToScreen(hwnd, &origin)) return false;
+  if (!::ClientToScreen(hwnd, &origin)) return false;
   const double scale = GetScaleFactorForWindow(hwnd);
   const double x = origin.x + position.x * scale, y = origin.y + position.y * scale;
   if (x < LONG_MIN || x > LONG_MAX || y < LONG_MIN || y > LONG_MAX) return false;
@@ -3134,7 +3192,7 @@ bool Window::SetShape(std::shared_ptr<WindowShape> shape) {
     UpdateFrameRendering(hwnd, true);
     return false;
   };
-  if (!GetWindowRect(hwnd, &frame) || !ClientToScreen(hwnd, &origin)) return unshape();
+  if (!GetWindowRect(hwnd, &frame) || !::ClientToScreen(hwnd, &origin)) return unshape();
   std::vector<POINT> points;
   for (size_t i = 0; i < shape->GetPointCount(); ++i) {
     const auto p = shape->GetPointAt(i);

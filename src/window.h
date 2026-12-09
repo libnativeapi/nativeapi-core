@@ -843,6 +843,77 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
   Rectangle GetContentBounds() const;
 
   /**
+   * @brief Converts a point from content-area coordinates to screen coordinates.
+   *
+   * @param client_point Point in logical points relative to the top-left corner
+   *        of the window's content area (y downward, matching View coordinates).
+   * @return Point in virtual-desktop logical screen coordinates (primary display
+   *         top-left origin, y downward), or {0, 0} if the native window is
+   *         unavailable or destroyed.
+   *
+   * Accounts for the title bar, window borders, and the current display scale
+   * factor. Multi-monitor desktops may produce negative coordinates on displays
+   * positioned left of or above the primary display.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Converts from content-area logical points and
+   *   flips the AppKit screen y axis.
+   * - Windows: ✅ Fully supported - Scales by the window's Per-Monitor V2 DPI
+   *   and maps through the unified logical desktop coordinate space.
+   * - Linux: ⚠️ Partial - X11 returns desktop logical coordinates including the
+   *   content offset; Wayland cannot report global window position, so results
+   *   are relative to the window origin.
+   * - Android: ⚠️ Partial - Returns client_point when attached (window origin is
+   *   {0, 0}), or {0, 0} when unavailable.
+   * - iOS: ✅ Fully supported - Offsets by the UIWindow frame origin in logical
+   *   points.
+   * - OpenHarmony: ✅ Fully supported - Offsets by the attached window's logical
+   *   content origin.
+   */
+  Point ClientToScreen(Point client_point) const;
+
+  /**
+   * @brief Converts a point from screen coordinates to content-area coordinates.
+   *
+   * @param screen_point Point in virtual-desktop logical screen coordinates
+   *        (primary display top-left origin, y downward).
+   * @return Point in logical points relative to the top-left corner of the
+   *         window's content area (y downward), or {0, 0} if the native window
+   *         is unavailable or destroyed.
+   *
+   * Inverse of ClientToScreen().
+   *
+   * @see ClientToScreen() for platform availability.
+   */
+  Point ScreenToClient(Point screen_point) const;
+
+  /**
+   * @brief Gets the non-client frame insets around the window's content area.
+   *
+   * @return Top, right, bottom, and left distances in logical points from the
+   *         outer window bounds (GetBounds()) to the content area
+   *         (GetContentBounds()), including the title bar and system borders.
+   *         Returns {0, 0, 0, 0} when frameless or when the native window is
+   *         unavailable or destroyed.
+   *
+   * Reflects the current effective frame insets, including when the window is
+   * frameless or when content extends under the title bar.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Derived from the NSWindow frame and content
+   *   rect (zero when frameless or IsContentUnderTitleBar() is true).
+   * - Windows: ✅ Fully supported - Derived from GetWindowRect(), GetClientRect(),
+   *   and client origin scaled by the window's Per-Monitor V2 DPI.
+   * - Linux: ⚠️ Partial - Reports GTK client-side header bar / decoration insets
+   *   or X11 frame extents once mapped; zero before mapping or when undecorated.
+   * - Android: ❌ Not applicable - Always returns {0, 0, 0, 0}.
+   * - iOS: ❌ Not applicable - Always returns {0, 0, 0, 0}.
+   * - OpenHarmony: ✅ Fully supported - Derived from the attached window's
+   *   windowRect and drawableRect in logical points.
+   */
+  EdgeInsets GetFrameInsets() const;
+
+  /**
    * @brief Sets the window's size with optional animation.
    *
    * @param size The new size for the window

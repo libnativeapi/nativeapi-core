@@ -102,6 +102,32 @@ struct TextRange {
 };
 
 /**
+ * @brief Options for measuring formatted text with View::MeasureText().
+ *
+ * All dimensions are in logical points. Non-positive values for `font_size`,
+ * `font_weight`, `max_width`, or `line_limit` select platform defaults or
+ * unconstrained layout.
+ */
+struct TextMeasureOptions {
+  /** Font family name; empty string selects the platform default system font. */
+  std::string font_family;
+  /** Font size in logical points; values <= 0 use the platform default size. */
+  double font_size = 0.0;
+  /** Numeric font weight (100-900); values <= 0 use normal weight (400). */
+  int font_weight = 400;
+  /** Whether italic or oblique slant is applied. */
+  bool italic = false;
+  /** Maximum line width in logical points; values <= 0 disable wrapping. */
+  double max_width = 0.0;
+  /** Maximum number of lines; values <= 0 allow unlimited lines. */
+  int line_limit = 0;
+  /** Additional vertical spacing between lines in logical points. */
+  double line_spacing = 0.0;
+  /** Additional horizontal character spacing (tracking) in logical points. */
+  double tracking = 0.0;
+};
+
+/**
  * @brief Which toolkit draws a view's controls.
  *
  * A view keeps the backend it was created with. Views of different backends
@@ -374,6 +400,28 @@ class View : public EventEmitter<ViewEvent>,
   static bool IsUpdating();
 
   /**
+   * @brief Measures formatted text using the platform's native text engine.
+   *
+   * Uses the same text layout engine as native controls so width-driven
+   * wrapping, line limits, spacing, and tracking match on-screen rendering.
+   *
+   * @param text UTF-8 text to measure.
+   * @param options Font, wrapping, line limit, spacing, and tracking options.
+   * @return Measured bounding size in logical points; {0, 0} when @p text is
+   *         empty.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - AppKit NSLayoutManager / CoreText
+   * - Windows: ✅ Fully supported - DirectWrite (with GDI+ fallback)
+   * - Linux: ✅ Fully supported - Pango layout
+   * - Android: ⚠️ Deterministic fallback estimation
+   * - iOS: ⚠️ Deterministic fallback estimation
+   * - OpenHarmony: ⚠️ ArkUI measureTextSize when UI host is active,
+   *   deterministic fallback estimation otherwise
+   */
+  static Size MeasureText(const std::string& text, const TextMeasureOptions& options);
+
+  /**
    * @brief Requests a coalesced asynchronous ViewUpdatingEvent.
    *
    * Call on the owning UI thread. The view must have shared ownership. This
@@ -536,6 +584,30 @@ class View : public EventEmitter<ViewEvent>,
    * @return The frame in logical points, read from the native view.
    */
   Rectangle GetFrame() const;
+
+  /**
+   * @brief Gets the actual measured bounds relative to the root view's
+   * top-left corner.
+   *
+   * Converts this view's native bounds into the coordinate space of its root
+   * view (typically the owning window's content view) in logical points, with
+   * the origin at the root's top-left corner and y growing downwards.
+   *
+   * @return The bounds in root coordinates, or {0, 0, 0, 0} when views are
+   *         unsupported or the native handle is unavailable. For a root view
+   *         itself, returns {0, 0, width, height}.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - AppKit convertRect:toView: with top-left y flip
+   * - Windows: ✅ Fully supported - Win32 MapWindowPoints scaled by window DPI,
+   *   and WinUI 3 TransformToVisual relative to the root Canvas
+   * - Linux: ✅ Fully supported - GTK 4 gtk_widget_compute_bounds / GTK 3
+   *   gtk_widget_translate_coordinates relative to the root GtkFixed
+   * - Android: ❌ Not applicable - Returns {0, 0, 0, 0}
+   * - iOS: ❌ Not applicable - Returns {0, 0, 0, 0}
+   * - OpenHarmony: ⚠️ Accumulates native layout offsets along the parent chain
+   */
+  Rectangle GetBoundsInRoot() const;
 
   /**
    * @brief Sets the size a Row or Column parent should give this view.

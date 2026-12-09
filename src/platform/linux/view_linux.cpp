@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <pango/pangocairo.h>
 #include <string>
 
 #include "../../foundation/id_allocator.h"
@@ -17,6 +18,111 @@ void View::Impl::EndNativeUpdates(bool) {}
 
 bool View::Impl::RequestNativeUpdate() {
   return PostUpdate();
+}
+
+Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
+  PangoFontMap* font_map = pango_cairo_font_map_get_default();
+  PangoContext* context = font_map ? pango_font_map_create_context(font_map) : nullptr;
+  if (!context) {
+    return MeasureTextFallback(text, options);
+  }
+  PangoLayout* layout = pango_layout_new(context);
+  if (!layout) {
+    g_object_unref(context);
+    return MeasureTextFallback(text, options);
+  }
+
+  PangoFontDescription* desc = nullptr;
+  if (GtkSettings* settings = gtk_settings_get_default()) {
+    gchar* font_name = nullptr;
+    g_object_get(settings, "gtk-font-name", &font_name, nullptr);
+    if (font_name && *font_name) {
+      desc = pango_font_description_from_string(font_name);
+    }
+    g_free(font_name);
+  }
+  if (!desc) {
+    desc = pango_font_description_new();
+    pango_font_description_set_family(desc, "Sans");
+    pango_font_description_set_size(desc, 10 * PANGO_SCALE);
+  }
+
+  if (!options.font_family.empty() && options.font_family != "system-ui") {
+    if (options.font_family == "monospace" || options.font_family == "ui-monospace") {
+      pango_font_description_set_family(desc, "monospace");
+    } else if (options.font_family == "serif" || options.font_family == "ui-serif") {
+      pango_font_description_set_family(desc, "serif");
+    } else if (options.font_family == "sans-serif") {
+      pango_font_description_set_family(desc, "sans-serif");
+    } else {
+      pango_font_description_set_family(desc, options.font_family.c_str());
+    }
+  }
+  if (options.font_size > 0.0) {
+    pango_font_description_set_size(
+        desc, static_cast<gint>(std::lround(options.font_size * PANGO_SCALE)));
+  }
+  pango_font_description_set_weight(desc, static_cast<PangoWeight>(options.font_weight));
+  pango_font_description_set_style(desc,
+                                   options.italic ? PANGO_STYLE_ITALIC : PANGO_STYLE_NORMAL);
+  pango_layout_set_font_description(layout, desc);
+
+  if (options.max_width > 0.0) {
+    pango_layout_set_width(layout, static_cast<int>(std::lround(options.max_width * PANGO_SCALE)));
+    pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
+  } else {
+    pango_layout_set_width(layout, -1);
+  }
+  if (options.line_limit > 0) {
+    pango_layout_set_height(layout, -options.line_limit);
+  }
+  if (options.line_spacing != 0.0) {
+    pango_layout_set_spacing(layout,
+                             static_cast<int>(std::lround(options.line_spacing * PANGO_SCALE)));
+  }
+  if (options.tracking != 0.0) {
+    PangoAttrList* attrs = pango_attr_list_new();
+    pango_attr_list_insert(
+        attrs,
+        pango_attr_letter_spacing_new(static_cast<int>(std::lround(options.tracking * PANGO_SCALE))));
+    pango_layout_set_attributes(layout, attrs);
+    pango_attr_list_unref(attrs);
+  }
+
+  pango_layout_set_text(layout, text.c_str(), static_cast<int>(text.size()));
+
+  Size result{0.0, 0.0};
+  const int total_lines = pango_layout_get_line_count(layout);
+  if (options.line_limit > 0 && total_lines > options.line_limit) {
+    PangoLayoutIter* iter = pango_layout_get_iter(layout);
+    int max_width_units = 0;
+    int first_y = 0;
+    int max_bottom = 0;
+    int count = 0;
+    do {
+      PangoRectangle line_rect = {};
+      pango_layout_iter_get_line_extents(iter, nullptr, &line_rect);
+      if (count == 0) {
+        first_y = line_rect.y;
+      }
+      max_width_units = std::max(max_width_units, line_rect.width);
+      max_bottom = std::max(max_bottom, line_rect.y + line_rect.height);
+      ++count;
+    } while (count < options.line_limit && pango_layout_iter_next_line(iter));
+    pango_layout_iter_free(iter);
+    result.width = std::max(0.0, static_cast<double>(max_width_units) / PANGO_SCALE);
+    result.height = std::max(0.0, static_cast<double>(max_bottom - first_y) / PANGO_SCALE);
+  } else {
+    PangoRectangle logical = {};
+    pango_layout_get_extents(layout, nullptr, &logical);
+    result.width = std::max(0.0, static_cast<double>(logical.width) / PANGO_SCALE);
+    result.height = std::max(0.0, static_cast<double>(logical.height) / PANGO_SCALE);
+  }
+
+  pango_font_description_free(desc);
+  g_object_unref(layout);
+  g_object_unref(context);
+  return result;
 }
 
 namespace {
@@ -863,6 +969,49 @@ Rectangle View::Impl::GetNativeFrame() const {
   }
   return Rectangle{static_cast<double>(x), static_cast<double>(y), static_cast<double>(width),
                    static_cast<double>(height)};
+}
+
+Rectangle View::Impl::GetNativeBoundsInRoot(const Impl& root) const {
+  GtkWidget* widget = platform->widget;
+  GtkWidget* root_widget = root.platform ? root.platform->widget : nullptr;
+  if (!widget || !root_widget) {
+    return Rectangle{0.0, 0.0, 0.0, 0.0};
+  }
+  if (this == &root || widget == root_widget) {
+    const Rectangle own = GetNativeFrame();
+    return Rectangle{0.0, 0.0, own.width, own.height};
+  }
+#if NATIVEAPI_GTK4
+#if GTK_CHECK_VERSION(4, 12, 0)
+  graphene_rect_t bounds{};
+  if (IsAllocated(widget) && gtk_widget_compute_bounds(widget, root_widget, &bounds)) {
+    return Rectangle{static_cast<double>(bounds.origin.x),
+                     static_cast<double>(bounds.origin.y),
+                     static_cast<double>(bounds.size.width),
+                     static_cast<double>(bounds.size.height)};
+  }
+#else
+  double dest_x = 0.0;
+  double dest_y = 0.0;
+  if (IsAllocated(widget) &&
+      gtk_widget_translate_coordinates(widget, root_widget, 0.0, 0.0, &dest_x, &dest_y)) {
+    return Rectangle{dest_x, dest_y, static_cast<double>(gtk_widget_get_width(widget)),
+                     static_cast<double>(gtk_widget_get_height(widget))};
+  }
+#endif
+#else
+  gint dest_x = 0;
+  gint dest_y = 0;
+  if (IsAllocated(widget) &&
+      gtk_widget_translate_coordinates(widget, root_widget, 0, 0, &dest_x, &dest_y)) {
+    GtkAllocation allocation;
+    gtk_widget_get_allocation(widget, &allocation);
+    return Rectangle{static_cast<double>(dest_x), static_cast<double>(dest_y),
+                     static_cast<double>(allocation.width),
+                     static_cast<double>(allocation.height)};
+  }
+#endif
+  return AccumulateBoundsInRoot(root);
 }
 
 Size View::Impl::GetNativeIntrinsicSize() const {

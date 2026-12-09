@@ -212,6 +212,28 @@ Rectangle Window::GetContentBounds() const {
   return GetBounds();
 }
 
+Point Window::ClientToScreen(Point client_point) const {
+  if (!pimpl_->ui_window_) {
+    return {0.0, 0.0};
+  }
+  CGRect frame = pimpl_->ui_window_.frame;
+  return {static_cast<double>(frame.origin.x) + client_point.x,
+          static_cast<double>(frame.origin.y) + client_point.y};
+}
+
+Point Window::ScreenToClient(Point screen_point) const {
+  if (!pimpl_->ui_window_) {
+    return {0.0, 0.0};
+  }
+  CGRect frame = pimpl_->ui_window_.frame;
+  return {screen_point.x - static_cast<double>(frame.origin.x),
+          screen_point.y - static_cast<double>(frame.origin.y)};
+}
+
+EdgeInsets Window::GetFrameInsets() const {
+  return {0.0, 0.0, 0.0, 0.0};
+}
+
 void Window::SetMinimumSize(Size size) {
   // Not applicable to iOS windows
 }

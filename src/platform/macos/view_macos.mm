@@ -1,5 +1,7 @@
 #include "../../view.h"
 
+#include <algorithm>
+#include <cmath>
 #include <string>
 
 #include "../../foundation/id_allocator.h"
@@ -129,6 +131,144 @@ bool View::Impl::RequestNativeUpdate() { return PostUpdate(); }
 
 void View::Impl::BeginNativeUpdates() {}
 void View::Impl::EndNativeUpdates(bool) {}
+
+namespace {
+
+NSFontWeight MeasureNSFontWeight(int weight) {
+  if (weight <= 150) return NSFontWeightUltraLight;
+  if (weight <= 250) return NSFontWeightThin;
+  if (weight <= 350) return NSFontWeightLight;
+  if (weight <= 450) return NSFontWeightRegular;
+  if (weight <= 550) return NSFontWeightMedium;
+  if (weight <= 650) return NSFontWeightSemibold;
+  if (weight <= 750) return NSFontWeightBold;
+  if (weight <= 850) return NSFontWeightHeavy;
+  return NSFontWeightBlack;
+}
+
+NSFont* ResolveMeasureFont(const TextMeasureOptions& options) {
+  const CGFloat size = options.font_size > 0.0 ? static_cast<CGFloat>(options.font_size)
+                                               : [NSFont systemFontSize];
+  const NSFontWeight ns_weight = MeasureNSFontWeight(options.font_weight);
+  NSFont* font = nil;
+
+  if (options.font_family.empty() || options.font_family == "system-ui" ||
+      options.font_family == "sans-serif") {
+    font = [NSFont systemFontOfSize:size weight:ns_weight];
+  } else if (options.font_family == "monospace" || options.font_family == "ui-monospace") {
+    font = [NSFont monospacedSystemFontOfSize:size weight:ns_weight];
+  } else if (options.font_family == "serif" || options.font_family == "ui-serif") {
+    if (@available(macOS 10.15, *)) {
+      NSFont* base = [NSFont systemFontOfSize:size weight:ns_weight];
+      NSFontDescriptor* serif_desc =
+          [base.fontDescriptor fontDescriptorWithDesign:NSFontDescriptorSystemDesignSerif];
+      if (serif_desc) {
+        font = [NSFont fontWithDescriptor:serif_desc size:size];
+      }
+    }
+    if (!font) {
+      NSFontDescriptor* desc = [NSFontDescriptor fontDescriptorWithFontAttributes:@{
+        NSFontFamilyAttribute : @"Georgia",
+        NSFontTraitsAttribute : @{NSFontWeightTrait : @(ns_weight)},
+      }];
+      font = [NSFont fontWithDescriptor:desc size:size];
+    }
+  } else {
+    NSString* family_name = [NSString stringWithUTF8String:options.font_family.c_str()];
+    if (family_name) {
+      NSFontDescriptor* desc = [NSFontDescriptor fontDescriptorWithFontAttributes:@{
+        NSFontFamilyAttribute : family_name,
+        NSFontTraitsAttribute : @{NSFontWeightTrait : @(ns_weight)},
+      }];
+      font = [NSFont fontWithDescriptor:desc size:size];
+    }
+  }
+
+  if (!font) {
+    font = [NSFont systemFontOfSize:size weight:ns_weight];
+  }
+
+  if (options.italic && font) {
+    NSFont* italic_font =
+        [[NSFontManager sharedFontManager] convertFont:font toHaveTrait:NSItalicFontMask];
+    if (italic_font &&
+        (italic_font.fontDescriptor.symbolicTraits & NSFontDescriptorTraitItalic) != 0) {
+      font = italic_font;
+    } else {
+      NSFontDescriptor* italic_desc = [font.fontDescriptor
+          fontDescriptorWithSymbolicTraits:(font.fontDescriptor.symbolicTraits |
+                                            NSFontDescriptorTraitItalic)];
+      NSFont* desc_font = italic_desc ? [NSFont fontWithDescriptor:italic_desc size:size] : nil;
+      if (desc_font) {
+        font = desc_font;
+      }
+    }
+  }
+
+  return font;
+}
+
+}  // namespace
+
+Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
+  @autoreleasepool {
+    NSString* ns_text = [NSString stringWithUTF8String:text.c_str()];
+    if (!ns_text) {
+      return MeasureTextFallback(text, options);
+    }
+    if (ns_text.length == 0) {
+      return Size{0.0, 0.0};
+    }
+
+    NSFont* font = ResolveMeasureFont(options);
+    NSMutableParagraphStyle* paragraph = [[NSMutableParagraphStyle alloc] init];
+    paragraph.lineBreakMode =
+        options.max_width > 0.0 ? NSLineBreakByWordWrapping : NSLineBreakByClipping;
+    if (options.line_spacing != 0.0) {
+      paragraph.lineSpacing = static_cast<CGFloat>(options.line_spacing);
+    }
+
+    NSMutableDictionary* attrs = [NSMutableDictionary dictionary];
+    if (font) {
+      attrs[NSFontAttributeName] = font;
+    }
+    attrs[NSParagraphStyleAttributeName] = paragraph;
+    if (options.tracking != 0.0) {
+      attrs[NSKernAttributeName] = @(options.tracking);
+    }
+    if (options.italic && font &&
+        (font.fontDescriptor.symbolicTraits & NSFontDescriptorTraitItalic) == 0) {
+      attrs[NSObliquenessAttributeName] = @(0.2);
+    }
+
+    NSTextStorage* storage = [[NSTextStorage alloc] initWithString:ns_text attributes:attrs];
+    NSLayoutManager* layout_manager = [[NSLayoutManager alloc] init];
+    const CGFloat container_width =
+        options.max_width > 0.0 ? static_cast<CGFloat>(options.max_width) : CGFLOAT_MAX;
+    NSTextContainer* container =
+        [[NSTextContainer alloc] initWithContainerSize:NSMakeSize(container_width, CGFLOAT_MAX)];
+    container.lineFragmentPadding = 0.0;
+    container.maximumNumberOfLines =
+        options.line_limit > 0 ? static_cast<NSUInteger>(options.line_limit) : 0;
+    container.lineBreakMode =
+        options.max_width > 0.0 ? NSLineBreakByWordWrapping : NSLineBreakByClipping;
+    [layout_manager addTextContainer:container];
+    [storage addLayoutManager:layout_manager];
+    [layout_manager ensureLayoutForTextContainer:container];
+
+    const NSRect used = [layout_manager usedRectForTextContainer:container];
+    const Size result{std::max(0.0, static_cast<double>(used.size.width)),
+                      std::max(0.0, static_cast<double>(used.size.height))};
+
+#if !__has_feature(objc_arc)
+    [container release];
+    [layout_manager release];
+    [storage release];
+    [paragraph release];
+#endif
+    return result;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Platform state
@@ -286,6 +426,30 @@ Rectangle View::Impl::GetNativeFrame() const {
     y = superview.bounds.size.height - rect.origin.y - rect.size.height;
   }
   return Rectangle{rect.origin.x, y, rect.size.width, rect.size.height};
+}
+
+Rectangle View::Impl::GetNativeBoundsInRoot(const Impl& root) const {
+  NSView* view = platform->view;
+  NSView* root_view = root.platform ? root.platform->view : nil;
+  if (!view || !root_view) {
+    return Rectangle{0.0, 0.0, 0.0, 0.0};
+  }
+  if (this == &root || view == root_view) {
+    const NSRect bounds = view.bounds;
+    return Rectangle{0.0, 0.0, static_cast<double>(bounds.size.width),
+                     static_cast<double>(bounds.size.height)};
+  }
+  if (![view isDescendantOf:root_view]) {
+    return AccumulateBoundsInRoot(root);
+  }
+  const NSRect rect = [view convertRect:view.bounds toView:root_view];
+  double y = static_cast<double>(rect.origin.y);
+  if (!root_view.isFlipped) {
+    y = static_cast<double>(root_view.bounds.size.height) - y -
+        static_cast<double>(rect.size.height);
+  }
+  return Rectangle{static_cast<double>(rect.origin.x), y, static_cast<double>(rect.size.width),
+                   static_cast<double>(rect.size.height)};
 }
 
 Size View::Impl::GetNativeIntrinsicSize() const {
