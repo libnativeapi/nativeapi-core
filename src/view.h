@@ -128,6 +128,44 @@ struct TextMeasureOptions {
 };
 
 /**
+ * @brief A single view frame update entry for View::SetFrames().
+ */
+struct ViewFrameUpdate {
+  /** Identifier of the target view (from View::GetId()). */
+  ViewId view_id = IdAllocator::kInvalidId;
+  /** Target frame in logical points relative to the view's parent top-left. */
+  Rectangle frame = {0.0, 0.0, 0.0, 0.0};
+};
+
+/**
+ * @brief A styled segment of rich text for Label::SetTextRuns().
+ */
+struct TextRun {
+  /** UTF-8 text content of this segment. */
+  std::string text;
+  /** Font family name; empty string inherits the label's font family. */
+  std::string font_family;
+  /** Font size in logical points; values <= 0 inherit the label's font size. */
+  double font_size = 0.0;
+  /** Numeric font weight (100-900); values <= 0 use normal weight (400). */
+  int font_weight = 400;
+  /** Whether italic or oblique slant is applied. */
+  bool italic = false;
+  /** Whether a single underline is drawn under this segment. */
+  bool underline = false;
+  /** Whether a strikethrough line is drawn through this segment. */
+  bool strikethrough = false;
+  /** Whether `foreground` overrides the label's text colour. */
+  bool has_foreground = false;
+  /** Segment text colour, applied only when `has_foreground` is true. */
+  Color foreground = {0, 0, 0, 255};
+  /** Additional character spacing (tracking) in logical points. */
+  double tracking = 0.0;
+  /** Optional caller-defined link identifier; < 0 means not a link. */
+  int link_index = -1;
+};
+
+/**
  * @brief Which toolkit draws a view's controls.
  *
  * A view keeps the backend it was created with. Views of different backends
@@ -523,6 +561,17 @@ class View : public EventEmitter<ViewEvent>,
    * @return true between BeginUpdates() and its matching EndUpdates().
    */
   static bool IsUpdating();
+
+  /**
+   * @brief Applies multiple view frames inside a single update transaction.
+   *
+   * Resolves each entry's `view_id` against currently live views and applies
+   * SetFrame() inside a BeginUpdates() / EndUpdates() batch. Unknown or
+   * already-destroyed view IDs are safely ignored.
+   *
+   * @param updates Frame updates to apply in order.
+   */
+  static void SetFrames(const std::vector<ViewFrameUpdate>& updates);
 
   /**
    * @brief Measures formatted text using the platform's native text engine.
@@ -1310,6 +1359,33 @@ class Label : public View {
    * @see SetTracking() for platform availability.
    */
   double GetTracking() const;
+
+  /**
+   * @brief Displays rich multi-styled text composed from sequential runs.
+   *
+   * Replaces the label's content with the concatenation of @p runs, applying
+   * each run's font, colour, decoration, and tracking attributes. Passing an
+   * empty list clears the rich runs and sets empty text.
+   *
+   * @param runs Styled text segments in display order.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - NSAttributedString on NSTextField
+   * - Windows: ⚠️ WinUI 3 TextBlock.Inlines() fully supported; Win32 STATIC
+   *   displays concatenated plain text
+   * - Linux: ✅ Fully supported - PangoAttrList on GtkLabel
+   * - Android: ❌ Not applicable - Views are unsupported
+   * - iOS: ❌ Not applicable - Views are unsupported
+   * - OpenHarmony: ⚠️ Concatenated plain text via NODE_TEXT_CONTENT
+   */
+  void SetTextRuns(const std::vector<TextRun>& runs);
+
+  /**
+   * @brief Clears any rich text runs applied by SetTextRuns(), restoring plain
+   * label text rendering.
+   * @see SetTextRuns() for platform availability.
+   */
+  void ClearTextRuns();
 };
 
 /**

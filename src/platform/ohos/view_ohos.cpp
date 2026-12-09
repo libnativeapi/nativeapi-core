@@ -837,6 +837,14 @@ void Label::SetTracking(double tracking) {
 double Label::GetTracking() const {
   return pimpl_->platform->tracking;
 }
+void Label::SetTextRuns(const std::vector<TextRun>& runs) {
+  std::string combined;
+  for (const auto& run : runs) {
+    combined += run.text;
+  }
+  SetText(combined);
+}
+void Label::ClearTextRuns() {}
 Button::Button(const std::string& text) : View(NativeControl{Create(ARKUI_NODE_BUTTON)}) {
   Control(*pimpl_, ARKUI_NODE_BUTTON);
   SetText(text);

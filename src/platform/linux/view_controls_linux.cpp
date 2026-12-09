@@ -187,12 +187,90 @@ void SetControlFontWeight(Impl& impl, int weight) {
 
 Label::Label(const std::string& text) : View(Adopt(MakeLabel(text))) {}
 
+void ApplyLabelPangoAttributes(Impl& impl) {
+  GtkWidget* widget = impl.platform->widget;
+  if (!widget || !GTK_IS_LABEL(widget)) {
+    return;
+  }
+  auto& p = *impl.platform;
+  if (!p.text_runs.empty()) {
+    std::string combined;
+    PangoAttrList* attrs = pango_attr_list_new();
+    for (const auto& run : p.text_runs) {
+      const guint start = static_cast<guint>(combined.size());
+      combined += run.text;
+      const guint end = static_cast<guint>(combined.size());
+      auto attach = [&](PangoAttribute* attr) {
+        if (!attr) return;
+        attr->start_index = start;
+        attr->end_index = end;
+        pango_attr_list_insert(attrs, attr);
+      };
+      if (!run.font_family.empty() && run.font_family != "system-ui") {
+        const char* fam = run.font_family.c_str();
+        if (run.font_family == "monospace" || run.font_family == "ui-monospace") {
+          fam = "monospace";
+        } else if (run.font_family == "serif" || run.font_family == "ui-serif") {
+          fam = "serif";
+        } else if (run.font_family == "sans-serif") {
+          fam = "sans-serif";
+        }
+        attach(pango_attr_family_new(fam));
+      }
+      if (run.font_size > 0.0) {
+        attach(pango_attr_size_new(static_cast<int>(std::lround(run.font_size * PANGO_SCALE))));
+      }
+      if (run.font_weight > 0) {
+        attach(pango_attr_weight_new(
+            static_cast<PangoWeight>(std::clamp(run.font_weight, 100, 900))));
+      }
+      if (run.italic) {
+        attach(pango_attr_style_new(PANGO_STYLE_ITALIC));
+      }
+      if (run.underline) {
+        attach(pango_attr_underline_new(PANGO_UNDERLINE_SINGLE));
+      }
+      if (run.strikethrough) {
+        attach(pango_attr_strikethrough_new(TRUE));
+      }
+      if (run.has_foreground) {
+        attach(pango_attr_foreground_new(static_cast<guint16>(run.foreground.r * 257),
+                                         static_cast<guint16>(run.foreground.g * 257),
+                                         static_cast<guint16>(run.foreground.b * 257)));
+        if (run.foreground.a < 255) {
+          attach(pango_attr_foreground_alpha_new(static_cast<guint16>(run.foreground.a * 257)));
+        }
+      }
+      const double track = run.tracking != 0.0 ? run.tracking : p.tracking;
+      if (track != 0.0) {
+        attach(pango_attr_letter_spacing_new(static_cast<int>(std::lround(track * PANGO_SCALE))));
+      }
+    }
+    gtk_label_set_text(GTK_LABEL(widget), combined.c_str());
+    gtk_label_set_attributes(GTK_LABEL(widget), attrs);
+    pango_attr_list_unref(attrs);
+    return;
+  }
+  if (p.tracking != 0.0) {
+    PangoAttrList* attrs = pango_attr_list_new();
+    pango_attr_list_insert(
+        attrs,
+        pango_attr_letter_spacing_new(static_cast<int>(std::lround(p.tracking * PANGO_SCALE))));
+    gtk_label_set_attributes(GTK_LABEL(widget), attrs);
+    pango_attr_list_unref(attrs);
+  } else {
+    gtk_label_set_attributes(GTK_LABEL(widget), nullptr);
+  }
+}
+
 void Label::SetText(const std::string& text) {
   GtkWidget* widget = pimpl_->platform->widget;
   if (!widget || !GTK_IS_LABEL(widget)) {
     return;
   }
+  pimpl_->platform->text_runs.clear();
   gtk_label_set_text(GTK_LABEL(widget), text.c_str());
+  ApplyLabelPangoAttributes(*pimpl_);
   pimpl_->InvalidateIntrinsicSize();
 }
 
@@ -289,24 +367,33 @@ void Label::SetTracking(double tracking) {
     return;
   }
   pimpl_->platform->tracking = tracking;
-  GtkWidget* widget = pimpl_->platform->widget;
-  if (widget && GTK_IS_LABEL(widget)) {
-    if (tracking == 0.0) {
-      gtk_label_set_attributes(GTK_LABEL(widget), nullptr);
-    } else {
-      PangoAttrList* attrs = pango_attr_list_new();
-      pango_attr_list_insert(
-          attrs,
-          pango_attr_letter_spacing_new(static_cast<int>(std::lround(tracking * PANGO_SCALE))));
-      gtk_label_set_attributes(GTK_LABEL(widget), attrs);
-      pango_attr_list_unref(attrs);
-    }
-  }
+  ApplyLabelPangoAttributes(*pimpl_);
   pimpl_->InvalidateIntrinsicSize();
 }
 
 double Label::GetTracking() const {
   return pimpl_->platform->tracking;
+}
+
+void Label::SetTextRuns(const std::vector<TextRun>& runs) {
+  pimpl_->platform->text_runs = runs;
+  if (runs.empty()) {
+    GtkWidget* widget = pimpl_->platform->widget;
+    if (widget && GTK_IS_LABEL(widget)) {
+      gtk_label_set_text(GTK_LABEL(widget), "");
+    }
+  }
+  ApplyLabelPangoAttributes(*pimpl_);
+  pimpl_->InvalidateIntrinsicSize();
+}
+
+void Label::ClearTextRuns() {
+  if (pimpl_->platform->text_runs.empty()) {
+    return;
+  }
+  pimpl_->platform->text_runs.clear();
+  ApplyLabelPangoAttributes(*pimpl_);
+  pimpl_->InvalidateIntrinsicSize();
 }
 
 // ---------------------------------------------------------------------------

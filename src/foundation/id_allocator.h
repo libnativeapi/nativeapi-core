@@ -89,6 +89,14 @@ class WindowTaskbar;
 class TaskbarThumbnailButton;
 class CaptureSource;
 class ScreenRecorder;
+class Toggle;
+class Checkbox;
+class Slider;
+class Picker;
+class ProgressBar;
+class ScrollView;
+class VirtualList;
+class CanvasView;
 namespace capi { class EventDelivery; }
 
 // ---------------------------------------------------------------------------
@@ -228,6 +236,46 @@ struct IdTypeTag<CaptureSource> {
 template <>
 struct IdTypeTag<ScreenRecorder> {
   static constexpr uint32_t value = 31;
+};
+template <>
+struct IdTypeTag<Toggle> {
+  static constexpr uint32_t value = 32;
+  using Base = View;
+};
+template <>
+struct IdTypeTag<Checkbox> {
+  static constexpr uint32_t value = 33;
+  using Base = View;
+};
+template <>
+struct IdTypeTag<Slider> {
+  static constexpr uint32_t value = 34;
+  using Base = View;
+};
+template <>
+struct IdTypeTag<Picker> {
+  static constexpr uint32_t value = 35;
+  using Base = View;
+};
+template <>
+struct IdTypeTag<ProgressBar> {
+  static constexpr uint32_t value = 36;
+  using Base = View;
+};
+template <>
+struct IdTypeTag<ScrollView> {
+  static constexpr uint32_t value = 37;
+  using Base = View;
+};
+template <>
+struct IdTypeTag<VirtualList> {
+  static constexpr uint32_t value = 38;
+  using Base = View;
+};
+template <>
+struct IdTypeTag<CanvasView> {
+  static constexpr uint32_t value = 39;
+  using Base = View;
 };
 
 /**

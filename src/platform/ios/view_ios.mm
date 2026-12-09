@@ -142,6 +142,8 @@ void Label::SetTracking(double) {}
 double Label::GetTracking() const {
   return 0.0;
 }
+void Label::SetTextRuns(const std::vector<TextRun>&) {}
+void Label::ClearTextRuns() {}
 
 Button::Button(const std::string&) : View(NativeControl{nullptr}) {}
 void Button::SetText(const std::string&) {}

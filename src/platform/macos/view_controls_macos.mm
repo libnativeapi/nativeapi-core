@@ -79,6 +79,55 @@ NSFontWeight ToNSFontWeight(int weight) {
   return NSFontWeightBlack;
 }
 
+NSFont* ResolveLabelRunFont(NSFont* fallback_font,
+                            const std::optional<std::string>& default_family,
+                            double default_size,
+                            int default_weight,
+                            const TextRun& run) {
+  const CGFloat size =
+      run.font_size > 0.0
+          ? static_cast<CGFloat>(run.font_size)
+          : (default_size > 0.0 ? static_cast<CGFloat>(default_size)
+                                : (fallback_font ? fallback_font.pointSize
+                                                 : [NSFont systemFontSize]));
+  const int weight = run.font_weight > 0 ? std::clamp(run.font_weight, 100, 900)
+                                         : (default_weight > 0 ? default_weight : 400);
+  const NSFontWeight ns_weight = ToNSFontWeight(weight);
+  const std::string family =
+      !run.font_family.empty() ? run.font_family : default_family.value_or("");
+  NSFont* font = nil;
+  if (family.empty() || family == "system-ui" || family == "sans-serif") {
+    font = [NSFont systemFontOfSize:size weight:ns_weight];
+  } else if (family == "monospace" || family == "ui-monospace") {
+    font = [NSFont monospacedSystemFontOfSize:size weight:ns_weight];
+  } else {
+    NSFontDescriptor* desc = [NSFontDescriptor fontDescriptorWithFontAttributes:@{
+      NSFontFamilyAttribute : ToNSString(family),
+      NSFontTraitsAttribute : @{NSFontWeightTrait : @(ns_weight)},
+    }];
+    font = [NSFont fontWithDescriptor:desc size:size];
+  }
+  if (!font) {
+    font = [NSFont systemFontOfSize:size weight:ns_weight];
+  }
+  if (run.italic && font) {
+    NSFont* italic_font =
+        [[NSFontManager sharedFontManager] convertFont:font toHaveTrait:NSItalicFontMask];
+    if (italic_font &&
+        (italic_font.fontDescriptor.symbolicTraits & NSFontDescriptorTraitItalic) != 0) {
+      font = italic_font;
+    } else {
+      NSFontDescriptor* italic_desc = [font.fontDescriptor
+          fontDescriptorWithSymbolicTraits:(font.fontDescriptor.symbolicTraits |
+                                            NSFontDescriptorTraitItalic)];
+      if (NSFont* desc_font = italic_desc ? [NSFont fontWithDescriptor:italic_desc size:size] : nil) {
+        font = desc_font;
+      }
+    }
+  }
+  return font;
+}
+
 void ApplyLabelTypography(ViewInternal::Impl& impl) {
   NSView* view = impl.platform->view;
   if (![view isKindOfClass:[NSTextField class]]) {
@@ -92,6 +141,53 @@ void ApplyLabelTypography(ViewInternal::Impl& impl) {
   field.maximumNumberOfLines = p.line_limit > 0 ? static_cast<NSInteger>(p.line_limit) : 0;
   field.lineBreakMode =
       p.line_limit == 1 ? NSLineBreakByTruncatingTail : NSLineBreakByWordWrapping;
+  if (!p.text_runs.empty()) {
+    NSMutableParagraphStyle* paragraph = [[NSMutableParagraphStyle alloc] init];
+    paragraph.alignment = field.alignment;
+    paragraph.lineBreakMode = field.lineBreakMode;
+    paragraph.lineSpacing = static_cast<CGFloat>(p.line_spacing);
+    NSMutableAttributedString* full = [[NSMutableAttributedString alloc] init];
+    for (const auto& run : p.text_runs) {
+      NSString* seg = ToNSString(run.text);
+      NSMutableDictionary* attrs = [NSMutableDictionary dictionary];
+      NSFont* run_font =
+          ResolveLabelRunFont(field.font, p.font_family, p.font_size, p.font_weight, run);
+      if (run_font) {
+        attrs[NSFontAttributeName] = run_font;
+      }
+      if (run.has_foreground) {
+        attrs[NSForegroundColorAttributeName] = ToNSColor(run.foreground);
+      } else if (field.textColor) {
+        attrs[NSForegroundColorAttributeName] = field.textColor;
+      }
+      attrs[NSParagraphStyleAttributeName] = paragraph;
+      if (run.underline) {
+        attrs[NSUnderlineStyleAttributeName] = @(NSUnderlineStyleSingle);
+      }
+      if (run.strikethrough) {
+        attrs[NSStrikethroughStyleAttributeName] = @(NSUnderlineStyleSingle);
+      }
+      const double track = run.tracking != 0.0 ? run.tracking : p.tracking;
+      if (track != 0.0) {
+        attrs[NSKernAttributeName] = @(track);
+      }
+      if (run.italic && run_font &&
+          (run_font.fontDescriptor.symbolicTraits & NSFontDescriptorTraitItalic) == 0) {
+        attrs[NSObliquenessAttributeName] = @(0.2);
+      }
+      NSAttributedString* piece = [[NSAttributedString alloc] initWithString:seg attributes:attrs];
+      [full appendAttributedString:piece];
+#if !__has_feature(objc_arc)
+      [piece release];
+#endif
+    }
+    field.attributedStringValue = full;
+#if !__has_feature(objc_arc)
+    [full release];
+    [paragraph release];
+#endif
+    return;
+  }
   if (p.line_spacing != 0.0 || p.tracking != 0.0) {
     NSString* text = field.stringValue ?: @"";
     NSMutableParagraphStyle* paragraph = [[NSMutableParagraphStyle alloc] init];
@@ -192,6 +288,7 @@ void SetControlFontWeight(ViewInternal::Impl& impl, int weight) {
 Label::Label(const std::string& text) : View(Adopt(MakeLabel(text))) {}
 
 void Label::SetText(const std::string& text) {
+  pimpl_->platform->text_runs.clear();
   ((NSTextField*)pimpl_->platform->view).stringValue = ToNSString(text);
   ApplyLabelTypography(*pimpl_);
   pimpl_->InvalidateIntrinsicSize();
@@ -295,6 +392,31 @@ void Label::SetTracking(double tracking) {
 
 double Label::GetTracking() const {
   return pimpl_->platform->tracking;
+}
+
+void Label::SetTextRuns(const std::vector<TextRun>& runs) {
+  if (runs.empty()) {
+    pimpl_->platform->text_runs.clear();
+    ((NSTextField*)pimpl_->platform->view).stringValue = @"";
+    ApplyLabelTypography(*pimpl_);
+    pimpl_->InvalidateIntrinsicSize();
+    return;
+  }
+  pimpl_->platform->text_runs = runs;
+  ApplyLabelTypography(*pimpl_);
+  pimpl_->InvalidateIntrinsicSize();
+}
+
+void Label::ClearTextRuns() {
+  if (pimpl_->platform->text_runs.empty()) {
+    return;
+  }
+  NSTextField* field = (NSTextField*)pimpl_->platform->view;
+  std::string plain = FromNSString(field.stringValue);
+  pimpl_->platform->text_runs.clear();
+  field.stringValue = ToNSString(plain);
+  ApplyLabelTypography(*pimpl_);
+  pimpl_->InvalidateIntrinsicSize();
 }
 
 // ---------------------------------------------------------------------------

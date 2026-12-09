@@ -23,8 +23,10 @@ using nativeapi::Rectangle;
 using nativeapi::Size;
 using nativeapi::TextField;
 using nativeapi::TextMeasureOptions;
+using nativeapi::TextRun;
 using nativeapi::View;
 using nativeapi::ViewBackend;
+using nativeapi::ViewFrameUpdate;
 using nativeapi::ViewKeyEvent;
 using nativeapi::ViewLayout;
 using nativeapi::ViewPointerEvent;
@@ -184,6 +186,32 @@ int main(int argc, char** argv) {
             std::fabs(leaf_in_root.height - 30.0) <= 1.0,
         "View GetBoundsInRoot nested coordinates");
 
+  // View::SetFrames batch updates + stale/destroyed ID safety.
+  View::SetFrames({});
+  auto batch_a = std::make_shared<View>();
+  auto batch_b = std::make_shared<View>();
+  nativeapi::ViewId dead_id = 0;
+  {
+    auto ephemeral = std::make_shared<View>();
+    dead_id = ephemeral->GetId();
+  }
+  root_box->AddSubview(batch_a);
+  root_box->AddSubview(batch_b);
+  View::SetFrames({
+      ViewFrameUpdate{batch_a->GetId(), Rectangle{12, 24, 110, 44}},
+      ViewFrameUpdate{99999999u, Rectangle{1, 2, 3, 4}},
+      ViewFrameUpdate{dead_id, Rectangle{5, 6, 7, 8}},
+      ViewFrameUpdate{batch_b->GetId(), Rectangle{30, 80, 90, 36}},
+  });
+  const Rectangle fa = batch_a->GetFrame();
+  const Rectangle fb = batch_b->GetFrame();
+  check(std::fabs(fa.x - 12.0) <= 1.0 && std::fabs(fa.y - 24.0) <= 1.0 &&
+            std::fabs(fa.width - 110.0) <= 1.0 && std::fabs(fa.height - 44.0) <= 1.0,
+        "View::SetFrames applies frame to batch_a");
+  check(std::fabs(fb.x - 30.0) <= 1.0 && std::fabs(fb.y - 80.0) <= 1.0 &&
+            std::fabs(fb.width - 90.0) <= 1.0 && std::fabs(fb.height - 36.0) <= 1.0,
+        "View::SetFrames applies frame to batch_b while skipping stale/destroyed IDs");
+
   // ViewResizedEvent fires on size change, not on pure translation, and after Row/Column layout.
   std::vector<Size> observed_sizes;
   auto listener_id = container->AddListener<ViewResizedEvent>(
@@ -238,6 +266,26 @@ int main(int argc, char** argv) {
   check(label->GetLineLimit() == 0 && label->GetLineSpacing() == 0.0 &&
             label->GetTracking() == 0.0,
         "Label typography reset & clamp");
+
+  // Label rich TextRun segments.
+  TextRun run1;
+  run1.text = "Hello ";
+  run1.font_weight = 700;
+  run1.has_foreground = true;
+  run1.foreground = Color::FromRGBA(220, 40, 40, 255);
+  TextRun run2;
+  run2.text = "World";
+  run2.italic = true;
+  run2.underline = true;
+  run2.strikethrough = true;
+  run2.tracking = 1.0;
+  run2.link_index = 0;
+  label->SetTextRuns({run1, run2});
+  check(label->GetText() == "Hello World", "Label::SetTextRuns concatenates run text");
+  label->ClearTextRuns();
+  check(label->GetText() == "Hello World", "Label::ClearTextRuns preserves plain text");
+  label->SetTextRuns({});
+  check(label->GetText().empty(), "Label::SetTextRuns empty clears label text");
 
   auto button = std::make_shared<Button>("Action");
   button->SetFontFamily("system-ui");

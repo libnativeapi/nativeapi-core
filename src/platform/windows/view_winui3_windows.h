@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "../../image.h"
 #include "../../view_impl.h"
@@ -93,6 +94,8 @@ class XamlView {
   void SetLineLimit(int limit);
   void SetLineSpacing(double spacing);
   void SetTracking(double tracking);
+  void SetTextRuns(const std::vector<TextRun>& runs);
+  void ClearTextRuns();
   void SetPlaceholder(const std::optional<std::string>& placeholder);
   void SetEditable(bool is_editable);
   void SetSecure(bool is_secure);

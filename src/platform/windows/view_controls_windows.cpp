@@ -312,6 +312,21 @@ double Label::GetTracking() const {
   return pimpl_->platform->tracking;
 }
 
+void Label::SetTextRuns(const std::vector<TextRun>& runs) {
+  NATIVEAPI_VIEW_XAML(*pimpl_, SetTextRuns(runs))
+  std::string combined;
+  for (const auto& run : runs) {
+    combined += run.text;
+  }
+  SetWindowTextUtf8(pimpl_->platform->hwnd, combined);
+  pimpl_->InvalidateIntrinsicSize();
+}
+
+void Label::ClearTextRuns() {
+  NATIVEAPI_VIEW_XAML(*pimpl_, ClearTextRuns())
+  pimpl_->InvalidateIntrinsicSize();
+}
+
 // ---------------------------------------------------------------------------
 // Button
 // ---------------------------------------------------------------------------

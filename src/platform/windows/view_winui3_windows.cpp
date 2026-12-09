@@ -23,6 +23,7 @@ using std::min;
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
+#include <winrt/Microsoft.UI.Xaml.Documents.h>
 #include <winrt/Microsoft.UI.Xaml.Hosting.h>
 #include <winrt/Microsoft.UI.Xaml.Input.h>
 #include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
@@ -1070,6 +1071,70 @@ void XamlView::SetTracking(double tracking) {
     const double base_size = s.font_size > 0.0 ? s.font_size : 14.0;
     s.label_text.CharacterSpacing(static_cast<int32_t>(std::lround(tracking * 1000.0 / base_size)));
   });
+}
+
+void XamlView::SetTextRuns(const std::vector<TextRun>& runs) {
+  auto& s = *state_;
+  Guard("SetTextRuns", [&] {
+    if (!s.label_text) return;
+    auto inlines = s.label_text.Inlines();
+    inlines.Clear();
+    for (const auto& run : runs) {
+      X::Documents::Run r;
+      r.Text(ToHString(run.text));
+      if (!run.font_family.empty() && run.font_family != "system-ui") {
+        winrt::hstring name;
+        if (run.font_family == "monospace" || run.font_family == "ui-monospace") {
+          name = L"Consolas";
+        } else if (run.font_family == "serif" || run.font_family == "ui-serif") {
+          name = L"Georgia";
+        } else if (run.font_family == "sans-serif") {
+          name = L"Segoe UI";
+        } else {
+          name = ToHString(run.font_family);
+        }
+        r.FontFamily(M::FontFamily(name));
+      }
+      if (run.font_size > 0.0) {
+        r.FontSize(run.font_size);
+      }
+      if (run.font_weight > 0) {
+        r.FontWeight(winrt::Windows::UI::Text::FontWeight{
+            static_cast<uint16_t>((std::clamp)(run.font_weight, 100, 900))});
+      }
+      if (run.italic) {
+        r.FontStyle(winrt::Windows::UI::Text::FontStyle::Italic);
+      }
+      winrt::Windows::UI::Text::TextDecorations dec =
+          winrt::Windows::UI::Text::TextDecorations::None;
+      if (run.underline) dec |= winrt::Windows::UI::Text::TextDecorations::Underline;
+      if (run.strikethrough) dec |= winrt::Windows::UI::Text::TextDecorations::Strikethrough;
+      if (dec != winrt::Windows::UI::Text::TextDecorations::None) {
+        r.TextDecorations(dec);
+      }
+      if (run.has_foreground) {
+        r.Foreground(Brush(run.foreground));
+      }
+      if (run.tracking != 0.0) {
+        const double base_size = run.font_size > 0.0 ? run.font_size
+                                                     : (s.font_size > 0.0 ? s.font_size : 14.0);
+        r.CharacterSpacing(static_cast<int32_t>(std::lround(run.tracking * 1000.0 / base_size)));
+      }
+      inlines.Append(r);
+    }
+  });
+  s.impl->InvalidateIntrinsicSize();
+}
+
+void XamlView::ClearTextRuns() {
+  auto& s = *state_;
+  Guard("ClearTextRuns", [&] {
+    if (!s.label_text) return;
+    const auto plain = s.label_text.Text();
+    s.label_text.Inlines().Clear();
+    s.label_text.Text(plain);
+  });
+  s.impl->InvalidateIntrinsicSize();
 }
 
 void XamlView::SetPlaceholder(const std::optional<std::string>& placeholder) {

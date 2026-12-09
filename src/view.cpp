@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "foundation/dispatcher.h"
@@ -47,6 +49,61 @@ class LayoutPass {
   LayoutPass(const LayoutPass&) = delete;
   LayoutPass& operator=(const LayoutPass&) = delete;
 };
+
+struct LiveViewRegistry {
+  std::mutex mutex;
+  std::unordered_map<ViewId, View*> by_id;
+  bool alive = true;
+  ~LiveViewRegistry() {
+    std::lock_guard<std::mutex> lock(mutex);
+    alive = false;
+    by_id.clear();
+  }
+};
+
+LiveViewRegistry& GetLiveViewRegistry() {
+  static LiveViewRegistry registry;
+  return registry;
+}
+
+void RegisterLiveView(ViewId id, View* view) {
+  if (id == IdAllocator::kInvalidId || !view) {
+    return;
+  }
+  auto& registry = GetLiveViewRegistry();
+  std::lock_guard<std::mutex> lock(registry.mutex);
+  if (registry.alive) {
+    registry.by_id[id] = view;
+  }
+}
+
+void UnregisterLiveView(ViewId id, View* view) {
+  if (id == IdAllocator::kInvalidId) {
+    return;
+  }
+  auto& registry = GetLiveViewRegistry();
+  std::lock_guard<std::mutex> lock(registry.mutex);
+  if (!registry.alive) {
+    return;
+  }
+  auto it = registry.by_id.find(id);
+  if (it != registry.by_id.end() && it->second == view) {
+    registry.by_id.erase(it);
+  }
+}
+
+View* LookupLiveView(ViewId id) {
+  if (id == IdAllocator::kInvalidId) {
+    return nullptr;
+  }
+  auto& registry = GetLiveViewRegistry();
+  std::lock_guard<std::mutex> lock(registry.mutex);
+  if (!registry.alive) {
+    return nullptr;
+  }
+  auto it = registry.by_id.find(id);
+  return it != registry.by_id.end() ? it->second : nullptr;
+}
 
 }  // namespace
 
@@ -184,13 +241,20 @@ void View::Impl::InitializeRoot(const std::shared_ptr<View>& view, std::weak_ptr
 // View
 // ---------------------------------------------------------------------------
 
-View::View() : pimpl_(std::make_unique<Impl>(this, nullptr, true)) {}
+View::View() : pimpl_(std::make_unique<Impl>(this, nullptr, true)) {
+  RegisterLiveView(pimpl_->id, this);
+}
 
-View::View(void* native_view) : pimpl_(std::make_unique<Impl>(this, native_view, false)) {}
+View::View(void* native_view) : pimpl_(std::make_unique<Impl>(this, native_view, false)) {
+  RegisterLiveView(pimpl_->id, this);
+}
 
-View::View(NativeControl control) : pimpl_(std::make_unique<Impl>(this, control.native, true)) {}
+View::View(NativeControl control) : pimpl_(std::make_unique<Impl>(this, control.native, true)) {
+  RegisterLiveView(pimpl_->id, this);
+}
 
 View::~View() {
+  UnregisterLiveView(pimpl_->id, this);
   // Main-thread TLS may already be gone when the process handle table releases
   // its last Views. Do not resurrect or access a destroyed update queue.
   if (g_pending_layouts)
@@ -253,6 +317,20 @@ bool View::IsUpdating() {
   // Synchronous native notifications during EndUpdates still observe a batch,
   // so hosts can defer their own work until its final publication boundary.
   return g_update_depth > 0 || g_flushing_updates;
+}
+
+void View::SetFrames(const std::vector<ViewFrameUpdate>& updates) {
+  if (updates.empty()) {
+    return;
+  }
+  BeginUpdates();
+  for (const auto& entry : updates) {
+    if (View* target = LookupLiveView(entry.view_id)) {
+      auto keep_alive = target->weak_from_this().lock();
+      target->SetFrame(entry.frame);
+    }
+  }
+  EndUpdates();
 }
 
 Size View::MeasureText(const std::string& text, const TextMeasureOptions& options) {

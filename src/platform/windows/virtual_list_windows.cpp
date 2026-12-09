@@ -1,0 +1,622 @@
+// VirtualList on Windows: Win32 scrollable viewport with O(viewport) slot recycling,
+// and WinUI 3 ItemsRepeater + ScrollViewer when NATIVEAPI_ENABLE_WINUI3 is enabled.
+
+#include "../../virtual_list.h"
+
+// clang-format off
+#include <windows.h>
+// clang-format on
+#undef GetCurrentTime
+
+#include <algorithm>
+#include <cmath>
+#include <unordered_map>
+#include <vector>
+
+#include "view_internal_windows.h"
+
+#ifdef NATIVEAPI_ENABLE_WINUI3
+#include <winrt/Microsoft.UI.Xaml.Controls.h>
+#include <winrt/Microsoft.UI.Xaml.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Foundation.h>
+#endif
+
+namespace nativeapi {
+
+namespace {
+
+const wchar_t* const kVirtualListWindowClass = L"NativeApiVirtualList";
+
+#ifdef NATIVEAPI_ENABLE_WINUI3
+// O(1)-memory IVectorView<IInspectable> exposing `count` boxed row indices to
+// WinUI 3 ItemsRepeater without allocating an N-element backing array.
+struct VirtualIndexVector
+    : winrt::implements<
+          VirtualIndexVector,
+          winrt::Windows::Foundation::Collections::IVectorView<
+              winrt::Windows::Foundation::IInspectable>,
+          winrt::Windows::Foundation::Collections::IIterable<
+              winrt::Windows::Foundation::IInspectable>> {
+  uint32_t count = 0;
+
+  explicit VirtualIndexVector(uint32_t n) : count(n) {}
+
+  winrt::Windows::Foundation::IInspectable GetAt(uint32_t index) const {
+    return winrt::box_value(static_cast<int32_t>(index));
+  }
+  uint32_t Size() const { return count; }
+  bool IndexOf(winrt::Windows::Foundation::IInspectable const& value, uint32_t& index) const {
+    if (auto boxed = value.try_as<winrt::Windows::Foundation::IPropertyValue>()) {
+      const int32_t v = boxed.GetInt32();
+      if (v >= 0 && static_cast<uint32_t>(v) < count) {
+        index = static_cast<uint32_t>(v);
+        return true;
+      }
+    }
+    return false;
+  }
+  uint32_t GetMany(uint32_t startIndex,
+                   winrt::array_view<winrt::Windows::Foundation::IInspectable> items) const {
+    uint32_t written = 0;
+    for (uint32_t i = 0; i < items.size() && startIndex + i < count; ++i) {
+      items[i] = winrt::box_value(static_cast<int32_t>(startIndex + i));
+      ++written;
+    }
+    return written;
+  }
+
+  struct Iterator
+      : winrt::implements<Iterator,
+                          winrt::Windows::Foundation::Collections::IIterator<
+                              winrt::Windows::Foundation::IInspectable>> {
+    uint32_t index = 0;
+    uint32_t total = 0;
+    Iterator(uint32_t n) : total(n) {}
+    winrt::Windows::Foundation::IInspectable Current() const {
+      return winrt::box_value(static_cast<int32_t>(index));
+    }
+    bool HasCurrent() const { return index < total; }
+    bool MoveNext() {
+      if (index < total) {
+        ++index;
+      }
+      return index < total;
+    }
+    uint32_t GetMany(winrt::array_view<winrt::Windows::Foundation::IInspectable> items) {
+      uint32_t written = 0;
+      while (written < items.size() && index < total) {
+        items[written++] = winrt::box_value(static_cast<int32_t>(index++));
+      }
+      return written;
+    }
+  };
+
+  winrt::Windows::Foundation::Collections::IIterator<winrt::Windows::Foundation::IInspectable>
+  First() const {
+    return winrt::make<Iterator>(count);
+  }
+};
+
+struct VirtualListElementFactory
+    : winrt::implements<VirtualListElementFactory, winrt::Microsoft::UI::Xaml::IElementFactory> {
+  std::function<int64_t()> alloc_slot;
+  std::function<void(int64_t)> on_teardown;
+  std::unordered_map<int64_t, winrt::Microsoft::UI::Xaml::Controls::Border>* slot_hosts = nullptr;
+  std::vector<winrt::Microsoft::UI::Xaml::Controls::Border> pool;
+
+  winrt::Microsoft::UI::Xaml::UIElement GetElement(
+      winrt::Microsoft::UI::Xaml::ElementFactoryGetArgs const&) {
+    if (!pool.empty()) {
+      auto host = pool.back();
+      pool.pop_back();
+      return host;
+    }
+    winrt::Microsoft::UI::Xaml::Controls::Border host;
+    const int64_t slot_id = alloc_slot ? alloc_slot() : 0;
+    host.Tag(winrt::box_value(slot_id));
+    if (slot_hosts) {
+      (*slot_hosts)[slot_id] = host;
+    }
+    return host;
+  }
+
+  void RecycleElement(winrt::Microsoft::UI::Xaml::ElementFactoryRecycleArgs const& args) {
+    if (auto host = args.Element().try_as<winrt::Microsoft::UI::Xaml::Controls::Border>()) {
+      if (pool.size() < 32) {
+        pool.push_back(host);
+      } else {
+        int64_t slot_id = 0;
+        if (auto tag = host.Tag().try_as<winrt::Windows::Foundation::IPropertyValue>()) {
+          slot_id = tag.GetInt64();
+        }
+        host.Child(nullptr);
+        if (slot_hosts) {
+          slot_hosts->erase(slot_id);
+        }
+        if (on_teardown && slot_id > 0) {
+          on_teardown(slot_id);
+        }
+      }
+    }
+  }
+};
+#endif
+
+struct VirtualListWinHost {
+  VirtualList* owner = nullptr;
+  ViewInternal::Impl* impl = nullptr;
+  HWND hwnd = nullptr;
+  double scroll_px = 0.0;
+  void (*viewport_fn)(VirtualList*) = nullptr;
+  void (*scroll_delta_fn)(VirtualList*, double) = nullptr;
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  winrt::Microsoft::UI::Xaml::Controls::ScrollViewer xaml_scroll{nullptr};
+  winrt::Microsoft::UI::Xaml::Controls::ItemsRepeater xaml_repeater{nullptr};
+  winrt::Microsoft::UI::Xaml::Controls::StackLayout xaml_layout{nullptr};
+  winrt::com_ptr<VirtualListElementFactory> xaml_factory;
+  std::unordered_map<int64_t, winrt::Microsoft::UI::Xaml::Controls::Border> xaml_slot_hosts;
+  winrt::event_token prepared_token{};
+  winrt::event_token clearing_token{};
+#endif
+};
+
+LRESULT CALLBACK VirtualListWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+  auto* host = reinterpret_cast<VirtualListWinHost*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+  switch (msg) {
+    case WM_NCHITTEST:
+      if (host && host->impl && !host->impl->hit_test_visible) {
+        return HTTRANSPARENT;
+      }
+      return HTCLIENT;
+    case WM_SIZE:
+      if (host && host->owner && host->viewport_fn) {
+        host->viewport_fn(host->owner);
+      }
+      return 0;
+    case WM_VSCROLL:
+    case WM_HSCROLL: {
+      if (!host || !host->owner) {
+        return 0;
+      }
+      const int bar = (msg == WM_VSCROLL) ? SB_VERT : SB_HORZ;
+      SCROLLINFO si{};
+      si.cbSize = sizeof(si);
+      si.fMask = SIF_ALL;
+      if (!GetScrollInfo(hwnd, bar, &si)) {
+        return 0;
+      }
+      int pos = si.nPos;
+      switch (LOWORD(wparam)) {
+        case SB_LINEUP:
+          pos -= 24;
+          break;
+        case SB_LINEDOWN:
+          pos += 24;
+          break;
+        case SB_PAGEUP:
+          pos -= static_cast<int>(si.nPage);
+          break;
+        case SB_PAGEDOWN:
+          pos += static_cast<int>(si.nPage);
+          break;
+        case SB_THUMBTRACK:
+        case SB_THUMBPOSITION:
+          pos = si.nTrackPos;
+          break;
+        default:
+          break;
+      }
+      const int max_pos = std::max(0, si.nMax - static_cast<int>(si.nPage) + 1);
+      pos = std::clamp(pos, 0, max_pos);
+      host->scroll_px = static_cast<double>(pos);
+      si.fMask = SIF_POS;
+      si.nPos = pos;
+      SetScrollInfo(hwnd, bar, &si, TRUE);
+      if (host->viewport_fn) {
+        host->viewport_fn(host->owner);
+      }
+      return 0;
+    }
+    case WM_MOUSEWHEEL: {
+      if (host && host->owner && host->scroll_delta_fn) {
+        const short delta = GET_WHEEL_DELTA_WPARAM(wparam);
+        host->scroll_delta_fn(host->owner, -static_cast<double>(delta) * 0.5);
+      }
+      return 0;
+    }
+    default:
+      break;
+  }
+  return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+void EnsureVirtualListClass() {
+  static bool registered = false;
+  if (registered) {
+    return;
+  }
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.style = CS_HREDRAW | CS_VREDRAW;
+  wc.lpfnWndProc = VirtualListWndProc;
+  wc.hInstance = GetModuleHandleW(nullptr);
+  wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  wc.lpszClassName = kVirtualListWindowClass;
+  RegisterClassExW(&wc);
+  registered = true;
+}
+
+}  // namespace
+
+View::NativeControl VirtualList::CreateNativeList() {
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  if (XamlView::IsActive()) {
+    try {
+      winrt::Microsoft::UI::Xaml::Controls::ScrollViewer scroll;
+      winrt::Windows::Foundation::IInspectable boxed = scroll;
+      void* raw = winrt::detach_abi(boxed);
+      return ViewInternal::NativeControl{raw};
+    } catch (...) {
+    }
+  }
+#endif
+  EnsureVirtualListClass();
+  HWND hwnd = CreateWindowExW(
+      0, kVirtualListWindowClass, L"",
+      WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | WS_VSCROLL, 0, 0, 0, 0,
+      HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+  return ViewInternal::NativeControl{hwnd};
+}
+
+void VirtualList::AttachNativeList() {
+  auto& impl = ViewInternal::Of(*this);
+  auto* host = new VirtualListWinHost();
+  host->owner = this;
+  host->impl = &impl;
+  state_->platform_data = host;
+
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  if (impl.platform && impl.platform->xaml && impl.native) {
+    try {
+      namespace C = winrt::Microsoft::UI::Xaml::Controls;
+      winrt::Windows::Foundation::IInspectable unk;
+      winrt::copy_from_abi(unk, impl.native);
+      if (auto scroll = unk.try_as<C::ScrollViewer>()) {
+        host->xaml_scroll = scroll;
+        host->xaml_layout = C::StackLayout{};
+        host->xaml_layout.Orientation(C::Orientation::Vertical);
+        host->xaml_repeater = C::ItemsRepeater{};
+        host->xaml_repeater.Layout(host->xaml_layout);
+        host->xaml_factory = winrt::make_self<VirtualListElementFactory>();
+        host->xaml_factory->slot_hosts = &host->xaml_slot_hosts;
+        host->xaml_factory->alloc_slot = [this]() -> int64_t {
+          const int64_t id = AllocateSlotId();
+          SlotRecord rec;
+          rec.slot_id = id;
+          rec.extent = state_->estimated_extent;
+          state_->slots.emplace(id, std::move(rec));
+          return id;
+        };
+        host->xaml_factory->on_teardown = [this](int64_t slot_id) {
+          state_->slots.erase(slot_id);
+          NotifyTeardownSlot(slot_id);
+        };
+        host->xaml_repeater.ItemTemplate(
+            host->xaml_factory.as<winrt::Microsoft::UI::Xaml::IElementFactory>());
+        host->prepared_token = host->xaml_repeater.ElementPrepared(
+            [this](auto const&, C::ItemsRepeaterElementPreparedEventArgs const& args) {
+              if (auto border = args.Element().try_as<C::Border>()) {
+                if (auto tag = border.Tag().try_as<winrt::Windows::Foundation::IPropertyValue>()) {
+                  const int64_t slot_id = tag.GetInt64();
+                  const int row = args.Index();
+                  auto it = state_->slots.find(slot_id);
+                  if (it != state_->slots.end()) {
+                    it->second.active = true;
+                    it->second.row_index = row;
+                  }
+                  NotifyBindSlot(slot_id, row);
+                }
+              }
+            });
+        host->clearing_token = host->xaml_repeater.ElementClearing(
+            [this](auto const&, C::ItemsRepeaterElementClearingEventArgs const& args) {
+              if (auto border = args.Element().try_as<C::Border>()) {
+                if (auto tag = border.Tag().try_as<winrt::Windows::Foundation::IPropertyValue>()) {
+                  const int64_t slot_id = tag.GetInt64();
+                  auto it = state_->slots.find(slot_id);
+                  if (it != state_->slots.end()) {
+                    it->second.active = false;
+                    it->second.row_index = -1;
+                  }
+                  NotifyRecycleSlot(slot_id);
+                }
+              }
+            });
+        scroll.Content(host->xaml_repeater);
+      }
+    } catch (...) {
+    }
+    return;
+  }
+#endif
+
+  host->viewport_fn = [](VirtualList* self) {
+    if (!self || !self->state_) {
+      return;
+    }
+    auto* h = static_cast<VirtualListWinHost*>(self->state_->platform_data);
+    if (!h || !h->hwnd) {
+      return;
+    }
+    RECT rc{};
+    GetClientRect(h->hwnd, &rc);
+    const double scale = ScaleFor(h->hwnd);
+    const double w = static_cast<double>(rc.right - rc.left) / scale;
+    const double hh = static_cast<double>(rc.bottom - rc.top) / scale;
+    const double vp_main = self->state_->vertical ? hh : w;
+    const double vp_cross = self->state_->vertical ? w : hh;
+    const double total_px = self->TotalContentExtent() * scale;
+    const double vp_px = vp_main * scale;
+    const int max_px = std::max(0, static_cast<int>(std::ceil(total_px)));
+    const int page_px = std::max(1, static_cast<int>(std::floor(vp_px)));
+    const int max_scroll = std::max(0, max_px - page_px);
+    h->scroll_px = std::clamp(h->scroll_px, 0.0, static_cast<double>(max_scroll));
+
+    SCROLLINFO si{};
+    si.cbSize = sizeof(si);
+    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+    si.nMin = 0;
+    si.nMax = max_px > 0 ? max_px - 1 : 0;
+    si.nPage = static_cast<UINT>(page_px);
+    si.nPos = static_cast<int>(std::round(h->scroll_px));
+    SetScrollInfo(h->hwnd, self->state_->vertical ? SB_VERT : SB_HORZ, &si, TRUE);
+
+    self->SyncViewportSlots(h->scroll_px / scale, vp_main, vp_cross);
+  };
+  host->scroll_delta_fn = [](VirtualList* self, double delta_px) {
+    if (!self || !self->state_) {
+      return;
+    }
+    auto* h = static_cast<VirtualListWinHost*>(self->state_->platform_data);
+    if (!h || !h->hwnd) {
+      return;
+    }
+    h->scroll_px = std::max(0.0, h->scroll_px + delta_px);
+    if (h->viewport_fn) {
+      h->viewport_fn(self);
+    }
+  };
+  if (impl.platform && impl.platform->hwnd) {
+    host->hwnd = impl.platform->hwnd;
+    SetWindowLongPtrW(host->hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(host));
+  }
+}
+
+void VirtualList::DetachNativeList() {
+  auto* host = static_cast<VirtualListWinHost*>(state_ ? state_->platform_data : nullptr);
+  if (host) {
+    if (host->hwnd) {
+      SetWindowLongPtrW(host->hwnd, GWLP_USERDATA, 0);
+    }
+#ifdef NATIVEAPI_ENABLE_WINUI3
+    if (host->xaml_repeater) {
+      try {
+        host->xaml_repeater.ElementPrepared(host->prepared_token);
+        host->xaml_repeater.ElementClearing(host->clearing_token);
+        host->xaml_repeater.ItemsSource(nullptr);
+      } catch (...) {
+      }
+    }
+    if (host->xaml_factory) {
+      host->xaml_factory->alloc_slot = nullptr;
+      host->xaml_factory->on_teardown = nullptr;
+      host->xaml_factory->slot_hosts = nullptr;
+      host->xaml_factory->pool.clear();
+    }
+#endif
+    delete host;
+  }
+  if (state_) {
+    state_->platform_data = nullptr;
+  }
+}
+
+void VirtualList::RefreshNativeList(bool reload_all) {
+  auto* host = static_cast<VirtualListWinHost*>(state_ ? state_->platform_data : nullptr);
+  if (!host) {
+    return;
+  }
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  if (host->xaml_repeater && host->xaml_layout && host->xaml_scroll) {
+    try {
+      namespace C = winrt::Microsoft::UI::Xaml::Controls;
+      host->xaml_layout.Orientation(state_->vertical ? C::Orientation::Vertical
+                                                     : C::Orientation::Horizontal);
+      host->xaml_layout.Spacing(state_->spacing);
+      host->xaml_scroll.VerticalScrollBarVisibility(
+          state_->vertical ? C::ScrollBarVisibility::Auto : C::ScrollBarVisibility::Disabled);
+      host->xaml_scroll.HorizontalScrollBarVisibility(
+          state_->vertical ? C::ScrollBarVisibility::Disabled : C::ScrollBarVisibility::Auto);
+      host->xaml_scroll.VerticalScrollMode(
+          state_->vertical ? C::ScrollMode::Auto : C::ScrollMode::Disabled);
+      host->xaml_scroll.HorizontalScrollMode(
+          state_->vertical ? C::ScrollMode::Disabled : C::ScrollMode::Auto);
+      if (reload_all) {
+        host->xaml_repeater.ItemsSource(nullptr);
+      }
+      auto source = winrt::make<VirtualIndexVector>(static_cast<uint32_t>(state_->item_count));
+      host->xaml_repeater.ItemsSource(source);
+    } catch (...) {
+    }
+    return;
+  }
+#endif
+  if (host->hwnd) {
+    LONG style = GetWindowLongW(host->hwnd, GWL_STYLE);
+    if (state_->vertical) {
+      style = (style | WS_VSCROLL) & ~WS_HSCROLL;
+    } else {
+      style = (style | WS_HSCROLL) & ~WS_VSCROLL;
+    }
+    SetWindowLongW(host->hwnd, GWL_STYLE, style);
+    SetWindowPos(host->hwnd, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+    if (reload_all) {
+      std::vector<int64_t> active_ids;
+      for (const auto& [slot_id, rec] : state_->slots) {
+        if (rec.active) {
+          active_ids.push_back(slot_id);
+        }
+      }
+      for (int64_t slot_id : active_ids) {
+        auto it = state_->slots.find(slot_id);
+        if (it == state_->slots.end()) {
+          continue;
+        }
+        it->second.active = false;
+        it->second.row_index = -1;
+        NativePositionSlotView(slot_id, Rectangle{0.0, 0.0, 0.0, 0.0}, false);
+        NotifyRecycleSlot(slot_id);
+        state_->free_slots.push_back(slot_id);
+      }
+    }
+    if (host->viewport_fn) {
+      host->viewport_fn(this);
+    }
+  }
+}
+
+void VirtualList::NativeAttachSlotView(int64_t slot_id,
+                                       const std::shared_ptr<View>& content_view) {
+  auto* host = static_cast<VirtualListWinHost*>(state_ ? state_->platform_data : nullptr);
+  if (!host || !content_view) {
+    return;
+  }
+  auto& child_impl = ViewInternal::Of(*content_view);
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  if (host->xaml_repeater && child_impl.platform && child_impl.platform->xaml &&
+      child_impl.native) {
+    auto it = host->xaml_slot_hosts.find(slot_id);
+    if (it != host->xaml_slot_hosts.end()) {
+      try {
+        winrt::Windows::Foundation::IInspectable unk;
+        winrt::copy_from_abi(unk, child_impl.native);
+        if (auto elem = unk.try_as<winrt::Microsoft::UI::Xaml::UIElement>()) {
+          it->second.Child(elem);
+        }
+      } catch (...) {
+      }
+    }
+    return;
+  }
+#endif
+  (void)slot_id;
+  if (host->hwnd && child_impl.platform && child_impl.platform->hwnd) {
+    SetParent(child_impl.platform->hwnd, host->hwnd);
+  }
+}
+
+void VirtualList::NativeDetachSlotView(int64_t slot_id,
+                                       const std::shared_ptr<View>& content_view) {
+  auto* host = static_cast<VirtualListWinHost*>(state_ ? state_->platform_data : nullptr);
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  if (host && host->xaml_repeater) {
+    auto it = host->xaml_slot_hosts.find(slot_id);
+    if (it != host->xaml_slot_hosts.end()) {
+      try {
+        it->second.Child(nullptr);
+      } catch (...) {
+      }
+    }
+    return;
+  }
+#endif
+  (void)slot_id;
+  (void)host;
+  if (!content_view) {
+    return;
+  }
+  auto& child_impl = ViewInternal::Of(*content_view);
+  if (child_impl.platform && child_impl.platform->hwnd) {
+    ShowWindow(child_impl.platform->hwnd, SW_HIDE);
+    SetParent(child_impl.platform->hwnd, HWND_MESSAGE);
+  }
+}
+
+void VirtualList::NativePositionSlotView(int64_t slot_id, Rectangle frame, bool visible) {
+  auto* host = static_cast<VirtualListWinHost*>(state_ ? state_->platform_data : nullptr);
+  if (!host) {
+    return;
+  }
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  if (host->xaml_repeater) {
+    auto it = host->xaml_slot_hosts.find(slot_id);
+    if (it != host->xaml_slot_hosts.end() && visible) {
+      try {
+        if (state_->vertical) {
+          it->second.Height(frame.height);
+        } else {
+          it->second.Width(frame.width);
+        }
+      } catch (...) {
+      }
+    }
+    return;
+  }
+#endif
+  auto it = state_->slots.find(slot_id);
+  if (it == state_->slots.end() || !it->second.content_view || !host->hwnd) {
+    return;
+  }
+  auto& child_impl = ViewInternal::Of(*it->second.content_view);
+  if (!child_impl.platform || !child_impl.platform->hwnd) {
+    return;
+  }
+  if (!visible) {
+    ShowWindow(child_impl.platform->hwnd, SW_HIDE);
+    return;
+  }
+  const double scale = ScaleFor(host->hwnd);
+  const double offset_logical = host->scroll_px / scale;
+  Rectangle shifted = frame;
+  if (state_->vertical) {
+    shifted.y -= offset_logical;
+  } else {
+    shifted.x -= offset_logical;
+  }
+  it->second.content_view->SetFrame(shifted);
+  ShowWindow(child_impl.platform->hwnd, SW_SHOWNOACTIVATE);
+}
+
+void VirtualList::NativeScrollToIndex(int index, double target_offset, bool animated) {
+  auto* host = static_cast<VirtualListWinHost*>(state_ ? state_->platform_data : nullptr);
+  if (!host) {
+    return;
+  }
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  if (host->xaml_scroll) {
+    try {
+      (void)index;
+      if (state_->vertical) {
+        host->xaml_scroll.ChangeView(nullptr, target_offset, nullptr, !animated);
+      } else {
+        host->xaml_scroll.ChangeView(target_offset, nullptr, nullptr, !animated);
+      }
+    } catch (...) {
+    }
+    return;
+  }
+#endif
+  (void)index;
+  (void)animated;
+  if (host->hwnd) {
+    const double scale = ScaleFor(host->hwnd);
+    host->scroll_px = std::max(0.0, target_offset * scale);
+    if (host->viewport_fn) {
+      host->viewport_fn(this);
+    }
+  }
+}
+
+}  // namespace nativeapi

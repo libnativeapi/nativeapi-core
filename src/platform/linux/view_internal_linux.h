@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "../../image.h"
 #include "../../view_impl.h"
@@ -95,6 +96,7 @@ struct View::Impl::Platform {
   int line_limit = 0;
   double line_spacing = 0.0;
   double tracking = 0.0;
+  std::vector<TextRun> text_runs;
   Color background_color{0, 0, 0, 0};
 
   // TextField state that the widget cannot hold itself, or that must survive
