@@ -149,6 +149,26 @@ enum class ViewBackend {
   WinUI3
 };
 
+/**
+ * @brief Kind of pointer interaction reported by ViewPointerEvent.
+ */
+enum class ViewPointerEventKind {
+  /** Primary button pressed down. */
+  Down,
+  /** Pointer moved while hovering or dragging. */
+  Move,
+  /** Primary button released. */
+  Up,
+  /** Pointer interaction was cancelled by the system. */
+  Cancel,
+  /** Pointer entered the view's hit-test area. */
+  Enter,
+  /** Pointer left the view's hit-test area. */
+  Leave,
+  /** Secondary (right) button pressed down. */
+  SecondaryDown
+};
+
 // ---------------------------------------------------------------------------
 // Events
 // ---------------------------------------------------------------------------
@@ -258,6 +278,111 @@ class ViewResizedEvent : public ViewEvent {
 
  private:
   Size new_size_;
+};
+
+/**
+ * @brief A raw pointer event reported in owning root-view coordinates.
+ *
+ * Coordinates (`root_x`, `root_y`) are always in logical points relative to
+ * the owning window's content view top-left corner (never local to a moving
+ * child view). `modifiers` is a bitmask matching ModifierKey values.
+ */
+class ViewPointerEvent : public ViewEvent {
+ public:
+  ViewPointerEvent(ViewId view_id,
+                   ViewPointerEventKind kind,
+                   double root_x,
+                   double root_y,
+                   int modifiers = 0)
+      : ViewEvent(view_id),
+        kind_(kind),
+        root_x_(root_x),
+        root_y_(root_y),
+        modifiers_(modifiers) {}
+
+  ViewPointerEventKind GetKind() const { return kind_; }
+  double GetRootX() const { return root_x_; }
+  double GetRootY() const { return root_y_; }
+  int GetModifiers() const { return modifiers_; }
+
+  std::string GetTypeName() const override { return "ViewPointerEvent"; }
+
+ private:
+  ViewPointerEventKind kind_;
+  double root_x_;
+  double root_y_;
+  int modifiers_;
+};
+
+/**
+ * @brief A pointer scroll / wheel event reported in root-view coordinates.
+ *
+ * Coordinates (`root_x`, `root_y`) are in logical points relative to the
+ * owning window's content view top-left corner. `modifiers` is a bitmask
+ * matching ModifierKey values.
+ */
+class ViewScrollEvent : public ViewEvent {
+ public:
+  ViewScrollEvent(ViewId view_id,
+                  double root_x,
+                  double root_y,
+                  double delta_x,
+                  double delta_y,
+                  int modifiers = 0)
+      : ViewEvent(view_id),
+        root_x_(root_x),
+        root_y_(root_y),
+        delta_x_(delta_x),
+        delta_y_(delta_y),
+        modifiers_(modifiers) {}
+
+  double GetRootX() const { return root_x_; }
+  double GetRootY() const { return root_y_; }
+  double GetDeltaX() const { return delta_x_; }
+  double GetDeltaY() const { return delta_y_; }
+  int GetModifiers() const { return modifiers_; }
+
+  std::string GetTypeName() const override { return "ViewScrollEvent"; }
+
+ private:
+  double root_x_;
+  double root_y_;
+  double delta_x_;
+  double delta_y_;
+  int modifiers_;
+};
+
+/**
+ * @brief A keyboard key-down or key-up event delivered to a listening view.
+ *
+ * `modifiers` is a bitmask matching ModifierKey values.
+ */
+class ViewKeyEvent : public ViewEvent {
+ public:
+  ViewKeyEvent(ViewId view_id,
+               int key_code,
+               bool is_key_down,
+               int modifiers = 0,
+               std::string characters = "")
+      : ViewEvent(view_id),
+        key_code_(key_code),
+        is_key_down_(is_key_down),
+        modifiers_(modifiers),
+        characters_(std::move(characters)) {}
+
+  int GetKeyCode() const { return key_code_; }
+  bool GetKeyDown() const { return is_key_down_; }
+  bool IsKeyDown() const { return is_key_down_; }
+  int GetModifiers() const { return modifiers_; }
+  std::string GetCharacters() const { return characters_; }
+
+  std::string GetTypeName() const override { return "ViewKeyEvent"; }
+
+ private:
+  int key_code_;
+  bool is_key_down_;
+  int modifiers_;
+  std::string characters_;
 };
 
 // ---------------------------------------------------------------------------
@@ -765,6 +890,173 @@ class View : public EventEmitter<ViewEvent>,
   Color GetBackgroundColor() const;
 
   /**
+   * @brief Sets the border colour and stroke width.
+   *
+   * @param color Border colour; a zero alpha hides the border.
+   * @param width Border thickness in logical points; values <= 0 hide the border.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - CALayer borderColor / borderWidth
+   * - Windows: ⚠️ WinUI 3 controls & borders fully supported; Win32 containers draw custom border
+   * - Linux: ✅ Fully supported - CSS border via GtkCssProvider
+   * - Android: ⚠️ Stored only - Views are unsupported
+   * - iOS: ⚠️ Stored only - Views are unsupported
+   * - OpenHarmony: ✅ Native ArkUI NODE_BORDER_WIDTH / NODE_BORDER_COLOR
+   */
+  void SetBorder(const Color& color, double width);
+
+  /**
+   * @brief Gets the border colour.
+   * @see SetBorder() for platform availability.
+   */
+  Color GetBorderColor() const;
+
+  /**
+   * @brief Gets the border width in logical points.
+   * @see SetBorder() for platform availability.
+   */
+  double GetBorderWidth() const;
+
+  /**
+   * @brief Sets the corner radius in logical points.
+   *
+   * @param radius Corner radius; values <= 0 restore square corners.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - CALayer cornerRadius
+   * - Windows: ⚠️ WinUI 3 CornerRadius; Win32 containers use SetWindowRgn
+   * - Linux: ✅ Fully supported - CSS border-radius via GtkCssProvider
+   * - Android: ⚠️ Stored only - Views are unsupported
+   * - iOS: ⚠️ Stored only - Views are unsupported
+   * - OpenHarmony: ✅ Native ArkUI NODE_BORDER_RADIUS
+   */
+  void SetCornerRadius(double radius);
+
+  /**
+   * @brief Gets the corner radius in logical points.
+   * @see SetCornerRadius() for platform availability.
+   */
+  double GetCornerRadius() const;
+
+  /**
+   * @brief Sets the view opacity, clamped to [0.0, 1.0].
+   *
+   * @param opacity 0.0 is fully transparent; 1.0 is fully opaque (default).
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - NSView alphaValue
+   * - Windows: ✅ Fully supported - WinUI 3 UIElement.Opacity and Win32 WS_EX_LAYERED alpha
+   * - Linux: ✅ Fully supported - gtk_widget_set_opacity
+   * - Android: ⚠️ Stored only - Views are unsupported
+   * - iOS: ⚠️ Stored only - Views are unsupported
+   * - OpenHarmony: ✅ Native ArkUI NODE_OPACITY
+   */
+  void SetOpacity(double opacity);
+
+  /**
+   * @brief Gets the view opacity in [0.0, 1.0].
+   * @see SetOpacity() for platform availability.
+   */
+  double GetOpacity() const;
+
+  /**
+   * @brief Sets whether subviews and content are clipped to this view's bounds.
+   *
+   * @param is_clip_to_bounds true to clip to bounds; false by default.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - CALayer masksToBounds
+   * - Windows: ✅ Fully supported - WinUI 3 UIElement.Clip RectangleGeometry and Win32 WS_CLIPCHILDREN
+   * - Linux: ⚠️ GTK 4 gtk_widget_set_overflow; stored only on GTK 3
+   * - Android: ⚠️ Stored only - Views are unsupported
+   * - iOS: ⚠️ Stored only - Views are unsupported
+   * - OpenHarmony: ✅ Native ArkUI NODE_CLIP
+   */
+  void SetClipToBounds(bool is_clip_to_bounds);
+
+  /**
+   * @brief Checks if subviews and content are clipped to bounds.
+   * @see SetClipToBounds() for platform availability.
+   */
+  bool IsClipToBounds() const;
+
+  /**
+   * @brief Sets whether this view participates in pointer hit testing.
+   *
+   * When false, pointer events pass through to underlying views.
+   *
+   * @param is_hit_test_visible true by default.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - NSView hitTest: pass-through and event monitor filtering
+   * - Windows: ✅ Fully supported - WinUI 3 UIElement.IsHitTestVisible and Win32 WM_NCHITTEST HTTRANSPARENT
+   * - Linux: ⚠️ GTK 4 gtk_widget_set_can_target; event filtering on GTK 3
+   * - Android: ⚠️ Stored only - Views are unsupported
+   * - iOS: ⚠️ Stored only - Views are unsupported
+   * - OpenHarmony: ✅ Native ArkUI NODE_HIT_TEST_BEHAVIOR
+   */
+  void SetHitTestVisible(bool is_hit_test_visible);
+
+  /**
+   * @brief Checks if this view participates in pointer hit testing.
+   * @see SetHitTestVisible() for platform availability.
+   */
+  bool IsHitTestVisible() const;
+
+  /**
+   * @brief Applies a drop shadow to this view.
+   *
+   * @param color Shadow colour (alpha controls shadow opacity).
+   * @param radius Blur radius in logical points (>= 0).
+   * @param offset_x Horizontal shadow offset in logical points.
+   * @param offset_y Vertical shadow offset in logical points (positive downwards).
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - CALayer shadowColor / shadowOpacity / shadowRadius / shadowOffset
+   * - Windows: ⚠️ WinUI 3 ThemeShadow elevation; stored only on Win32 child HWNDs
+   * - Linux: ✅ Fully supported - CSS box-shadow via GtkCssProvider
+   * - Android: ⚠️ Stored only - Views are unsupported
+   * - iOS: ⚠️ Stored only - Views are unsupported
+   * - OpenHarmony: ⚠️ Stored only
+   */
+  void SetShadow(const Color& color, double radius, double offset_x, double offset_y);
+
+  /**
+   * @brief Removes any drop shadow applied by SetShadow().
+   * @see SetShadow() for platform availability.
+   */
+  void ClearShadow();
+
+  /**
+   * @brief Checks if this view currently has a shadow configured.
+   * @see SetShadow() for platform availability.
+   */
+  bool HasShadow() const;
+
+  /**
+   * @brief Applies a 2D scale and rotation transform centred on the view.
+   *
+   * @param scale_x Horizontal scale factor (1.0 = unscaled).
+   * @param scale_y Vertical scale factor (1.0 = unscaled).
+   * @param rotation_degrees Clockwise rotation in degrees.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - CALayer CATransform3D around view centre
+   * - Windows: ⚠️ WinUI 3 CompositeTransform; stored only on Win32 child HWNDs
+   * - Linux: ⚠️ GTK 4 CSS transform; stored only on GTK 3
+   * - Android: ⚠️ Stored only - Views are unsupported
+   * - iOS: ⚠️ Stored only - Views are unsupported
+   * - OpenHarmony: ✅ Native ArkUI NODE_SCALE / NODE_ROTATE
+   */
+  void SetTransform(double scale_x, double scale_y, double rotation_degrees);
+
+  /**
+   * @brief Resets the view transform to identity (scale 1, 1; rotation 0).
+   * @see SetTransform() for platform availability.
+   */
+  void ResetTransform();
+
+  /**
    * @brief Sets the tooltip shown when the pointer rests on the view.
    *
    * @param tooltip The text, or std::nullopt for none.
@@ -955,6 +1247,69 @@ class Label : public View {
    * @return The alignment set by SetTextAlignment().
    */
   TextAlignment GetTextAlignment() const;
+
+  /**
+   * @brief Sets the maximum number of lines displayed.
+   *
+   * @param limit Maximum line count; values <= 0 allow unlimited lines (default).
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - NSTextField maximumNumberOfLines
+   * - Windows: ⚠️ WinUI 3 TextBlock.MaxLines; stored only on Win32 STATIC
+   * - Linux: ✅ Fully supported - gtk_label_set_lines
+   * - Android: ⚠️ Stored only - Views are unsupported
+   * - iOS: ⚠️ Stored only - Views are unsupported
+   * - OpenHarmony: ✅ Native ArkUI NODE_TEXT_MAX_LINES
+   */
+  void SetLineLimit(int limit);
+
+  /**
+   * @brief Gets the maximum line count (0 means unlimited).
+   * @see SetLineLimit() for platform availability.
+   */
+  int GetLineLimit() const;
+
+  /**
+   * @brief Sets additional vertical spacing between lines in logical points.
+   *
+   * @param spacing Extra line spacing in logical points (0.0 by default).
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - NSParagraphStyle lineSpacing
+   * - Windows: ⚠️ WinUI 3 TextBlock.LineHeight; stored only on Win32 STATIC
+   * - Linux: ⚠️ Stored and applied when supported by Pango/GTK
+   * - Android: ⚠️ Stored only - Views are unsupported
+   * - iOS: ⚠️ Stored only - Views are unsupported
+   * - OpenHarmony: ⚠️ Stored only
+   */
+  void SetLineSpacing(double spacing);
+
+  /**
+   * @brief Gets the additional line spacing in logical points.
+   * @see SetLineSpacing() for platform availability.
+   */
+  double GetLineSpacing() const;
+
+  /**
+   * @brief Sets additional horizontal character spacing (tracking) in logical points.
+   *
+   * @param tracking Character spacing in logical points (0.0 by default).
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - NSKernAttributeName
+   * - Windows: ⚠️ WinUI 3 TextBlock.CharacterSpacing; stored only on Win32 STATIC
+   * - Linux: ✅ Fully supported - Pango letter-spacing attribute
+   * - Android: ⚠️ Stored only - Views are unsupported
+   * - iOS: ⚠️ Stored only - Views are unsupported
+   * - OpenHarmony: ✅ Native ArkUI NODE_TEXT_LETTER_SPACING
+   */
+  void SetTracking(double tracking);
+
+  /**
+   * @brief Gets the character spacing (tracking) in logical points.
+   * @see SetTracking() for platform availability.
+   */
+  double GetTracking() const;
 };
 
 /**

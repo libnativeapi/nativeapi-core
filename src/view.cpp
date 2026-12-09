@@ -708,6 +708,138 @@ Color View::GetBackgroundColor() const {
   return pimpl_->background_color;
 }
 
+void View::SetBorder(const Color& color, double width) {
+  if (!std::isfinite(width) || width < 0.0) {
+    width = 0.0;
+  }
+  if (pimpl_->border_color.ToRGBA() == color.ToRGBA() && pimpl_->border_width == width) {
+    return;
+  }
+  pimpl_->border_color = color;
+  pimpl_->border_width = width;
+  pimpl_->SetNativeBorder(color, width);
+}
+
+Color View::GetBorderColor() const {
+  return pimpl_->border_color;
+}
+
+double View::GetBorderWidth() const {
+  return pimpl_->border_width;
+}
+
+void View::SetCornerRadius(double radius) {
+  if (!std::isfinite(radius) || radius < 0.0) {
+    radius = 0.0;
+  }
+  if (pimpl_->corner_radius == radius) {
+    return;
+  }
+  pimpl_->corner_radius = radius;
+  pimpl_->SetNativeCornerRadius(radius);
+}
+
+double View::GetCornerRadius() const {
+  return pimpl_->corner_radius;
+}
+
+void View::SetOpacity(double opacity) {
+  if (!std::isfinite(opacity)) {
+    return;
+  }
+  opacity = std::clamp(opacity, 0.0, 1.0);
+  if (pimpl_->opacity == opacity) {
+    return;
+  }
+  pimpl_->opacity = opacity;
+  pimpl_->SetNativeOpacity(opacity);
+}
+
+double View::GetOpacity() const {
+  return pimpl_->opacity;
+}
+
+void View::SetClipToBounds(bool is_clip_to_bounds) {
+  if (pimpl_->clip_to_bounds == is_clip_to_bounds) {
+    return;
+  }
+  pimpl_->clip_to_bounds = is_clip_to_bounds;
+  pimpl_->SetNativeClipToBounds(is_clip_to_bounds);
+}
+
+bool View::IsClipToBounds() const {
+  return pimpl_->clip_to_bounds;
+}
+
+void View::SetHitTestVisible(bool is_hit_test_visible) {
+  if (pimpl_->hit_test_visible == is_hit_test_visible) {
+    return;
+  }
+  pimpl_->hit_test_visible = is_hit_test_visible;
+  pimpl_->SetNativeHitTestVisible(is_hit_test_visible);
+}
+
+bool View::IsHitTestVisible() const {
+  return pimpl_->hit_test_visible;
+}
+
+void View::SetShadow(const Color& color, double radius, double offset_x, double offset_y) {
+  if (!std::isfinite(radius) || radius < 0.0) {
+    radius = 0.0;
+  }
+  if (!std::isfinite(offset_x)) {
+    offset_x = 0.0;
+  }
+  if (!std::isfinite(offset_y)) {
+    offset_y = 0.0;
+  }
+  if (pimpl_->has_shadow && pimpl_->shadow_color.ToRGBA() == color.ToRGBA() &&
+      pimpl_->shadow_radius == radius && pimpl_->shadow_offset_x == offset_x &&
+      pimpl_->shadow_offset_y == offset_y) {
+    return;
+  }
+  pimpl_->has_shadow = true;
+  pimpl_->shadow_color = color;
+  pimpl_->shadow_radius = radius;
+  pimpl_->shadow_offset_x = offset_x;
+  pimpl_->shadow_offset_y = offset_y;
+  pimpl_->SetNativeShadow(true, color, radius, offset_x, offset_y);
+}
+
+void View::ClearShadow() {
+  if (!pimpl_->has_shadow) {
+    return;
+  }
+  pimpl_->has_shadow = false;
+  pimpl_->shadow_color = Color{0, 0, 0, 0};
+  pimpl_->shadow_radius = 0.0;
+  pimpl_->shadow_offset_x = 0.0;
+  pimpl_->shadow_offset_y = 0.0;
+  pimpl_->SetNativeShadow(false, pimpl_->shadow_color, 0.0, 0.0, 0.0);
+}
+
+bool View::HasShadow() const {
+  return pimpl_->has_shadow;
+}
+
+void View::SetTransform(double scale_x, double scale_y, double rotation_degrees) {
+  if (!std::isfinite(scale_x) || !std::isfinite(scale_y) || !std::isfinite(rotation_degrees)) {
+    return;
+  }
+  if (pimpl_->scale_x == scale_x && pimpl_->scale_y == scale_y &&
+      pimpl_->rotation_degrees == rotation_degrees) {
+    return;
+  }
+  pimpl_->scale_x = scale_x;
+  pimpl_->scale_y = scale_y;
+  pimpl_->rotation_degrees = rotation_degrees;
+  pimpl_->SetNativeTransform(scale_x, scale_y, rotation_degrees);
+}
+
+void View::ResetTransform() {
+  SetTransform(1.0, 1.0, 0.0);
+}
+
 void View::SetTooltip(const std::optional<std::string>& tooltip) {
   if (pimpl_->tooltip == tooltip)
     return;

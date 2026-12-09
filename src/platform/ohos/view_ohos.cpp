@@ -83,6 +83,9 @@ struct View::Impl::Platform {
   std::optional<std::string> placeholder;
   std::optional<std::string> font_family;
   int font_weight = 0;
+  int line_limit = 0;
+  double line_spacing = 0.0;
+  double tracking = 0.0;
   ArkUI_NodeAttributeType TextAttribute() const {
     return multiline ? NODE_TEXT_AREA_TEXT : NODE_TEXT_INPUT_TEXT;
   }
@@ -532,6 +535,53 @@ bool View::Impl::IsNativeEnabled() const {
 void View::Impl::SetNativeBackgroundColor(Color color) {
   ColorAttribute(Node(*this), NODE_BACKGROUND_COLOR, color);
 }
+void View::Impl::SetNativeBorder(Color color, double width) {
+  if (!Main() || !native)
+    return;
+  if (width > 0.0 && color.a != 0) {
+    NodeFloat(Node(*this), NODE_BORDER_WIDTH, static_cast<float>(width));
+    ColorAttribute(Node(*this), NODE_BORDER_COLOR, color);
+  } else {
+    NodeApi()->resetAttribute(Node(*this), NODE_BORDER_WIDTH);
+    NodeApi()->resetAttribute(Node(*this), NODE_BORDER_COLOR);
+  }
+}
+void View::Impl::SetNativeCornerRadius(double radius) {
+  if (!Main() || !native)
+    return;
+  if (radius > 0.0)
+    NodeFloat(Node(*this), NODE_BORDER_RADIUS, static_cast<float>(radius));
+  else
+    NodeApi()->resetAttribute(Node(*this), NODE_BORDER_RADIUS);
+}
+void View::Impl::SetNativeOpacity(double value) {
+  if (Main() && native)
+    NodeFloat(Node(*this), NODE_OPACITY, static_cast<float>(value));
+}
+void View::Impl::SetNativeClipToBounds(bool is_clip_to_bounds) {
+  if (Main() && native)
+    NodeInt(Node(*this), NODE_CLIP, is_clip_to_bounds ? 1 : 0);
+}
+void View::Impl::SetNativeHitTestVisible(bool is_hit_test_visible) {
+  if (Main() && native)
+    NodeInt(Node(*this), NODE_HIT_TEST_BEHAVIOR,
+            is_hit_test_visible ? ARKUI_HIT_TEST_MODE_DEFAULT : ARKUI_HIT_TEST_MODE_NONE);
+}
+void View::Impl::SetNativeShadow(bool, Color, double, double, double) {}
+void View::Impl::SetNativeTransform(double sx, double sy, double deg) {
+  if (!Main() || !native)
+    return;
+  ArkUI_NumberValue scale_vals[2]{};
+  scale_vals[0].f32 = static_cast<float>(sx);
+  scale_vals[1].f32 = static_cast<float>(sy);
+  ArkUI_AttributeItem scale_item{scale_vals, 2, nullptr, nullptr};
+  NodeApi()->setAttribute(Node(*this), NODE_SCALE, &scale_item);
+  ArkUI_NumberValue rot_vals[5]{};
+  rot_vals[2].f32 = 1.0f;
+  rot_vals[3].f32 = static_cast<float>(deg);
+  ArkUI_AttributeItem rot_item{rot_vals, 5, nullptr, nullptr};
+  NodeApi()->setAttribute(Node(*this), NODE_ROTATE, &rot_item);
+}
 void View::Impl::SetNativeTooltip(const std::optional<std::string>&) try {
   if (!Main() || !native) return;
   platform->HookTooltip(*this);
@@ -748,6 +798,44 @@ void Label::SetTextAlignment(TextAlignment value) {
 }
 TextAlignment Label::GetTextAlignment() const {
   return pimpl_->platform->text_alignment;
+}
+void Label::SetLineLimit(int limit) {
+  const int normalized = limit > 0 ? limit : 0;
+  pimpl_->platform->line_limit = normalized;
+  if (Main() && pimpl_->native) {
+    if (normalized > 0)
+      NodeInt(Node(*pimpl_), NODE_TEXT_MAX_LINES, normalized);
+    else
+      NodeApi()->resetAttribute(Node(*pimpl_), NODE_TEXT_MAX_LINES);
+  }
+  pimpl_->InvalidateIntrinsicSize();
+}
+int Label::GetLineLimit() const {
+  return pimpl_->platform->line_limit;
+}
+void Label::SetLineSpacing(double spacing) {
+  if (!std::isfinite(spacing))
+    return;
+  pimpl_->platform->line_spacing = spacing;
+  pimpl_->InvalidateIntrinsicSize();
+}
+double Label::GetLineSpacing() const {
+  return pimpl_->platform->line_spacing;
+}
+void Label::SetTracking(double tracking) {
+  if (!std::isfinite(tracking))
+    return;
+  pimpl_->platform->tracking = tracking;
+  if (Main() && pimpl_->native) {
+    if (tracking != 0.0)
+      NodeFloat(Node(*pimpl_), NODE_TEXT_LETTER_SPACING, static_cast<float>(tracking));
+    else
+      NodeApi()->resetAttribute(Node(*pimpl_), NODE_TEXT_LETTER_SPACING);
+  }
+  pimpl_->InvalidateIntrinsicSize();
+}
+double Label::GetTracking() const {
+  return pimpl_->platform->tracking;
 }
 Button::Button(const std::string& text) : View(NativeControl{Create(ARKUI_NODE_BUTTON)}) {
   Control(*pimpl_, ARKUI_NODE_BUTTON);

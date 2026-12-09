@@ -14,6 +14,7 @@
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/log.h"
 #include "../../window.h"
+#include "../../window_close_dispatch.h"
 #include "../../window_shape.h"
 #include "../../window_manager.h"
 #include "../../window_registry.h"
@@ -129,6 +130,140 @@ static LRESULT CALLBACK MouseInputPolicySubclass(HWND window, UINT message, WPAR
     RemovePropW(window, kMouseInputPolicyProperty);
     RemoveWindowSubclass(window, MouseInputPolicySubclass, id);
     delete policy;
+  }
+  return DefSubclassProc(window, message, wparam, lparam);
+}
+
+static const wchar_t* kLightDismissProperty = L"NativeAPILightDismissPolicy";
+
+struct LightDismissPolicy {
+  HWND hwnd = nullptr;
+  bool enabled = false;
+};
+
+struct LightDismissThreadState {
+  HHOOK hook = nullptr;
+  std::vector<HWND> windows;
+};
+
+static LightDismissThreadState& GetLightDismissThreadState() {
+  thread_local LightDismissThreadState state;
+  return state;
+}
+
+static bool IsOwnedDescendantHwnd(HWND ancestor, HWND candidate) {
+  if (!ancestor || !candidate) return false;
+  HWND current = GetAncestor(candidate, GA_ROOT);
+  if (!current) current = candidate;
+  for (int depth = 0; current && depth < 64; ++depth) {
+    if (current == ancestor) return true;
+    HWND owner = GetWindow(current, GW_OWNER);
+    if (owner == current) break;
+    current = owner;
+  }
+  return false;
+}
+
+static bool HasVisibleLightDismissChildHwnd(HWND ancestor) {
+  const auto& windows = GetLightDismissThreadState().windows;
+  for (HWND candidate : windows) {
+    if (candidate && candidate != ancestor && IsWindow(candidate) && IsWindowVisible(candidate) &&
+        IsOwnedDescendantHwnd(ancestor, candidate)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static void EmitLightDismissForHwnd(HWND hwnd) {
+  if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd)) return;
+  HANDLE prop_handle = GetPropW(hwnd, kWindowIdProperty);
+  if (!prop_handle) return;
+  const WindowId id = static_cast<WindowId>(reinterpret_cast<uintptr_t>(prop_handle));
+  if (id == IdAllocator::kInvalidId) return;
+  detail::EmitObservedWindowEvent(WindowDismissRequestedEvent(id));
+}
+
+static LRESULT CALLBACK LightDismissGetMsgProc(int code, WPARAM wparam, LPARAM lparam) {
+  auto& state = GetLightDismissThreadState();
+  HHOOK hook = state.hook;
+  if (code >= 0 && wparam == PM_REMOVE && lparam) {
+    const MSG* msg = reinterpret_cast<const MSG*>(lparam);
+    const UINT message = msg->message;
+    const bool is_click = message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN ||
+                          message == WM_MBUTTONDOWN || message == WM_NCLBUTTONDOWN ||
+                          message == WM_NCRBUTTONDOWN || message == WM_NCMBUTTONDOWN;
+    const bool is_escape = message == WM_KEYDOWN && msg->wParam == VK_ESCAPE;
+    if (is_click || is_escape) {
+      std::vector<HWND> snapshot = state.windows;
+      if (is_click) {
+        for (HWND popup : snapshot) {
+          if (!popup || !IsWindow(popup) || !IsWindowVisible(popup)) continue;
+          auto* policy = static_cast<LightDismissPolicy*>(GetPropW(popup, kLightDismissProperty));
+          if (!policy || !policy->enabled) continue;
+          if (!IsOwnedDescendantHwnd(popup, msg->hwnd)) {
+            EmitLightDismissForHwnd(popup);
+          }
+        }
+      } else if (is_escape) {
+        for (auto it = snapshot.rbegin(); it != snapshot.rend(); ++it) {
+          HWND popup = *it;
+          if (!popup || !IsWindow(popup) || !IsWindowVisible(popup)) continue;
+          auto* policy = static_cast<LightDismissPolicy*>(GetPropW(popup, kLightDismissProperty));
+          if (!policy || !policy->enabled) continue;
+          if (!HasVisibleLightDismissChildHwnd(popup)) {
+            EmitLightDismissForHwnd(popup);
+            break;
+          }
+        }
+      }
+    }
+  }
+  return CallNextHookEx(hook, code, wparam, lparam);
+}
+
+static void RegisterLightDismissHwnd(HWND hwnd) {
+  auto& state = GetLightDismissThreadState();
+  if (std::find(state.windows.begin(), state.windows.end(), hwnd) == state.windows.end()) {
+    state.windows.push_back(hwnd);
+  }
+  if (!state.hook) {
+    state.hook =
+        SetWindowsHookExW(WH_GETMESSAGE, LightDismissGetMsgProc, nullptr, GetCurrentThreadId());
+  }
+}
+
+static void UnregisterLightDismissHwnd(HWND hwnd) {
+  auto& state = GetLightDismissThreadState();
+  state.windows.erase(std::remove(state.windows.begin(), state.windows.end(), hwnd),
+                      state.windows.end());
+  if (state.windows.empty() && state.hook) {
+    UnhookWindowsHookEx(state.hook);
+    state.hook = nullptr;
+  }
+}
+
+static LRESULT CALLBACK LightDismissSubclass(HWND window, UINT message, WPARAM wparam,
+                                             LPARAM lparam, UINT_PTR id, DWORD_PTR data) {
+  auto* policy = reinterpret_cast<LightDismissPolicy*>(data);
+  if (message == WM_NCDESTROY) {
+    UnregisterLightDismissHwnd(window);
+    if (GetPropW(window, kLightDismissProperty) == policy) {
+      RemovePropW(window, kLightDismissProperty);
+    }
+    RemoveWindowSubclass(window, LightDismissSubclass, id);
+    delete policy;
+    return DefSubclassProc(window, message, wparam, lparam);
+  }
+  if (policy && policy->enabled && IsWindowVisible(window)) {
+    if (message == WM_ACTIVATE && LOWORD(wparam) == WA_INACTIVE) {
+      HWND activated = reinterpret_cast<HWND>(lparam);
+      if (!IsOwnedDescendantHwnd(window, activated)) {
+        EmitLightDismissForHwnd(window);
+      }
+    } else if (message == WM_ACTIVATEAPP && wparam == FALSE) {
+      EmitLightDismissForHwnd(window);
+    }
   }
   return DefSubclassProc(window, message, wparam, lparam);
 }
@@ -2381,6 +2516,48 @@ void Window::SetNonActivating(bool is_non_activating) {
 
 bool Window::IsNonActivating() const {
   return pimpl_->hwnd_ && GetPropW(pimpl_->hwnd_, kNonActivatingProperty);
+}
+
+bool Window::SetLightDismiss(bool is_light_dismiss) {
+  HWND window = pimpl_->hwnd_;
+  if (!window || !IsWindow(window) ||
+      GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId()) {
+    return false;
+  }
+  auto* policy = static_cast<LightDismissPolicy*>(GetPropW(window, kLightDismissProperty));
+  if (!policy) {
+    if (!is_light_dismiss) {
+      return true;
+    }
+    policy = new LightDismissPolicy{window, false};
+    const UINT_PTR id = reinterpret_cast<UINT_PTR>(policy);
+    if (!SetWindowSubclass(window, LightDismissSubclass, id,
+                           reinterpret_cast<DWORD_PTR>(policy))) {
+      delete policy;
+      return false;
+    }
+    if (!SetPropW(window, kLightDismissProperty, policy)) {
+      RemoveWindowSubclass(window, LightDismissSubclass, id);
+      delete policy;
+      return false;
+    }
+  }
+  policy->enabled = is_light_dismiss;
+  if (is_light_dismiss) {
+    RegisterLightDismissHwnd(window);
+  } else {
+    UnregisterLightDismissHwnd(window);
+  }
+  return true;
+}
+
+bool Window::IsLightDismiss() const {
+  HWND window = pimpl_->hwnd_;
+  if (!window || !IsWindow(window)) {
+    return false;
+  }
+  const auto* policy = static_cast<LightDismissPolicy*>(GetPropW(window, kLightDismissProperty));
+  return policy && policy->enabled;
 }
 
 void Window::SetPosition(Point point) {

@@ -5,6 +5,7 @@
 #include <string>
 
 #include "../../foundation/id_allocator.h"
+#include "../../foundation/keyboard.h"
 #include "../../window.h"
 #include "view_internal_macos.h"
 
@@ -16,8 +17,23 @@
 
 @implementation NativeApiContainerView
 
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  self = [super initWithFrame:frameRect];
+  if (self) {
+    _hitTestVisible = YES;
+  }
+  return self;
+}
+
 - (BOOL)isFlipped {
   return YES;
+}
+
+- (NSView*)hitTest:(NSPoint)point {
+  if (!self.hitTestVisible) {
+    return nil;
+  }
+  return [super hitTest:point];
 }
 
 @end
@@ -57,6 +73,21 @@ void ReportFocus(NSTextField* field, bool focused) {
 
 @implementation NativeApiTextField
 
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  self = [super initWithFrame:frameRect];
+  if (self) {
+    _hitTestVisible = YES;
+  }
+  return self;
+}
+
+- (NSView*)hitTest:(NSPoint)point {
+  if (!self.hitTestVisible) {
+    return nil;
+  }
+  return [super hitTest:point];
+}
+
 - (BOOL)becomeFirstResponder {
   BOOL became = [super becomeFirstResponder];
   if (became) {
@@ -73,6 +104,21 @@ void ReportFocus(NSTextField* field, bool focused) {
 @end
 
 @implementation NativeApiSecureTextField
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  self = [super initWithFrame:frameRect];
+  if (self) {
+    _hitTestVisible = YES;
+  }
+  return self;
+}
+
+- (NSView*)hitTest:(NSPoint)point {
+  if (!self.hitTestVisible) {
+    return nil;
+  }
+  return [super hitTest:point];
+}
 
 - (BOOL)becomeFirstResponder {
   BOOL became = [super becomeFirstResponder];
@@ -281,9 +327,13 @@ View::Impl::Platform::Platform(Impl* impl, NSView* view) : impl(impl), view(view
 }
 
 View::Impl::Platform::~Platform() {
+  RemoveInputMonitor();
   UnhookControl();
   if (frame_observer) {
     [[NSNotificationCenter defaultCenter] removeObserver:frame_observer];
+#if !__has_feature(objc_arc)
+    [frame_observer release];
+#endif
     frame_observer = nil;
   }
 #if !__has_feature(objc_arc)
@@ -292,6 +342,186 @@ View::Impl::Platform::~Platform() {
 #endif
   bridge = nil;
   view = nil;
+}
+
+namespace {
+
+int FromNSEventModifiers(NSEventModifierFlags flags) {
+  uint32_t mods = 0;
+  if (flags & NSEventModifierFlagShift) mods |= static_cast<uint32_t>(ModifierKey::Shift);
+  if (flags & NSEventModifierFlagControl) mods |= static_cast<uint32_t>(ModifierKey::Ctrl);
+  if (flags & NSEventModifierFlagOption) mods |= static_cast<uint32_t>(ModifierKey::Alt);
+  if (flags & NSEventModifierFlagCommand) mods |= static_cast<uint32_t>(ModifierKey::Meta);
+  if (flags & NSEventModifierFlagFunction) mods |= static_cast<uint32_t>(ModifierKey::Fn);
+  if (flags & NSEventModifierFlagCapsLock) mods |= static_cast<uint32_t>(ModifierKey::CapsLock);
+  return static_cast<int>(mods);
+}
+
+}  // namespace
+
+void View::Impl::Platform::InstallInputMonitor() {
+  if (!listening || input_monitor || !view) {
+    return;
+  }
+  if (view.window) {
+    view.window.acceptsMouseMovedEvents = YES;
+  }
+  Impl* self = impl;
+  const NSEventMask mask = NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged |
+                           NSEventMaskLeftMouseUp | NSEventMaskRightMouseDown |
+                           NSEventMaskMouseMoved | NSEventMaskScrollWheel | NSEventMaskKeyDown |
+                           NSEventMaskKeyUp;
+  input_monitor = [NSEvent
+      addLocalMonitorForEventsMatchingMask:mask
+                                   handler:^NSEvent*(NSEvent* event) {
+                                     if (!self || !self->platform || !self->platform->view) {
+                                       return event;
+                                     }
+                                     NSView* target = self->platform->view;
+                                     NSWindow* win = target.window;
+                                     if (!win || event.window != win ||
+                                         target.isHiddenOrHasHiddenAncestor) {
+                                       return event;
+                                     }
+                                     const NSEventType type = event.type;
+                                     const int mods = FromNSEventModifiers(event.modifierFlags);
+                                     if (type == NSEventTypeKeyDown || type == NSEventTypeKeyUp) {
+                                       if (self->is_root || self->IsNativeFocused()) {
+                                         auto keep_alive = self->owner->weak_from_this().lock();
+                                         std::string chars(
+                                             event.characters ? [event.characters UTF8String] : "");
+                                         self->Emit(ViewKeyEvent(self->id,
+                                                                 static_cast<int>(event.keyCode),
+                                                                 type == NSEventTypeKeyDown, mods,
+                                                                 std::move(chars)));
+                                       }
+                                       return event;
+                                     }
+                                     if (!self->hit_test_visible) {
+                                       return event;
+                                     }
+                                     NSView* root_view = win.contentView ?: target;
+                                     const NSPoint pt_root =
+                                         [root_view convertPoint:event.locationInWindow
+                                                        fromView:nil];
+                                     const double root_x = static_cast<double>(pt_root.x);
+                                     double root_y = static_cast<double>(pt_root.y);
+                                     if (!root_view.isFlipped) {
+                                       root_y = static_cast<double>(root_view.bounds.size.height) -
+                                                root_y;
+                                     }
+                                     const NSPoint pt_local =
+                                         [target convertPoint:event.locationInWindow fromView:nil];
+                                     const bool inside =
+                                         NSPointInRect(pt_local, target.bounds) == YES;
+                                     auto keep_alive = self->owner->weak_from_this().lock();
+                                     switch (type) {
+                                       case NSEventTypeMouseMoved:
+                                       case NSEventTypeLeftMouseDragged:
+                                         if (!self->platform->pointer_inside && inside) {
+                                           self->platform->pointer_inside = true;
+                                           self->Emit(ViewPointerEvent(
+                                               self->id, ViewPointerEventKind::Enter, root_x,
+                                               root_y, mods));
+                                         } else if (self->platform->pointer_inside && !inside) {
+                                           self->platform->pointer_inside = false;
+                                           self->Emit(ViewPointerEvent(
+                                               self->id, ViewPointerEventKind::Leave, root_x,
+                                               root_y, mods));
+                                         }
+                                         if (inside || self->platform->pointer_captured) {
+                                           self->Emit(ViewPointerEvent(
+                                               self->id, ViewPointerEventKind::Move, root_x, root_y,
+                                               mods));
+                                         }
+                                         break;
+                                       case NSEventTypeLeftMouseDown:
+                                         if (inside) {
+                                           self->platform->pointer_captured = true;
+                                           self->Emit(ViewPointerEvent(
+                                               self->id, ViewPointerEventKind::Down, root_x, root_y,
+                                               mods));
+                                         }
+                                         break;
+                                       case NSEventTypeLeftMouseUp:
+                                         if (inside || self->platform->pointer_captured) {
+                                           self->platform->pointer_captured = false;
+                                           self->Emit(ViewPointerEvent(
+                                               self->id, ViewPointerEventKind::Up, root_x, root_y,
+                                               mods));
+                                         }
+                                         break;
+                                       case NSEventTypeRightMouseDown:
+                                         if (inside) {
+                                           self->Emit(ViewPointerEvent(
+                                               self->id, ViewPointerEventKind::SecondaryDown,
+                                               root_x, root_y, mods));
+                                         }
+                                         break;
+                                       case NSEventTypeScrollWheel:
+                                         if (inside) {
+                                           self->Emit(ViewScrollEvent(
+                                               self->id, root_x, root_y,
+                                               static_cast<double>(event.scrollingDeltaX),
+                                               static_cast<double>(event.scrollingDeltaY), mods));
+                                         }
+                                         break;
+                                       default:
+                                         break;
+                                     }
+                                     return event;
+                                   }];
+#if !__has_feature(objc_arc)
+  [input_monitor retain];
+#endif
+}
+
+void View::Impl::Platform::RemoveInputMonitor() {
+  pointer_inside = false;
+  pointer_captured = false;
+  if (input_monitor) {
+    [NSEvent removeMonitor:input_monitor];
+#if !__has_feature(objc_arc)
+    [input_monitor release];
+#endif
+    input_monitor = nil;
+  }
+}
+
+void View::Impl::Platform::ApplyTransform() {
+  if (!view) {
+    return;
+  }
+  if (impl->scale_x == 1.0 && impl->scale_y == 1.0 && impl->rotation_degrees == 0.0) {
+    if (view.layer) {
+      view.layer.transform = CATransform3DIdentity;
+    }
+    return;
+  }
+  view.wantsLayer = YES;
+  const CGFloat cx = view.bounds.size.width * 0.5;
+  const CGFloat cy = view.bounds.size.height * 0.5;
+  const CGFloat radians = static_cast<CGFloat>(impl->rotation_degrees * M_PI / 180.0);
+  CATransform3D t = CATransform3DMakeTranslation(cx, cy, 0.0);
+  t = CATransform3DRotate(t, radians, 0.0, 0.0, 1.0);
+  t = CATransform3DScale(t, static_cast<CGFloat>(impl->scale_x),
+                         static_cast<CGFloat>(impl->scale_y), 1.0);
+  t = CATransform3DTranslate(t, -cx, -cy, 0.0);
+  view.layer.transform = t;
+}
+
+void View::Impl::Platform::ApplyVisualProperties() {
+  if (!view) {
+    return;
+  }
+  impl->SetNativeBorder(impl->border_color, impl->border_width);
+  impl->SetNativeCornerRadius(impl->corner_radius);
+  impl->SetNativeOpacity(impl->opacity);
+  impl->SetNativeClipToBounds(impl->clip_to_bounds);
+  impl->SetNativeHitTestVisible(impl->hit_test_visible);
+  impl->SetNativeShadow(impl->has_shadow, impl->shadow_color, impl->shadow_radius,
+                        impl->shadow_offset_x, impl->shadow_offset_y);
+  ApplyTransform();
 }
 
 void View::Impl::Platform::HookControl() {
@@ -310,9 +540,11 @@ void View::Impl::Platform::HookControl() {
   } else if ([view isKindOfClass:[NSTextField class]]) {
     ((NSTextField*)view).delegate = bridge;
   }
+  InstallInputMonitor();
 }
 
 void View::Impl::Platform::UnhookControl() {
+  RemoveInputMonitor();
   bridge.impl = nullptr;
   if ([view isKindOfClass:[NSButton class]]) {
     NSButton* button = (NSButton*)view;
@@ -356,6 +588,7 @@ void View::Impl::Platform::ReplaceView(NSView* replacement) {
 #endif
   view = replacement;
   impl->NativeReplaced((__bridge void*)replacement);
+  ApplyVisualProperties();
   if (had_frame_observer) {
     impl->ObserveNativeResize(true);
   }
@@ -408,6 +641,9 @@ void View::Impl::SetNativeFrame(Rectangle frame) {
     rect.origin.y = superview.bounds.size.height - frame.y - frame.height;
   }
   view.frame = rect;
+  if (scale_x != 1.0 || scale_y != 1.0 || rotation_degrees != 0.0) {
+    platform->ApplyTransform();
+  }
 }
 
 Rectangle View::Impl::GetNativeFrame() const {
@@ -554,6 +790,86 @@ void View::Impl::SetNativeBackgroundColor(Color color) {
   }
   view.wantsLayer = YES;
   view.layer.backgroundColor = color.a == 0 ? nil : ToNSColor(color).CGColor;
+}
+
+void View::Impl::SetNativeBorder(Color color, double width) {
+  NSView* view = platform->view;
+  if (!view) {
+    return;
+  }
+  view.wantsLayer = YES;
+  const bool visible_border = width > 0.0 && color.a > 0;
+  view.layer.borderWidth = visible_border ? static_cast<CGFloat>(width) : 0.0;
+  view.layer.borderColor = visible_border ? ToNSColor(color).CGColor : nil;
+}
+
+void View::Impl::SetNativeCornerRadius(double radius) {
+  NSView* view = platform->view;
+  if (!view) {
+    return;
+  }
+  view.wantsLayer = YES;
+  view.layer.cornerRadius = radius > 0.0 ? static_cast<CGFloat>(radius) : 0.0;
+}
+
+void View::Impl::SetNativeOpacity(double value) {
+  NSView* view = platform->view;
+  if (!view) {
+    return;
+  }
+  view.alphaValue = static_cast<CGFloat>(value);
+}
+
+void View::Impl::SetNativeClipToBounds(bool is_clip_to_bounds) {
+  NSView* view = platform->view;
+  if (!view) {
+    return;
+  }
+  view.wantsLayer = YES;
+  view.layer.masksToBounds = is_clip_to_bounds ? YES : NO;
+}
+
+void View::Impl::SetNativeHitTestVisible(bool is_hit_test_visible) {
+  NSView* view = platform->view;
+  if (!view) {
+    return;
+  }
+  if ([view isKindOfClass:[NativeApiContainerView class]]) {
+    ((NativeApiContainerView*)view).hitTestVisible = is_hit_test_visible ? YES : NO;
+  } else if ([view isKindOfClass:[NativeApiTextField class]]) {
+    ((NativeApiTextField*)view).hitTestVisible = is_hit_test_visible ? YES : NO;
+  } else if ([view isKindOfClass:[NativeApiSecureTextField class]]) {
+    ((NativeApiSecureTextField*)view).hitTestVisible = is_hit_test_visible ? YES : NO;
+  }
+}
+
+void View::Impl::SetNativeShadow(bool enabled,
+                                 Color color,
+                                 double radius,
+                                 double offset_x,
+                                 double offset_y) {
+  NSView* view = platform->view;
+  if (!view) {
+    return;
+  }
+  view.wantsLayer = YES;
+  if (!enabled || color.a == 0) {
+    view.layer.shadowOpacity = 0.0f;
+    view.layer.shadowRadius = 0.0;
+    view.layer.shadowOffset = CGSizeZero;
+    view.layer.shadowColor = nil;
+    return;
+  }
+  view.layer.shadowColor = ToNSColor(Color{color.r, color.g, color.b, 255}).CGColor;
+  view.layer.shadowOpacity = static_cast<float>(color.a) / 255.0f;
+  view.layer.shadowRadius = static_cast<CGFloat>(std::max(0.0, radius));
+  const CGFloat dy = view.layer.geometryFlipped ? static_cast<CGFloat>(offset_y)
+                                                : static_cast<CGFloat>(-offset_y);
+  view.layer.shadowOffset = CGSizeMake(static_cast<CGFloat>(offset_x), dy);
+}
+
+void View::Impl::SetNativeTransform(double, double, double) {
+  platform->ApplyTransform();
 }
 
 void View::Impl::SetNativeTooltip(const std::optional<std::string>& tooltip) {

@@ -134,6 +134,12 @@ void Window::SetNonActivating(bool is_non_activating) {}
 bool Window::IsNonActivating() const {
   return false;
 }
+bool Window::SetLightDismiss(bool /*is_light_dismiss*/) {
+  return false;
+}
+bool Window::IsLightDismiss() const {
+  return false;
+}
 void Window::SetPosition(Point point) {}
 Point Window::GetPosition() const {
   return {};

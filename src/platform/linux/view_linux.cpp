@@ -6,6 +6,7 @@
 #include <string>
 
 #include "../../foundation/id_allocator.h"
+#include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
 #include "../../window.h"
 #include "view_internal_linux.h"
@@ -279,6 +280,184 @@ void OnFocusLeave(GtkEventControllerFocus*, gpointer data) {
   std::shared_ptr<View> keep_alive = impl->owner ? impl->owner->shared_from_this() : nullptr;
   impl->Emit(ViewBlurredEvent(impl->id));
 }
+
+int FromGdkModifiers(GdkModifierType state) {
+  uint32_t mods = 0;
+  if (state & GDK_SHIFT_MASK) mods |= static_cast<uint32_t>(ModifierKey::Shift);
+  if (state & GDK_CONTROL_MASK) mods |= static_cast<uint32_t>(ModifierKey::Ctrl);
+  if (state & GDK_ALT_MASK) mods |= static_cast<uint32_t>(ModifierKey::Alt);
+  if (state & (GDK_SUPER_MASK | GDK_META_MASK)) mods |= static_cast<uint32_t>(ModifierKey::Meta);
+  if (state & GDK_LOCK_MASK) mods |= static_cast<uint32_t>(ModifierKey::CapsLock);
+  return static_cast<int>(mods);
+}
+
+void ToRootCoordinates(Impl* impl, double local_x, double local_y, double* root_x, double* root_y) {
+  GtkWidget* widget = impl->platform ? impl->platform->widget : nullptr;
+  View* root_view = impl->Root();
+  GtkWidget* root_widget =
+      (root_view && ViewInternal::Of(*root_view).platform) ? ViewInternal::Of(*root_view).platform->widget : nullptr;
+  if (widget && root_widget) {
+    if (widget == root_widget) {
+      *root_x = local_x;
+      *root_y = local_y;
+      return;
+    }
+#if GTK_CHECK_VERSION(4, 12, 0)
+    graphene_point_t pt_in = GRAPHENE_POINT_INIT(static_cast<float>(local_x), static_cast<float>(local_y));
+    graphene_point_t pt_out{};
+    if (gtk_widget_compute_point(widget, root_widget, &pt_in, &pt_out)) {
+      *root_x = static_cast<double>(pt_out.x);
+      *root_y = static_cast<double>(pt_out.y);
+      return;
+    }
+#else
+    if (gtk_widget_translate_coordinates(widget, root_widget, local_x, local_y, root_x, root_y)) {
+      return;
+    }
+#endif
+  }
+  const Rectangle bounds = impl->owner ? impl->owner->GetBoundsInRoot() : Rectangle{0, 0, 0, 0};
+  *root_x = bounds.x + local_x;
+  *root_y = bounds.y + local_y;
+}
+
+std::string KeyvalToUtf8(guint keyval) {
+  const gunichar uc = gdk_keyval_to_unicode(keyval);
+  if (uc == 0) {
+    return "";
+  }
+  gchar buf[8] = {};
+  const gint len = g_unichar_to_utf8(uc, buf);
+  return len > 0 ? std::string(buf, static_cast<size_t>(len)) : "";
+}
+
+void OnClickPressed(GtkGestureClick* gesture, gint, gdouble x, gdouble y, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl->hit_test_visible) {
+    return;
+  }
+  double rx = 0.0, ry = 0.0;
+  ToRootCoordinates(impl, x, y, &rx, &ry);
+  impl->platform->last_root_x = rx;
+  impl->platform->last_root_y = ry;
+  const guint button = gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture));
+  const int mods = FromGdkModifiers(
+      gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(gesture)));
+  auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+  const ViewPointerEventKind kind =
+      button == GDK_BUTTON_SECONDARY ? ViewPointerEventKind::SecondaryDown
+                                     : ViewPointerEventKind::Down;
+  impl->Emit(ViewPointerEvent(impl->id, kind, rx, ry, mods));
+}
+
+void OnClickReleased(GtkGestureClick* gesture, gint, gdouble x, gdouble y, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl->hit_test_visible) {
+    return;
+  }
+  const guint button = gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture));
+  if (button != GDK_BUTTON_PRIMARY) {
+    return;
+  }
+  double rx = 0.0, ry = 0.0;
+  ToRootCoordinates(impl, x, y, &rx, &ry);
+  impl->platform->last_root_x = rx;
+  impl->platform->last_root_y = ry;
+  const int mods = FromGdkModifiers(
+      gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(gesture)));
+  auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+  impl->Emit(ViewPointerEvent(impl->id, ViewPointerEventKind::Up, rx, ry, mods));
+}
+
+void OnClickCancel(GtkGesture* gesture, GdkEventSequence*, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl->hit_test_visible) {
+    return;
+  }
+  const int mods = FromGdkModifiers(
+      gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(gesture)));
+  auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+  impl->Emit(ViewPointerEvent(impl->id, ViewPointerEventKind::Cancel, impl->platform->last_root_x,
+                              impl->platform->last_root_y, mods));
+}
+
+void OnMotionEnter(GtkEventControllerMotion* controller, gdouble x, gdouble y, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl->hit_test_visible) {
+    return;
+  }
+  double rx = 0.0, ry = 0.0;
+  ToRootCoordinates(impl, x, y, &rx, &ry);
+  impl->platform->last_root_x = rx;
+  impl->platform->last_root_y = ry;
+  const int mods = FromGdkModifiers(
+      gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(controller)));
+  auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+  impl->Emit(ViewPointerEvent(impl->id, ViewPointerEventKind::Enter, rx, ry, mods));
+}
+
+void OnMotionMove(GtkEventControllerMotion* controller, gdouble x, gdouble y, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl->hit_test_visible) {
+    return;
+  }
+  double rx = 0.0, ry = 0.0;
+  ToRootCoordinates(impl, x, y, &rx, &ry);
+  impl->platform->last_root_x = rx;
+  impl->platform->last_root_y = ry;
+  const int mods = FromGdkModifiers(
+      gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(controller)));
+  auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+  impl->Emit(ViewPointerEvent(impl->id, ViewPointerEventKind::Move, rx, ry, mods));
+}
+
+void OnMotionLeave(GtkEventControllerMotion* controller, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl->hit_test_visible) {
+    return;
+  }
+  const int mods = FromGdkModifiers(
+      gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(controller)));
+  auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+  impl->Emit(ViewPointerEvent(impl->id, ViewPointerEventKind::Leave, impl->platform->last_root_x,
+                              impl->platform->last_root_y, mods));
+}
+
+gboolean OnScroll(GtkEventControllerScroll* controller, gdouble dx, gdouble dy, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl->hit_test_visible) {
+    return FALSE;
+  }
+  const int mods = FromGdkModifiers(
+      gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(controller)));
+  auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+  impl->Emit(ViewScrollEvent(impl->id, impl->platform->last_root_x, impl->platform->last_root_y,
+                             dx, dy, mods));
+  return FALSE;
+}
+
+gboolean OnKeyPressed(GtkEventControllerKey*,
+                      guint keyval,
+                      guint keycode,
+                      GdkModifierType state,
+                      gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+  impl->Emit(ViewKeyEvent(impl->id, static_cast<int>(keycode), true, FromGdkModifiers(state),
+                          KeyvalToUtf8(keyval)));
+  return FALSE;
+}
+
+void OnKeyReleased(GtkEventControllerKey*,
+                   guint keyval,
+                   guint keycode,
+                   GdkModifierType state,
+                   gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+  impl->Emit(ViewKeyEvent(impl->id, static_cast<int>(keycode), false, FromGdkModifiers(state),
+                          KeyvalToUtf8(keyval)));
+}
 #else
 gboolean OnFocusIn(GtkWidget*, GdkEventFocus*, gpointer data) {
   auto* impl = static_cast<Impl*>(data);
@@ -291,6 +470,157 @@ gboolean OnFocusOut(GtkWidget*, GdkEventFocus*, gpointer data) {
   auto* impl = static_cast<Impl*>(data);
   std::shared_ptr<View> keep_alive = impl->owner ? impl->owner->shared_from_this() : nullptr;
   impl->Emit(ViewBlurredEvent(impl->id));
+  return FALSE;
+}
+
+int FromGdkModifiers(guint state) {
+  uint32_t mods = 0;
+  if (state & GDK_SHIFT_MASK) mods |= static_cast<uint32_t>(ModifierKey::Shift);
+  if (state & GDK_CONTROL_MASK) mods |= static_cast<uint32_t>(ModifierKey::Ctrl);
+  if (state & GDK_MOD1_MASK) mods |= static_cast<uint32_t>(ModifierKey::Alt);
+  if (state & (GDK_SUPER_MASK | GDK_META_MASK)) mods |= static_cast<uint32_t>(ModifierKey::Meta);
+  if (state & GDK_LOCK_MASK) mods |= static_cast<uint32_t>(ModifierKey::CapsLock);
+  return static_cast<int>(mods);
+}
+
+void ToRootCoordinates(Impl* impl, double local_x, double local_y, double* root_x, double* root_y) {
+  GtkWidget* widget = impl->platform ? impl->platform->widget : nullptr;
+  View* root_view = impl->Root();
+  GtkWidget* root_widget =
+      (root_view && ViewInternal::Of(*root_view).platform) ? ViewInternal::Of(*root_view).platform->widget : nullptr;
+  if (widget && root_widget) {
+    if (widget == root_widget) {
+      *root_x = local_x;
+      *root_y = local_y;
+      return;
+    }
+    gint dx = 0;
+    gint dy = 0;
+    if (gtk_widget_translate_coordinates(widget, root_widget, static_cast<gint>(std::lround(local_x)),
+                                         static_cast<gint>(std::lround(local_y)), &dx, &dy)) {
+      *root_x = static_cast<double>(dx);
+      *root_y = static_cast<double>(dy);
+      return;
+    }
+  }
+  const Rectangle bounds = impl->owner ? impl->owner->GetBoundsInRoot() : Rectangle{0, 0, 0, 0};
+  *root_x = bounds.x + local_x;
+  *root_y = bounds.y + local_y;
+}
+
+std::string KeyvalToUtf8(guint keyval) {
+  const gunichar uc = gdk_keyval_to_unicode(keyval);
+  if (uc == 0) {
+    return "";
+  }
+  gchar buf[8] = {};
+  const gint len = g_unichar_to_utf8(uc, buf);
+  return len > 0 ? std::string(buf, static_cast<size_t>(len)) : "";
+}
+
+gboolean OnButtonPress(GtkWidget*, GdkEventButton* event, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl->hit_test_visible || !event) {
+    return FALSE;
+  }
+  double rx = 0.0, ry = 0.0;
+  ToRootCoordinates(impl, event->x, event->y, &rx, &ry);
+  const ViewPointerEventKind kind =
+      event->button == 3 ? ViewPointerEventKind::SecondaryDown : ViewPointerEventKind::Down;
+  auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+  impl->Emit(ViewPointerEvent(impl->id, kind, rx, ry, FromGdkModifiers(event->state)));
+  return FALSE;
+}
+
+gboolean OnButtonRelease(GtkWidget*, GdkEventButton* event, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl->hit_test_visible || !event || event->button != 1) {
+    return FALSE;
+  }
+  double rx = 0.0, ry = 0.0;
+  ToRootCoordinates(impl, event->x, event->y, &rx, &ry);
+  auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+  impl->Emit(ViewPointerEvent(impl->id, ViewPointerEventKind::Up, rx, ry,
+                              FromGdkModifiers(event->state)));
+  return FALSE;
+}
+
+gboolean OnMotionNotify(GtkWidget*, GdkEventMotion* event, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl->hit_test_visible || !event) {
+    return FALSE;
+  }
+  double rx = 0.0, ry = 0.0;
+  ToRootCoordinates(impl, event->x, event->y, &rx, &ry);
+  auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+  impl->Emit(ViewPointerEvent(impl->id, ViewPointerEventKind::Move, rx, ry,
+                              FromGdkModifiers(event->state)));
+  return FALSE;
+}
+
+gboolean OnEnterNotify(GtkWidget*, GdkEventCrossing* event, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl->hit_test_visible || !event) {
+    return FALSE;
+  }
+  double rx = 0.0, ry = 0.0;
+  ToRootCoordinates(impl, event->x, event->y, &rx, &ry);
+  auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+  impl->Emit(ViewPointerEvent(impl->id, ViewPointerEventKind::Enter, rx, ry,
+                              FromGdkModifiers(event->state)));
+  return FALSE;
+}
+
+gboolean OnLeaveNotify(GtkWidget*, GdkEventCrossing* event, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl->hit_test_visible || !event) {
+    return FALSE;
+  }
+  double rx = 0.0, ry = 0.0;
+  ToRootCoordinates(impl, event->x, event->y, &rx, &ry);
+  auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+  impl->Emit(ViewPointerEvent(impl->id, ViewPointerEventKind::Leave, rx, ry,
+                              FromGdkModifiers(event->state)));
+  return FALSE;
+}
+
+gboolean OnScrollEvent(GtkWidget*, GdkEventScroll* event, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl->hit_test_visible || !event) {
+    return FALSE;
+  }
+  double rx = 0.0, ry = 0.0;
+  ToRootCoordinates(impl, event->x, event->y, &rx, &ry);
+  double dx = event->delta_x;
+  double dy = event->delta_y;
+  if (event->direction == GDK_SCROLL_UP) dy = -1.0;
+  else if (event->direction == GDK_SCROLL_DOWN) dy = 1.0;
+  else if (event->direction == GDK_SCROLL_LEFT) dx = -1.0;
+  else if (event->direction == GDK_SCROLL_RIGHT) dx = 1.0;
+  auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+  impl->Emit(ViewScrollEvent(impl->id, rx, ry, dx, dy, FromGdkModifiers(event->state)));
+  return FALSE;
+}
+
+gboolean OnKeyPressEvent(GtkWidget*, GdkEventKey* event, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!event) {
+    return FALSE;
+  }
+  auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+  impl->Emit(ViewKeyEvent(impl->id, static_cast<int>(event->hardware_keycode), true,
+                          FromGdkModifiers(event->state), KeyvalToUtf8(event->keyval)));
+  return FALSE;
+}
+
+gboolean OnKeyReleaseEvent(GtkWidget*, GdkEventKey* event, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!event) {
+    return FALSE;
+  }
+  auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+  impl->Emit(ViewKeyEvent(impl->id, static_cast<int>(event->hardware_keycode), false,
+                          FromGdkModifiers(event->state), KeyvalToUtf8(event->keyval)));
   return FALSE;
 }
 #endif
@@ -471,6 +801,51 @@ void View::Impl::Platform::HookControl() {
     focus_out_id = g_signal_connect(focusable, "focus-out-event", G_CALLBACK(OnFocusOut), impl);
 #endif
   }
+#if NATIVEAPI_GTK4
+  input_controller_widget = widget;
+  click_gesture = gtk_gesture_click_new();
+  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click_gesture), 0);
+  g_signal_connect(click_gesture, "pressed", G_CALLBACK(OnClickPressed), impl);
+  g_signal_connect(click_gesture, "released", G_CALLBACK(OnClickReleased), impl);
+  g_signal_connect(click_gesture, "cancel", G_CALLBACK(OnClickCancel), impl);
+  gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(click_gesture));
+
+  motion_controller = gtk_event_controller_motion_new();
+  g_signal_connect(motion_controller, "enter", G_CALLBACK(OnMotionEnter), impl);
+  g_signal_connect(motion_controller, "motion", G_CALLBACK(OnMotionMove), impl);
+  g_signal_connect(motion_controller, "leave", G_CALLBACK(OnMotionLeave), impl);
+  gtk_widget_add_controller(widget, motion_controller);
+
+  scroll_controller = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
+  g_signal_connect(scroll_controller, "scroll", G_CALLBACK(OnScroll), impl);
+  gtk_widget_add_controller(widget, scroll_controller);
+
+  key_controller = gtk_event_controller_key_new();
+  g_signal_connect(key_controller, "key-pressed", G_CALLBACK(OnKeyPressed), impl);
+  g_signal_connect(key_controller, "key-released", G_CALLBACK(OnKeyReleased), impl);
+  gtk_widget_add_controller(widget, key_controller);
+#else
+  gtk_widget_add_events(widget, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
+                                    GDK_POINTER_MOTION_MASK | GDK_ENTER_NOTIFY_MASK |
+                                    GDK_LEAVE_NOTIFY_MASK | GDK_SCROLL_MASK |
+                                    GDK_KEY_PRESS_MASK | GDK_KEY_RELEASE_MASK);
+  button_press_id =
+      g_signal_connect(widget, "button-press-event", G_CALLBACK(OnButtonPress), impl);
+  button_release_id =
+      g_signal_connect(widget, "button-release-event", G_CALLBACK(OnButtonRelease), impl);
+  motion_notify_id =
+      g_signal_connect(widget, "motion-notify-event", G_CALLBACK(OnMotionNotify), impl);
+  enter_notify_id =
+      g_signal_connect(widget, "enter-notify-event", G_CALLBACK(OnEnterNotify), impl);
+  leave_notify_id =
+      g_signal_connect(widget, "leave-notify-event", G_CALLBACK(OnLeaveNotify), impl);
+  scroll_event_id =
+      g_signal_connect(widget, "scroll-event", G_CALLBACK(OnScrollEvent), impl);
+  key_press_id =
+      g_signal_connect(widget, "key-press-event", G_CALLBACK(OnKeyPressEvent), impl);
+  key_release_id =
+      g_signal_connect(widget, "key-release-event", G_CALLBACK(OnKeyReleaseEvent), impl);
+#endif
 }
 
 void View::Impl::Platform::UnhookControl() {
@@ -478,9 +853,45 @@ void View::Impl::Platform::UnhookControl() {
     DisconnectSignal(widget, clicked_id);
     DisconnectSignal(widget, changed_id);
     DisconnectSignal(widget, activate_id);
+#if !NATIVEAPI_GTK4
+    DisconnectSignal(widget, button_press_id);
+    DisconnectSignal(widget, button_release_id);
+    DisconnectSignal(widget, motion_notify_id);
+    DisconnectSignal(widget, enter_notify_id);
+    DisconnectSignal(widget, leave_notify_id);
+    DisconnectSignal(widget, scroll_event_id);
+    DisconnectSignal(widget, key_press_id);
+    DisconnectSignal(widget, key_release_id);
+#endif
   } else {
     clicked_id = changed_id = activate_id = 0;
+#if !NATIVEAPI_GTK4
+    button_press_id = button_release_id = motion_notify_id = 0;
+    enter_notify_id = leave_notify_id = scroll_event_id = 0;
+    key_press_id = key_release_id = 0;
+#endif
   }
+#if NATIVEAPI_GTK4
+  if (input_controller_widget) {
+    if (click_gesture) {
+      gtk_widget_remove_controller(input_controller_widget, GTK_EVENT_CONTROLLER(click_gesture));
+    }
+    if (motion_controller) {
+      gtk_widget_remove_controller(input_controller_widget, motion_controller);
+    }
+    if (scroll_controller) {
+      gtk_widget_remove_controller(input_controller_widget, scroll_controller);
+    }
+    if (key_controller) {
+      gtk_widget_remove_controller(input_controller_widget, key_controller);
+    }
+  }
+  click_gesture = nullptr;
+  motion_controller = nullptr;
+  scroll_controller = nullptr;
+  key_controller = nullptr;
+  input_controller_widget = nullptr;
+#endif
   if (hooked_buffer) {
     DisconnectSignal(hooked_buffer, buffer_changed_id);
     hooked_buffer = nullptr;
@@ -585,6 +996,26 @@ void View::Impl::Platform::ApplyCss() {
   } else if (unbordered_field) {
     declarations += "background-color: transparent; background-image: none; ";
   }
+  if (impl->border_width > 0.0 && impl->border_color.a != 0) {
+    declarations += "border: " + FormatDouble(impl->border_width) + "px solid " +
+                    ToCssRgba(impl->border_color) + "; ";
+  }
+  if (impl->corner_radius > 0.0) {
+    declarations += "border-radius: " + FormatDouble(impl->corner_radius) + "px; ";
+  }
+  if (impl->has_shadow && impl->shadow_color.a != 0) {
+    declarations += "box-shadow: " + FormatDouble(impl->shadow_offset_x) + "px " +
+                    FormatDouble(impl->shadow_offset_y) + "px " +
+                    FormatDouble(impl->shadow_radius) + "px " +
+                    ToCssRgba(impl->shadow_color) + "; ";
+  }
+#if NATIVEAPI_GTK4
+  if (impl->scale_x != 1.0 || impl->scale_y != 1.0 || impl->rotation_degrees != 0.0) {
+    declarations += "transform: scale(" + FormatDouble(impl->scale_x) + ", " +
+                    FormatDouble(impl->scale_y) + ") rotate(" +
+                    FormatDouble(impl->rotation_degrees) + "deg); ";
+  }
+#endif
   std::string css;
   if (!declarations.empty()) {
     const gchar* name = gtk_widget_get_name(target);
@@ -1107,6 +1538,68 @@ void View::Impl::SetNativeBackgroundColor(Color color) {
     return;
   }
   platform->background_color = color;
+  platform->ApplyCss();
+  gtk_widget_queue_draw(platform->widget);
+}
+
+void View::Impl::SetNativeBorder(Color, double) {
+  if (!platform->widget) {
+    return;
+  }
+  platform->ApplyCss();
+  gtk_widget_queue_draw(platform->widget);
+}
+
+void View::Impl::SetNativeCornerRadius(double) {
+  if (!platform->widget) {
+    return;
+  }
+  platform->ApplyCss();
+  gtk_widget_queue_draw(platform->widget);
+}
+
+void View::Impl::SetNativeOpacity(double value) {
+  if (!platform->widget) {
+    return;
+  }
+  gtk_widget_set_opacity(platform->widget, value);
+}
+
+void View::Impl::SetNativeClipToBounds(bool is_clip_to_bounds) {
+  if (!platform->widget) {
+    return;
+  }
+#if NATIVEAPI_GTK4
+  gtk_widget_set_overflow(platform->widget,
+                          is_clip_to_bounds ? GTK_OVERFLOW_HIDDEN : GTK_OVERFLOW_VISIBLE);
+#else
+  (void)is_clip_to_bounds;
+#endif
+}
+
+void View::Impl::SetNativeHitTestVisible(bool is_hit_test_visible) {
+  if (!platform->widget) {
+    return;
+  }
+#if NATIVEAPI_GTK4
+  gtk_widget_set_can_target(platform->widget, is_hit_test_visible ? TRUE : FALSE);
+#else
+  (void)is_hit_test_visible;
+#endif
+}
+
+void View::Impl::SetNativeShadow(bool, Color, double, double, double) {
+  if (!platform->widget) {
+    return;
+  }
+  platform->ApplyCss();
+  gtk_widget_queue_draw(platform->widget);
+}
+
+void View::Impl::SetNativeTransform(double, double, double) {
+  if (!platform->widget) {
+    return;
+  }
   platform->ApplyCss();
   gtk_widget_queue_draw(platform->widget);
 }

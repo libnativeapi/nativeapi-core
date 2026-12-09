@@ -69,6 +69,10 @@ struct View::Impl::Platform {
   int resize_handler_id = 0;
   /// Whether the Enter-key subclass is installed on an EDIT control.
   bool subclassed = false;
+  /// Whether the input / hit-test subclass is installed on this HWND.
+  bool input_subclassed = false;
+  bool pointer_inside = false;
+  bool pointer_captured = false;
 
   /// The control's font: the system message font at the control's DPI, or one
   /// of `font_size` points. Always owned here.
@@ -85,6 +89,9 @@ struct View::Impl::Platform {
   double font_size = 0.0;
   std::optional<std::string> font_family;
   int font_weight = 0;
+  int line_limit = 0;
+  double line_spacing = 0.0;
+  double tracking = 0.0;
   TextAlignment text_alignment = TextAlignment::Start;
   std::optional<std::string> placeholder;
   bool editable = true;
@@ -112,6 +119,11 @@ struct View::Impl::Platform {
   /// Installs / removes the Enter-key subclass on an EDIT control.
   void Subclass();
   void Unsubclass();
+  /// Installs / removes the raw input and hit-test subclass on `hwnd`.
+  void UpdateInputSubclass();
+  void RemoveInputSubclass();
+  /// Updates the rounded-corner window region on a NativeApiView container.
+  void UpdateCornerRegion();
   /// (Re)creates `font` for the control's current DPI and sends WM_SETFONT.
   void ApplyFont();
   /// Swaps the native control for `replacement`, keeping frame, parent,

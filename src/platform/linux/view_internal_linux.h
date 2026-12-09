@@ -52,7 +52,23 @@ struct View::Impl::Platform {
 #if NATIVEAPI_GTK4
   GtkEventController* focus_controller = nullptr;
   GtkWidget* focus_controller_widget = nullptr;
+  GtkGesture* click_gesture = nullptr;
+  GtkEventController* motion_controller = nullptr;
+  GtkEventController* scroll_controller = nullptr;
+  GtkEventController* key_controller = nullptr;
+  GtkWidget* input_controller_widget = nullptr;
+  double last_root_x = 0.0;
+  double last_root_y = 0.0;
   guint resize_tick_id = 0;
+#else
+  gulong button_press_id = 0;
+  gulong button_release_id = 0;
+  gulong motion_notify_id = 0;
+  gulong enter_notify_id = 0;
+  gulong leave_notify_id = 0;
+  gulong scroll_event_id = 0;
+  gulong key_press_id = 0;
+  gulong key_release_id = 0;
 #endif
   gulong size_allocate_id = 0;
   /// Idle source of a relayout the root's size-allocate asked for; 0 if none.
@@ -76,6 +92,9 @@ struct View::Impl::Platform {
   double font_size = 0.0;
   std::optional<std::string> font_family;
   int font_weight = 0;
+  int line_limit = 0;
+  double line_spacing = 0.0;
+  double tracking = 0.0;
   Color background_color{0, 0, 0, 0};
 
   // TextField state that the widget cannot hold itself, or that must survive

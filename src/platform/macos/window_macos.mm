@@ -54,6 +54,7 @@ static const void* kWindowVisualEffectViewKey = &kWindowVisualEffectViewKey;
 static const void* kWindowAspectRatioKey = &kWindowAspectRatioKey;
 static const void* kWindowContentBackgroundKey = &kWindowContentBackgroundKey;
 static const void* kWindowFullScreenCoordinatorKey = &kWindowFullScreenCoordinatorKey;
+static const void* kWindowLightDismissKey = &kWindowLightDismissKey;
 
 // Also called by window_manager_macos.mm, for windows someone else shows.
 void NativeApiAttachPendingParentWindow(NSWindow* window) {
@@ -81,6 +82,229 @@ static void NativeApiDetachFromParentWindow(NSWindow* window, bool keep_pending)
   }
   objc_setAssociatedObject(window, kWindowPendingParentKey, parent,
                            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+@class NativeApiLightDismissController;
+
+static NativeApiLightDismissController* NativeApiGetLightDismissController(NSWindow* window,
+                                                                           bool create);
+
+static bool NativeApiIsWindowOrDescendant(NSWindow* ancestor, NSWindow* candidate) {
+  if (!ancestor || !candidate) {
+    return false;
+  }
+  NSWindow* current = candidate;
+  for (int depth = 0; current != nil && depth < 64; ++depth) {
+    if (current == ancestor) {
+      return true;
+    }
+    NSWindow* parent = [current parentWindow];
+    if (!parent) {
+      parent = objc_getAssociatedObject(current, kWindowPendingParentKey);
+    }
+    if (parent == current) {
+      break;
+    }
+    current = parent;
+  }
+  return false;
+}
+
+static bool NativeApiPointInWindowOrDescendants(NSWindow* root, NSPoint screen_point,
+                                                int depth = 0) {
+  if (!root || depth >= 16) {
+    return false;
+  }
+  if ([root isVisible] && NSPointInRect(screen_point, [root frame])) {
+    return true;
+  }
+  for (NSWindow* child in [root childWindows]) {
+    if (NativeApiPointInWindowOrDescendants(child, screen_point, depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+@interface NativeApiLightDismissController : NSObject {
+ @public
+  __unsafe_unretained NSWindow* window;
+  BOOL enabled;
+  id localMonitor;
+}
+- (void)startMonitoring;
+- (void)stopMonitoring;
+- (void)handleLocalEvent:(NSEvent*)event;
+- (void)emitDismiss;
+- (void)windowWillClose:(NSNotification*)notification;
+- (void)applicationDidResignActive:(NSNotification*)notification;
+@end
+
+static bool NativeApiHasVisibleLightDismissDescendant(NSWindow* root, int depth = 0) {
+  if (!root || depth >= 16) {
+    return false;
+  }
+  for (NSWindow* child in [root childWindows]) {
+    if ([child isVisible]) {
+      auto* controller = NativeApiGetLightDismissController(child, false);
+      if (controller && controller->enabled) {
+        return true;
+      }
+    }
+    if (NativeApiHasVisibleLightDismissDescendant(child, depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+@implementation NativeApiLightDismissController
+- (void)startMonitoring {
+  if (!enabled || !window || ![window isVisible] || localMonitor != nil) {
+    return;
+  }
+  constexpr NSEventMask kMask = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown |
+                                NSEventMaskOtherMouseDown | NSEventMaskKeyDown;
+  __unsafe_unretained NativeApiLightDismissController* weakSelf = self;
+  localMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:kMask
+                                                       handler:^NSEvent*(NSEvent* event) {
+    NativeApiLightDismissController* active = weakSelf;
+    if (!active || !active->enabled) {
+      return event;
+    }
+#if !__has_feature(objc_arc)
+    [active retain];
+#endif
+    [active handleLocalEvent:event];
+#if !__has_feature(objc_arc)
+    [active release];
+#endif
+    return event;
+  }];
+#if !__has_feature(objc_arc)
+  [localMonitor retain];
+#endif
+}
+
+- (void)stopMonitoring {
+  if (localMonitor != nil) {
+    [NSEvent removeMonitor:localMonitor];
+#if !__has_feature(objc_arc)
+    [localMonitor release];
+#endif
+    localMonitor = nil;
+  }
+}
+
+- (void)emitDismiss {
+  NSWindow* active_window = window;
+  if (!enabled || !active_window || ![active_window isVisible]) {
+    return;
+  }
+#if !__has_feature(objc_arc)
+  [[active_window retain] autorelease];
+#endif
+  NSNumber* id_num = objc_getAssociatedObject(active_window, kWindowIdKey);
+  if (!id_num) {
+    return;
+  }
+  const nativeapi::WindowId window_id =
+      static_cast<nativeapi::WindowId>([id_num unsignedLongLongValue]);
+  if (window_id == nativeapi::IdAllocator::kInvalidId) {
+    return;
+  }
+  nativeapi::detail::EmitObservedWindowEvent(nativeapi::WindowDismissRequestedEvent(window_id));
+}
+
+- (void)handleLocalEvent:(NSEvent*)event {
+  NSWindow* active_window = window;
+  if (!enabled || !active_window || ![active_window isVisible] || !event) {
+    return;
+  }
+  const NSEventType type = [event type];
+  if (type == NSEventTypeKeyDown) {
+    constexpr unsigned short kEscapeKeyCode = 53;
+    if ([event keyCode] == kEscapeKeyCode &&
+        !NativeApiHasVisibleLightDismissDescendant(active_window)) {
+      [self emitDismiss];
+    }
+    return;
+  }
+  if (type == NSEventTypeLeftMouseDown || type == NSEventTypeRightMouseDown ||
+      type == NSEventTypeOtherMouseDown) {
+    NSWindow* target = [event window];
+    if (target != nil) {
+      if (NativeApiIsWindowOrDescendant(active_window, target)) {
+        return;
+      }
+    } else if (NativeApiPointInWindowOrDescendants(active_window, [NSEvent mouseLocation])) {
+      return;
+    }
+    [self emitDismiss];
+  }
+}
+
+- (void)windowWillClose:(NSNotification*)notification {
+  (void)notification;
+  [self stopMonitoring];
+}
+
+- (void)applicationDidResignActive:(NSNotification*)notification {
+  (void)notification;
+  if (enabled && window && [window isVisible]) {
+    [self emitDismiss];
+  }
+}
+
+- (void)dealloc {
+  [self stopMonitoring];
+  [[NSNotificationCenter defaultCenter] removeObserver:self];
+#if !__has_feature(objc_arc)
+  [super dealloc];
+#endif
+}
+@end
+
+static NativeApiLightDismissController* NativeApiGetLightDismissController(NSWindow* window,
+                                                                           bool create) {
+  if (!window) {
+    return nil;
+  }
+  auto* controller =
+      (NativeApiLightDismissController*)objc_getAssociatedObject(window, kWindowLightDismissKey);
+  if (!controller && create) {
+    controller = [NativeApiLightDismissController new];
+    controller->window = window;
+    controller->enabled = NO;
+    controller->localMonitor = nil;
+    objc_setAssociatedObject(window, kWindowLightDismissKey, controller,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:controller
+           selector:@selector(windowWillClose:)
+               name:NSWindowWillCloseNotification
+             object:window];
+    [nc addObserver:controller
+           selector:@selector(applicationDidResignActive:)
+               name:NSApplicationDidResignActiveNotification
+             object:nil];
+#if !__has_feature(objc_arc)
+    [controller release];
+#endif
+  }
+  return controller;
+}
+
+static void NativeApiRefreshLightDismiss(NSWindow* window) {
+  auto* controller = NativeApiGetLightDismissController(window, false);
+  if (!controller) {
+    return;
+  }
+  if (controller->enabled && [window isVisible]) {
+    [controller startMonitoring];
+  } else {
+    [controller stopMonitoring];
+  }
 }
 
 // Coordinates hiding a fullscreen window (exiting fullscreen first so macOS does
@@ -719,6 +943,7 @@ void Window::Show() {
   [window makeKeyAndOrderFront:nil];
   window.animationBehavior = saved_anim;
   NativeApiAttachPendingParentWindow(window);
+  NativeApiRefreshLightDismiss(window);
 }
 
 void Window::ShowInactive() {
@@ -733,11 +958,15 @@ void Window::ShowInactive() {
   [window orderFrontRegardless];
   window.animationBehavior = saved_anim;
   NativeApiAttachPendingParentWindow(window);
+  NativeApiRefreshLightDismiss(window);
 }
 
 void Window::Hide() {
   NSWindow* window = pimpl_->ns_window_;
   if (!window) return;
+  if (auto* light_dismiss = NativeApiGetLightDismissController(window, false)) {
+    [light_dismiss stopMonitoring];
+  }
   if (IsFullScreen()) {
     auto* coordinator = NativeApiGetFullScreenCoordinator(window, true);
     if (!coordinator->pending_hide) {
@@ -1217,6 +1446,29 @@ void Window::SetNonActivating(bool is_non_activating) {
 
 bool Window::IsNonActivating() const {
   return NativeApiWindowIsNonActivating(pimpl_->ns_window_);
+}
+
+bool Window::SetLightDismiss(bool is_light_dismiss) {
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window) {
+    return false;
+  }
+  auto* controller = NativeApiGetLightDismissController(window, is_light_dismiss);
+  if (!controller) {
+    return true;
+  }
+  controller->enabled = is_light_dismiss ? YES : NO;
+  NativeApiRefreshLightDismiss(window);
+  return true;
+}
+
+bool Window::IsLightDismiss() const {
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window) {
+    return false;
+  }
+  auto* controller = NativeApiGetLightDismissController(window, false);
+  return controller && controller->enabled;
 }
 
 void Window::SetPosition(Point point) {

@@ -356,6 +356,14 @@ bool Window::IsNonActivating() const {
   return false;
 }
 
+bool Window::SetLightDismiss(bool /*is_light_dismiss*/) {
+  return false;
+}
+
+bool Window::IsLightDismiss() const {
+  return false;
+}
+
 void Window::SetPosition(Point point) {
   if (pimpl_->ui_window_) {
     CGRect frame = pimpl_->ui_window_.frame;

@@ -65,6 +65,13 @@ class XamlView {
   void SetEnabled(bool is_enabled);
   bool IsEnabled() const;
   void SetBackgroundColor(Color color);
+  void SetBorder(Color color, double width);
+  void SetCornerRadius(double radius);
+  void SetOpacity(double opacity);
+  void SetClipToBounds(bool is_clip_to_bounds);
+  void SetHitTestVisible(bool is_hit_test_visible);
+  void SetShadow(bool has_shadow, Color color, double radius, double offset_x, double offset_y);
+  void SetTransform(double scale_x, double scale_y, double rotation_degrees);
   void SetTooltip(const std::optional<std::string>& tooltip);
   void SetAccessibilityLabel(const std::optional<std::string>& label);
   void Focus();
@@ -83,6 +90,9 @@ class XamlView {
   void SetFontFamily(const std::optional<std::string>& family);
   void SetFontWeight(int weight);
   void SetTextAlignment(TextAlignment alignment);
+  void SetLineLimit(int limit);
+  void SetLineSpacing(double spacing);
+  void SetTracking(double tracking);
   void SetPlaceholder(const std::optional<std::string>& placeholder);
   void SetEditable(bool is_editable);
   void SetSecure(bool is_secure);

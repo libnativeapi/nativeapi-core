@@ -8,6 +8,7 @@
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/log.h"
 #include "../../window.h"
+#include "../../window_close_dispatch.h"
 #include "../../window_shape.h"
 #include "../../window_manager.h"
 #include "../../window_registry.h"
@@ -16,6 +17,7 @@
 // Import GTK headers
 #include <dlfcn.h>
 #include <functional>
+#include <gdk/gdkkeysyms.h>
 #include "gtk_x11_compat_linux.h"
 
 // Native shadow rendering is independent of Flutter and other content renderers.
@@ -253,6 +255,204 @@ std::string FormatCssRgba(const Color& color) {
   g_ascii_formatd(alpha_buf, sizeof(alpha_buf), "%.4f", color.a / 255.0);
   return "rgba(" + std::to_string(color.r) + ", " + std::to_string(color.g) + ", " +
          std::to_string(color.b) + ", " + alpha_buf + ")";
+}
+
+constexpr const char* kGtk4LightDismissKey = "NativeAPIGtk4LightDismiss";
+
+std::vector<GtkWidget*>& ActiveGtk4LightDismissWindows() {
+  static auto* windows = new std::vector<GtkWidget*>();
+  return *windows;
+}
+
+bool IsGtk4TransientDescendant(GtkWindow* ancestor, GtkWindow* candidate) {
+  if (!ancestor || !candidate) {
+    return false;
+  }
+  GtkWindow* current = candidate;
+  for (int depth = 0; current && depth < 64; ++depth) {
+    if (current == ancestor) {
+      return true;
+    }
+    GtkWindow* parent = gtk_window_get_transient_for(current);
+    if (parent == current) {
+      break;
+    }
+    current = parent;
+  }
+  return false;
+}
+
+bool HasVisibleGtk4LightDismissChild(GtkWidget* ancestor) {
+  if (!ancestor || !GTK_IS_WINDOW(ancestor)) {
+    return false;
+  }
+  for (GtkWidget* other : ActiveGtk4LightDismissWindows()) {
+    if (other && other != ancestor && GTK_IS_WINDOW(other) &&
+        !gtk_widget_in_destruction(other) && gtk_widget_get_visible(other) &&
+        IsGtk4TransientDescendant(GTK_WINDOW(ancestor), GTK_WINDOW(other))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void EmitGtk4LightDismiss(GtkWidget* widget) {
+  if (!widget || !GTK_IS_WINDOW(widget) || gtk_widget_in_destruction(widget) ||
+      !gtk_widget_get_visible(widget)) {
+    return;
+  }
+  gpointer data = g_object_get_data(G_OBJECT(widget), kWindowIdKey);
+  if (!data) {
+    return;
+  }
+  const WindowId id = static_cast<WindowId>(reinterpret_cast<uintptr_t>(data));
+  if (id == IdAllocator::kInvalidId) {
+    return;
+  }
+  detail::EmitObservedWindowEvent(WindowDismissRequestedEvent(id));
+}
+
+struct Gtk4LightDismissState {
+  GtkWidget* widget = nullptr;
+  bool enabled = false;
+  GtkEventController* key_controller = nullptr;
+  gulong active_handler_id = 0;
+  gulong destroy_handler_id = 0;
+  GtkWidget* watched_parent = nullptr;
+  GtkGesture* parent_click_gesture = nullptr;
+
+  void DetachParentMonitor() {
+    if (watched_parent) {
+      if (parent_click_gesture && !gtk_widget_in_destruction(watched_parent)) {
+        gtk_widget_remove_controller(watched_parent, GTK_EVENT_CONTROLLER(parent_click_gesture));
+      }
+      parent_click_gesture = nullptr;
+      g_object_remove_weak_pointer(G_OBJECT(watched_parent),
+                                   reinterpret_cast<gpointer*>(&watched_parent));
+      watched_parent = nullptr;
+    } else {
+      parent_click_gesture = nullptr;
+    }
+  }
+
+  void DetachAll(bool widget_alive = true) {
+    DetachParentMonitor();
+    auto& active = ActiveGtk4LightDismissWindows();
+    active.erase(std::remove(active.begin(), active.end(), widget), active.end());
+    if (widget_alive && widget && GTK_IS_WIDGET(widget)) {
+      if (key_controller) {
+        gtk_widget_remove_controller(widget, key_controller);
+      }
+      if (active_handler_id && g_signal_handler_is_connected(widget, active_handler_id)) {
+        g_signal_handler_disconnect(widget, active_handler_id);
+      }
+      if (destroy_handler_id && g_signal_handler_is_connected(widget, destroy_handler_id)) {
+        g_signal_handler_disconnect(widget, destroy_handler_id);
+      }
+    }
+    key_controller = nullptr;
+    active_handler_id = 0;
+    destroy_handler_id = 0;
+  }
+
+  static void OnDestroy(GtkWidget*, gpointer data) {
+    auto* self = static_cast<Gtk4LightDismissState*>(data);
+    if (!self) {
+      return;
+    }
+    self->enabled = false;
+    self->DetachAll(true);
+    self->widget = nullptr;
+  }
+
+  static gboolean OnKeyPressed(GtkEventControllerKey*, guint keyval, guint, GdkModifierType,
+                               gpointer data) {
+    auto* self = static_cast<Gtk4LightDismissState*>(data);
+    if (!self || !self->enabled || !self->widget || keyval != GDK_KEY_Escape) {
+      return FALSE;
+    }
+    if (gtk_widget_get_visible(self->widget) && !HasVisibleGtk4LightDismissChild(self->widget)) {
+      EmitGtk4LightDismiss(self->widget);
+    }
+    return FALSE;
+  }
+
+  static void OnIsActiveChanged(GtkWidget* widget, GParamSpec*, gpointer data) {
+    auto* self = static_cast<Gtk4LightDismissState*>(data);
+    if (!self || !self->enabled || !widget || !GTK_IS_WINDOW(widget) ||
+        gtk_widget_in_destruction(widget) || !gtk_widget_get_visible(widget)) {
+      return;
+    }
+    if (gtk_window_is_active(GTK_WINDOW(widget))) {
+      return;
+    }
+    GListModel* toplevels = gtk_window_get_toplevels();
+    if (toplevels) {
+      const guint n = g_list_model_get_n_items(toplevels);
+      for (guint i = 0; i < n; ++i) {
+        gpointer item = g_list_model_get_item(toplevels, i);
+        if (item) {
+          const bool is_active_descendant =
+              GTK_IS_WINDOW(item) && gtk_window_is_active(GTK_WINDOW(item)) &&
+              IsGtk4TransientDescendant(GTK_WINDOW(widget), GTK_WINDOW(item));
+          g_object_unref(item);
+          if (is_active_descendant) {
+            return;
+          }
+        }
+      }
+    }
+    EmitGtk4LightDismiss(widget);
+  }
+
+  static void OnParentPressed(GtkGestureClick*, gint, gdouble, gdouble, gpointer data) {
+    auto* self = static_cast<Gtk4LightDismissState*>(data);
+    if (!self || !self->enabled || !self->widget || !gtk_widget_get_visible(self->widget)) {
+      return;
+    }
+    EmitGtk4LightDismiss(self->widget);
+  }
+
+  void RefreshParentMonitor() {
+    DetachParentMonitor();
+    if (!enabled || !widget || !GTK_IS_WINDOW(widget) || gtk_widget_in_destruction(widget)) {
+      return;
+    }
+    GtkWindow* parent = gtk_window_get_transient_for(GTK_WINDOW(widget));
+    if (!parent || !GTK_IS_WIDGET(parent) || gtk_widget_in_destruction(GTK_WIDGET(parent))) {
+      return;
+    }
+    watched_parent = GTK_WIDGET(parent);
+    g_object_add_weak_pointer(G_OBJECT(watched_parent),
+                              reinterpret_cast<gpointer*>(&watched_parent));
+    parent_click_gesture = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(parent_click_gesture), 0);
+    gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(parent_click_gesture),
+                                               GTK_PHASE_CAPTURE);
+    g_signal_connect(parent_click_gesture, "pressed", G_CALLBACK(OnParentPressed), this);
+    gtk_widget_add_controller(watched_parent, GTK_EVENT_CONTROLLER(parent_click_gesture));
+  }
+};
+
+void DestroyGtk4LightDismissState(gpointer data) {
+  auto* state = static_cast<Gtk4LightDismissState*>(data);
+  if (!state) {
+    return;
+  }
+  state->enabled = false;
+  state->DetachAll(false);
+  delete state;
+}
+
+void RefreshGtk4LightDismissParent(GtkWidget* widget) {
+  if (!widget || !GTK_IS_WINDOW(widget)) {
+    return;
+  }
+  auto* state = static_cast<Gtk4LightDismissState*>(
+      g_object_get_data(G_OBJECT(widget), kGtk4LightDismissKey));
+  if (state && state->enabled) {
+    state->RefreshParentMonitor();
+  }
 }
 
 }  // namespace
@@ -911,13 +1111,16 @@ bool Window::SetParentWindow(std::shared_ptr<Window> parent) {
   }
   if (!parent) {
     gtk_window_set_transient_for(GTK_WINDOW(pimpl_->widget_), nullptr);
+    RefreshGtk4LightDismissParent(pimpl_->widget_);
     return true;
   }
   GtkWidget* parent_widget = static_cast<GtkWidget*>(parent->GetNativeObject());
-  if (!parent_widget || !GTK_IS_WINDOW(parent_widget) || parent_widget == pimpl_->widget_) {
+  if (!parent_widget || !GTK_IS_WINDOW(parent_widget) ||
+      IsGtk4TransientDescendant(GTK_WINDOW(pimpl_->widget_), GTK_WINDOW(parent_widget))) {
     return false;
   }
   gtk_window_set_transient_for(GTK_WINDOW(pimpl_->widget_), GTK_WINDOW(parent_widget));
+  RefreshGtk4LightDismissParent(pimpl_->widget_);
   return true;
 }
 
@@ -943,6 +1146,57 @@ void Window::SetNonActivating(bool is_non_activating) {
   pimpl_->non_activating_ = is_non_activating;
 }
 bool Window::IsNonActivating() const { return pimpl_->non_activating_; }
+
+bool Window::SetLightDismiss(bool is_light_dismiss) {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_) ||
+      gtk_widget_in_destruction(pimpl_->widget_)) {
+    return false;
+  }
+  auto* state = static_cast<Gtk4LightDismissState*>(
+      g_object_get_data(G_OBJECT(pimpl_->widget_), kGtk4LightDismissKey));
+  if (!is_light_dismiss) {
+    if (state) {
+      state->enabled = false;
+      state->DetachAll();
+    }
+    return true;
+  }
+  if (!state) {
+    state = new Gtk4LightDismissState();
+    state->widget = pimpl_->widget_;
+    g_object_set_data_full(G_OBJECT(pimpl_->widget_), kGtk4LightDismissKey, state,
+                           DestroyGtk4LightDismissState);
+  }
+  if (!state->enabled) {
+    state->enabled = true;
+    auto& active = ActiveGtk4LightDismissWindows();
+    if (std::find(active.begin(), active.end(), pimpl_->widget_) == active.end()) {
+      active.push_back(pimpl_->widget_);
+    }
+    state->key_controller = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(state->key_controller, GTK_PHASE_CAPTURE);
+    g_signal_connect(state->key_controller, "key-pressed",
+                     G_CALLBACK(Gtk4LightDismissState::OnKeyPressed), state);
+    gtk_widget_add_controller(pimpl_->widget_, state->key_controller);
+    state->active_handler_id = g_signal_connect(
+        pimpl_->widget_, "notify::is-active",
+        G_CALLBACK(Gtk4LightDismissState::OnIsActiveChanged), state);
+    state->destroy_handler_id = g_signal_connect(
+        pimpl_->widget_, "destroy", G_CALLBACK(Gtk4LightDismissState::OnDestroy), state);
+    state->RefreshParentMonitor();
+  }
+  return true;
+}
+
+bool Window::IsLightDismiss() const {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_) ||
+      gtk_widget_in_destruction(pimpl_->widget_)) {
+    return false;
+  }
+  const auto* state = static_cast<Gtk4LightDismissState*>(
+      g_object_get_data(G_OBJECT(pimpl_->widget_), kGtk4LightDismissKey));
+  return state && state->enabled;
+}
 
 void Window::SetPosition(Point point) {
   pimpl_->pending_position_ = point;
@@ -3408,6 +3662,14 @@ bool Window::SetParentWindow(std::shared_ptr<Window> parent) {
     g_signal_connect_object(parent_window, "map-event",
                             G_CALLBACK(OnParentMappedAnnounceChild), widget, G_CONNECT_AFTER);
   }
+  if (auto* state = g_object_get_data(G_OBJECT(widget), "NativeAPIGtk3LightDismiss")) {
+    // Refresh parent button-press monitoring when the transient parent changes.
+    using RefreshFn = void (*)(gpointer);
+    if (auto refresh = reinterpret_cast<RefreshFn>(
+            g_object_get_data(G_OBJECT(widget), "NativeAPIGtk3LightDismissRefresh"))) {
+      refresh(state);
+    }
+  }
   return true;
 }
 
@@ -3441,6 +3703,246 @@ void Window::SetNonActivating(bool is_non_activating) {
 bool Window::IsNonActivating() const {
   auto* object = FocusPolicyObject(pimpl_->widget_, pimpl_->gdk_window_);
   return object && g_object_get_data(object, kNonActivatingKey);
+}
+
+namespace {
+
+constexpr const char* kGtk3LightDismissKey = "NativeAPIGtk3LightDismiss";
+constexpr const char* kGtk3LightDismissRefreshKey = "NativeAPIGtk3LightDismissRefresh";
+
+std::vector<GtkWidget*>& ActiveGtk3LightDismissWindows() {
+  static auto* windows = new std::vector<GtkWidget*>();
+  return *windows;
+}
+
+bool IsGtk3TransientDescendant(GtkWindow* ancestor, GtkWindow* candidate) {
+  if (!ancestor || !candidate) {
+    return false;
+  }
+  GtkWindow* current = candidate;
+  for (int depth = 0; current && depth < 64; ++depth) {
+    if (current == ancestor) {
+      return true;
+    }
+    GtkWindow* parent = gtk_window_get_transient_for(current);
+    if (parent == current) {
+      break;
+    }
+    current = parent;
+  }
+  return false;
+}
+
+bool HasVisibleGtk3LightDismissChild(GtkWidget* ancestor) {
+  if (!ancestor || !GTK_IS_WINDOW(ancestor)) {
+    return false;
+  }
+  for (GtkWidget* other : ActiveGtk3LightDismissWindows()) {
+    if (other && other != ancestor && GTK_IS_WINDOW(other) && gtk_widget_get_visible(other) &&
+        IsGtk3TransientDescendant(GTK_WINDOW(ancestor), GTK_WINDOW(other))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void EmitGtk3LightDismiss(GtkWidget* widget) {
+  if (!widget || !GTK_IS_WINDOW(widget) || !gtk_widget_get_visible(widget)) {
+    return;
+  }
+  gpointer data = g_object_get_data(G_OBJECT(widget), kWindowIdKey);
+  if (!data) {
+    return;
+  }
+  const WindowId id = static_cast<WindowId>(reinterpret_cast<uintptr_t>(data));
+  if (id == IdAllocator::kInvalidId) {
+    return;
+  }
+  detail::EmitObservedWindowEvent(WindowDismissRequestedEvent(id));
+}
+
+struct Gtk3LightDismissState {
+  GtkWidget* widget = nullptr;
+  bool enabled = false;
+  gulong key_handler_id = 0;
+  gulong active_handler_id = 0;
+  gulong destroy_handler_id = 0;
+  GtkWidget* watched_parent = nullptr;
+  gulong parent_button_handler_id = 0;
+
+  void DetachParentMonitor() {
+    if (watched_parent) {
+      if (parent_button_handler_id &&
+          g_signal_handler_is_connected(watched_parent, parent_button_handler_id)) {
+        g_signal_handler_disconnect(watched_parent, parent_button_handler_id);
+      }
+      g_object_remove_weak_pointer(G_OBJECT(watched_parent),
+                                   reinterpret_cast<gpointer*>(&watched_parent));
+      watched_parent = nullptr;
+    }
+    parent_button_handler_id = 0;
+  }
+
+  void DetachAll(bool widget_alive = true) {
+    DetachParentMonitor();
+    auto& active = ActiveGtk3LightDismissWindows();
+    active.erase(std::remove(active.begin(), active.end(), widget), active.end());
+    if (widget_alive && widget && GTK_IS_WIDGET(widget)) {
+      if (key_handler_id && g_signal_handler_is_connected(widget, key_handler_id)) {
+        g_signal_handler_disconnect(widget, key_handler_id);
+      }
+      if (active_handler_id && g_signal_handler_is_connected(widget, active_handler_id)) {
+        g_signal_handler_disconnect(widget, active_handler_id);
+      }
+      if (destroy_handler_id && g_signal_handler_is_connected(widget, destroy_handler_id)) {
+        g_signal_handler_disconnect(widget, destroy_handler_id);
+      }
+    }
+    key_handler_id = 0;
+    active_handler_id = 0;
+    destroy_handler_id = 0;
+  }
+
+  static void OnDestroy(GtkWidget*, gpointer data) {
+    auto* self = static_cast<Gtk3LightDismissState*>(data);
+    if (!self) {
+      return;
+    }
+    self->enabled = false;
+    self->DetachAll(true);
+    self->widget = nullptr;
+  }
+
+  static gboolean OnKeyPress(GtkWidget* widget, GdkEventKey* event, gpointer data) {
+    auto* self = static_cast<Gtk3LightDismissState*>(data);
+    if (!self || !self->enabled || !event || event->keyval != GDK_KEY_Escape) {
+      return FALSE;
+    }
+    if (gtk_widget_get_visible(widget) && !HasVisibleGtk3LightDismissChild(widget)) {
+      EmitGtk3LightDismiss(widget);
+    }
+    return FALSE;
+  }
+
+  static void OnIsActiveChanged(GtkWidget* widget, GParamSpec*, gpointer data) {
+    auto* self = static_cast<Gtk3LightDismissState*>(data);
+    if (!self || !self->enabled || !widget || !GTK_IS_WINDOW(widget) ||
+        !gtk_widget_get_visible(widget)) {
+      return;
+    }
+    if (gtk_window_is_active(GTK_WINDOW(widget))) {
+      return;
+    }
+    GList* toplevels = gtk_window_list_toplevels();
+    bool active_descendant = false;
+    for (GList* item = toplevels; item; item = item->next) {
+      if (GTK_IS_WINDOW(item->data) && gtk_window_is_active(GTK_WINDOW(item->data)) &&
+          IsGtk3TransientDescendant(GTK_WINDOW(widget), GTK_WINDOW(item->data))) {
+        active_descendant = true;
+        break;
+      }
+    }
+    g_list_free(toplevels);
+    if (!active_descendant) {
+      EmitGtk3LightDismiss(widget);
+    }
+  }
+
+  static gboolean OnParentButtonPress(GtkWidget*, GdkEventButton*, gpointer data) {
+    auto* self = static_cast<Gtk3LightDismissState*>(data);
+    if (!self || !self->enabled || !self->widget || !gtk_widget_get_visible(self->widget)) {
+      return FALSE;
+    }
+    EmitGtk3LightDismiss(self->widget);
+    return FALSE;
+  }
+
+  void RefreshParentMonitor() {
+    DetachParentMonitor();
+    if (!enabled || !widget || !GTK_IS_WINDOW(widget)) {
+      return;
+    }
+    GtkWindow* parent = gtk_window_get_transient_for(GTK_WINDOW(widget));
+    if (!parent || !GTK_IS_WIDGET(parent)) {
+      return;
+    }
+    watched_parent = GTK_WIDGET(parent);
+    g_object_add_weak_pointer(G_OBJECT(watched_parent),
+                              reinterpret_cast<gpointer*>(&watched_parent));
+    gtk_widget_add_events(watched_parent, GDK_BUTTON_PRESS_MASK);
+    parent_button_handler_id = g_signal_connect(watched_parent, "button-press-event",
+                                                G_CALLBACK(OnParentButtonPress), this);
+  }
+};
+
+void RefreshGtk3LightDismissState(gpointer data) {
+  auto* state = static_cast<Gtk3LightDismissState*>(data);
+  if (state && state->enabled) {
+    state->RefreshParentMonitor();
+  }
+}
+
+void DestroyGtk3LightDismissState(gpointer data) {
+  auto* state = static_cast<Gtk3LightDismissState*>(data);
+  if (!state) {
+    return;
+  }
+  state->enabled = false;
+  state->DetachAll(false);
+  delete state;
+}
+
+}  // namespace
+
+bool Window::SetLightDismiss(bool is_light_dismiss) {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_) ||
+      (pimpl_->gdk_window_ && gdk_window_is_destroyed(pimpl_->gdk_window_))) {
+    return false;
+  }
+  auto* state = static_cast<Gtk3LightDismissState*>(
+      g_object_get_data(G_OBJECT(pimpl_->widget_), kGtk3LightDismissKey));
+  if (!is_light_dismiss) {
+    if (state) {
+      state->enabled = false;
+      state->DetachAll();
+    }
+    return true;
+  }
+  if (!state) {
+    state = new Gtk3LightDismissState();
+    state->widget = pimpl_->widget_;
+    g_object_set_data(G_OBJECT(pimpl_->widget_), kGtk3LightDismissRefreshKey,
+                      reinterpret_cast<gpointer>(&RefreshGtk3LightDismissState));
+    g_object_set_data_full(G_OBJECT(pimpl_->widget_), kGtk3LightDismissKey, state,
+                           DestroyGtk3LightDismissState);
+  }
+  if (!state->enabled) {
+    state->enabled = true;
+    auto& active = ActiveGtk3LightDismissWindows();
+    if (std::find(active.begin(), active.end(), pimpl_->widget_) == active.end()) {
+      active.push_back(pimpl_->widget_);
+    }
+    gtk_widget_add_events(pimpl_->widget_, GDK_KEY_PRESS_MASK);
+    state->key_handler_id = g_signal_connect(
+        pimpl_->widget_, "key-press-event", G_CALLBACK(Gtk3LightDismissState::OnKeyPress), state);
+    state->active_handler_id = g_signal_connect(
+        pimpl_->widget_, "notify::is-active",
+        G_CALLBACK(Gtk3LightDismissState::OnIsActiveChanged), state);
+    state->destroy_handler_id = g_signal_connect(
+        pimpl_->widget_, "destroy", G_CALLBACK(Gtk3LightDismissState::OnDestroy), state);
+    state->RefreshParentMonitor();
+  }
+  return true;
+}
+
+bool Window::IsLightDismiss() const {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_) ||
+      (pimpl_->gdk_window_ && gdk_window_is_destroyed(pimpl_->gdk_window_))) {
+    return false;
+  }
+  const auto* state = static_cast<Gtk3LightDismissState*>(
+      g_object_get_data(G_OBJECT(pimpl_->widget_), kGtk3LightDismissKey));
+  return state && state->enabled;
 }
 
 void Window::SetPosition(Point point) {

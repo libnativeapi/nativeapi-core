@@ -3,6 +3,7 @@
 #include "../../view.h"
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 
 #include "view_internal_windows.h"
@@ -269,6 +270,46 @@ void Label::SetTextAlignment(TextAlignment alignment) {
 
 TextAlignment Label::GetTextAlignment() const {
   return pimpl_->platform->text_alignment;
+}
+
+void Label::SetLineLimit(int limit) {
+  const int normalized = limit > 0 ? limit : 0;
+  if (pimpl_->platform->line_limit == normalized) {
+    return;
+  }
+  pimpl_->platform->line_limit = normalized;
+  NATIVEAPI_VIEW_XAML(*pimpl_, SetLineLimit(normalized))
+  pimpl_->InvalidateIntrinsicSize();
+}
+
+int Label::GetLineLimit() const {
+  return pimpl_->platform->line_limit;
+}
+
+void Label::SetLineSpacing(double spacing) {
+  if (!std::isfinite(spacing) || pimpl_->platform->line_spacing == spacing) {
+    return;
+  }
+  pimpl_->platform->line_spacing = spacing;
+  NATIVEAPI_VIEW_XAML(*pimpl_, SetLineSpacing(spacing))
+  pimpl_->InvalidateIntrinsicSize();
+}
+
+double Label::GetLineSpacing() const {
+  return pimpl_->platform->line_spacing;
+}
+
+void Label::SetTracking(double tracking) {
+  if (!std::isfinite(tracking) || pimpl_->platform->tracking == tracking) {
+    return;
+  }
+  pimpl_->platform->tracking = tracking;
+  NATIVEAPI_VIEW_XAML(*pimpl_, SetTracking(tracking))
+  pimpl_->InvalidateIntrinsicSize();
+}
+
+double Label::GetTracking() const {
+  return pimpl_->platform->tracking;
 }
 
 // ---------------------------------------------------------------------------

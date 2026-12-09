@@ -3,6 +3,7 @@
 #include "../../view.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <string>
 
@@ -250,6 +251,62 @@ void Label::SetTextAlignment(TextAlignment alignment) {
 
 TextAlignment Label::GetTextAlignment() const {
   return pimpl_->platform->text_alignment;
+}
+
+void Label::SetLineLimit(int limit) {
+  const int normalized = limit > 0 ? limit : 0;
+  if (pimpl_->platform->line_limit == normalized) {
+    return;
+  }
+  pimpl_->platform->line_limit = normalized;
+  GtkWidget* widget = pimpl_->platform->widget;
+  if (widget && GTK_IS_LABEL(widget)) {
+    gtk_label_set_lines(GTK_LABEL(widget), normalized > 0 ? normalized : -1);
+    gtk_label_set_ellipsize(GTK_LABEL(widget),
+                            normalized > 0 ? PANGO_ELLIPSIZE_END : PANGO_ELLIPSIZE_NONE);
+  }
+  pimpl_->InvalidateIntrinsicSize();
+}
+
+int Label::GetLineLimit() const {
+  return pimpl_->platform->line_limit;
+}
+
+void Label::SetLineSpacing(double spacing) {
+  if (!std::isfinite(spacing) || pimpl_->platform->line_spacing == spacing) {
+    return;
+  }
+  pimpl_->platform->line_spacing = spacing;
+  pimpl_->InvalidateIntrinsicSize();
+}
+
+double Label::GetLineSpacing() const {
+  return pimpl_->platform->line_spacing;
+}
+
+void Label::SetTracking(double tracking) {
+  if (!std::isfinite(tracking) || pimpl_->platform->tracking == tracking) {
+    return;
+  }
+  pimpl_->platform->tracking = tracking;
+  GtkWidget* widget = pimpl_->platform->widget;
+  if (widget && GTK_IS_LABEL(widget)) {
+    if (tracking == 0.0) {
+      gtk_label_set_attributes(GTK_LABEL(widget), nullptr);
+    } else {
+      PangoAttrList* attrs = pango_attr_list_new();
+      pango_attr_list_insert(
+          attrs,
+          pango_attr_letter_spacing_new(static_cast<int>(std::lround(tracking * PANGO_SCALE))));
+      gtk_label_set_attributes(GTK_LABEL(widget), attrs);
+      pango_attr_list_unref(attrs);
+    }
+  }
+  pimpl_->InvalidateIntrinsicSize();
+}
+
+double Label::GetTracking() const {
+  return pimpl_->platform->tracking;
 }
 
 // ---------------------------------------------------------------------------

@@ -1428,6 +1428,45 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
    */
   bool IsNonActivating() const;
 
+  /**
+   * @brief Enables or disables automatic light-dismiss detection for this window.
+   *
+   * @param is_light_dismiss true to monitor for outside clicks and Escape key
+   *        presses, false to disable light-dismiss monitoring.
+   * @return true if the policy was applied; false if unsupported or the native
+   *         window is unavailable or destroyed.
+   *
+   * When enabled and the window is visible, clicking outside the window (and
+   * outside any owned child popup windows descending from it) or pressing the
+   * Escape key emits WindowDismissRequestedEvent on this window. The policy
+   * does not automatically hide or close the window, allowing the listener to
+   * hide, animate out, or tear down a nested popup stack. The policy belongs to
+   * the native window and is shared across wrappers.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Installs local event monitors for outside
+   *   mouse-down events and Escape key presses while visible; clicks inside
+   *   owned child windows do not dismiss their ancestor.
+   * - Windows: ✅ Fully supported - Detects Escape key presses, outside clicks,
+   *   and deactivation not targeting an owned descendant window.
+   * - Linux: ⚠️ Partial - Detects Escape key presses and focus loss / outside
+   *   clicks not targeting an owned transient descendant (Wayland compositors
+   *   may limit global outside-click visibility to focus loss).
+   * - Android: ❌ Not applicable - Always returns false.
+   * - iOS: ❌ Not applicable - Always returns false.
+   * - OpenHarmony: ❌ Not supported - Always returns false.
+   */
+  bool SetLightDismiss(bool is_light_dismiss);
+
+  /**
+   * @brief Checks if light-dismiss detection is enabled for this window.
+   *
+   * @return true if light-dismiss is enabled on the native window, false
+   *         otherwise.
+   * @see SetLightDismiss() for platform availability.
+   */
+  bool IsLightDismiss() const;
+
   // === Position and Title ===
 
   /**
@@ -2816,6 +2855,23 @@ class WindowScaleFactorChangedEvent : public WindowEvent {
 
  private:
   double scale_factor_;
+};
+
+/**
+ * @brief Event class emitted when a light-dismiss window should dismiss.
+ *
+ * Emitted on a window with SetLightDismiss(true) when the user clicks outside
+ * the window (and its owned child popup stack) or presses Escape while the
+ * window is visible. Subscribe on the Window instance via
+ * Window::AddListener<WindowDismissRequestedEvent>().
+ *
+ * @see Window::SetLightDismiss() for platform availability.
+ */
+class WindowDismissRequestedEvent : public WindowEvent {
+ public:
+  explicit WindowDismissRequestedEvent(WindowId window_id) : WindowEvent(window_id) {}
+
+  std::string GetTypeName() const override { return "WindowDismissRequestedEvent"; }
 };
 
 }  // namespace nativeapi

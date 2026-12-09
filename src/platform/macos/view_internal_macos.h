@@ -26,14 +26,17 @@ class View;
 
 /// Plain container with a top-left origin, so subview frames need no flipping.
 @interface NativeApiContainerView : NSView
+@property(nonatomic, assign) BOOL hitTestVisible;
 @end
 
 /// Text fields that report focus themselves. The delegate's begin / end editing
 /// callbacks only come once the user types; focus arrives earlier, when the
 /// field becomes first responder, and leaves when its field editor ends.
 @interface NativeApiTextField : NSTextField
+@property(nonatomic, assign) BOOL hitTestVisible;
 @end
 @interface NativeApiSecureTextField : NSSecureTextField
+@property(nonatomic, assign) BOOL hitTestVisible;
 @end
 
 namespace nativeapi {
@@ -46,6 +49,9 @@ struct View::Impl::Platform {
   NSView* view;
   NativeApiViewBridge* bridge = nil;
   NSObject* frame_observer = nil;
+  ::id input_monitor = nil;
+  bool pointer_inside = false;
+  bool pointer_captured = false;
   bool listening = false;
 
   // Text controls remember what "default" was so a zero-alpha colour or a
@@ -54,6 +60,9 @@ struct View::Impl::Platform {
   double font_size = 0.0;
   std::optional<std::string> font_family;
   int font_weight = 0;
+  int line_limit = 0;
+  double line_spacing = 0.0;
+  double tracking = 0.0;
   bool bordered = true;
   bool secure = false;
   bool multiline = false;
@@ -65,6 +74,10 @@ struct View::Impl::Platform {
   /// (Re)applies target / action / delegate to the current control.
   void HookControl();
   void UnhookControl();
+  void InstallInputMonitor();
+  void RemoveInputMonitor();
+  void ApplyTransform();
+  void ApplyVisualProperties();
 };
 
 /// Reads the CGFloat size AppKit reports as "no intrinsic metric" as 0.

@@ -640,6 +640,14 @@ bool Window::IsNonActivating() const {
   return Cached(pimpl_->state_, &ohos::WindowState::non_activating);
 }
 
+bool Window::SetLightDismiss(bool /*is_light_dismiss*/) {
+  return false;
+}
+
+bool Window::IsLightDismiss() const {
+  return false;
+}
+
 void Window::SetPosition(Point point) {
   auto state = pimpl_->state_;
   ohos::UseWindow(state, [&] {

@@ -3,6 +3,7 @@
 #include "../../view.h"
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 
 #include "view_internal_macos.h"
@@ -78,6 +79,46 @@ NSFontWeight ToNSFontWeight(int weight) {
   return NSFontWeightBlack;
 }
 
+void ApplyLabelTypography(ViewInternal::Impl& impl) {
+  NSView* view = impl.platform->view;
+  if (![view isKindOfClass:[NSTextField class]]) {
+    return;
+  }
+  NSTextField* field = (NSTextField*)view;
+  if (field.isEditable) {
+    return;
+  }
+  auto& p = *impl.platform;
+  field.maximumNumberOfLines = p.line_limit > 0 ? static_cast<NSInteger>(p.line_limit) : 0;
+  field.lineBreakMode =
+      p.line_limit == 1 ? NSLineBreakByTruncatingTail : NSLineBreakByWordWrapping;
+  if (p.line_spacing != 0.0 || p.tracking != 0.0) {
+    NSString* text = field.stringValue ?: @"";
+    NSMutableParagraphStyle* paragraph = [[NSMutableParagraphStyle alloc] init];
+    paragraph.alignment = field.alignment;
+    paragraph.lineBreakMode = field.lineBreakMode;
+    paragraph.lineSpacing = static_cast<CGFloat>(p.line_spacing);
+    NSMutableDictionary* attrs = [NSMutableDictionary dictionary];
+    if (field.font) {
+      attrs[NSFontAttributeName] = field.font;
+    }
+    if (field.textColor) {
+      attrs[NSForegroundColorAttributeName] = field.textColor;
+    }
+    attrs[NSParagraphStyleAttributeName] = paragraph;
+    if (p.tracking != 0.0) {
+      attrs[NSKernAttributeName] = @(p.tracking);
+    }
+    NSAttributedString* attributed = [[NSAttributedString alloc] initWithString:text
+                                                                     attributes:attrs];
+    field.attributedStringValue = attributed;
+#if !__has_feature(objc_arc)
+    [attributed release];
+    [paragraph release];
+#endif
+  }
+}
+
 void ApplyControlFont(ViewInternal::Impl& impl) {
   NSView* view = impl.platform->view;
   if (![view isKindOfClass:[NSControl class]]) {
@@ -115,6 +156,7 @@ void ApplyControlFont(ViewInternal::Impl& impl) {
     }
   }
   control.font = font;
+  ApplyLabelTypography(impl);
   impl.InvalidateIntrinsicSize();
 }
 
@@ -151,6 +193,7 @@ Label::Label(const std::string& text) : View(Adopt(MakeLabel(text))) {}
 
 void Label::SetText(const std::string& text) {
   ((NSTextField*)pimpl_->platform->view).stringValue = ToNSString(text);
+  ApplyLabelTypography(*pimpl_);
   pimpl_->InvalidateIntrinsicSize();
 }
 
@@ -160,6 +203,7 @@ std::string Label::GetText() const {
 
 void Label::SetTextColor(Color color) {
   SetFieldTextColor(*pimpl_, color);
+  ApplyLabelTypography(*pimpl_);
 }
 
 Color Label::GetTextColor() const {
@@ -192,10 +236,65 @@ int Label::GetFontWeight() const {
 
 void Label::SetTextAlignment(TextAlignment alignment) {
   ((NSTextField*)pimpl_->platform->view).alignment = ToNSTextAlignment(alignment);
+  ApplyLabelTypography(*pimpl_);
 }
 
 TextAlignment Label::GetTextAlignment() const {
   return FromNSTextAlignment(((NSTextField*)pimpl_->platform->view).alignment);
+}
+
+void Label::SetLineLimit(int limit) {
+  const int normalized = limit > 0 ? limit : 0;
+  if (pimpl_->platform->line_limit == normalized) {
+    return;
+  }
+  pimpl_->platform->line_limit = normalized;
+  ApplyLabelTypography(*pimpl_);
+  pimpl_->InvalidateIntrinsicSize();
+}
+
+int Label::GetLineLimit() const {
+  return pimpl_->platform->line_limit;
+}
+
+void Label::SetLineSpacing(double spacing) {
+  if (!std::isfinite(spacing)) {
+    return;
+  }
+  if (pimpl_->platform->line_spacing == spacing) {
+    return;
+  }
+  pimpl_->platform->line_spacing = spacing;
+  if (spacing == 0.0 && pimpl_->platform->tracking == 0.0) {
+    NSTextField* field = (NSTextField*)pimpl_->platform->view;
+    field.stringValue = field.stringValue ?: @"";
+  }
+  ApplyLabelTypography(*pimpl_);
+  pimpl_->InvalidateIntrinsicSize();
+}
+
+double Label::GetLineSpacing() const {
+  return pimpl_->platform->line_spacing;
+}
+
+void Label::SetTracking(double tracking) {
+  if (!std::isfinite(tracking)) {
+    return;
+  }
+  if (pimpl_->platform->tracking == tracking) {
+    return;
+  }
+  pimpl_->platform->tracking = tracking;
+  if (tracking == 0.0 && pimpl_->platform->line_spacing == 0.0) {
+    NSTextField* field = (NSTextField*)pimpl_->platform->view;
+    field.stringValue = field.stringValue ?: @"";
+  }
+  ApplyLabelTypography(*pimpl_);
+  pimpl_->InvalidateIntrinsicSize();
+}
+
+double Label::GetTracking() const {
+  return pimpl_->platform->tracking;
 }
 
 // ---------------------------------------------------------------------------

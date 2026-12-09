@@ -127,6 +127,20 @@ class View::Impl {
   mutable Size measured{0.0, 0.0};
   mutable uint64_t measured_pass = 0;
   Color background_color{0, 0, 0, 0};
+  Color border_color{0, 0, 0, 0};
+  double border_width = 0.0;
+  double corner_radius = 0.0;
+  double opacity = 1.0;
+  bool clip_to_bounds = false;
+  bool hit_test_visible = true;
+  bool has_shadow = false;
+  Color shadow_color{0, 0, 0, 0};
+  double shadow_radius = 0.0;
+  double shadow_offset_x = 0.0;
+  double shadow_offset_y = 0.0;
+  double scale_x = 1.0;
+  double scale_y = 1.0;
+  double rotation_degrees = 0.0;
   std::optional<std::string> tooltip;
   std::optional<std::string> accessibility_label;
   bool listening_events = false;
@@ -163,6 +177,14 @@ class View::Impl {
   void SetNativeEnabled(bool is_enabled);
   bool IsNativeEnabled() const;
   void SetNativeBackgroundColor(Color color);
+  void SetNativeBorder(Color color, double width);
+  void SetNativeCornerRadius(double radius);
+  void SetNativeOpacity(double opacity);
+  void SetNativeClipToBounds(bool is_clip_to_bounds);
+  void SetNativeHitTestVisible(bool is_hit_test_visible);
+  void SetNativeShadow(bool has_shadow, Color color, double radius, double offset_x,
+                       double offset_y);
+  void SetNativeTransform(double scale_x, double scale_y, double rotation_degrees);
   void SetNativeTooltip(const std::optional<std::string>& tooltip);
   void SetNativeAccessibilityLabel(const std::optional<std::string>& label);
   void NativeFocus();

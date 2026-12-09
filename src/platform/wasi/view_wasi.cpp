@@ -57,6 +57,13 @@ bool View::Impl::IsNativeEnabled() const {
 }
 
 void View::Impl::SetNativeBackgroundColor(Color) {}
+void View::Impl::SetNativeBorder(Color, double) {}
+void View::Impl::SetNativeCornerRadius(double) {}
+void View::Impl::SetNativeOpacity(double) {}
+void View::Impl::SetNativeClipToBounds(bool) {}
+void View::Impl::SetNativeHitTestVisible(bool) {}
+void View::Impl::SetNativeShadow(bool, Color, double, double, double) {}
+void View::Impl::SetNativeTransform(double, double, double) {}
 
 void View::Impl::SetNativeTooltip(const std::optional<std::string>&) {}
 
@@ -120,6 +127,18 @@ int Label::GetFontWeight() const {
 void Label::SetTextAlignment(TextAlignment) {}
 TextAlignment Label::GetTextAlignment() const {
   return TextAlignment::Start;
+}
+void Label::SetLineLimit(int) {}
+int Label::GetLineLimit() const {
+  return 0;
+}
+void Label::SetLineSpacing(double) {}
+double Label::GetLineSpacing() const {
+  return 0.0;
+}
+void Label::SetTracking(double) {}
+double Label::GetTracking() const {
+  return 0.0;
 }
 
 Button::Button(const std::string&) : View(NativeControl{nullptr}) {}
