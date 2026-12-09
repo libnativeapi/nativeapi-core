@@ -57,6 +57,31 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NA
   target_link_libraries(view_api_test PRIVATE nativeapi)
   add_test(NAME view_api_test COMMAND view_api_test)
   set_tests_properties(view_api_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
+
+  add_executable(window_geometry_test window_geometry_test.cpp)
+  target_link_libraries(window_geometry_test PRIVATE nativeapi)
+  add_test(NAME window_geometry_test COMMAND window_geometry_test)
+  set_tests_properties(window_geometry_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
+
+  add_executable(view_controls_test view_controls_test.cpp)
+  target_link_libraries(view_controls_test PRIVATE nativeapi)
+  add_test(NAME view_controls_test COMMAND view_controls_test)
+  set_tests_properties(view_controls_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
+
+  add_executable(scroll_view_test scroll_view_test.cpp)
+  target_link_libraries(scroll_view_test PRIVATE nativeapi)
+  add_test(NAME scroll_view_test COMMAND scroll_view_test)
+  set_tests_properties(scroll_view_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
+
+  add_executable(virtual_list_test virtual_list_test.cpp)
+  target_link_libraries(virtual_list_test PRIVATE nativeapi)
+  add_test(NAME virtual_list_test COMMAND virtual_list_test)
+  set_tests_properties(virtual_list_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+
+  add_executable(canvas_view_test canvas_view_test.cpp)
+  target_link_libraries(canvas_view_test PRIVATE nativeapi)
+  add_test(NAME canvas_view_test COMMAND canvas_view_test)
+  set_tests_properties(canvas_view_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
 endif()
 
 # Plain arithmetic behind the Windows screen coordinates; runs everywhere.

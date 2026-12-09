@@ -153,24 +153,56 @@ int main(int argc, char** argv) {
   container->RemoveListener(scroll_id);
   container->RemoveListener(key_id);
 
-  // MeasureText & GetBoundsInRoot.
+  // MeasureText: empty, width monotonicity, line_limit, line_spacing, tracking, and CJK wrapping.
   TextMeasureOptions measure_opts;
   measure_opts.font_size = 14.0;
   const Size empty_size = View::MeasureText("", measure_opts);
   check(empty_size.width == 0.0 && empty_size.height == 0.0, "MeasureText empty");
-  const Size single_size = View::MeasureText("Hello world from nativeapi text layout", measure_opts);
+  const std::string measure_sample =
+      "Hello world from nativeapi text layout wrapping across narrower widths";
+  const Size single_size = View::MeasureText(measure_sample, measure_opts);
+  TextMeasureOptions w240_opts = measure_opts;
+  w240_opts.max_width = 240.0;
+  const Size w240_size = View::MeasureText(measure_sample, w240_opts);
   TextMeasureOptions wrap_opts = measure_opts;
-  wrap_opts.max_width = 90.0;
-  const Size wrapped_size =
-      View::MeasureText("Hello world from nativeapi text layout", wrap_opts);
-  check(single_size.width > 0.0 && single_size.height > 0.0 && wrapped_size.width <= 90.5 &&
-            wrapped_size.height > single_size.height,
-        "MeasureText width-driven wrapping");
-  TextMeasureOptions limit_opts = wrap_opts;
-  limit_opts.line_limit = 1;
-  const Size limited_size =
-      View::MeasureText("Hello world from nativeapi text layout", limit_opts);
-  check(limited_size.height < wrapped_size.height, "MeasureText line_limit");
+  wrap_opts.max_width = 120.0;
+  const Size wrapped_size = View::MeasureText(measure_sample, wrap_opts);
+  TextMeasureOptions w70_opts = measure_opts;
+  w70_opts.max_width = 70.0;
+  const Size w70_size = View::MeasureText(measure_sample, w70_opts);
+  check(single_size.width > 0.0 && single_size.height > 0.0 && w240_size.width <= 240.5 &&
+            wrapped_size.width <= 120.5 && w70_size.width <= 70.5 &&
+            w70_size.height >= wrapped_size.height && wrapped_size.height >= w240_size.height &&
+            w240_size.height >= single_size.height && w70_size.height > single_size.height,
+        "MeasureText width-driven height monotonicity");
+  TextMeasureOptions limit1_opts = wrap_opts;
+  limit1_opts.line_limit = 1;
+  TextMeasureOptions limit2_opts = wrap_opts;
+  limit2_opts.line_limit = 2;
+  const Size limit1_size = View::MeasureText(measure_sample, limit1_opts);
+  const Size limit2_size = View::MeasureText(measure_sample, limit2_opts);
+  check(limit1_size.height > 0.0 && limit1_size.height < limit2_size.height &&
+            limit2_size.height <= wrapped_size.height,
+        "MeasureText line_limit 1 < 2 <= unlimited");
+  TextMeasureOptions spaced_opts = wrap_opts;
+  spaced_opts.line_spacing = 8.0;
+  const Size spaced_size = View::MeasureText(measure_sample, spaced_opts);
+  check(spaced_size.height > wrapped_size.height,
+        "MeasureText line_spacing increases wrapped height");
+  TextMeasureOptions tracked_opts = measure_opts;
+  tracked_opts.tracking = 3.0;
+  const Size tracked_size = View::MeasureText("Tracking sample", tracked_opts);
+  const Size untracked_size = View::MeasureText("Tracking sample", measure_opts);
+  check(tracked_size.width > untracked_size.width, "MeasureText tracking increases width");
+  const std::string cjk_sample =
+      "你好世界这是一段用于跨平台文本测量与自动换行一致性验证的中文测试文本内容。";
+  const Size cjk_single = View::MeasureText(cjk_sample, measure_opts);
+  TextMeasureOptions cjk_wrap_opts = measure_opts;
+  cjk_wrap_opts.max_width = 100.0;
+  const Size cjk_wrapped = View::MeasureText(cjk_sample, cjk_wrap_opts);
+  check(cjk_single.width > 0.0 && cjk_single.height > 0.0 && cjk_wrapped.width <= 100.5 &&
+            cjk_wrapped.height > cjk_single.height,
+        "MeasureText CJK wrapping within max_width increases height");
 
   auto root_box = std::make_shared<View>();
   root_box->SetFrame(Rectangle{40, 50, 300, 200});
@@ -211,6 +243,56 @@ int main(int argc, char** argv) {
   check(std::fabs(fb.x - 30.0) <= 1.0 && std::fabs(fb.y - 80.0) <= 1.0 &&
             std::fabs(fb.width - 90.0) <= 1.0 && std::fabs(fb.height - 36.0) <= 1.0,
         "View::SetFrames applies frame to batch_b while skipping stale/destroyed IDs");
+
+  // Window-hosted nested View::SetFrames + View::GetBoundsInRoot accuracy within 1pt.
+  {
+    auto host_window = std::make_shared<Window>();
+    host_window->SetContentSize(Size{480.0, 360.0});
+    auto win_root = host_window->GetContentView();
+    check(win_root != nullptr, "Window GetContentView returns root View");
+    if (win_root) {
+      auto outer = std::make_shared<View>();
+      auto inner = std::make_shared<View>();
+      auto leaf_a = std::make_shared<View>();
+      auto leaf_b = std::make_shared<View>();
+      inner->AddSubview(leaf_a);
+      inner->AddSubview(leaf_b);
+      outer->AddSubview(inner);
+      win_root->AddSubview(outer);
+
+      View::SetFrames({
+          ViewFrameUpdate{outer->GetId(), Rectangle{24.0, 32.0, 380.0, 280.0}},
+          ViewFrameUpdate{inner->GetId(), Rectangle{16.0, 20.0, 240.0, 180.0}},
+          ViewFrameUpdate{leaf_a->GetId(), Rectangle{12.0, 18.0, 96.0, 36.0}},
+          ViewFrameUpdate{leaf_b->GetId(), Rectangle{120.0, 64.0, 88.0, 42.0}},
+      });
+      auto rect_near = [](const Rectangle& a, const Rectangle& b) {
+        return std::fabs(a.x - b.x) <= 1.0 && std::fabs(a.y - b.y) <= 1.0 &&
+               std::fabs(a.width - b.width) <= 1.0 && std::fabs(a.height - b.height) <= 1.0;
+      };
+      check(rect_near(outer->GetBoundsInRoot(), Rectangle{24.0, 32.0, 380.0, 280.0}),
+            "Window-hosted outer GetBoundsInRoot within 1pt");
+      check(rect_near(inner->GetBoundsInRoot(), Rectangle{40.0, 52.0, 240.0, 180.0}),
+            "Window-hosted inner GetBoundsInRoot within 1pt");
+      check(rect_near(leaf_a->GetBoundsInRoot(), Rectangle{52.0, 70.0, 96.0, 36.0}),
+            "Window-hosted leaf_a GetBoundsInRoot within 1pt");
+      check(rect_near(leaf_b->GetBoundsInRoot(), Rectangle{160.0, 116.0, 88.0, 42.0}),
+            "Window-hosted leaf_b GetBoundsInRoot within 1pt");
+
+      View::SetFrames({
+          ViewFrameUpdate{outer->GetId(), Rectangle{30.0, 40.0, 380.0, 280.0}},
+          ViewFrameUpdate{leaf_a->GetId(), Rectangle{8.0, 12.0, 104.0, 40.0}},
+      });
+      check(rect_near(outer->GetBoundsInRoot(), Rectangle{30.0, 40.0, 380.0, 280.0}),
+            "Window-hosted outer GetBoundsInRoot after second SetFrames batch");
+      check(rect_near(inner->GetBoundsInRoot(), Rectangle{46.0, 60.0, 240.0, 180.0}),
+            "Window-hosted inner GetBoundsInRoot after second SetFrames batch");
+      check(rect_near(leaf_a->GetBoundsInRoot(), Rectangle{54.0, 72.0, 104.0, 40.0}),
+            "Window-hosted leaf_a GetBoundsInRoot after second SetFrames batch");
+      win_root->RemoveSubview(outer);
+    }
+    host_window->Close();
+  }
 
   // ViewResizedEvent fires on size change, not on pure translation, and after Row/Column layout.
   std::vector<Size> observed_sizes;
