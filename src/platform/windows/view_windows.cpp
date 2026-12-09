@@ -191,7 +191,7 @@ LRESULT CALLBACK ContainerWindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM 
         HPEN pen = CreatePen(PS_INSIDEFRAME, pen_width, StoredColor(border_color_prop));
         HGDIOBJ old_pen = pen ? SelectObject(hdc, pen) : nullptr;
         HGDIOBJ old_brush = SelectObject(hdc, GetStockObject(HOLLOW_BRUSH));
-        Rectangle(hdc, client.left, client.top, client.right, client.bottom);
+        ::Rectangle(hdc, client.left, client.top, client.right, client.bottom);
         if (old_brush) SelectObject(hdc, old_brush);
         if (old_pen) SelectObject(hdc, old_pen);
         if (pen) DeleteObject(pen);
@@ -230,7 +230,7 @@ void EnsureContainerClass() {
 
 /// Measures `text` with `font` the way a STATIC draws it: every line, no
 /// mnemonic prefix. An empty text measures one line high and zero wide.
-SIZE MeasureText(HWND hwnd, HFONT font, const std::wstring& text) {
+SIZE MeasureControlText(HWND hwnd, HFONT font, const std::wstring& text) {
   SIZE size = {0, 0};
   HDC hdc = GetDC(hwnd);
   if (!hdc) {
@@ -1659,7 +1659,7 @@ Size View::Impl::GetNativeIntrinsicSize() const {
   const double scale = ScaleFor(hwnd);
   switch (platform->kind) {
     case ViewKind::Label: {
-      const SIZE text = MeasureText(hwnd, platform->font, WindowTextWide(hwnd));
+      const SIZE text = MeasureControlText(hwnd, platform->font, WindowTextWide(hwnd));
       // A little room so glyph overhang is not clipped at the edges.
       return Size{(text.cx + 4) / scale, (text.cy + 2) / scale};
     }
@@ -1670,7 +1670,7 @@ Size View::Impl::GetNativeIntrinsicSize() const {
         return Size{ideal.cx / scale, ideal.cy / scale};
       }
       // Without comctl32 v6: the text plus the classic push-button margins.
-      const SIZE text = MeasureText(hwnd, platform->font, WindowTextWide(hwnd));
+      const SIZE text = MeasureControlText(hwnd, platform->font, WindowTextWide(hwnd));
       const int width = text.cx + ToPixels(20.0, scale);
       const int height =
           (std::max)(static_cast<int>(text.cy) + ToPixels(12.0, scale), ToPixels(23.0, scale));

@@ -4,6 +4,9 @@
 #include "../../virtual_list.h"
 
 // clang-format off
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 // clang-format on
 #undef GetCurrentTime
@@ -241,7 +244,7 @@ void EnsureVirtualListClass() {
   wc.style = CS_HREDRAW | CS_VREDRAW;
   wc.lpfnWndProc = VirtualListWndProc;
   wc.hInstance = GetModuleHandleW(nullptr);
-  wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));  // IDC_ARROW, whatever UNICODE says
   wc.lpszClassName = kVirtualListWindowClass;
   RegisterClassExW(&wc);
   registered = true;

@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -102,9 +103,8 @@ void UnhookWin32Parent(Win32ControlHook* hook) {
   if (!hook) {
     return;
   }
-  if (hook->hooked_parent && hook->parent_handler_id != 0) {
-    WindowMessageDispatcher::GetInstance().UnregisterHandler(hook->hooked_parent,
-                                                             hook->parent_handler_id);
+  if (hook->parent_handler_id != 0) {
+    WindowMessageDispatcher::GetInstance().UnregisterHandler(hook->parent_handler_id);
   }
   hook->hooked_parent = nullptr;
   hook->parent_handler_id = 0;
@@ -125,10 +125,11 @@ void AttachWin32ParentHook(Win32ControlHook* hook) {
   hook->hooked_parent = parent;
   HWND target = hook->hwnd;
   hook->parent_handler_id = WindowMessageDispatcher::GetInstance().RegisterHandler(
-      parent, [target](HWND, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
+      parent, {WM_COMMAND, WM_HSCROLL},
+      [target](HWND, UINT msg, WPARAM wp, LPARAM lp) -> std::optional<LRESULT> {
         auto it = Win32HookMap().find(target);
         if (it == Win32HookMap().end()) {
-          return WindowMessageDispatcher::kNotHandled;
+          return std::nullopt;
         }
         Win32ControlHook* active = it->second;
         if (msg == WM_COMMAND && reinterpret_cast<HWND>(lp) == target) {
@@ -155,7 +156,7 @@ void AttachWin32ParentHook(Win32ControlHook* hook) {
           auto cb = active->double_cb;
           cb(value);
         }
-        return WindowMessageDispatcher::kNotHandled;
+        return std::nullopt;
       });
 }
 

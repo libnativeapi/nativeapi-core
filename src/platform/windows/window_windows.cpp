@@ -1960,14 +1960,15 @@ EdgeInsets Window::GetFrameInsets() const {
   if (scale <= 0.0) {
     scale = 1.0;
   }
-  const double top = std::max(0.0, static_cast<double>(client_origin.y - window_rect.top) / scale);
-  const double right = std::max(
+  const double top =
+      (std::max)(0.0, static_cast<double>(client_origin.y - window_rect.top) / scale);
+  const double right = (std::max)(
       0.0, static_cast<double>(window_rect.right - (client_origin.x + client_rect.right)) / scale);
-  const double bottom = std::max(
+  const double bottom = (std::max)(
       0.0,
       static_cast<double>(window_rect.bottom - (client_origin.y + client_rect.bottom)) / scale);
   const double left =
-      std::max(0.0, static_cast<double>(client_origin.x - window_rect.left) / scale);
+      (std::max)(0.0, static_cast<double>(client_origin.x - window_rect.left) / scale);
   return {top, right, bottom, left};
 }
 

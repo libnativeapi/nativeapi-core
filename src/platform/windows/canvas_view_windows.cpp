@@ -172,7 +172,7 @@ void EnsureCanvasClass() {
   wc.style = CS_HREDRAW | CS_VREDRAW;
   wc.lpfnWndProc = CanvasWndProc;
   wc.hInstance = GetModuleHandleW(nullptr);
-  wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));  // IDC_ARROW, whatever UNICODE says
   wc.lpszClassName = kCanvasWindowClass;
   RegisterClassExW(&wc);
   registered = true;
