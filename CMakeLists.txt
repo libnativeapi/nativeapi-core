@@ -5,7 +5,7 @@ project(nativeapi_library VERSION 0.0.1 LANGUAGES CXX C)
 include(CTest)
 
 # Desktop examples may require host system libraries and a native event loop.
-if(EMSCRIPTEN)
+if(WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
   set(NATIVEAPI_BUILD_EXAMPLES_DEFAULT OFF)
 else()
   set(NATIVEAPI_BUILD_EXAMPLES_DEFAULT ON)

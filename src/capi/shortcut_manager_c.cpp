@@ -52,7 +52,10 @@ native_shortcut_t native_shortcut_manager_register_with_accelerator_and_callback
 
 native_shortcut_t native_shortcut_manager_register_with_options(native_shortcut_options_t options) {
   try {
-    auto options_cpp = to_cpp_shortcut_options(options);
+    nativeapi::ShortcutOptions options_cpp = {};
+    if (!try_to_cpp_shortcut_options(options, options_cpp)) {
+        return 0;
+    }
     return nativeapi::HandleTable::GetInstance().Insert(nativeapi::ShortcutManager::GetInstance().Register(options_cpp));
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_register_with_options: unexpected exception: " << e.what());
@@ -65,7 +68,10 @@ native_shortcut_t native_shortcut_manager_register_with_options(native_shortcut_
 
 native_shortcut_id_t native_shortcut_manager_request_registration(native_shortcut_options_t options, const char* registration_key) {
   try {
-    auto options_cpp = to_cpp_shortcut_options(options);
+    nativeapi::ShortcutOptions options_cpp = {};
+    if (!try_to_cpp_shortcut_options(options, options_cpp)) {
+        return 0;
+    }
     return nativeapi::ShortcutManager::GetInstance().RequestRegistration(options_cpp, std::string(registration_key ? registration_key : ""));
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_shortcut_manager_request_registration: unexpected exception: " << e.what());

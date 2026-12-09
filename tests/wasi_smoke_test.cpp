@@ -2,7 +2,7 @@
 #include "../src/foundation/dispatcher.h"
 #include "nativeapi.h"
 
-extern "C" int wasm_c_smoke_test(void);
+extern "C" int wasi_c_smoke_test(void);
 
 int main() {
   using namespace nativeapi;
@@ -11,7 +11,8 @@ int main() {
       std::cerr << message << '\n';
     return condition;
   };
-  bool ok = check(wasm_c_smoke_test(), "C ABI smoke test failed");
+  bool ok = check(wasi_c_smoke_test(), "C ABI smoke test failed");
+  ok &= check(IsMainThread(), "Single-threaded WASI must treat caller as main thread");
   Window window;
   Window wrapped(reinterpret_cast<void*>(1));
   ok &= check(!window.GetNativeObject() && !wrapped.GetNativeObject() &&

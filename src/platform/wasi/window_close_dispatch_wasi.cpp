@@ -1,4 +1,4 @@
-// WebAssembly compile-only backend: native desktop operations are unavailable.
+// Single-threaded WASI backend: native desktop operations are unavailable.
 #include "../../window_close_dispatch.h"
 namespace nativeapi::detail {
 std::shared_ptr<WindowCloseState> GetNativeWindowCloseState(void*, WindowId) {

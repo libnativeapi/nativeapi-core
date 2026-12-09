@@ -1,7 +1,7 @@
 #include "../../app_info.h"
 namespace nativeapi {
 namespace {
-class WasmAppInfoImpl final : public AppInfo::Impl {
+class WasiAppInfoImpl final : public AppInfo::Impl {
  public:
   std::string GetName() const override { return ""; }
   std::string GetIdentifier() const override { return ""; }
@@ -9,6 +9,6 @@ class WasmAppInfoImpl final : public AppInfo::Impl {
   std::string GetBuildNumber() const override { return ""; }
 };
 }  // namespace
-AppInfo::AppInfo() : pimpl_(std::make_unique<WasmAppInfoImpl>()) {}
+AppInfo::AppInfo() : pimpl_(std::make_unique<WasiAppInfoImpl>()) {}
 AppInfo::~AppInfo() = default;
 }  // namespace nativeapi

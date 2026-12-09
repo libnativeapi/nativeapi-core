@@ -1,0 +1,26 @@
+#pragma once
+
+#include_next <memory>
+
+#if defined(_LIBCPP_HAS_THREADS) && _LIBCPP_HAS_THREADS == 0
+
+#include <utility>
+
+_LIBCPP_BEGIN_NAMESPACE_STD
+
+template <class T>
+inline void atomic_store(shared_ptr<T>* p, shared_ptr<T> r) noexcept {
+  if (p) *p = std::move(r);
+}
+
+template <class T>
+inline shared_ptr<T> atomic_exchange(shared_ptr<T>* p, shared_ptr<T> r) noexcept {
+  if (!p) return {};
+  shared_ptr<T> previous = std::move(*p);
+  *p = std::move(r);
+  return previous;
+}
+
+_LIBCPP_END_NAMESPACE_STD
+
+#endif

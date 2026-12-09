@@ -1,0 +1,35 @@
+name: WASI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  wasi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install wasi-sdk and wasmtime
+        run: |
+          WASI_SDK_VERSION=25
+          WASI_SDK_FULL=25.0
+          curl -fsSL "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION}/wasi-sdk-${WASI_SDK_FULL}-x86_64-linux.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP"
+          echo "WASI_SDK_PATH=$RUNNER_TEMP/wasi-sdk-${WASI_SDK_FULL}-x86_64-linux" >> "$GITHUB_ENV"
+          curl -fsSL https://wasmtime.dev/install.sh | bash
+          echo "$HOME/.wasmtime/bin" >> "$GITHUB_PATH"
+      - name: Build C++ and C ABI and run WASI tests
+        run: |
+          cmake -S . -B build-wasi \
+            -DCMAKE_TOOLCHAIN_FILE="$WASI_SDK_PATH/share/cmake/wasi-sdk.cmake" \
+            -DCMAKE_SYSTEM_NAME=WASI \
+            -DCMAKE_CROSSCOMPILING_EMULATOR="$(which wasmtime)" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=ON
+          cmake --build build-wasi --parallel 2
+          ctest --test-dir build-wasi --output-on-failure

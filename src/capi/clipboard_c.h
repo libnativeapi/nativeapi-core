@@ -207,18 +207,24 @@ inline native_clipboard_data_t to_c_clipboard_data(const nativeapi::ClipboardDat
   return result;
 }
 
-inline nativeapi::ClipboardData to_cpp_clipboard_data(const native_clipboard_data_t& value) {
-  nativeapi::ClipboardData result = {};
+inline bool try_to_cpp_clipboard_data(const native_clipboard_data_t& value, nativeapi::ClipboardData& result) {
+  result = {};
   if (value.text) result.text = std::string(value.text);
   if (value.html) result.html = std::string(value.html);
   if (value.rtf) result.rtf = std::string(value.rtf);
   result.image = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Image>(value.image);
-  if (value.image && !result.image) throw std::invalid_argument("Invalid struct handle");
-  if (value.file_paths.count < 0 || (value.file_paths.count && !value.file_paths.items)) throw std::invalid_argument("Invalid string list");
+  if (value.image && !result.image) return false;
+  if (value.file_paths.count < 0 || (value.file_paths.count && !value.file_paths.items)) return false;
   for (long i = 0; i < value.file_paths.count; ++i) {
-    if (!value.file_paths.items[i]) throw std::invalid_argument("Null string item");
+    if (!value.file_paths.items[i]) return false;
     result.file_paths.emplace_back(value.file_paths.items[i]);
   }
+  return true;
+}
+
+inline nativeapi::ClipboardData to_cpp_clipboard_data(const native_clipboard_data_t& value) {
+  nativeapi::ClipboardData result = {};
+  (void)try_to_cpp_clipboard_data(value, result);
   return result;
 }
 

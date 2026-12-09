@@ -39,7 +39,10 @@ bool native_window_shape_add_point(native_window_shape_t window_shape, native_po
     return false;
   }
   try {
-    auto point_cpp = to_cpp_point(point);
+    nativeapi::Point point_cpp = {};
+    if (!try_to_cpp_point(point, point_cpp)) {
+        return false;
+    }
     return self->AddPoint(point_cpp);
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_window_shape_add_point: unexpected exception: " << e.what());

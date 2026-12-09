@@ -28,8 +28,8 @@ list(FILTER COMMON_SOURCES EXCLUDE REGEX "platform/*")
 file(GLOB CAPI_SOURCES "capi/*.cpp" "capi/*.c")
 
 # Platform-specific source files
-if(EMSCRIPTEN)
-    file(GLOB PLATFORM_SOURCES "platform/wasm/*.cpp")
+if(WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
+    file(GLOB PLATFORM_SOURCES "platform/wasi/*.cpp")
 elseif(ANDROID)
     file(GLOB PLATFORM_SOURCES "platform/android/*.cpp")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
@@ -101,13 +101,6 @@ endif()
 # could fail to compile in a target that links this library.
 target_compile_features(nativeapi PUBLIC cxx_std_17)
 
-if(EMSCRIPTEN)
-    # The common layer and generated C ABI catch exceptions. Emscripten disables
-    # catching by default; propagate the same setting to consumers and the link.
-    target_compile_options(nativeapi PUBLIC -fexceptions)
-    target_link_libraries(nativeapi PUBLIC -fexceptions)
-endif()
-
 set_target_properties(nativeapi PROPERTIES
   PUBLIC_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/../include/**/*.h"
 )
@@ -118,7 +111,11 @@ target_include_directories(nativeapi PUBLIC
   $<INSTALL_INTERFACE:include>
 )
 
-if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if (WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
+    target_include_directories(nativeapi PUBLIC
+      $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/platform/wasi/compat>
+    )
+elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_definitions(nativeapi PUBLIC ${NATIVEAPI_LINUX_GTK_DEFINE})
     target_include_directories(nativeapi PUBLIC ${GTK_INCLUDE_DIRS})
 endif ()

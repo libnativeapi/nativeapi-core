@@ -7,7 +7,7 @@ bool PlatformIsMainThread() {
 void PlatformSetMainThread() {
   dispatcher_internal::CaptureCallerAsMainThread();
 }
-// No implicit browser scheduler. Embedders can use SetMainThreadDispatcher().
+// No implicit WASI event loop. Embedders can use SetMainThreadDispatcher().
 bool PlatformIsMainThreadDispatchSupported() {
   return false;
 }

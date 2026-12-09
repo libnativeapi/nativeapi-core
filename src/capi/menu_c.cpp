@@ -203,7 +203,11 @@ void native_menu_item_set_accelerator(native_menu_item_t menu_item, const native
   try {
     std::optional<nativeapi::KeyboardAccelerator> accelerator_cpp;
     if (accelerator) {
-      accelerator_cpp = to_cpp_keyboard_accelerator(*accelerator);
+      nativeapi::KeyboardAccelerator accelerator_value = {};
+      if (!try_to_cpp_keyboard_accelerator(*accelerator, accelerator_value)) {
+          return;
+      }
+      accelerator_cpp = std::move(accelerator_value);
     }
     self->SetAccelerator(accelerator_cpp);
     return;

@@ -1,4 +1,4 @@
-// WebAssembly compile-only backend: native desktop operations are unavailable.
+// Single-threaded WASI backend: native desktop operations are unavailable.
 #include "../../window_drag_session.h"
 
 namespace nativeapi {

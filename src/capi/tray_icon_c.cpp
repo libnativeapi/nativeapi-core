@@ -171,7 +171,10 @@ void native_tray_icon_set_icon_size(native_tray_icon_t tray_icon, native_size_t 
     return;
   }
   try {
-    auto size_cpp = to_cpp_size(size);
+    nativeapi::Size size_cpp = {};
+    if (!try_to_cpp_size(size, size_cpp)) {
+        return;
+    }
     self->SetIconSize(size_cpp);
     return;
   } catch (const std::exception& e) {

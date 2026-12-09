@@ -43,7 +43,10 @@ bool native_window_drag_session_start(native_window_drag_session_t window_drag_s
   }
   try {
     auto window_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-    auto anchor_cpp = to_cpp_point(anchor);
+    nativeapi::Point anchor_cpp = {};
+    if (!try_to_cpp_point(anchor, anchor_cpp)) {
+        return false;
+    }
     return self->Start(window_cpp, anchor_cpp);
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_window_drag_session_start: unexpected exception: " << e.what());

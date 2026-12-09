@@ -375,12 +375,18 @@ inline native_taskbar_flash_options_t to_c_taskbar_flash_options(const nativeapi
   return result;
 }
 
-inline nativeapi::TaskbarFlashOptions to_cpp_taskbar_flash_options(const native_taskbar_flash_options_t& value) {
-  nativeapi::TaskbarFlashOptions result = {};
+inline bool try_to_cpp_taskbar_flash_options(const native_taskbar_flash_options_t& value, nativeapi::TaskbarFlashOptions& result) {
+  result = {};
   result.target = to_cpp_taskbar_flash_target(value.target);
   result.count = value.count;
   result.timeout_ms = value.timeout_ms;
   result.stop_on_foreground = value.stop_on_foreground;
+  return true;
+}
+
+inline nativeapi::TaskbarFlashOptions to_cpp_taskbar_flash_options(const native_taskbar_flash_options_t& value) {
+  nativeapi::TaskbarFlashOptions result = {};
+  (void)try_to_cpp_taskbar_flash_options(value, result);
   return result;
 }
 

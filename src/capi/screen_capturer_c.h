@@ -97,12 +97,18 @@ inline native_capture_source_selection_options_t to_c_capture_source_selection_o
   return result;
 }
 
-inline nativeapi::CaptureSourceSelectionOptions to_cpp_capture_source_selection_options(const native_capture_source_selection_options_t& value) {
-  nativeapi::CaptureSourceSelectionOptions result = {};
+inline bool try_to_cpp_capture_source_selection_options(const native_capture_source_selection_options_t& value, nativeapi::CaptureSourceSelectionOptions& result) {
+  result = {};
   result.allow_displays = value.allow_displays;
   result.allow_windows = value.allow_windows;
   result.parent_window = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(value.parent_window);
-  if (value.parent_window && !result.parent_window) throw std::invalid_argument("Invalid struct handle");
+  if (value.parent_window && !result.parent_window) return false;
+  return true;
+}
+
+inline nativeapi::CaptureSourceSelectionOptions to_cpp_capture_source_selection_options(const native_capture_source_selection_options_t& value) {
+  nativeapi::CaptureSourceSelectionOptions result = {};
+  (void)try_to_cpp_capture_source_selection_options(value, result);
   return result;
 }
 
@@ -115,12 +121,18 @@ inline native_screen_capture_options_t to_c_screen_capture_options(const nativea
   return result;
 }
 
-inline nativeapi::ScreenCaptureOptions to_cpp_screen_capture_options(const native_screen_capture_options_t& value) {
-  nativeapi::ScreenCaptureOptions result = {};
+inline bool try_to_cpp_screen_capture_options(const native_screen_capture_options_t& value, nativeapi::ScreenCaptureOptions& result) {
+  result = {};
   result.include_cursor = value.include_cursor;
   result.exclude_own_windows = value.exclude_own_windows;
   result.crop_enabled = value.crop_enabled;
-  result.crop = to_cpp_rectangle(value.crop);
+  if (!try_to_cpp_rectangle(value.crop, result.crop)) return false;
+  return true;
+}
+
+inline nativeapi::ScreenCaptureOptions to_cpp_screen_capture_options(const native_screen_capture_options_t& value) {
+  nativeapi::ScreenCaptureOptions result = {};
+  (void)try_to_cpp_screen_capture_options(value, result);
   return result;
 }
 

@@ -93,12 +93,18 @@ inline native_color_t to_c_color(const nativeapi::Color& value) {
   return result;
 }
 
-inline nativeapi::Color to_cpp_color(const native_color_t& value) {
-  nativeapi::Color result = {};
+inline bool try_to_cpp_color(const native_color_t& value, nativeapi::Color& result) {
+  result = {};
   result.r = value.r;
   result.g = value.g;
   result.b = value.b;
   result.a = value.a;
+  return true;
+}
+
+inline nativeapi::Color to_cpp_color(const native_color_t& value) {
+  nativeapi::Color result = {};
+  (void)try_to_cpp_color(value, result);
   return result;
 }
 

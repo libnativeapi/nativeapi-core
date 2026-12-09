@@ -414,7 +414,10 @@ void native_view_set_frame(native_view_t view, native_rectangle_t frame) {
     return;
   }
   try {
-    auto frame_cpp = to_cpp_rectangle(frame);
+    nativeapi::Rectangle frame_cpp = {};
+    if (!try_to_cpp_rectangle(frame, frame_cpp)) {
+        return;
+    }
     self->SetFrame(frame_cpp);
     return;
   } catch (const std::exception& e) {
@@ -452,7 +455,10 @@ void native_view_set_preferred_size(native_view_t view, native_size_t size) {
     return;
   }
   try {
-    auto size_cpp = to_cpp_size(size);
+    nativeapi::Size size_cpp = {};
+    if (!try_to_cpp_size(size, size_cpp)) {
+        return;
+    }
     self->SetPreferredSize(size_cpp);
     return;
   } catch (const std::exception& e) {
@@ -642,7 +648,10 @@ void native_view_set_padding(native_view_t view, native_edge_insets_t padding) {
     return;
   }
   try {
-    auto padding_cpp = to_cpp_edge_insets(padding);
+    nativeapi::EdgeInsets padding_cpp = {};
+    if (!try_to_cpp_edge_insets(padding, padding_cpp)) {
+        return;
+    }
     self->SetPadding(padding_cpp);
     return;
   } catch (const std::exception& e) {
@@ -746,7 +755,10 @@ void native_view_set_background_color(native_view_t view, native_color_t color) 
     return;
   }
   try {
-    auto color_cpp = to_cpp_color(color);
+    nativeapi::Color color_cpp = {};
+    if (!try_to_cpp_color(color, color_cpp)) {
+        return;
+    }
     self->SetBackgroundColor(color_cpp);
     return;
   } catch (const std::exception& e) {
@@ -1060,7 +1072,10 @@ void native_label_set_text_color(native_label_t label, native_color_t color) {
     return;
   }
   try {
-    auto color_cpp = to_cpp_color(color);
+    nativeapi::Color color_cpp = {};
+    if (!try_to_cpp_color(color, color_cpp)) {
+        return;
+    }
     self->SetTextColor(color_cpp);
     return;
   } catch (const std::exception& e) {
@@ -1443,7 +1458,10 @@ void native_text_field_set_text_color(native_text_field_t text_field, native_col
     return;
   }
   try {
-    auto color_cpp = to_cpp_color(color);
+    nativeapi::Color color_cpp = {};
+    if (!try_to_cpp_color(color, color_cpp)) {
+        return;
+    }
     self->SetTextColor(color_cpp);
     return;
   } catch (const std::exception& e) {
@@ -1788,7 +1806,10 @@ void native_text_field_set_selection(native_text_field_t text_field, native_text
     return;
   }
   try {
-    auto range_cpp = to_cpp_text_range(range);
+    nativeapi::TextRange range_cpp = {};
+    if (!try_to_cpp_text_range(range, range_cpp)) {
+        return;
+    }
     self->SetSelection(range_cpp);
     return;
   } catch (const std::exception& e) {

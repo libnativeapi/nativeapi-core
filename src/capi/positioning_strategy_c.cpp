@@ -24,7 +24,10 @@
 
 native_positioning_strategy_t native_positioning_strategy_absolute(native_point_t point) {
   try {
-    auto point_cpp = to_cpp_point(point);
+    nativeapi::Point point_cpp = {};
+    if (!try_to_cpp_point(point, point_cpp)) {
+        return 0;
+    }
     return nativeapi::HandleTable::GetInstance().Insert(
         std::make_shared<nativeapi::PositioningStrategy>(nativeapi::PositioningStrategy::Absolute(point_cpp)));
   } catch (const std::exception& e) {
@@ -51,8 +54,14 @@ native_positioning_strategy_t native_positioning_strategy_cursor_position(void) 
 
 native_positioning_strategy_t native_positioning_strategy_relative_with_rect_and_offset(native_rectangle_t rect, native_point_t offset) {
   try {
-    auto rect_cpp = to_cpp_rectangle(rect);
-    auto offset_cpp = to_cpp_point(offset);
+    nativeapi::Rectangle rect_cpp = {};
+    if (!try_to_cpp_rectangle(rect, rect_cpp)) {
+        return 0;
+    }
+    nativeapi::Point offset_cpp = {};
+    if (!try_to_cpp_point(offset, offset_cpp)) {
+        return 0;
+    }
     return nativeapi::HandleTable::GetInstance().Insert(
         std::make_shared<nativeapi::PositioningStrategy>(nativeapi::PositioningStrategy::Relative(rect_cpp, offset_cpp)));
   } catch (const std::exception& e) {
@@ -67,7 +76,10 @@ native_positioning_strategy_t native_positioning_strategy_relative_with_rect_and
 native_positioning_strategy_t native_positioning_strategy_relative_with_window_and_offset(native_window_t window, native_point_t offset) {
   try {
     auto window_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-    auto offset_cpp = to_cpp_point(offset);
+    nativeapi::Point offset_cpp = {};
+    if (!try_to_cpp_point(offset, offset_cpp)) {
+        return 0;
+    }
     return nativeapi::HandleTable::GetInstance().Insert(
         std::make_shared<nativeapi::PositioningStrategy>(nativeapi::PositioningStrategy::Relative(window_cpp, offset_cpp)));
   } catch (const std::exception& e) {

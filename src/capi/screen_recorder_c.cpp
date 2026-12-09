@@ -64,7 +64,10 @@ bool native_screen_recorder_start(native_screen_recorder_t screen_recorder, nati
   }
   try {
     auto source_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::CaptureSource>(source);
-    auto options_cpp = to_cpp_screen_recording_options(options);
+    nativeapi::ScreenRecordingOptions options_cpp = {};
+    if (!try_to_cpp_screen_recording_options(options, options_cpp)) {
+        return false;
+    }
     return self->Start(source_cpp, std::string(file_path ? file_path : ""), options_cpp);
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_start: unexpected exception: " << e.what());

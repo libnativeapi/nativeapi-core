@@ -158,10 +158,16 @@ inline native_keyboard_accelerator_t to_c_keyboard_accelerator(const nativeapi::
   return result;
 }
 
-inline nativeapi::KeyboardAccelerator to_cpp_keyboard_accelerator(const native_keyboard_accelerator_t& value) {
-  nativeapi::KeyboardAccelerator result = {};
+inline bool try_to_cpp_keyboard_accelerator(const native_keyboard_accelerator_t& value, nativeapi::KeyboardAccelerator& result) {
+  result = {};
   result.modifiers = to_cpp_modifier_key(value.modifiers);
   result.key = value.key ? value.key : "";
+  return true;
+}
+
+inline nativeapi::KeyboardAccelerator to_cpp_keyboard_accelerator(const native_keyboard_accelerator_t& value) {
+  nativeapi::KeyboardAccelerator result = {};
+  (void)try_to_cpp_keyboard_accelerator(value, result);
   return result;
 }
 

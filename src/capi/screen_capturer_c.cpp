@@ -80,7 +80,10 @@ bool native_screen_capturer_is_direct_capture_supported(native_capture_source_ty
 void native_screen_capturer_select_source(native_capture_source_selection_options_t options, native_screen_capturer_select_source_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
   auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
   try {
-    auto options_cpp = to_cpp_capture_source_selection_options(options);
+    nativeapi::CaptureSourceSelectionOptions options_cpp = {};
+    if (!try_to_cpp_capture_source_selection_options(options, options_cpp)) {
+        return;
+    }
     std::function<void(bool, std::shared_ptr<nativeapi::CaptureSource>)> callback_cpp;
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::shared_ptr<nativeapi::CaptureSource> arg1) {
@@ -116,7 +119,10 @@ void native_screen_capturer_capture(native_capture_source_t source, native_scree
   auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
   try {
     auto source_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::CaptureSource>(source);
-    auto options_cpp = to_cpp_screen_capture_options(options);
+    nativeapi::ScreenCaptureOptions options_cpp = {};
+    if (!try_to_cpp_screen_capture_options(options, options_cpp)) {
+        return;
+    }
     std::function<void(bool, std::shared_ptr<nativeapi::Image>)> callback_cpp;
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::shared_ptr<nativeapi::Image> arg1) {

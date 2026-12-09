@@ -30,7 +30,10 @@ void native_shortcut_options_free(native_shortcut_options_t* value) {
 
 native_shortcut_t native_shortcut_create_with_id_and_options(native_shortcut_id_t id, native_shortcut_options_t options) {
   try {
-    auto options_cpp = to_cpp_shortcut_options(options);
+    nativeapi::ShortcutOptions options_cpp = {};
+    if (!try_to_cpp_shortcut_options(options, options_cpp)) {
+        return 0;
+    }
     return nativeapi::HandleTable::GetInstance().Insert(
         std::make_shared<nativeapi::Shortcut>(id, options_cpp));
   } catch (const std::exception& e) {

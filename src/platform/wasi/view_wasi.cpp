@@ -1,4 +1,4 @@
-// WebAssembly compile-only backend: native desktop operations are unavailable.
+// Single-threaded WASI backend: native desktop operations are unavailable.
 #include "../../view.h"
 #include "../../view_impl.h"
 #include "../../window.h"

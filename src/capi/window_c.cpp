@@ -523,7 +523,10 @@ void native_window_set_bounds(native_window_t window, native_rectangle_t bounds)
     return;
   }
   try {
-    auto bounds_cpp = to_cpp_rectangle(bounds);
+    nativeapi::Rectangle bounds_cpp = {};
+    if (!try_to_cpp_rectangle(bounds, bounds_cpp)) {
+        return;
+    }
     self->SetBounds(bounds_cpp);
     return;
   } catch (const std::exception& e) {
@@ -541,7 +544,10 @@ bool native_window_animate_bounds(native_window_t window, native_rectangle_t bou
     return false;
   }
   try {
-    auto bounds_cpp = to_cpp_rectangle(bounds);
+    nativeapi::Rectangle bounds_cpp = {};
+    if (!try_to_cpp_rectangle(bounds, bounds_cpp)) {
+        return false;
+    }
     return self->AnimateBounds(bounds_cpp);
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_window_animate_bounds: unexpected exception: " << e.what());
@@ -590,7 +596,10 @@ void native_window_set_content_bounds(native_window_t window, native_rectangle_t
     return;
   }
   try {
-    auto bounds_cpp = to_cpp_rectangle(bounds);
+    nativeapi::Rectangle bounds_cpp = {};
+    if (!try_to_cpp_rectangle(bounds, bounds_cpp)) {
+        return;
+    }
     self->SetContentBounds(bounds_cpp);
     return;
   } catch (const std::exception& e) {
@@ -628,7 +637,10 @@ void native_window_set_size(native_window_t window, native_size_t size, bool ani
     return;
   }
   try {
-    auto size_cpp = to_cpp_size(size);
+    nativeapi::Size size_cpp = {};
+    if (!try_to_cpp_size(size, size_cpp)) {
+        return;
+    }
     self->SetSize(size_cpp, animate);
     return;
   } catch (const std::exception& e) {
@@ -666,7 +678,10 @@ void native_window_set_content_size(native_window_t window, native_size_t size) 
     return;
   }
   try {
-    auto size_cpp = to_cpp_size(size);
+    nativeapi::Size size_cpp = {};
+    if (!try_to_cpp_size(size, size_cpp)) {
+        return;
+    }
     self->SetContentSize(size_cpp);
     return;
   } catch (const std::exception& e) {
@@ -704,7 +719,10 @@ void native_window_set_minimum_size(native_window_t window, native_size_t size) 
     return;
   }
   try {
-    auto size_cpp = to_cpp_size(size);
+    nativeapi::Size size_cpp = {};
+    if (!try_to_cpp_size(size, size_cpp)) {
+        return;
+    }
     self->SetMinimumSize(size_cpp);
     return;
   } catch (const std::exception& e) {
@@ -742,7 +760,10 @@ void native_window_set_maximum_size(native_window_t window, native_size_t size) 
     return;
   }
   try {
-    auto size_cpp = to_cpp_size(size);
+    nativeapi::Size size_cpp = {};
+    if (!try_to_cpp_size(size, size_cpp)) {
+        return;
+    }
     self->SetMaximumSize(size_cpp);
     return;
   } catch (const std::exception& e) {
@@ -1208,7 +1229,10 @@ void native_window_set_position(native_window_t window, native_point_t point) {
     return;
   }
   try {
-    auto point_cpp = to_cpp_point(point);
+    nativeapi::Point point_cpp = {};
+    if (!try_to_cpp_point(point, point_cpp)) {
+        return;
+    }
     self->SetPosition(point_cpp);
     return;
   } catch (const std::exception& e) {
@@ -1296,8 +1320,14 @@ bool native_window_set_title_bar_colors(native_window_t window, native_color_t b
     return false;
   }
   try {
-    auto background_cpp = to_cpp_color(background);
-    auto foreground_cpp = to_cpp_color(foreground);
+    nativeapi::Color background_cpp = {};
+    if (!try_to_cpp_color(background, background_cpp)) {
+        return false;
+    }
+    nativeapi::Color foreground_cpp = {};
+    if (!try_to_cpp_color(foreground, foreground_cpp)) {
+        return false;
+    }
     return self->SetTitleBarColors(background_cpp, foreground_cpp);
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_window_set_title_bar_colors: unexpected exception: " << e.what());
@@ -1760,7 +1790,10 @@ void native_window_set_background_color(native_window_t window, native_color_t c
     return;
   }
   try {
-    auto color_cpp = to_cpp_color(color);
+    nativeapi::Color color_cpp = {};
+    if (!try_to_cpp_color(color, color_cpp)) {
+        return;
+    }
     self->SetBackgroundColor(color_cpp);
     return;
   } catch (const std::exception& e) {
@@ -2077,7 +2110,10 @@ bool native_window_show_system_menu(native_window_t window, native_point_t posit
     return false;
   }
   try {
-    auto position_cpp = to_cpp_point(position);
+    nativeapi::Point position_cpp = {};
+    if (!try_to_cpp_point(position, position_cpp)) {
+        return false;
+    }
     return self->ShowSystemMenu(position_cpp);
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_window_show_system_menu: unexpected exception: " << e.what());
@@ -2106,7 +2142,10 @@ bool native_window_set_maximize_button_bounds(native_window_t window, native_rec
     return false;
   }
   try {
-    auto bounds_cpp = to_cpp_rectangle(bounds);
+    nativeapi::Rectangle bounds_cpp = {};
+    if (!try_to_cpp_rectangle(bounds, bounds_cpp)) {
+        return false;
+    }
     return self->SetMaximizeButtonBounds(bounds_cpp);
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_window_set_maximize_button_bounds: unexpected exception: " << e.what());

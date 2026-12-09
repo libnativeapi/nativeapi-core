@@ -209,8 +209,8 @@ inline native_shortcut_options_t to_c_shortcut_options(const nativeapi::Shortcut
   return result;
 }
 
-inline nativeapi::ShortcutOptions to_cpp_shortcut_options(const native_shortcut_options_t& value) {
-  nativeapi::ShortcutOptions result = {};
+inline bool try_to_cpp_shortcut_options(const native_shortcut_options_t& value, nativeapi::ShortcutOptions& result) {
+  result = {};
   result.accelerator = value.accelerator ? value.accelerator : "";
   auto callback_holder = nativeapi::capi::UserData::Make(value.callback_user_data, value.callback_release_user_data);
   if (value.callback) {
@@ -220,6 +220,12 @@ inline nativeapi::ShortcutOptions to_cpp_shortcut_options(const native_shortcut_
   result.description = value.description ? value.description : "";
   result.scope = to_cpp_shortcut_scope(value.scope);
   result.enabled = value.enabled;
+  return true;
+}
+
+inline nativeapi::ShortcutOptions to_cpp_shortcut_options(const native_shortcut_options_t& value) {
+  nativeapi::ShortcutOptions result = {};
+  (void)try_to_cpp_shortcut_options(value, result);
   return result;
 }
 

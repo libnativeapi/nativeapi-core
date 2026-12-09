@@ -6,7 +6,7 @@ Application::~Application() {
   ShutdownEmitter();
   InvalidateQuitRequest();
 }
-// The JavaScript host owns the event loop; never block it or terminate the host.
+// The WASI host owns the process lifecycle; never block or terminate it.
 int Application::Run() {
   return 0;
 }

@@ -3,7 +3,7 @@
 namespace nativeapi {
 namespace {
 
-class WebAssemblyUrlOpenerImpl final : public UrlOpener::Impl {
+class WasiUrlOpenerImpl final : public UrlOpener::Impl {
  public:
   bool IsSupported() const override { return false; }
 
@@ -12,14 +12,14 @@ class WebAssemblyUrlOpenerImpl final : public UrlOpener::Impl {
     UrlOpenResult result;
     result.success = false;
     result.error_code = UrlOpenErrorCode::kUnsupportedPlatform;
-    result.error_message = "URL opening is not implemented on WebAssembly in this native layer.";
+    result.error_message = "URL opening is not supported on WASI.";
     return result;
   }
 };
 
 }  // namespace
 
-UrlOpener::UrlOpener() : pimpl_(std::make_unique<WebAssemblyUrlOpenerImpl>()) {}
+UrlOpener::UrlOpener() : pimpl_(std::make_unique<WasiUrlOpenerImpl>()) {}
 
 UrlOpener::~UrlOpener() = default;
 

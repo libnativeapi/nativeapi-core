@@ -303,7 +303,10 @@ void native_clipboard_read_format_base64(const char* format, native_clipboard_re
 
 bool native_clipboard_write(native_clipboard_data_t data) {
   try {
-    auto data_cpp = to_cpp_clipboard_data(data);
+    nativeapi::ClipboardData data_cpp = {};
+    if (!try_to_cpp_clipboard_data(data, data_cpp)) {
+        return false;
+    }
     return nativeapi::Clipboard::GetInstance().Write(data_cpp);
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_write: unexpected exception: " << e.what());

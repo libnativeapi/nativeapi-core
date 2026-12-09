@@ -1,0 +1,61 @@
+#pragma once
+
+#include_next <thread>
+
+#if defined(_LIBCPP_HAS_THREADS) && _LIBCPP_HAS_THREADS == 0
+
+#include <iosfwd>
+#include <utility>
+
+_LIBCPP_BEGIN_NAMESPACE_STD
+
+class thread {
+ public:
+  class id {
+   public:
+    constexpr id() noexcept = default;
+    friend constexpr bool operator==(id, id) noexcept { return true; }
+    friend constexpr bool operator!=(id, id) noexcept { return false; }
+    friend constexpr bool operator<(id, id) noexcept { return false; }
+    friend constexpr bool operator<=(id, id) noexcept { return true; }
+    friend constexpr bool operator>(id, id) noexcept { return false; }
+    friend constexpr bool operator>=(id, id) noexcept { return true; }
+
+    template <class CharT, class Traits>
+    friend basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, id) {
+      return os << 0;
+    }
+  };
+
+  thread() noexcept = default;
+
+  template <class Fn, class... Args>
+  explicit thread(Fn&&, Args&&...) noexcept {}
+
+  ~thread() = default;
+  thread(const thread&) = delete;
+  thread& operator=(const thread&) = delete;
+  thread(thread&&) noexcept = default;
+  thread& operator=(thread&&) noexcept = default;
+
+  bool joinable() const noexcept { return false; }
+  id get_id() const noexcept { return {}; }
+  void join() noexcept {}
+  void detach() noexcept {}
+
+  static unsigned int hardware_concurrency() noexcept { return 1; }
+};
+
+namespace this_thread {
+
+inline thread::id get_id() noexcept {
+  return {};
+}
+
+inline void yield() noexcept {}
+
+}  // namespace this_thread
+
+_LIBCPP_END_NAMESPACE_STD
+
+#endif

@@ -211,11 +211,17 @@ inline native_screen_recording_options_t to_c_screen_recording_options(const nat
   return result;
 }
 
-inline nativeapi::ScreenRecordingOptions to_cpp_screen_recording_options(const native_screen_recording_options_t& value) {
-  nativeapi::ScreenRecordingOptions result = {};
-  result.capture = to_cpp_screen_capture_options(value.capture);
+inline bool try_to_cpp_screen_recording_options(const native_screen_recording_options_t& value, nativeapi::ScreenRecordingOptions& result) {
+  result = {};
+  if (!try_to_cpp_screen_capture_options(value.capture, result.capture)) return false;
   result.frame_rate = value.frame_rate;
   result.video_bitrate = value.video_bitrate;
+  return true;
+}
+
+inline nativeapi::ScreenRecordingOptions to_cpp_screen_recording_options(const native_screen_recording_options_t& value) {
+  nativeapi::ScreenRecordingOptions result = {};
+  (void)try_to_cpp_screen_recording_options(value, result);
   return result;
 }
 

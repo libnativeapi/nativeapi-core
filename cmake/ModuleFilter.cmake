@@ -165,7 +165,8 @@ function(nativeapi_filter_modules src_root common_var capi_var platform_var defi
     foreach(_rel IN LISTS _all_rel_sources)
       if(_rel MATCHES "^foundation/" OR
          "${_rel}" STREQUAL "capi/common_c.cpp" OR
-         "${_rel}" STREQUAL "capi/string_utils_c.cpp")
+         "${_rel}" STREQUAL "capi/string_utils_c.cpp" OR
+         "${_rel}" STREQUAL "platform/wasi/wasi_runtime.cpp")
         list(APPEND _queue "${_rel}")
         list(APPEND _visited "${_rel}")
       endif()

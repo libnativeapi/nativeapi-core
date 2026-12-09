@@ -110,11 +110,17 @@ inline native_url_open_result_t to_c_url_open_result(const nativeapi::UrlOpenRes
   return result;
 }
 
-inline nativeapi::UrlOpenResult to_cpp_url_open_result(const native_url_open_result_t& value) {
-  nativeapi::UrlOpenResult result = {};
+inline bool try_to_cpp_url_open_result(const native_url_open_result_t& value, nativeapi::UrlOpenResult& result) {
+  result = {};
   result.success = value.success;
   result.error_code = to_cpp_url_open_error_code(value.error_code);
   result.error_message = value.error_message ? value.error_message : "";
+  return true;
+}
+
+inline nativeapi::UrlOpenResult to_cpp_url_open_result(const native_url_open_result_t& value) {
+  nativeapi::UrlOpenResult result = {};
+  (void)try_to_cpp_url_open_result(value, result);
   return result;
 }
 

@@ -757,7 +757,10 @@ bool native_window_taskbar_start_flashing(native_window_taskbar_t window_taskbar
     return false;
   }
   try {
-    auto options_cpp = to_cpp_taskbar_flash_options(options);
+    nativeapi::TaskbarFlashOptions options_cpp = {};
+    if (!try_to_cpp_taskbar_flash_options(options, options_cpp)) {
+        return false;
+    }
     return self->StartFlashing(options_cpp);
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_window_taskbar_start_flashing: unexpected exception: " << e.what());

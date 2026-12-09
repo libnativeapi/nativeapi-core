@@ -76,7 +76,10 @@ native_window_t native_window_manager_get_current(void) {
 
 native_window_t native_window_manager_get_window_at_point(native_point_t point, native_window_id_t excluded_window_id) {
   try {
-    auto point_cpp = to_cpp_point(point);
+    nativeapi::Point point_cpp = {};
+    if (!try_to_cpp_point(point, point_cpp)) {
+        return 0;
+    }
     return nativeapi::HandleTable::GetInstance().Insert(nativeapi::WindowManager::GetInstance().GetWindowAtPoint(point_cpp, excluded_window_id));
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_window_manager_get_window_at_point: unexpected exception: " << e.what());

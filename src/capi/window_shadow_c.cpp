@@ -41,7 +41,10 @@ void native_window_shadow_set_color(native_window_shadow_t window_shadow, native
     return;
   }
   try {
-    auto color_cpp = to_cpp_color(color);
+    nativeapi::Color color_cpp = {};
+    if (!try_to_cpp_color(color, color_cpp)) {
+        return;
+    }
     self->SetColor(color_cpp);
     return;
   } catch (const std::exception& e) {
@@ -111,7 +114,10 @@ bool native_window_shadow_set_offset(native_window_shadow_t window_shadow, nativ
     return false;
   }
   try {
-    auto offset_cpp = to_cpp_point(offset);
+    nativeapi::Point offset_cpp = {};
+    if (!try_to_cpp_point(offset, offset_cpp)) {
+        return false;
+    }
     return self->SetOffset(offset_cpp);
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_window_shadow_set_offset: unexpected exception: " << e.what());

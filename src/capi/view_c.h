@@ -692,10 +692,16 @@ inline native_text_range_t to_c_text_range(const nativeapi::TextRange& value) {
   return result;
 }
 
-inline nativeapi::TextRange to_cpp_text_range(const native_text_range_t& value) {
-  nativeapi::TextRange result = {};
+inline bool try_to_cpp_text_range(const native_text_range_t& value, nativeapi::TextRange& result) {
+  result = {};
   result.start = value.start;
   result.length = value.length;
+  return true;
+}
+
+inline nativeapi::TextRange to_cpp_text_range(const native_text_range_t& value) {
+  nativeapi::TextRange result = {};
+  (void)try_to_cpp_text_range(value, result);
   return result;
 }
 
