@@ -47,8 +47,9 @@ struct Policy : std::enable_shared_from_this<Policy> {
       ticket = ++sequence;
       queue.emplace_back(ticket, std::move(work));
     }
-    if (PostMessageW(hwnd, CompletionMessage(), static_cast<uint32_t>(id),
-                     static_cast<uint32_t>(id >> 32)))
+    const uint64_t encoded_id = static_cast<uint64_t>(id);
+    if (PostMessageW(hwnd, CompletionMessage(), static_cast<uint32_t>(encoded_id),
+                     static_cast<uint32_t>(encoded_id >> 32)))
       return true;
     std::lock_guard<std::mutex> lock(mutex);
     queue.erase(std::remove_if(queue.begin(), queue.end(),
@@ -135,9 +136,9 @@ CloseProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp, UINT_PTR subclass, DWOR
     return result;
   }
   if (message == CompletionMessage()) {
-    const auto id = static_cast<WindowId>(static_cast<uint32_t>(wp)) |
-                    (static_cast<WindowId>(static_cast<uint32_t>(lp)) << 32);
-    if (id == policy->id)
+    const uint64_t decoded_id = static_cast<uint64_t>(static_cast<uint32_t>(wp)) |
+                                (static_cast<uint64_t>(static_cast<uint32_t>(lp)) << 32);
+    if (decoded_id == static_cast<uint64_t>(policy->id))
       policy->Drain();
     return 0;
   }
@@ -255,8 +256,10 @@ LRESULT CALLBACK WindowTaskProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     if (entry != registry.actors.end()) {
       actor = entry->second;
       if (message == WindowTaskMessage()) {
-        WindowId identity = static_cast<uint32_t>(wp) | (WindowId(static_cast<uint32_t>(lp)) << 32);
-        ours = identity == actor->identity;
+        const uint64_t decoded_identity =
+            static_cast<uint64_t>(static_cast<uint32_t>(wp)) |
+            (static_cast<uint64_t>(static_cast<uint32_t>(lp)) << 32);
+        ours = decoded_identity == static_cast<uint64_t>(actor->identity);
         if (ours)
           work.swap(actor->jobs);
       } else if (message == WM_NCDESTROY) {
@@ -320,8 +323,9 @@ bool Window::DispatchWindowTask(std::function<void()> task) {
   if (actor->identity != identity)
     return false;
   actor->jobs.push_back(std::move(task));
-  if (PostMessageW(hwnd, WindowTaskMessage(), static_cast<uint32_t>(identity),
-                   static_cast<uint32_t>(identity >> 32)))
+  const uint64_t encoded_identity = static_cast<uint64_t>(identity);
+  if (PostMessageW(hwnd, WindowTaskMessage(), static_cast<uint32_t>(encoded_identity),
+                   static_cast<uint32_t>(encoded_identity >> 32)))
     return true;
   actor->jobs.pop_back();
   return false;
