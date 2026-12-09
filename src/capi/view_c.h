@@ -4,6 +4,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "common_c.h"
@@ -53,10 +54,50 @@ typedef enum {
   NATIVE_VIEW_BACKEND_WIN_UI3 = 1,
 } native_view_backend_t;
 
+typedef enum {
+  NATIVE_VIEW_POINTER_EVENT_KIND_DOWN = 0,
+  NATIVE_VIEW_POINTER_EVENT_KIND_MOVE = 1,
+  NATIVE_VIEW_POINTER_EVENT_KIND_UP = 2,
+  NATIVE_VIEW_POINTER_EVENT_KIND_CANCEL = 3,
+  NATIVE_VIEW_POINTER_EVENT_KIND_ENTER = 4,
+  NATIVE_VIEW_POINTER_EVENT_KIND_LEAVE = 5,
+  NATIVE_VIEW_POINTER_EVENT_KIND_SECONDARY_DOWN = 6,
+} native_view_pointer_event_kind_t;
+
 typedef struct {
   unsigned long start;
   unsigned long length;
 } native_text_range_t;
+
+typedef struct {
+  char* font_family;
+  double font_size;
+  int font_weight;
+  bool italic;
+  double max_width;
+  int line_limit;
+  double line_spacing;
+  double tracking;
+} native_text_measure_options_t;
+
+typedef struct {
+  native_view_id_t view_id;
+  native_rectangle_t frame;
+} native_view_frame_update_t;
+
+typedef struct {
+  char* text;
+  char* font_family;
+  double font_size;
+  int font_weight;
+  bool italic;
+  bool underline;
+  bool strikethrough;
+  bool has_foreground;
+  native_color_t foreground;
+  double tracking;
+  int link_index;
+} native_text_run_t;
 
 /// Opaque View handle.
 ///
@@ -140,6 +181,9 @@ typedef enum {
   NATIVE_VIEW_EVENT_TYPE_TEXT_FIELD_SUBMITTED = 4,
   NATIVE_VIEW_EVENT_TYPE_UPDATING = 5,
   NATIVE_VIEW_EVENT_TYPE_RESIZED = 6,
+  NATIVE_VIEW_EVENT_TYPE_POINTER = 7,
+  NATIVE_VIEW_EVENT_TYPE_SCROLL = 8,
+  NATIVE_VIEW_EVENT_TYPE_KEY = 9,
 } native_view_event_type_t;
 
 /// One ViewEvent, tagged by its concrete type.
@@ -156,6 +200,25 @@ typedef struct {
     struct {
       native_size_t new_size;
     } resized;
+    struct {
+      native_view_pointer_event_kind_t kind;
+      double root_x;
+      double root_y;
+      int modifiers;
+    } pointer;
+    struct {
+      double root_x;
+      double root_y;
+      double delta_x;
+      double delta_y;
+      int modifiers;
+    } scroll;
+    struct {
+      int key_code;
+      bool key_down;
+      int modifiers;
+      char* characters;
+    } key;
   } data;
 } native_view_event_t;
 
@@ -165,6 +228,18 @@ typedef void (*native_view_event_callback_t_async)(const native_view_event_t* ev
 /// Frees everything the struct owns.
 FFI_PLUGIN_EXPORT
 void native_text_range_free(native_text_range_t* value);
+
+/// Frees everything the struct owns.
+FFI_PLUGIN_EXPORT
+void native_text_measure_options_free(native_text_measure_options_t* value);
+
+/// Frees everything the struct owns.
+FFI_PLUGIN_EXPORT
+void native_view_frame_update_free(native_view_frame_update_t* value);
+
+/// Frees everything the struct owns.
+FFI_PLUGIN_EXPORT
+void native_text_run_free(native_text_run_t* value);
 
 /// Creates a View instance; release it with native_view_free().
 FFI_PLUGIN_EXPORT
@@ -194,6 +269,12 @@ void native_view_end_updates(bool redraw);
 
 FFI_PLUGIN_EXPORT
 bool native_view_is_updating(void);
+
+FFI_PLUGIN_EXPORT
+void native_view_set_frames(const native_view_frame_update_t* updates, size_t updates_count);
+
+FFI_PLUGIN_EXPORT
+native_size_t native_view_measure_text(const char* text, native_text_measure_options_t options);
 
 FFI_PLUGIN_EXPORT
 bool native_view_request_update(native_view_t view);
@@ -248,6 +329,9 @@ void native_view_set_frame(native_view_t view, native_rectangle_t frame);
 
 FFI_PLUGIN_EXPORT
 native_rectangle_t native_view_get_frame(native_view_t view);
+
+FFI_PLUGIN_EXPORT
+native_rectangle_t native_view_get_bounds_in_root(native_view_t view);
 
 FFI_PLUGIN_EXPORT
 void native_view_set_preferred_size(native_view_t view, native_size_t size);
@@ -305,6 +389,54 @@ void native_view_set_background_color(native_view_t view, native_color_t color);
 
 FFI_PLUGIN_EXPORT
 native_color_t native_view_get_background_color(native_view_t view);
+
+FFI_PLUGIN_EXPORT
+void native_view_set_border(native_view_t view, native_color_t color, double width);
+
+FFI_PLUGIN_EXPORT
+native_color_t native_view_get_border_color(native_view_t view);
+
+FFI_PLUGIN_EXPORT
+double native_view_get_border_width(native_view_t view);
+
+FFI_PLUGIN_EXPORT
+void native_view_set_corner_radius(native_view_t view, double radius);
+
+FFI_PLUGIN_EXPORT
+double native_view_get_corner_radius(native_view_t view);
+
+FFI_PLUGIN_EXPORT
+void native_view_set_opacity(native_view_t view, double opacity);
+
+FFI_PLUGIN_EXPORT
+double native_view_get_opacity(native_view_t view);
+
+FFI_PLUGIN_EXPORT
+void native_view_set_clip_to_bounds(native_view_t view, bool is_clip_to_bounds);
+
+FFI_PLUGIN_EXPORT
+bool native_view_is_clip_to_bounds(native_view_t view);
+
+FFI_PLUGIN_EXPORT
+void native_view_set_hit_test_visible(native_view_t view, bool is_hit_test_visible);
+
+FFI_PLUGIN_EXPORT
+bool native_view_is_hit_test_visible(native_view_t view);
+
+FFI_PLUGIN_EXPORT
+void native_view_set_shadow(native_view_t view, native_color_t color, double radius, double offset_x, double offset_y);
+
+FFI_PLUGIN_EXPORT
+void native_view_clear_shadow(native_view_t view);
+
+FFI_PLUGIN_EXPORT
+bool native_view_has_shadow(native_view_t view);
+
+FFI_PLUGIN_EXPORT
+void native_view_set_transform(native_view_t view, double scale_x, double scale_y, double rotation_degrees);
+
+FFI_PLUGIN_EXPORT
+void native_view_reset_transform(native_view_t view);
 
 FFI_PLUGIN_EXPORT
 void native_view_set_tooltip(native_view_t view, const char* tooltip);
@@ -402,6 +534,30 @@ void native_label_set_text_alignment(native_label_t label, native_text_alignment
 
 FFI_PLUGIN_EXPORT
 native_text_alignment_t native_label_get_text_alignment(native_label_t label);
+
+FFI_PLUGIN_EXPORT
+void native_label_set_line_limit(native_label_t label, int limit);
+
+FFI_PLUGIN_EXPORT
+int native_label_get_line_limit(native_label_t label);
+
+FFI_PLUGIN_EXPORT
+void native_label_set_line_spacing(native_label_t label, double spacing);
+
+FFI_PLUGIN_EXPORT
+double native_label_get_line_spacing(native_label_t label);
+
+FFI_PLUGIN_EXPORT
+void native_label_set_tracking(native_label_t label, double tracking);
+
+FFI_PLUGIN_EXPORT
+double native_label_get_tracking(native_label_t label);
+
+FFI_PLUGIN_EXPORT
+void native_label_set_text_runs(native_label_t label, const native_text_run_t* runs, size_t runs_count);
+
+FFI_PLUGIN_EXPORT
+void native_label_clear_text_runs(native_label_t label);
 
 /// Releases the caller's reference. Safe to call with an invalid or
 /// already-released handle.
@@ -578,8 +734,16 @@ inline native_text_alignment_t to_c_text_alignment(nativeapi::TextAlignment valu
 inline nativeapi::TextAlignment to_cpp_text_alignment(native_text_alignment_t value);
 inline native_view_backend_t to_c_view_backend(nativeapi::ViewBackend value);
 inline nativeapi::ViewBackend to_cpp_view_backend(native_view_backend_t value);
+inline native_view_pointer_event_kind_t to_c_view_pointer_event_kind(nativeapi::ViewPointerEventKind value);
+inline nativeapi::ViewPointerEventKind to_cpp_view_pointer_event_kind(native_view_pointer_event_kind_t value);
 inline native_text_range_t to_c_text_range(const nativeapi::TextRange& value);
 inline nativeapi::TextRange to_cpp_text_range(const native_text_range_t& value);
+inline native_text_measure_options_t to_c_text_measure_options(const nativeapi::TextMeasureOptions& value);
+inline nativeapi::TextMeasureOptions to_cpp_text_measure_options(const native_text_measure_options_t& value);
+inline native_view_frame_update_t to_c_view_frame_update(const nativeapi::ViewFrameUpdate& value);
+inline nativeapi::ViewFrameUpdate to_cpp_view_frame_update(const native_view_frame_update_t& value);
+inline native_text_run_t to_c_text_run(const nativeapi::TextRun& value);
+inline nativeapi::TextRun to_cpp_text_run(const native_text_run_t& value);
 
 inline native_view_layout_t to_c_view_layout(nativeapi::ViewLayout value) {
   switch (value) {
@@ -685,6 +849,48 @@ inline nativeapi::ViewBackend to_cpp_view_backend(native_view_backend_t value) {
   }
 }
 
+inline native_view_pointer_event_kind_t to_c_view_pointer_event_kind(nativeapi::ViewPointerEventKind value) {
+  switch (value) {
+    case nativeapi::ViewPointerEventKind::Down:
+      return NATIVE_VIEW_POINTER_EVENT_KIND_DOWN;
+    case nativeapi::ViewPointerEventKind::Move:
+      return NATIVE_VIEW_POINTER_EVENT_KIND_MOVE;
+    case nativeapi::ViewPointerEventKind::Up:
+      return NATIVE_VIEW_POINTER_EVENT_KIND_UP;
+    case nativeapi::ViewPointerEventKind::Cancel:
+      return NATIVE_VIEW_POINTER_EVENT_KIND_CANCEL;
+    case nativeapi::ViewPointerEventKind::Enter:
+      return NATIVE_VIEW_POINTER_EVENT_KIND_ENTER;
+    case nativeapi::ViewPointerEventKind::Leave:
+      return NATIVE_VIEW_POINTER_EVENT_KIND_LEAVE;
+    case nativeapi::ViewPointerEventKind::SecondaryDown:
+      return NATIVE_VIEW_POINTER_EVENT_KIND_SECONDARY_DOWN;
+    default:
+      return NATIVE_VIEW_POINTER_EVENT_KIND_DOWN;
+  }
+}
+
+inline nativeapi::ViewPointerEventKind to_cpp_view_pointer_event_kind(native_view_pointer_event_kind_t value) {
+  switch (value) {
+    case NATIVE_VIEW_POINTER_EVENT_KIND_DOWN:
+      return nativeapi::ViewPointerEventKind::Down;
+    case NATIVE_VIEW_POINTER_EVENT_KIND_MOVE:
+      return nativeapi::ViewPointerEventKind::Move;
+    case NATIVE_VIEW_POINTER_EVENT_KIND_UP:
+      return nativeapi::ViewPointerEventKind::Up;
+    case NATIVE_VIEW_POINTER_EVENT_KIND_CANCEL:
+      return nativeapi::ViewPointerEventKind::Cancel;
+    case NATIVE_VIEW_POINTER_EVENT_KIND_ENTER:
+      return nativeapi::ViewPointerEventKind::Enter;
+    case NATIVE_VIEW_POINTER_EVENT_KIND_LEAVE:
+      return nativeapi::ViewPointerEventKind::Leave;
+    case NATIVE_VIEW_POINTER_EVENT_KIND_SECONDARY_DOWN:
+      return nativeapi::ViewPointerEventKind::SecondaryDown;
+    default:
+      return static_cast<nativeapi::ViewPointerEventKind>(value);
+  }
+}
+
 inline native_text_range_t to_c_text_range(const nativeapi::TextRange& value) {
   native_text_range_t result = {};
   result.start = value.start;
@@ -702,6 +908,96 @@ inline bool try_to_cpp_text_range(const native_text_range_t& value, nativeapi::T
 inline nativeapi::TextRange to_cpp_text_range(const native_text_range_t& value) {
   nativeapi::TextRange result = {};
   (void)try_to_cpp_text_range(value, result);
+  return result;
+}
+
+inline native_text_measure_options_t to_c_text_measure_options(const nativeapi::TextMeasureOptions& value) {
+  native_text_measure_options_t result = {};
+  result.font_family = to_c_str(value.font_family);
+  result.font_size = value.font_size;
+  result.font_weight = value.font_weight;
+  result.italic = value.italic;
+  result.max_width = value.max_width;
+  result.line_limit = value.line_limit;
+  result.line_spacing = value.line_spacing;
+  result.tracking = value.tracking;
+  return result;
+}
+
+inline bool try_to_cpp_text_measure_options(const native_text_measure_options_t& value, nativeapi::TextMeasureOptions& result) {
+  result = {};
+  result.font_family = value.font_family ? value.font_family : "";
+  result.font_size = value.font_size;
+  result.font_weight = value.font_weight;
+  result.italic = value.italic;
+  result.max_width = value.max_width;
+  result.line_limit = value.line_limit;
+  result.line_spacing = value.line_spacing;
+  result.tracking = value.tracking;
+  return true;
+}
+
+inline nativeapi::TextMeasureOptions to_cpp_text_measure_options(const native_text_measure_options_t& value) {
+  nativeapi::TextMeasureOptions result = {};
+  (void)try_to_cpp_text_measure_options(value, result);
+  return result;
+}
+
+inline native_view_frame_update_t to_c_view_frame_update(const nativeapi::ViewFrameUpdate& value) {
+  native_view_frame_update_t result = {};
+  result.view_id = value.view_id;
+  result.frame = to_c_rectangle(value.frame);
+  return result;
+}
+
+inline bool try_to_cpp_view_frame_update(const native_view_frame_update_t& value, nativeapi::ViewFrameUpdate& result) {
+  result = {};
+  result.view_id = value.view_id;
+  if (!try_to_cpp_rectangle(value.frame, result.frame)) return false;
+  return true;
+}
+
+inline nativeapi::ViewFrameUpdate to_cpp_view_frame_update(const native_view_frame_update_t& value) {
+  nativeapi::ViewFrameUpdate result = {};
+  (void)try_to_cpp_view_frame_update(value, result);
+  return result;
+}
+
+inline native_text_run_t to_c_text_run(const nativeapi::TextRun& value) {
+  native_text_run_t result = {};
+  result.text = to_c_str(value.text);
+  result.font_family = to_c_str(value.font_family);
+  result.font_size = value.font_size;
+  result.font_weight = value.font_weight;
+  result.italic = value.italic;
+  result.underline = value.underline;
+  result.strikethrough = value.strikethrough;
+  result.has_foreground = value.has_foreground;
+  result.foreground = to_c_color(value.foreground);
+  result.tracking = value.tracking;
+  result.link_index = value.link_index;
+  return result;
+}
+
+inline bool try_to_cpp_text_run(const native_text_run_t& value, nativeapi::TextRun& result) {
+  result = {};
+  result.text = value.text ? value.text : "";
+  result.font_family = value.font_family ? value.font_family : "";
+  result.font_size = value.font_size;
+  result.font_weight = value.font_weight;
+  result.italic = value.italic;
+  result.underline = value.underline;
+  result.strikethrough = value.strikethrough;
+  result.has_foreground = value.has_foreground;
+  if (!try_to_cpp_color(value.foreground, result.foreground)) return false;
+  result.tracking = value.tracking;
+  result.link_index = value.link_index;
+  return true;
+}
+
+inline nativeapi::TextRun to_cpp_text_run(const native_text_run_t& value) {
+  nativeapi::TextRun result = {};
+  (void)try_to_cpp_text_run(value, result);
   return result;
 }
 

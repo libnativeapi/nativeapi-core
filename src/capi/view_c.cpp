@@ -33,6 +33,32 @@ void native_text_range_free(native_text_range_t* value) {
   }
 }
 
+void native_text_measure_options_free(native_text_measure_options_t* value) {
+  if (!value) {
+    return;
+  }
+  free_c_str(value->font_family);
+  value->font_family = nullptr;
+}
+
+void native_view_frame_update_free(native_view_frame_update_t* value) {
+  if (!value) {
+    return;
+  }
+  native_rectangle_free(&value->frame);
+}
+
+void native_text_run_free(native_text_run_t* value) {
+  if (!value) {
+    return;
+  }
+  free_c_str(value->text);
+  value->text = nullptr;
+  free_c_str(value->font_family);
+  value->font_family = nullptr;
+  native_color_free(&value->foreground);
+}
+
 native_view_t native_view_create(void) {
   try {
     return nativeapi::HandleTable::GetInstance().Insert(
@@ -142,6 +168,50 @@ bool native_view_is_updating(void) {
   } catch (...) {
     NATIVEAPI_LOG_ERROR("CApi", "native_view_is_updating: unexpected exception");
     return false;
+  }
+}
+
+void native_view_set_frames(const native_view_frame_update_t* updates, size_t updates_count) {
+  try {
+    if (updates_count > 0 && !updates) {
+        return;
+    }
+    std::vector<nativeapi::ViewFrameUpdate> updates_cpp;
+    updates_cpp.reserve(updates_count);
+    for (size_t i = 0; i < updates_count; ++i) {
+      updates_cpp.emplace_back();
+      if (!try_to_cpp_view_frame_update(updates[i], updates_cpp.back())) {
+          return;
+      }
+    }
+    nativeapi::View::SetFrames(updates_cpp);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_frames: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_frames: unexpected exception");
+    return;
+  }
+}
+
+native_size_t native_view_measure_text(const char* text, native_text_measure_options_t options) {
+  try {
+    nativeapi::TextMeasureOptions options_cpp = {};
+    if (!try_to_cpp_text_measure_options(options, options_cpp)) {
+        native_size_t result = {};
+        return result;
+    }
+    const auto cpp_result = nativeapi::View::MeasureText(std::string(text ? text : ""), options_cpp);
+    return to_c_size(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_measure_text: unexpected exception: " << e.what());
+    native_size_t result = {};
+    return result;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_measure_text: unexpected exception");
+    native_size_t result = {};
+    return result;
   }
 }
 
@@ -444,6 +514,26 @@ native_rectangle_t native_view_get_frame(native_view_t view) {
     return result;
   } catch (...) {
     NATIVEAPI_LOG_ERROR("CApi", "native_view_get_frame: unexpected exception");
+    native_rectangle_t result = {};
+    return result;
+  }
+}
+
+native_rectangle_t native_view_get_bounds_in_root(native_view_t view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+  if (!self) {
+    native_rectangle_t result = {};
+    return result;
+  }
+  try {
+    const auto cpp_result = self->GetBoundsInRoot();
+    return to_c_rectangle(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_bounds_in_root: unexpected exception: " << e.what());
+    native_rectangle_t result = {};
+    return result;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_bounds_in_root: unexpected exception");
     native_rectangle_t result = {};
     return result;
   }
@@ -787,6 +877,283 @@ native_color_t native_view_get_background_color(native_view_t view) {
     NATIVEAPI_LOG_ERROR("CApi", "native_view_get_background_color: unexpected exception");
     native_color_t result = {};
     return result;
+  }
+}
+
+void native_view_set_border(native_view_t view, native_color_t color, double width) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+  if (!self) {
+    return;
+  }
+  try {
+    nativeapi::Color color_cpp = {};
+    if (!try_to_cpp_color(color, color_cpp)) {
+        return;
+    }
+    self->SetBorder(color_cpp, width);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_border: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_border: unexpected exception");
+    return;
+  }
+}
+
+native_color_t native_view_get_border_color(native_view_t view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+  if (!self) {
+    native_color_t result = {};
+    return result;
+  }
+  try {
+    const auto cpp_result = self->GetBorderColor();
+    return to_c_color(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_border_color: unexpected exception: " << e.what());
+    native_color_t result = {};
+    return result;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_border_color: unexpected exception");
+    native_color_t result = {};
+    return result;
+  }
+}
+
+double native_view_get_border_width(native_view_t view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+  if (!self) {
+    return 0;
+  }
+  try {
+    return self->GetBorderWidth();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_border_width: unexpected exception: " << e.what());
+    return 0;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_border_width: unexpected exception");
+    return 0;
+  }
+}
+
+void native_view_set_corner_radius(native_view_t view, double radius) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+  if (!self) {
+    return;
+  }
+  try {
+    self->SetCornerRadius(radius);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_corner_radius: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_corner_radius: unexpected exception");
+    return;
+  }
+}
+
+double native_view_get_corner_radius(native_view_t view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+  if (!self) {
+    return 0;
+  }
+  try {
+    return self->GetCornerRadius();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_corner_radius: unexpected exception: " << e.what());
+    return 0;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_corner_radius: unexpected exception");
+    return 0;
+  }
+}
+
+void native_view_set_opacity(native_view_t view, double opacity) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+  if (!self) {
+    return;
+  }
+  try {
+    self->SetOpacity(opacity);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_opacity: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_opacity: unexpected exception");
+    return;
+  }
+}
+
+double native_view_get_opacity(native_view_t view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+  if (!self) {
+    return 0;
+  }
+  try {
+    return self->GetOpacity();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_opacity: unexpected exception: " << e.what());
+    return 0;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_opacity: unexpected exception");
+    return 0;
+  }
+}
+
+void native_view_set_clip_to_bounds(native_view_t view, bool is_clip_to_bounds) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+  if (!self) {
+    return;
+  }
+  try {
+    self->SetClipToBounds(is_clip_to_bounds);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_clip_to_bounds: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_clip_to_bounds: unexpected exception");
+    return;
+  }
+}
+
+bool native_view_is_clip_to_bounds(native_view_t view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->IsClipToBounds();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_clip_to_bounds: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_clip_to_bounds: unexpected exception");
+    return false;
+  }
+}
+
+void native_view_set_hit_test_visible(native_view_t view, bool is_hit_test_visible) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+  if (!self) {
+    return;
+  }
+  try {
+    self->SetHitTestVisible(is_hit_test_visible);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_hit_test_visible: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_hit_test_visible: unexpected exception");
+    return;
+  }
+}
+
+bool native_view_is_hit_test_visible(native_view_t view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->IsHitTestVisible();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_hit_test_visible: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_hit_test_visible: unexpected exception");
+    return false;
+  }
+}
+
+void native_view_set_shadow(native_view_t view, native_color_t color, double radius, double offset_x, double offset_y) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+  if (!self) {
+    return;
+  }
+  try {
+    nativeapi::Color color_cpp = {};
+    if (!try_to_cpp_color(color, color_cpp)) {
+        return;
+    }
+    self->SetShadow(color_cpp, radius, offset_x, offset_y);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_shadow: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_shadow: unexpected exception");
+    return;
+  }
+}
+
+void native_view_clear_shadow(native_view_t view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+  if (!self) {
+    return;
+  }
+  try {
+    self->ClearShadow();
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_clear_shadow: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_clear_shadow: unexpected exception");
+    return;
+  }
+}
+
+bool native_view_has_shadow(native_view_t view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->HasShadow();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_has_shadow: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_has_shadow: unexpected exception");
+    return false;
+  }
+}
+
+void native_view_set_transform(native_view_t view, double scale_x, double scale_y, double rotation_degrees) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+  if (!self) {
+    return;
+  }
+  try {
+    self->SetTransform(scale_x, scale_y, rotation_degrees);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_transform: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_transform: unexpected exception");
+    return;
+  }
+}
+
+void native_view_reset_transform(native_view_t view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+  if (!self) {
+    return;
+  }
+  try {
+    self->ResetTransform();
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_reset_transform: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_reset_transform: unexpected exception");
+    return;
   }
 }
 
@@ -1241,6 +1608,150 @@ native_text_alignment_t native_label_get_text_alignment(native_label_t label) {
   } catch (...) {
     NATIVEAPI_LOG_ERROR("CApi", "native_label_get_text_alignment: unexpected exception");
     return (native_text_alignment_t)NATIVE_TEXT_ALIGNMENT_START;
+  }
+}
+
+void native_label_set_line_limit(native_label_t label, int limit) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
+  if (!self) {
+    return;
+  }
+  try {
+    self->SetLineLimit(limit);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_line_limit: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_line_limit: unexpected exception");
+    return;
+  }
+}
+
+int native_label_get_line_limit(native_label_t label) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
+  if (!self) {
+    return 0;
+  }
+  try {
+    return self->GetLineLimit();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_line_limit: unexpected exception: " << e.what());
+    return 0;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_line_limit: unexpected exception");
+    return 0;
+  }
+}
+
+void native_label_set_line_spacing(native_label_t label, double spacing) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
+  if (!self) {
+    return;
+  }
+  try {
+    self->SetLineSpacing(spacing);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_line_spacing: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_line_spacing: unexpected exception");
+    return;
+  }
+}
+
+double native_label_get_line_spacing(native_label_t label) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
+  if (!self) {
+    return 0;
+  }
+  try {
+    return self->GetLineSpacing();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_line_spacing: unexpected exception: " << e.what());
+    return 0;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_line_spacing: unexpected exception");
+    return 0;
+  }
+}
+
+void native_label_set_tracking(native_label_t label, double tracking) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
+  if (!self) {
+    return;
+  }
+  try {
+    self->SetTracking(tracking);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_tracking: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_tracking: unexpected exception");
+    return;
+  }
+}
+
+double native_label_get_tracking(native_label_t label) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
+  if (!self) {
+    return 0;
+  }
+  try {
+    return self->GetTracking();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_tracking: unexpected exception: " << e.what());
+    return 0;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_tracking: unexpected exception");
+    return 0;
+  }
+}
+
+void native_label_set_text_runs(native_label_t label, const native_text_run_t* runs, size_t runs_count) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
+  if (!self) {
+    return;
+  }
+  try {
+    if (runs_count > 0 && !runs) {
+        return;
+    }
+    std::vector<nativeapi::TextRun> runs_cpp;
+    runs_cpp.reserve(runs_count);
+    for (size_t i = 0; i < runs_count; ++i) {
+      runs_cpp.emplace_back();
+      if (!try_to_cpp_text_run(runs[i], runs_cpp.back())) {
+          return;
+      }
+    }
+    self->SetTextRuns(runs_cpp);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_text_runs: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_text_runs: unexpected exception");
+    return;
+  }
+}
+
+void native_label_clear_text_runs(native_label_t label) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
+  if (!self) {
+    return;
+  }
+  try {
+    self->ClearTextRuns();
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_label_clear_text_runs: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_label_clear_text_runs: unexpected exception");
+    return;
   }
 }
 
@@ -1957,6 +2468,31 @@ bool to_c_view_event(const nativeapi::ViewEvent& event, native_view_event_t* out
     out->data.resized.new_size = to_c_size(typed->GetNewSize());
     return true;
   }
+  if (const auto* typed = dynamic_cast<const nativeapi::ViewPointerEvent*>(&event)) {
+    out->type = NATIVE_VIEW_EVENT_TYPE_POINTER;
+    out->data.pointer.kind = to_c_view_pointer_event_kind(typed->GetKind());
+    out->data.pointer.root_x = typed->GetRootX();
+    out->data.pointer.root_y = typed->GetRootY();
+    out->data.pointer.modifiers = typed->GetModifiers();
+    return true;
+  }
+  if (const auto* typed = dynamic_cast<const nativeapi::ViewScrollEvent*>(&event)) {
+    out->type = NATIVE_VIEW_EVENT_TYPE_SCROLL;
+    out->data.scroll.root_x = typed->GetRootX();
+    out->data.scroll.root_y = typed->GetRootY();
+    out->data.scroll.delta_x = typed->GetDeltaX();
+    out->data.scroll.delta_y = typed->GetDeltaY();
+    out->data.scroll.modifiers = typed->GetModifiers();
+    return true;
+  }
+  if (const auto* typed = dynamic_cast<const nativeapi::ViewKeyEvent*>(&event)) {
+    out->type = NATIVE_VIEW_EVENT_TYPE_KEY;
+    out->data.key.key_code = typed->GetKeyCode();
+    out->data.key.key_down = typed->GetKeyDown();
+    out->data.key.modifiers = typed->GetModifiers();
+    out->data.key.characters = to_c_str(typed->GetCharacters());
+    return true;
+  }
   return false;
 }
 
@@ -1967,6 +2503,10 @@ void free_c_view_event(native_view_event_t* value) {
   if (value->type == NATIVE_VIEW_EVENT_TYPE_TEXT_FIELD_CHANGED) {
     free_c_str(value->data.text_field_changed.text);
     value->data.text_field_changed.text = nullptr;
+  }
+  if (value->type == NATIVE_VIEW_EVENT_TYPE_KEY) {
+    free_c_str(value->data.key.characters);
+    value->data.key.characters = nullptr;
   }
 }
 

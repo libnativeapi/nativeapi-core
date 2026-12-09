@@ -18,9 +18,18 @@
 #include "../foundation/handle_table.h"
 #include "../foundation/geometry.h"
 #include "geometry_c.h"
+#include "../placement.h"
+#include "placement_c.h"
 #include "../window.h"
 #include "window_c.h"
 #include "../positioning_strategy.h"
+
+void native_popup_layout_result_free(native_popup_layout_result_t* value) {
+  if (!value) {
+    return;
+  }
+  native_rectangle_free(&value->bounds);
+}
 
 native_positioning_strategy_t native_positioning_strategy_absolute(native_point_t point) {
   try {
@@ -88,6 +97,36 @@ native_positioning_strategy_t native_positioning_strategy_relative_with_window_a
   } catch (...) {
     NATIVEAPI_LOG_ERROR("CApi", "native_positioning_strategy_relative_with_window_and_offset: unexpected exception");
     return 0;
+  }
+}
+
+native_popup_layout_result_t native_positioning_strategy_compute_anchored_popup_layout(native_rectangle_t anchor_screen_rect, native_size_t popup_size, native_placement_t preferred_placement, native_rectangle_t work_area, double margin, double gap) {
+  try {
+    nativeapi::Rectangle anchor_screen_rect_cpp = {};
+    if (!try_to_cpp_rectangle(anchor_screen_rect, anchor_screen_rect_cpp)) {
+        native_popup_layout_result_t result = {};
+        return result;
+    }
+    nativeapi::Size popup_size_cpp = {};
+    if (!try_to_cpp_size(popup_size, popup_size_cpp)) {
+        native_popup_layout_result_t result = {};
+        return result;
+    }
+    nativeapi::Rectangle work_area_cpp = {};
+    if (!try_to_cpp_rectangle(work_area, work_area_cpp)) {
+        native_popup_layout_result_t result = {};
+        return result;
+    }
+    const auto cpp_result = nativeapi::PositioningStrategy::ComputeAnchoredPopupLayout(anchor_screen_rect_cpp, popup_size_cpp, to_cpp_placement(preferred_placement), work_area_cpp, margin, gap);
+    return to_c_popup_layout_result(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_positioning_strategy_compute_anchored_popup_layout: unexpected exception: " << e.what());
+    native_popup_layout_result_t result = {};
+    return result;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_positioning_strategy_compute_anchored_popup_layout: unexpected exception");
+    native_popup_layout_result_t result = {};
+    return result;
   }
 }
 

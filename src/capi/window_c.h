@@ -141,6 +141,7 @@ typedef enum {
   NATIVE_WINDOW_EVENT_TYPE_DOCKED = 14,
   NATIVE_WINDOW_EVENT_TYPE_UNDOCKED = 15,
   NATIVE_WINDOW_EVENT_TYPE_SCALE_FACTOR_CHANGED = 16,
+  NATIVE_WINDOW_EVENT_TYPE_DISMISS_REQUESTED = 17,
 } native_window_event_type_t;
 
 /// One WindowEvent, tagged by its concrete type.
@@ -293,6 +294,15 @@ FFI_PLUGIN_EXPORT
 native_rectangle_t native_window_get_content_bounds(native_window_t window);
 
 FFI_PLUGIN_EXPORT
+native_point_t native_window_client_to_screen(native_window_t window, native_point_t client_point);
+
+FFI_PLUGIN_EXPORT
+native_point_t native_window_screen_to_client(native_window_t window, native_point_t screen_point);
+
+FFI_PLUGIN_EXPORT
+native_edge_insets_t native_window_get_frame_insets(native_window_t window);
+
+FFI_PLUGIN_EXPORT
 void native_window_set_size(native_window_t window, native_size_t size, bool animate);
 
 FFI_PLUGIN_EXPORT
@@ -394,6 +404,12 @@ void native_window_set_non_activating(native_window_t window, bool is_non_activa
 
 FFI_PLUGIN_EXPORT
 bool native_window_is_non_activating(native_window_t window);
+
+FFI_PLUGIN_EXPORT
+bool native_window_set_light_dismiss(native_window_t window, bool is_light_dismiss);
+
+FFI_PLUGIN_EXPORT
+bool native_window_is_light_dismiss(native_window_t window);
 
 FFI_PLUGIN_EXPORT
 void native_window_set_position(native_window_t window, native_point_t point);

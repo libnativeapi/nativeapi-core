@@ -631,6 +631,76 @@ native_rectangle_t native_window_get_content_bounds(native_window_t window) {
   }
 }
 
+native_point_t native_window_client_to_screen(native_window_t window, native_point_t client_point) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    native_point_t result = {};
+    return result;
+  }
+  try {
+    nativeapi::Point client_point_cpp = {};
+    if (!try_to_cpp_point(client_point, client_point_cpp)) {
+        native_point_t result = {};
+        return result;
+    }
+    const auto cpp_result = self->ClientToScreen(client_point_cpp);
+    return to_c_point(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_client_to_screen: unexpected exception: " << e.what());
+    native_point_t result = {};
+    return result;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_client_to_screen: unexpected exception");
+    native_point_t result = {};
+    return result;
+  }
+}
+
+native_point_t native_window_screen_to_client(native_window_t window, native_point_t screen_point) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    native_point_t result = {};
+    return result;
+  }
+  try {
+    nativeapi::Point screen_point_cpp = {};
+    if (!try_to_cpp_point(screen_point, screen_point_cpp)) {
+        native_point_t result = {};
+        return result;
+    }
+    const auto cpp_result = self->ScreenToClient(screen_point_cpp);
+    return to_c_point(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_screen_to_client: unexpected exception: " << e.what());
+    native_point_t result = {};
+    return result;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_screen_to_client: unexpected exception");
+    native_point_t result = {};
+    return result;
+  }
+}
+
+native_edge_insets_t native_window_get_frame_insets(native_window_t window) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    native_edge_insets_t result = {};
+    return result;
+  }
+  try {
+    const auto cpp_result = self->GetFrameInsets();
+    return to_c_edge_insets(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_frame_insets: unexpected exception: " << e.what());
+    native_edge_insets_t result = {};
+    return result;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_frame_insets: unexpected exception");
+    native_edge_insets_t result = {};
+    return result;
+  }
+}
+
 void native_window_set_size(native_window_t window, native_size_t size, bool animate) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
   if (!self) {
@@ -1219,6 +1289,38 @@ bool native_window_is_non_activating(native_window_t window) {
     return false;
   } catch (...) {
     NATIVEAPI_LOG_ERROR("CApi", "native_window_is_non_activating: unexpected exception");
+    return false;
+  }
+}
+
+bool native_window_set_light_dismiss(native_window_t window, bool is_light_dismiss) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->SetLightDismiss(is_light_dismiss);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_light_dismiss: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_light_dismiss: unexpected exception");
+    return false;
+  }
+}
+
+bool native_window_is_light_dismiss(native_window_t window) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->IsLightDismiss();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_light_dismiss: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_light_dismiss: unexpected exception");
     return false;
   }
 }
@@ -2432,6 +2534,11 @@ bool to_c_window_event(const nativeapi::WindowEvent& event, native_window_event_
   if (const auto* typed = dynamic_cast<const nativeapi::WindowScaleFactorChangedEvent*>(&event)) {
     out->type = NATIVE_WINDOW_EVENT_TYPE_SCALE_FACTOR_CHANGED;
     out->data.scale_factor_changed.scale_factor = typed->GetScaleFactor();
+    return true;
+  }
+  if (const auto* typed = dynamic_cast<const nativeapi::WindowDismissRequestedEvent*>(&event)) {
+    out->type = NATIVE_WINDOW_EVENT_TYPE_DISMISS_REQUESTED;
+    (void)typed;
     return true;
   }
   return false;
