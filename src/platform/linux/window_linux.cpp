@@ -17,8 +17,10 @@
 // Import GTK headers
 #include <dlfcn.h>
 #include <functional>
-#include <gdk/gdkkeysyms.h>
 #include "gtk_x11_compat_linux.h"
+#if !NATIVEAPI_GTK4
+#include <gdk/gdkkeysyms.h>
+#endif
 
 // Native shadow rendering is independent of Flutter and other content renderers.
 #include "window_shadow_linux.h"
