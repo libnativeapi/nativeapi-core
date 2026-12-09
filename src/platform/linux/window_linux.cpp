@@ -457,6 +457,60 @@ void RefreshGtk4LightDismissParent(GtkWidget* widget) {
   }
 }
 
+constexpr const char* kPendingAppAttachKey = "NativeAPIPendingAppAttach";
+constexpr const char* kPendingAppAttachConnectedKey = "NativeAPIPendingAppAttachConnected";
+
+void OnApplicationStartupAttachPendingWindows(GApplication* app, gpointer) {
+  if (!app || !GTK_IS_APPLICATION(app) || !g_application_get_is_registered(app) ||
+      g_application_get_is_remote(app)) {
+    return;
+  }
+  GtkApplication* gtk_app = GTK_APPLICATION(app);
+  const bool has_menubar = gtk_application_get_menubar(gtk_app) != nullptr;
+  GListModel* toplevels = gtk_window_get_toplevels();
+  if (!toplevels) {
+    return;
+  }
+  std::vector<GtkWidget*> pending;
+  const guint n = g_list_model_get_n_items(toplevels);
+  for (guint i = 0; i < n; ++i) {
+    gpointer item = g_list_model_get_item(toplevels, i);
+    if (!item) {
+      continue;
+    }
+    if (GTK_IS_WINDOW(item) && !gtk_widget_in_destruction(GTK_WIDGET(item)) &&
+        g_object_get_data(G_OBJECT(item), kPendingAppAttachKey) == app &&
+        gtk_window_get_application(GTK_WINDOW(item)) == nullptr) {
+      pending.push_back(GTK_WIDGET(item));
+    } else {
+      g_object_unref(item);
+    }
+  }
+  for (GtkWidget* win : pending) {
+    g_object_set_data(G_OBJECT(win), kPendingAppAttachKey, nullptr);
+    if (GTK_IS_WINDOW(win) && !gtk_widget_in_destruction(win) &&
+        gtk_window_get_application(GTK_WINDOW(win)) == nullptr) {
+      gtk_application_add_window(gtk_app, GTK_WINDOW(win));
+      if (has_menubar && GTK_IS_APPLICATION_WINDOW(win)) {
+        gtk_application_window_set_show_menubar(GTK_APPLICATION_WINDOW(win), TRUE);
+      }
+    }
+    g_object_unref(win);
+  }
+}
+
+void RegisterPendingAppWindow(GApplication* app, GtkWidget* widget) {
+  if (!app || !GTK_IS_APPLICATION(app) || !widget || !GTK_IS_WINDOW(widget)) {
+    return;
+  }
+  g_object_set_data(G_OBJECT(widget), kPendingAppAttachKey, app);
+  if (!g_object_get_data(G_OBJECT(app), kPendingAppAttachConnectedKey)) {
+    g_object_set_data(G_OBJECT(app), kPendingAppAttachConnectedKey, GINT_TO_POINTER(1));
+    g_signal_connect_after(app, "startup", G_CALLBACK(OnApplicationStartupAttachPendingWindows),
+                           nullptr);
+  }
+}
+
 }  // namespace
 
 class Window::Impl {
@@ -676,9 +730,22 @@ Window::Window(void* native_window) {
   } else if (gdk_display_get_default()) {
     GApplication* def_app = g_application_get_default();
     if (def_app && GTK_IS_APPLICATION(def_app)) {
-      widget = gtk_application_window_new(GTK_APPLICATION(def_app));
-      if (widget && gtk_application_get_menubar(GTK_APPLICATION(def_app)) != nullptr) {
-        gtk_application_window_set_show_menubar(GTK_APPLICATION_WINDOW(widget), TRUE);
+      if (g_application_get_is_registered(def_app) && !g_application_get_is_remote(def_app)) {
+        widget = gtk_application_window_new(GTK_APPLICATION(def_app));
+        if (widget && gtk_application_get_menubar(GTK_APPLICATION(def_app)) != nullptr) {
+          gtk_application_window_set_show_menubar(GTK_APPLICATION_WINDOW(widget), TRUE);
+        }
+      } else if (!g_application_get_is_registered(def_app)) {
+        // GTK 4 rejects gtk_application_window_new() before GApplication::startup
+        // has been emitted. Create an unattached GtkApplicationWindow now and
+        // attach it on startup so callers can still configure the GApplication
+        // before Run() and retain menubar support.
+        widget = GTK_WIDGET(g_object_new(GTK_TYPE_APPLICATION_WINDOW, nullptr));
+        if (widget) {
+          RegisterPendingAppWindow(def_app, widget);
+        }
+      } else {
+        widget = gtk_window_new();
       }
     } else {
       widget = gtk_window_new();

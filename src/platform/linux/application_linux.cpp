@@ -78,22 +78,24 @@ class Application::Impl {
     // Set the window as primary window
     app_->SetPrimaryWindow(window);
 
-    // Windows are created as plain GtkWindows, so the GApplication does not know
-    // about them and would return from its main loop immediately. Hand it the
-    // window — only possible once the application is registered.
+    // Register the GApplication before attaching windows so GApplication::startup
+    // has already been emitted (required by gtk_application_add_window).
     if (!Register()) {
       return -1;
     }
     GtkWidget* widget = static_cast<GtkWidget*>(window->GetNativeObject());
-    if (widget && GTK_IS_WINDOW(widget)) {
-      gtk_application_add_window(GTK_APPLICATION(gtk_app_), GTK_WINDOW(widget));
+    if (widget && GTK_IS_WINDOW(widget) &&
+        !g_application_get_is_remote(G_APPLICATION(gtk_app_))) {
+      if (gtk_window_get_application(GTK_WINDOW(widget)) != gtk_app_) {
+        gtk_application_add_window(GTK_APPLICATION(gtk_app_), GTK_WINDOW(widget));
+      }
 #if NATIVEAPI_GTK4
       if (menubar_ && GTK_IS_APPLICATION_WINDOW(widget)) {
         gtk_application_window_set_show_menubar(GTK_APPLICATION_WINDOW(widget), TRUE);
       }
 #endif
     } else {
-      // No window to keep it alive: fall back to an explicit hold.
+      // No window to keep it alive (or remote instance): fall back to an explicit hold.
       g_application_hold(G_APPLICATION(gtk_app_));
     }
 
@@ -126,11 +128,19 @@ class Application::Impl {
   // gtk_application_add_window() and g_application_hold() only take effect on a
   // registered application, and g_application_run() registers too late for that.
   bool Register() {
+    if (!gtk_app_) {
+      return false;
+    }
+    if (g_application_get_is_registered(G_APPLICATION(gtk_app_))) {
+      return true;
+    }
     GError* error = nullptr;
     if (g_application_register(G_APPLICATION(gtk_app_), nullptr, &error)) {
       return true;
     }
-    NATIVEAPI_LOG_WARN("Application", "Failed to register application: " << (error ? error->message : "unknown error"));
+    NATIVEAPI_LOG_WARN("Application",
+                       "Failed to register application: "
+                           << (error ? error->message : "unknown error"));
     g_clear_error(&error);
     return false;
   }
@@ -371,6 +381,9 @@ class Application::Impl {
       return false;
     }
     if (!g_application_get_is_registered(G_APPLICATION(gtk_app_)) && !Register()) {
+      return false;
+    }
+    if (g_application_get_is_remote(G_APPLICATION(gtk_app_))) {
       return false;
     }
 

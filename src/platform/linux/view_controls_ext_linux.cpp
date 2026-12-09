@@ -23,6 +23,7 @@ ViewInternal::NativeControl Adopt(GtkWidget* widget) {
   if (!widget) {
     return ViewInternal::NativeControl{nullptr};
   }
+  g_object_ref_sink(widget);
 #if !NATIVEAPI_GTK4
   gtk_widget_show(widget);
 #endif
@@ -42,15 +43,17 @@ void DestroyGtkExtControlHook(gpointer data) {
   if (!hook) {
     return;
   }
-  if (hook->widget && hook->signal_id != 0 &&
+  if (hook->widget && G_IS_OBJECT(hook->widget) && hook->signal_id != 0 &&
       g_signal_handler_is_connected(hook->widget, hook->signal_id)) {
     g_signal_handler_disconnect(hook->widget, hook->signal_id);
   }
+  hook->widget = nullptr;
+  hook->signal_id = 0;
   delete hook;
 }
 
 void ClearHook(GtkWidget* widget) {
-  if (widget) {
+  if (widget && G_IS_OBJECT(widget)) {
     g_object_set_data(G_OBJECT(widget), kExtControlHookKey, nullptr);
   }
 }
@@ -133,6 +136,7 @@ void DestroyProgressPulseState(gpointer data) {
     g_source_remove(state->source_id);
     state->source_id = 0;
   }
+  state->widget = nullptr;
   delete state;
 }
 
@@ -226,9 +230,18 @@ void ApplyNativeCheckboxChecked(ViewInternal::Impl& impl, bool is_checked) {
 
 void HookNativeCheckbox(ViewInternal::Impl& impl, std::function<void(bool)> on_change) {
   GtkWidget* widget = impl.platform ? impl.platform->widget : nullptr;
-  if (!widget) {
+  if (!widget || !GTK_IS_WIDGET(widget)) {
     return;
   }
+#if NATIVEAPI_GTK4
+  if (!GTK_IS_CHECK_BUTTON(widget)) {
+    return;
+  }
+#else
+  if (!GTK_IS_TOGGLE_BUTTON(widget)) {
+    return;
+  }
+#endif
   ClearHook(widget);
   if (!on_change) {
     return;
@@ -372,9 +385,18 @@ void ApplyNativePickerSelectedIndex(ViewInternal::Impl& impl, int selected_index
 
 void HookNativePicker(ViewInternal::Impl& impl, std::function<void(int)> on_change) {
   GtkWidget* widget = impl.platform ? impl.platform->widget : nullptr;
-  if (!widget) {
+  if (!widget || !GTK_IS_WIDGET(widget)) {
     return;
   }
+#if NATIVEAPI_GTK4
+  if (!GTK_IS_DROP_DOWN(widget)) {
+    return;
+  }
+#else
+  if (!GTK_IS_COMBO_BOX(widget)) {
+    return;
+  }
+#endif
   ClearHook(widget);
   if (!on_change) {
     return;

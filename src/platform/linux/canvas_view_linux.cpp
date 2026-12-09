@@ -86,12 +86,18 @@ void BuildCairoPath(cairo_t* cr,
 
 View::NativeControl CanvasView::CreateNativeCanvas() {
   GtkWidget* area = gtk_drawing_area_new();
+  if (area) {
+    g_object_ref_sink(area);
+#if !NATIVEAPI_GTK4
+    gtk_widget_show(area);
+#endif
+  }
   return ViewInternal::NativeControl{area};
 }
 
 void CanvasView::AttachNativeCanvas() {
   auto& impl = ViewInternal::Of(*this);
-  if (!impl.platform || !impl.platform->widget) {
+  if (!impl.platform || !impl.platform->widget || !GTK_IS_DRAWING_AREA(impl.platform->widget)) {
     return;
   }
   auto* host = new CanvasLinuxHost();
@@ -189,10 +195,12 @@ void CanvasView::DetachNativeCanvas() {
   auto* host = static_cast<CanvasLinuxHost*>(state_ ? state_->platform_data : nullptr);
   if (impl.platform && impl.platform->widget) {
 #if NATIVEAPI_GTK4
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(impl.platform->widget), nullptr, nullptr,
-                                   nullptr);
+    if (GTK_IS_DRAWING_AREA(impl.platform->widget)) {
+      gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(impl.platform->widget), nullptr, nullptr,
+                                     nullptr);
+    }
 #else
-    if (host) {
+    if (host && GTK_IS_WIDGET(impl.platform->widget)) {
       DisconnectSignal(impl.platform->widget, host->draw_handler_id);
     }
 #endif
@@ -200,12 +208,16 @@ void CanvasView::DetachNativeCanvas() {
   if (state_) {
     state_->platform_data = nullptr;
   }
-  delete host;
+  if (host) {
+    host->owner = nullptr;
+    host->draw_fn = nullptr;
+    delete host;
+  }
 }
 
 void CanvasView::InvalidateNativeCanvas() {
   auto& impl = ViewInternal::Of(*this);
-  if (impl.platform && impl.platform->widget) {
+  if (impl.platform && impl.platform->widget && GTK_IS_WIDGET(impl.platform->widget)) {
     gtk_widget_queue_draw(impl.platform->widget);
   }
 }

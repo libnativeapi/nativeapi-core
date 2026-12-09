@@ -157,22 +157,30 @@ void OnGtk3SizeAllocate(GtkWidget*, GtkAllocation*, gpointer user_data) {
 View::NativeControl VirtualList::CreateNativeList() {
 #if NATIVEAPI_GTK4
   GtkWidget* scrolled = gtk_scrolled_window_new();
-  gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scrolled), FALSE);
-  gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scrolled), FALSE);
-  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_NEVER,
-                                 GTK_POLICY_AUTOMATIC);
+  if (scrolled) {
+    g_object_ref_sink(scrolled);
+    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scrolled), FALSE);
+    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scrolled), FALSE);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_NEVER,
+                                   GTK_POLICY_AUTOMATIC);
+  }
   return ViewInternal::NativeControl{scrolled};
 #else
   GtkWidget* scrolled = gtk_scrolled_window_new(nullptr, nullptr);
-  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_NEVER,
-                                 GTK_POLICY_AUTOMATIC);
+  if (scrolled) {
+    g_object_ref_sink(scrolled);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_NEVER,
+                                   GTK_POLICY_AUTOMATIC);
+    gtk_widget_show(scrolled);
+  }
   return ViewInternal::NativeControl{scrolled};
 #endif
 }
 
 void VirtualList::AttachNativeList() {
   auto& impl = ViewInternal::Of(*this);
-  if (!impl.platform || !impl.platform->widget) {
+  if (!impl.platform || !impl.platform->widget ||
+      !GTK_IS_SCROLLED_WINDOW(impl.platform->widget)) {
     return;
   }
   auto* host = new VirtualListLinuxHost();
@@ -182,8 +190,12 @@ void VirtualList::AttachNativeList() {
 
 #if NATIVEAPI_GTK4
   host->model = NewVirtualModel();
+  // Hold our own refs on model and factory because gtk_no_selection_new() and
+  // gtk_list_view_new() take transfer-full ownership of their arguments.
+  g_object_ref(host->model);
   host->selection = gtk_no_selection_new(G_LIST_MODEL(host->model));
   host->factory = gtk_signal_list_item_factory_new();
+  g_object_ref(host->factory);
   host->setup_fn = [](VirtualList* self, GtkWidget* box) -> int64_t {
     const int64_t id = self->AllocateSlotId();
     SlotRecord rec;
@@ -250,10 +262,12 @@ void VirtualList::AttachNativeList() {
     self->SyncViewportSlots(offset, vp_main, vp_cross);
   };
   if (host->vadj) {
+    g_object_ref(host->vadj);
     host->vadj_id =
         g_signal_connect(host->vadj, "value-changed", G_CALLBACK(OnGtk3ViewportChanged), host);
   }
   if (host->hadj) {
+    g_object_ref(host->hadj);
     host->hadj_id =
         g_signal_connect(host->hadj, "value-changed", G_CALLBACK(OnGtk3ViewportChanged), host);
   }
@@ -265,27 +279,53 @@ void VirtualList::AttachNativeList() {
 void VirtualList::DetachNativeList() {
   auto* host = static_cast<VirtualListLinuxHost*>(state_ ? state_->platform_data : nullptr);
   if (host) {
+    host->owner = nullptr;
 #if NATIVEAPI_GTK4
-    if (host->factory) {
+    if (host->factory && G_IS_OBJECT(host->factory)) {
       DisconnectSignal(host->factory, host->setup_id);
       DisconnectSignal(host->factory, host->bind_id);
       DisconnectSignal(host->factory, host->unbind_id);
       DisconnectSignal(host->factory, host->teardown_id);
     }
-    if (host->scrolled) {
+    if (host->scrolled && GTK_IS_SCROLLED_WINDOW(host->scrolled)) {
       gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(host->scrolled), nullptr);
     }
+    if (host->factory) {
+      if (G_IS_OBJECT(host->factory)) {
+        g_object_unref(host->factory);
+      }
+      host->factory = nullptr;
+    }
+    if (host->model) {
+      if (G_IS_OBJECT(host->model)) {
+        g_object_unref(host->model);
+      }
+      host->model = nullptr;
+    }
+    host->selection = nullptr;
+    host->list_view = nullptr;
+    host->scrolled = nullptr;
     host->slot_boxes.clear();
 #else
     if (host->vadj) {
-      DisconnectSignal(host->vadj, host->vadj_id);
+      if (G_IS_OBJECT(host->vadj)) {
+        DisconnectSignal(host->vadj, host->vadj_id);
+        g_object_unref(host->vadj);
+      }
+      host->vadj = nullptr;
     }
     if (host->hadj) {
-      DisconnectSignal(host->hadj, host->hadj_id);
+      if (G_IS_OBJECT(host->hadj)) {
+        DisconnectSignal(host->hadj, host->hadj_id);
+        g_object_unref(host->hadj);
+      }
+      host->hadj = nullptr;
     }
-    if (host->scrolled) {
+    if (host->scrolled && GTK_IS_WIDGET(host->scrolled)) {
       DisconnectSignal(host->scrolled, host->size_id);
     }
+    host->fixed = nullptr;
+    host->scrolled = nullptr;
 #endif
     delete host;
   }
@@ -300,18 +340,18 @@ void VirtualList::RefreshNativeList(bool reload_all) {
     return;
   }
 #if NATIVEAPI_GTK4
-  if (host->scrolled) {
+  if (host->scrolled && GTK_IS_SCROLLED_WINDOW(host->scrolled)) {
     gtk_scrolled_window_set_policy(
         GTK_SCROLLED_WINDOW(host->scrolled),
         state_->vertical ? GTK_POLICY_NEVER : GTK_POLICY_AUTOMATIC,
         state_->vertical ? GTK_POLICY_AUTOMATIC : GTK_POLICY_NEVER);
   }
-  if (host->list_view) {
+  if (host->list_view && GTK_IS_ORIENTABLE(host->list_view)) {
     gtk_orientable_set_orientation(
         GTK_ORIENTABLE(host->list_view),
         state_->vertical ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL);
   }
-  if (host->model) {
+  if (host->model && G_IS_LIST_MODEL(host->model)) {
     const guint old_n = host->model->n_items;
     const guint new_n = static_cast<guint>(state_->item_count);
     host->model->n_items = new_n;
@@ -326,13 +366,14 @@ void VirtualList::RefreshNativeList(bool reload_all) {
     }
   }
 #else
-  if (host->scrolled) {
+  if (host->scrolled && GTK_IS_SCROLLED_WINDOW(host->scrolled)) {
     gtk_scrolled_window_set_policy(
         GTK_SCROLLED_WINDOW(host->scrolled),
         state_->vertical ? GTK_POLICY_NEVER : GTK_POLICY_AUTOMATIC,
         state_->vertical ? GTK_POLICY_AUTOMATIC : GTK_POLICY_NEVER);
   }
-  if (host->fixed) {
+  if (host->fixed && GTK_IS_WIDGET(host->fixed) && host->scrolled &&
+      GTK_IS_WIDGET(host->scrolled)) {
     const int total = static_cast<int>(std::ceil(TotalContentExtent()));
     const int alloc_w = gtk_widget_get_allocated_width(host->scrolled);
     const int alloc_h = gtk_widget_get_allocated_height(host->scrolled);
@@ -378,9 +419,12 @@ void VirtualList::NativeAttachSlotView(int64_t slot_id,
     return;
   }
   GtkWidget* child = child_impl.platform->widget;
+  if (!GTK_IS_WIDGET(child)) {
+    return;
+  }
 #if NATIVEAPI_GTK4
   auto it = host->slot_boxes.find(slot_id);
-  if (it == host->slot_boxes.end() || !it->second) {
+  if (it == host->slot_boxes.end() || !it->second || !GTK_IS_BOX(it->second)) {
     return;
   }
   GtkWidget* box = it->second;
@@ -397,9 +441,11 @@ void VirtualList::NativeAttachSlotView(int64_t slot_id,
   gtk_box_append(GTK_BOX(box), child);
 #else
   (void)slot_id;
-  if (host->fixed) {
+  if (host->fixed && GTK_IS_FIXED(host->fixed)) {
     if (GtkWidget* old_parent = gtk_widget_get_parent(child)) {
-      gtk_container_remove(GTK_CONTAINER(old_parent), child);
+      if (GTK_IS_CONTAINER(old_parent)) {
+        gtk_container_remove(GTK_CONTAINER(old_parent), child);
+      }
     }
     gtk_fixed_put(GTK_FIXED(host->fixed), child, 0, 0);
   }
@@ -413,21 +459,23 @@ void VirtualList::NativeDetachSlotView(int64_t slot_id,
     return;
   }
   auto& child_impl = ViewInternal::Of(*content_view);
-  if (!child_impl.platform || !child_impl.platform->widget) {
+  if (!child_impl.platform || !child_impl.platform->widget ||
+      !GTK_IS_WIDGET(child_impl.platform->widget)) {
     return;
   }
   GtkWidget* child = child_impl.platform->widget;
 #if NATIVEAPI_GTK4
   if (host) {
     auto it = host->slot_boxes.find(slot_id);
-    if (it != host->slot_boxes.end() && it->second &&
+    if (it != host->slot_boxes.end() && it->second && GTK_IS_BOX(it->second) &&
         gtk_widget_get_parent(child) == it->second) {
       gtk_box_remove(GTK_BOX(it->second), child);
     }
   }
 #else
   (void)slot_id;
-  if (host && host->fixed && gtk_widget_get_parent(child) == host->fixed) {
+  if (host && host->fixed && GTK_IS_CONTAINER(host->fixed) &&
+      gtk_widget_get_parent(child) == host->fixed) {
     gtk_container_remove(GTK_CONTAINER(host->fixed), child);
   }
 #endif
@@ -440,18 +488,20 @@ void VirtualList::NativePositionSlotView(int64_t slot_id, Rectangle frame, bool 
   }
 #if NATIVEAPI_GTK4
   auto it = host->slot_boxes.find(slot_id);
-  if (it != host->slot_boxes.end() && it->second && visible) {
+  if (it != host->slot_boxes.end() && it->second && GTK_IS_WIDGET(it->second) && visible) {
     const int w = state_->vertical ? -1 : std::max(1, static_cast<int>(std::round(frame.width)));
     const int h = state_->vertical ? std::max(1, static_cast<int>(std::round(frame.height))) : -1;
     gtk_widget_set_size_request(it->second, w, h);
   }
 #else
   auto it = state_->slots.find(slot_id);
-  if (it == state_->slots.end() || !it->second.content_view || !host->fixed) {
+  if (it == state_->slots.end() || !it->second.content_view || !host->fixed ||
+      !GTK_IS_FIXED(host->fixed)) {
     return;
   }
   auto& child_impl = ViewInternal::Of(*it->second.content_view);
-  if (!child_impl.platform || !child_impl.platform->widget) {
+  if (!child_impl.platform || !child_impl.platform->widget ||
+      !GTK_IS_WIDGET(child_impl.platform->widget)) {
     return;
   }
   GtkWidget* child = child_impl.platform->widget;
@@ -473,14 +523,14 @@ void VirtualList::NativeScrollToIndex(int index, double target_offset, bool anim
   }
 #if NATIVEAPI_GTK4
 #if GTK_CHECK_VERSION(4, 12, 0)
-  if (host->list_view) {
+  if (host->list_view && GTK_IS_LIST_VIEW(host->list_view)) {
     gtk_list_view_scroll_to(GTK_LIST_VIEW(host->list_view), static_cast<guint>(index),
                             GTK_LIST_SCROLL_NONE, nullptr);
     return;
   }
 #endif
   (void)index;
-  if (host->scrolled) {
+  if (host->scrolled && GTK_IS_SCROLLED_WINDOW(host->scrolled)) {
     GtkAdjustment* adj = state_->vertical
                              ? gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(host->scrolled))
                              : gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(host->scrolled));

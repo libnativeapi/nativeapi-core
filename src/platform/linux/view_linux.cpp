@@ -690,14 +690,20 @@ gboolean OnDrawContainerBackground(GtkWidget* widget, cairo_t* cr, gpointer) {
 
 View::Impl::Platform::Platform(Impl* impl, GtkWidget* widget, bool owned)
     : impl(impl), widget(widget) {
-  if (!widget) {
+  if (!widget || !GTK_IS_WIDGET(widget)) {
+    this->widget = nullptr;
     return;
   }
   if (!owned) {
     // A wrapped widget belongs to someone else: keep it alive while this view
-    // refers to it. An owned one arrives with the floating reference already
-    // sunk by Adopt() / CreateNativeContainer(), which this Platform takes over.
+    // refers to it.
     g_object_ref(widget);
+  } else if (g_object_is_floating(widget)) {
+    // An owned control normally arrives with the floating reference already
+    // sunk by Adopt() / CreateNativeContainer(); sink defensively here so
+    // Platform always holds a strong reference without leaking already-sunk
+    // widgets.
+    g_object_ref_sink(widget);
   }
   // The stylesheet selects the widget by this name. A wrapped widget keeps a
   // name its owner gave it (gtk_widget_get_name() falls back to the type name).
@@ -719,12 +725,16 @@ View::Impl::Platform::~Platform() {
     relayout_source_id = 0;
   }
   if (placeholder_buffer) {
-    DisconnectSignal(placeholder_buffer, placeholder_buffer_changed_id);
+    if (G_IS_OBJECT(placeholder_buffer)) {
+      DisconnectSignal(placeholder_buffer, placeholder_buffer_changed_id);
+    } else {
+      placeholder_buffer_changed_id = 0;
+    }
     placeholder_buffer = nullptr;
   }
   placeholder_label = nullptr;
   UnhookControl();
-  if (widget) {
+  if (widget && GTK_IS_WIDGET(widget)) {
 #if NATIVEAPI_GTK4
     if (resize_tick_id) {
       gtk_widget_remove_tick_callback(widget, resize_tick_id);
@@ -734,17 +744,28 @@ View::Impl::Platform::~Platform() {
     DisconnectSignal(widget, size_allocate_id);
     DisconnectSignal(widget, draw_id);
 #endif
+  } else {
+#if NATIVEAPI_GTK4
+    resize_tick_id = 0;
+#else
+    size_allocate_id = 0;
+    draw_id = 0;
+#endif
   }
   if (css_provider) {
     G_GNUC_BEGIN_IGNORE_DEPRECATIONS
     if (placeholder_css_widget) {
-      gtk_style_context_remove_provider(gtk_widget_get_style_context(placeholder_css_widget),
-                                        GTK_STYLE_PROVIDER(css_provider));
+      if (GTK_IS_WIDGET(placeholder_css_widget)) {
+        gtk_style_context_remove_provider(gtk_widget_get_style_context(placeholder_css_widget),
+                                          GTK_STYLE_PROVIDER(css_provider));
+      }
       placeholder_css_widget = nullptr;
     }
     if (css_widget) {
-      gtk_style_context_remove_provider(gtk_widget_get_style_context(css_widget),
-                                        GTK_STYLE_PROVIDER(css_provider));
+      if (GTK_IS_WIDGET(css_widget)) {
+        gtk_style_context_remove_provider(gtk_widget_get_style_context(css_widget),
+                                          GTK_STYLE_PROVIDER(css_provider));
+      }
       css_widget = nullptr;
     }
     G_GNUC_END_IGNORE_DEPRECATIONS
@@ -758,7 +779,9 @@ View::Impl::Platform::~Platform() {
   image.reset();
   text_view = nullptr;
   if (widget) {
-    g_object_unref(widget);
+    if (G_IS_OBJECT(widget)) {
+      g_object_unref(widget);
+    }
     widget = nullptr;
   }
 }
@@ -849,7 +872,7 @@ void View::Impl::Platform::HookControl() {
 }
 
 void View::Impl::Platform::UnhookControl() {
-  if (widget) {
+  if (widget && GTK_IS_WIDGET(widget)) {
     DisconnectSignal(widget, clicked_id);
     DisconnectSignal(widget, changed_id);
     DisconnectSignal(widget, activate_id);
@@ -872,17 +895,17 @@ void View::Impl::Platform::UnhookControl() {
 #endif
   }
 #if NATIVEAPI_GTK4
-  if (input_controller_widget) {
-    if (click_gesture) {
+  if (input_controller_widget && GTK_IS_WIDGET(input_controller_widget)) {
+    if (click_gesture && GTK_IS_EVENT_CONTROLLER(click_gesture)) {
       gtk_widget_remove_controller(input_controller_widget, GTK_EVENT_CONTROLLER(click_gesture));
     }
-    if (motion_controller) {
+    if (motion_controller && GTK_IS_EVENT_CONTROLLER(motion_controller)) {
       gtk_widget_remove_controller(input_controller_widget, motion_controller);
     }
-    if (scroll_controller) {
+    if (scroll_controller && GTK_IS_EVENT_CONTROLLER(scroll_controller)) {
       gtk_widget_remove_controller(input_controller_widget, scroll_controller);
     }
-    if (key_controller) {
+    if (key_controller && GTK_IS_EVENT_CONTROLLER(key_controller)) {
       gtk_widget_remove_controller(input_controller_widget, key_controller);
     }
   }
@@ -893,26 +916,36 @@ void View::Impl::Platform::UnhookControl() {
   input_controller_widget = nullptr;
 #endif
   if (hooked_buffer) {
-    DisconnectSignal(hooked_buffer, buffer_changed_id);
+    if (G_IS_OBJECT(hooked_buffer)) {
+      DisconnectSignal(hooked_buffer, buffer_changed_id);
+    } else {
+      buffer_changed_id = 0;
+    }
     hooked_buffer = nullptr;
   } else {
     buffer_changed_id = 0;
   }
 #if NATIVEAPI_GTK4
   if (focus_controller) {
-    DisconnectSignal(focus_controller, focus_in_id);
-    DisconnectSignal(focus_controller, focus_out_id);
-    if (focus_controller_widget) {
+    if (G_IS_OBJECT(focus_controller)) {
+      DisconnectSignal(focus_controller, focus_in_id);
+      DisconnectSignal(focus_controller, focus_out_id);
+    } else {
+      focus_in_id = focus_out_id = 0;
+    }
+    if (focus_controller_widget && GTK_IS_WIDGET(focus_controller_widget) &&
+        GTK_IS_EVENT_CONTROLLER(focus_controller)) {
       gtk_widget_remove_controller(focus_controller_widget, focus_controller);
     }
     focus_controller = nullptr;
     focus_controller_widget = nullptr;
   } else {
     focus_in_id = focus_out_id = 0;
+    focus_controller_widget = nullptr;
   }
 #else
   GtkWidget* focusable = FocusWidget();
-  if (focusable) {
+  if (focusable && GTK_IS_WIDGET(focusable)) {
     DisconnectSignal(focusable, focus_in_id);
     DisconnectSignal(focusable, focus_out_id);
   } else {
@@ -923,7 +956,7 @@ void View::Impl::Platform::UnhookControl() {
 
 void View::Impl::Platform::ApplyCss() {
   GtkWidget* target = StyleWidget();
-  if (!target) {
+  if (!target || !GTK_IS_WIDGET(target)) {
     return;
   }
   if (!css_provider) {
@@ -931,7 +964,7 @@ void View::Impl::Platform::ApplyCss() {
   }
   G_GNUC_BEGIN_IGNORE_DEPRECATIONS
   if (css_widget != target) {
-    if (css_widget) {
+    if (css_widget && GTK_IS_WIDGET(css_widget)) {
       gtk_style_context_remove_provider(gtk_widget_get_style_context(css_widget),
                                         GTK_STYLE_PROVIDER(css_provider));
     }
@@ -947,11 +980,11 @@ void View::Impl::Platform::ApplyCss() {
 
   GtkWidget* ph_target = placeholder_label ? GTK_WIDGET(placeholder_label) : nullptr;
   if (placeholder_css_widget != ph_target) {
-    if (placeholder_css_widget) {
+    if (placeholder_css_widget && GTK_IS_WIDGET(placeholder_css_widget)) {
       gtk_style_context_remove_provider(gtk_widget_get_style_context(placeholder_css_widget),
                                         GTK_STYLE_PROVIDER(css_provider));
     }
-    if (ph_target) {
+    if (ph_target && GTK_IS_WIDGET(ph_target)) {
       gtk_style_context_add_provider(gtk_widget_get_style_context(ph_target),
                                      GTK_STYLE_PROVIDER(css_provider),
                                      GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
@@ -1154,7 +1187,11 @@ void View::Impl::Platform::ReplaceWidget(GtkWidget* replacement,
     relayout_source_id = 0;
   }
   if (placeholder_buffer) {
-    DisconnectSignal(placeholder_buffer, placeholder_buffer_changed_id);
+    if (G_IS_OBJECT(placeholder_buffer)) {
+      DisconnectSignal(placeholder_buffer, placeholder_buffer_changed_id);
+    } else {
+      placeholder_buffer_changed_id = 0;
+    }
     placeholder_buffer = nullptr;
   }
   placeholder_label = nullptr;
@@ -1162,13 +1199,17 @@ void View::Impl::Platform::ReplaceWidget(GtkWidget* replacement,
   if (css_provider) {
     G_GNUC_BEGIN_IGNORE_DEPRECATIONS
     if (placeholder_css_widget) {
-      gtk_style_context_remove_provider(gtk_widget_get_style_context(placeholder_css_widget),
-                                        GTK_STYLE_PROVIDER(css_provider));
+      if (GTK_IS_WIDGET(placeholder_css_widget)) {
+        gtk_style_context_remove_provider(gtk_widget_get_style_context(placeholder_css_widget),
+                                          GTK_STYLE_PROVIDER(css_provider));
+      }
       placeholder_css_widget = nullptr;
     }
     if (css_widget) {
-      gtk_style_context_remove_provider(gtk_widget_get_style_context(css_widget),
-                                        GTK_STYLE_PROVIDER(css_provider));
+      if (GTK_IS_WIDGET(css_widget)) {
+        gtk_style_context_remove_provider(gtk_widget_get_style_context(css_widget),
+                                          GTK_STYLE_PROVIDER(css_provider));
+      }
       css_widget = nullptr;
     }
     G_GNUC_END_IGNORE_DEPRECATIONS
@@ -1507,7 +1548,8 @@ void View::Impl::AddNativeSubview(Impl& child, size_t index) {
 void View::Impl::RemoveNativeSubview(Impl& child) {
   GtkWidget* widget = platform->widget;
   GtkWidget* child_widget = child.platform ? child.platform->widget : nullptr;
-  if (!widget || !child_widget || gtk_widget_get_parent(child_widget) != widget) {
+  if (!widget || !GTK_IS_WIDGET(widget) || !child_widget || !GTK_IS_WIDGET(child_widget) ||
+      gtk_widget_get_parent(child_widget) != widget) {
     return;
   }
   // The child's Platform keeps its reference: the widget survives for reuse.

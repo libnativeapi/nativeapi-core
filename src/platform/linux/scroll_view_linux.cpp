@@ -18,6 +18,7 @@ ViewInternal::NativeControl Adopt(GtkWidget* widget) {
   if (!widget) {
     return ViewInternal::NativeControl{nullptr};
   }
+  g_object_ref_sink(widget);
 #if !NATIVEAPI_GTK4
   gtk_widget_show(widget);
 #endif
@@ -49,12 +50,27 @@ void DestroyGtkScrollHook(gpointer data) {
   if (!hook) {
     return;
   }
-  if (hook->hadj && hook->h_id != 0 && g_signal_handler_is_connected(hook->hadj, hook->h_id)) {
-    g_signal_handler_disconnect(hook->hadj, hook->h_id);
+  if (hook->hadj) {
+    if (G_IS_OBJECT(hook->hadj)) {
+      if (hook->h_id != 0 && g_signal_handler_is_connected(hook->hadj, hook->h_id)) {
+        g_signal_handler_disconnect(hook->hadj, hook->h_id);
+      }
+      g_object_unref(hook->hadj);
+    }
+    hook->hadj = nullptr;
+    hook->h_id = 0;
   }
-  if (hook->vadj && hook->v_id != 0 && g_signal_handler_is_connected(hook->vadj, hook->v_id)) {
-    g_signal_handler_disconnect(hook->vadj, hook->v_id);
+  if (hook->vadj) {
+    if (G_IS_OBJECT(hook->vadj)) {
+      if (hook->v_id != 0 && g_signal_handler_is_connected(hook->vadj, hook->v_id)) {
+        g_signal_handler_disconnect(hook->vadj, hook->v_id);
+      }
+      g_object_unref(hook->vadj);
+    }
+    hook->vadj = nullptr;
+    hook->v_id = 0;
   }
+  hook->sw = nullptr;
   delete hook;
 }
 
@@ -81,7 +97,7 @@ ViewInternal::NativeControl CreateNativeScrollView() {
 void AttachNativeScrollContent(ViewInternal::Impl& scroll_impl, ViewInternal::Impl& content_impl) {
   GtkWidget* sw = scroll_impl.platform ? scroll_impl.platform->widget : nullptr;
   GtkWidget* content = content_impl.platform ? content_impl.platform->widget : nullptr;
-  if (!sw || !GTK_IS_SCROLLED_WINDOW(sw) || !content) {
+  if (!sw || !GTK_IS_SCROLLED_WINDOW(sw) || !content || !GTK_IS_WIDGET(content)) {
     return;
   }
 #if NATIVEAPI_GTK4
@@ -95,11 +111,16 @@ void AttachNativeScrollContent(ViewInternal::Impl& scroll_impl, ViewInternal::Im
 void DetachNativeScrollContent(ViewInternal::Impl& scroll_impl, ViewInternal::Impl& content_impl) {
   GtkWidget* sw = scroll_impl.platform ? scroll_impl.platform->widget : nullptr;
   GtkWidget* content = content_impl.platform ? content_impl.platform->widget : nullptr;
-  if (!sw || !GTK_IS_SCROLLED_WINDOW(sw) || !content) {
+  if (!sw || !GTK_IS_SCROLLED_WINDOW(sw) || !content || !GTK_IS_WIDGET(content)) {
     return;
   }
 #if NATIVEAPI_GTK4
-  if (gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(sw)) == content) {
+  GtkWidget* child = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(sw));
+  if (child == content) {
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sw), nullptr);
+  } else if (child && GTK_IS_VIEWPORT(child) &&
+             gtk_viewport_get_child(GTK_VIEWPORT(child)) == content) {
+    gtk_viewport_set_child(GTK_VIEWPORT(child), nullptr);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sw), nullptr);
   }
 #else
@@ -117,7 +138,7 @@ void ApplyNativeScrollContentSize(ViewInternal::Impl& scroll_impl,
   content_impl.frame = Rectangle{0.0, 0.0, size.width, size.height};
   content_impl.has_frame = true;
   GtkWidget* content = content_impl.platform ? content_impl.platform->widget : nullptr;
-  if (content) {
+  if (content && GTK_IS_WIDGET(content)) {
     const int w = std::max(0, static_cast<int>(std::lround(size.width)));
     const int h = std::max(0, static_cast<int>(std::lround(size.height)));
     gtk_widget_set_size_request(content, w, h);
@@ -189,10 +210,12 @@ void HookNativeScrollView(ViewInternal::Impl& scroll_impl,
   hook->vadj = gtk_scrolled_window_get_vadjustment(hook->sw);
   hook->callback = std::move(on_scroll);
   if (hook->hadj) {
+    g_object_ref(hook->hadj);
     hook->h_id =
         g_signal_connect(hook->hadj, "value-changed", G_CALLBACK(OnAdjustmentValueChanged), hook);
   }
   if (hook->vadj) {
+    g_object_ref(hook->vadj);
     hook->v_id =
         g_signal_connect(hook->vadj, "value-changed", G_CALLBACK(OnAdjustmentValueChanged), hook);
   }
