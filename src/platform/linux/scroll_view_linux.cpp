@@ -74,6 +74,69 @@ void DestroyGtkScrollHook(gpointer data) {
   delete hook;
 }
 
+bool IsScrolledWindowAllocated(GtkWidget* sw) {
+#if NATIVEAPI_GTK4
+  return sw && (gtk_widget_get_width(sw) > 0 || gtk_widget_get_height(sw) > 0);
+#else
+  if (!sw) {
+    return false;
+  }
+  GtkAllocation alloc{};
+  gtk_widget_get_allocation(sw, &alloc);
+  return !(alloc.x == -1 && alloc.y == -1 && alloc.width == 1 && alloc.height == 1) &&
+         (alloc.width > 0 || alloc.height > 0);
+#endif
+}
+
+GtkWidget* GetScrollContentWidget(GtkWidget* sw) {
+  if (!sw || !GTK_IS_SCROLLED_WINDOW(sw)) {
+    return nullptr;
+  }
+#if NATIVEAPI_GTK4
+  GtkWidget* child = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(sw));
+  if (child && GTK_IS_VIEWPORT(child)) {
+    return gtk_viewport_get_child(GTK_VIEWPORT(child));
+  }
+  return child;
+#else
+  GtkWidget* child = gtk_bin_get_child(GTK_BIN(sw));
+  if (child && GTK_IS_VIEWPORT(child)) {
+    return gtk_bin_get_child(GTK_BIN(child));
+  }
+  return child;
+#endif
+}
+
+// Before GTK runs a layout pass, GtkScrolledWindow adjustments start at
+// upper=0 / page_size=0, which would clamp programmatic offsets to 0.
+// Seed adjustment bounds from the requested frame and content size until GTK
+// allocates real geometry.
+void SyncUnallocatedAdjustments(ViewInternal::Impl& scroll_impl,
+                                GtkWidget* sw,
+                                double content_w,
+                                double content_h) {
+  if (!sw || !GTK_IS_SCROLLED_WINDOW(sw) || IsScrolledWindowAllocated(sw)) {
+    return;
+  }
+  const Rectangle viewport = scroll_impl.has_frame ? scroll_impl.frame : scroll_impl.GetNativeFrame();
+  const double vp_w = std::max(0.0, viewport.width);
+  const double vp_h = std::max(0.0, viewport.height);
+  auto sync_one = [](GtkAdjustment* adj, double content_extent, double page_extent) {
+    if (!adj) {
+      return;
+    }
+    const double upper = std::max(content_extent, page_extent);
+    const double max_v = std::max(0.0, upper - page_extent);
+    const double value = std::clamp(gtk_adjustment_get_value(adj), 0.0, max_v);
+    gtk_adjustment_configure(adj, value, 0.0, upper, 16.0, std::max(16.0, page_extent * 0.9),
+                             page_extent);
+  };
+  sync_one(gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(sw)),
+           std::max(0.0, content_w), vp_w);
+  sync_one(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(sw)),
+           std::max(0.0, content_h), vp_h);
+}
+
 }  // namespace
 
 namespace detail {
@@ -134,7 +197,6 @@ void DetachNativeScrollContent(ViewInternal::Impl& scroll_impl, ViewInternal::Im
 void ApplyNativeScrollContentSize(ViewInternal::Impl& scroll_impl,
                                   ViewInternal::Impl& content_impl,
                                   Size size) {
-  (void)scroll_impl;
   content_impl.frame = Rectangle{0.0, 0.0, size.width, size.height};
   content_impl.has_frame = true;
   GtkWidget* content = content_impl.platform ? content_impl.platform->widget : nullptr;
@@ -143,6 +205,8 @@ void ApplyNativeScrollContentSize(ViewInternal::Impl& scroll_impl,
     const int h = std::max(0, static_cast<int>(std::lround(size.height)));
     gtk_widget_set_size_request(content, w, h);
   }
+  GtkWidget* sw = scroll_impl.platform ? scroll_impl.platform->widget : nullptr;
+  SyncUnallocatedAdjustments(scroll_impl, sw, size.width, size.height);
 }
 
 void ApplyNativeScrollPolicy(ViewInternal::Impl& scroll_impl,
@@ -168,6 +232,14 @@ void ApplyNativeScrollOffset(ViewInternal::Impl& scroll_impl, Point offset, bool
   GtkWidget* sw = scroll_impl.platform ? scroll_impl.platform->widget : nullptr;
   if (!sw || !GTK_IS_SCROLLED_WINDOW(sw)) {
     return;
+  }
+  if (!IsScrolledWindowAllocated(sw)) {
+    int cw = 0;
+    int ch = 0;
+    if (GtkWidget* content = GetScrollContentWidget(sw); content && GTK_IS_WIDGET(content)) {
+      gtk_widget_get_size_request(content, &cw, &ch);
+    }
+    SyncUnallocatedAdjustments(scroll_impl, sw, std::max(0, cw), std::max(0, ch));
   }
   auto apply_adj = [](GtkAdjustment* adj, double value) {
     if (!adj) {

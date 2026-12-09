@@ -432,7 +432,10 @@ class Application::Impl {
     if (gtk_app_) {
 #if NATIVEAPI_GTK4
       linux_gtk::UnbindMenuBarFromApplication(gtk_app_, menubar_actions_);
-      gtk_application_set_menubar(gtk_app_, nullptr);
+      if (menubar_ && g_application_get_is_registered(G_APPLICATION(gtk_app_)) &&
+          !g_application_get_is_remote(G_APPLICATION(gtk_app_))) {
+        gtk_application_set_menubar(gtk_app_, nullptr);
+      }
       menubar_.reset();
 #endif
       g_object_unref(gtk_app_);

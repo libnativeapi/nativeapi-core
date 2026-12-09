@@ -150,11 +150,29 @@ void GetFixedPosition(GtkWidget* child, int* x, int* y) {
   GtkWidget* parent = child ? gtk_widget_get_parent(child) : nullptr;
   if (parent && GTK_IS_FIXED(parent)) {
 #if NATIVEAPI_GTK4
-    double dx = 0.0;
-    double dy = 0.0;
-    gtk_fixed_get_child_position(GTK_FIXED(parent), child, &dx, &dy);
-    *x = static_cast<int>(std::lround(dx));
-    *y = static_cast<int>(std::lround(dy));
+    // gtk_fixed_get_child_position() returns (0, 0) on unallocated widgets in
+    // GTK 4; reading the child transform directly reflects gtk_fixed_put/move
+    // immediately before layout allocation.
+    GskTransform* transform = gtk_fixed_get_child_transform(GTK_FIXED(parent), child);
+    if (transform) {
+      if (gsk_transform_get_category(transform) >= GSK_TRANSFORM_CATEGORY_2D) {
+        float xx = 1.0f;
+        float yx = 0.0f;
+        float xy = 0.0f;
+        float yy = 1.0f;
+        float dx = 0.0f;
+        float dy = 0.0f;
+        gsk_transform_to_2d(transform, &xx, &yx, &xy, &yy, &dx, &dy);
+        *x = static_cast<int>(std::lround(dx));
+        *y = static_cast<int>(std::lround(dy));
+      } else {
+        double px = 0.0;
+        double py = 0.0;
+        gtk_fixed_get_child_position(GTK_FIXED(parent), child, &px, &py);
+        *x = static_cast<int>(std::lround(px));
+        *y = static_cast<int>(std::lround(py));
+      }
+    }
 #else
     gtk_container_child_get(GTK_CONTAINER(parent), child, "x", x, "y", y, nullptr);
 #endif
@@ -1456,7 +1474,10 @@ Rectangle View::Impl::GetNativeBoundsInRoot(const Impl& root) const {
 #if NATIVEAPI_GTK4
 #if GTK_CHECK_VERSION(4, 12, 0)
   graphene_rect_t bounds{};
-  if (IsAllocated(widget) && gtk_widget_compute_bounds(widget, root_widget, &bounds)) {
+  if (gtk_widget_get_realized(widget) && gtk_widget_get_realized(root_widget) &&
+      IsAllocated(widget) && IsAllocated(root_widget) &&
+      gtk_widget_compute_bounds(widget, root_widget, &bounds) &&
+      (bounds.size.width > 0.0f || bounds.size.height > 0.0f)) {
     return Rectangle{static_cast<double>(bounds.origin.x),
                      static_cast<double>(bounds.origin.y),
                      static_cast<double>(bounds.size.width),
@@ -1465,7 +1486,8 @@ Rectangle View::Impl::GetNativeBoundsInRoot(const Impl& root) const {
 #else
   double dest_x = 0.0;
   double dest_y = 0.0;
-  if (IsAllocated(widget) &&
+  if (gtk_widget_get_realized(widget) && gtk_widget_get_realized(root_widget) &&
+      IsAllocated(widget) && IsAllocated(root_widget) &&
       gtk_widget_translate_coordinates(widget, root_widget, 0.0, 0.0, &dest_x, &dest_y)) {
     return Rectangle{dest_x, dest_y, static_cast<double>(gtk_widget_get_width(widget)),
                      static_cast<double>(gtk_widget_get_height(widget))};
