@@ -15,6 +15,7 @@ using std::min;
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <cwchar>
 #include <limits>
 #include <string>
@@ -35,17 +36,22 @@ using std::min;
 namespace nativeapi {
 
 const wchar_t* const kViewContainerClass = L"NativeApiView";
+const wchar_t* const kViewImageClass = L"NativeApiImageView";
+const wchar_t* const kViewOpaqueSurfaceProperty = L"NativeApiViewOpaqueSurface";
+const wchar_t* const kViewWheelScrollableProperty = L"NativeApiViewWheelScrollable";
 
 namespace {
 
-// The background colour of a container, as 0x1RRGGBB (the leading 1 tells a
-// black from "no property"). On the HWND so the class procedure, which has no
-// Impl, and the labels underneath, which show through to it, can read it.
+// The background colour of a container, as 0xAARRGGBB (alpha >= 1 so stored
+// value is always non-zero when set). On the HWND so the class procedure and
+// child controls underneath can alpha-composite over ancestor backgrounds.
 const wchar_t* const kViewBackgroundProperty = L"NativeApiViewBackground";
 const wchar_t* const kViewBorderColorProperty = L"NativeApiViewBorderColor";
 const wchar_t* const kViewBorderWidthProperty = L"NativeApiViewBorderWidth";
+const wchar_t* const kViewCornerRadiusProperty = L"NativeApiViewCornerRadius";
+const wchar_t* const kViewImplProperty = L"NativeApiViewImpl";
 // The same encoding on a top-level window of the library's own class, set by
-// Window::SetBackgroundColor (window_windows.cpp). Read here only.
+// Window::SetBackgroundColor (window_windows.cpp) as 0x1RRGGBB. Read here only.
 const wchar_t* const kWindowBackgroundProperty = L"NativeAPIBackgroundColor";
 
 constexpr UINT_PTR kEditSubclassId = 0x4E415649;   // 'NAVI'
@@ -122,18 +128,7 @@ RECT ParentFrame(HWND hwnd) {
   return frame;
 }
 
-void DamageParent(HWND hwnd, RECT before, RECT after) {
-  const HWND parent = GetAncestor(hwnd, GA_PARENT);
-  if (!parent)
-    return;
-  RECT damage{}, client{};
-  UnionRect(&damage, &before, &after);
-  GetClientRect(parent, &client);
-  if (!IntersectRect(&damage, &damage, &client))
-    return;
-  auto& accumulated = native_updates->damage[parent];
-  UnionRect(&accumulated, &accumulated, &damage);
-}
+bool EnsureGdiPlusStarted();
 
 bool IsContainerClass(HWND hwnd) {
   wchar_t name[64] = {};
@@ -143,10 +138,54 @@ bool IsContainerClass(HWND hwnd) {
   return _wcsicmp(name, kViewContainerClass) == 0;
 }
 
+bool IsOpaqueSurface(HWND hwnd) {
+  if (!hwnd || !IsWindow(hwnd)) {
+    return false;
+  }
+  if (!IsContainerClass(hwnd)) {
+    return true;
+  }
+  return GetPropW(hwnd, kViewBackgroundProperty) != nullptr ||
+         GetPropW(hwnd, kViewOpaqueSurfaceProperty) != nullptr;
+}
+
+HWND FindOpaqueAncestor(HWND hwnd) {
+  for (HWND cur = GetAncestor(hwnd, GA_PARENT); cur; cur = GetAncestor(cur, GA_PARENT)) {
+    if (IsOpaqueSurface(cur)) {
+      return cur;
+    }
+  }
+  return GetAncestor(hwnd, GA_PARENT);
+}
+
+void DamageParent(HWND hwnd, RECT before, RECT after) {
+  const HWND parent = GetAncestor(hwnd, GA_PARENT);
+  if (!parent)
+    return;
+  RECT damage{};
+  UnionRect(&damage, &before, &after);
+  HWND target = IsOpaqueSurface(parent) ? parent : FindOpaqueAncestor(parent);
+  if (!target || !IsWindow(target)) {
+    target = parent;
+  }
+  if (target != parent) {
+    MapWindowPoints(parent, target, reinterpret_cast<POINT*>(&damage), 2);
+  }
+  RECT client{};
+  GetClientRect(target, &client);
+  if (!IntersectRect(&damage, &damage, &client))
+    return;
+  auto& accumulated = native_updates->damage[target];
+  UnionRect(&accumulated, &accumulated, &damage);
+}
+
 ViewKind DetectKind(HWND hwnd) {
   wchar_t name[64] = {};
   if (!hwnd || !GetClassNameW(hwnd, name, static_cast<int>(sizeof(name) / sizeof(name[0])))) {
     return ViewKind::Container;
+  }
+  if (_wcsicmp(name, kViewImageClass) == 0) {
+    return ViewKind::ImageView;
   }
   if (_wcsicmp(name, L"Static") == 0) {
     const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
@@ -158,16 +197,75 @@ ViewKind DetectKind(HWND hwnd) {
   if (_wcsicmp(name, L"Edit") == 0) {
     return ViewKind::TextField;
   }
+  if (_wcsicmp(name, L"NativeApiCanvasView") == 0) {
+    return ViewKind::Canvas;
+  }
+  if (_wcsicmp(name, L"ComboBox") == 0) {
+    return ViewKind::Picker;
+  }
+  if (_wcsicmp(name, L"msctls_trackbar32") == 0) {
+    return ViewKind::Slider;
+  }
+  if (_wcsicmp(name, L"msctls_progress32") == 0) {
+    return ViewKind::ProgressBar;
+  }
+  if (_wcsicmp(name, L"NativeApiVirtualList") == 0) {
+    return ViewKind::VirtualList;
+  }
   return ViewKind::Container;
 }
 
-COLORREF StoredColor(uintptr_t stored) {
+bool IsInteractiveNativeControl(ViewKind kind) {
+  return kind == ViewKind::Button || kind == ViewKind::TextField || kind == ViewKind::Picker ||
+         kind == ViewKind::Slider;
+}
+
+bool IsFontControl(ViewKind kind) {
+  return kind == ViewKind::Label || kind == ViewKind::Button || kind == ViewKind::TextField ||
+         kind == ViewKind::Picker;
+}
+
+uintptr_t EncodeArgbColor(Color color) {
+  return (static_cast<uintptr_t>(color.a) << 24) | (static_cast<uintptr_t>(color.r) << 16) |
+         (static_cast<uintptr_t>(color.g) << 8) | color.b;
+}
+
+Color DecodeArgbColor(uintptr_t stored) {
+  const uint8_t a = static_cast<uint8_t>((stored >> 24) & 0xFF);
+  return Color{static_cast<uint8_t>((stored >> 16) & 0xFF),
+               static_cast<uint8_t>((stored >> 8) & 0xFF), static_cast<uint8_t>(stored & 0xFF),
+               a == 0 ? static_cast<uint8_t>(255) : a};
+}
+
+COLORREF StoredWindowColor(uintptr_t stored) {
   return RGB((stored >> 16) & 0xFF, (stored >> 8) & 0xFF, stored & 0xFF);
+}
+
+void AddRoundedRectToPath(Gdiplus::GraphicsPath& path,
+                          float x,
+                          float y,
+                          float w,
+                          float h,
+                          float r) {
+  const float radius = (std::min)(r, (std::min)(w, h) * 0.5f);
+  if (radius <= 0.5f) {
+    path.AddRectangle(Gdiplus::RectF(x, y, w, h));
+    return;
+  }
+  const float d = radius * 2.0f;
+  path.AddArc(x, y, d, d, 180.0f, 90.0f);
+  path.AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
+  path.AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
+  path.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
+  path.CloseFigure();
 }
 
 LRESULT CALLBACK ContainerWindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
   switch (msg) {
     case WM_ERASEBKGND: {
+      if (!IsOpaqueSurface(hwnd)) {
+        return 1;
+      }
       RECT client = {};
       GetClientRect(hwnd, &client);
       HBRUSH brush = CreateSolidBrush(EffectiveBackgroundColor(hwnd));
@@ -187,14 +285,36 @@ LRESULT CALLBACK ContainerWindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM 
       if (hdc && border_color_prop != 0 && border_width_prop != 0) {
         RECT client = {};
         GetClientRect(hwnd, &client);
+        const int w = client.right - client.left;
+        const int h = client.bottom - client.top;
         const int pen_width = (std::max)(1, static_cast<int>(border_width_prop));
-        HPEN pen = CreatePen(PS_INSIDEFRAME, pen_width, StoredColor(border_color_prop));
-        HGDIOBJ old_pen = pen ? SelectObject(hdc, pen) : nullptr;
-        HGDIOBJ old_brush = SelectObject(hdc, GetStockObject(HOLLOW_BRUSH));
-        ::Rectangle(hdc, client.left, client.top, client.right, client.bottom);
-        if (old_brush) SelectObject(hdc, old_brush);
-        if (old_pen) SelectObject(hdc, old_pen);
-        if (pen) DeleteObject(pen);
+        const Color border_rgba = DecodeArgbColor(border_color_prop);
+        const auto radius_px =
+            static_cast<int>(reinterpret_cast<uintptr_t>(GetPropW(hwnd, kViewCornerRadiusProperty)));
+        if (w > 0 && h > 0 && radius_px > 0 && EnsureGdiPlusStarted()) {
+          Gdiplus::Graphics g(hdc);
+          g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+          g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+          const COLORREF blended = BlendColorOver(border_rgba, EffectiveBackgroundColor(hwnd));
+          Gdiplus::Pen pen(Gdiplus::Color(255, GetRValue(blended), GetGValue(blended),
+                                          GetBValue(blended)),
+                           static_cast<float>(pen_width));
+          const float half = static_cast<float>(pen_width) * 0.5f;
+          Gdiplus::GraphicsPath path;
+          AddRoundedRectToPath(path, half, half, (std::max)(0.0f, static_cast<float>(w) - pen_width),
+                               (std::max)(0.0f, static_cast<float>(h) - pen_width),
+                               static_cast<float>(radius_px));
+          g.DrawPath(&pen, &path);
+        } else {
+          const COLORREF blended = BlendColorOver(border_rgba, EffectiveBackgroundColor(hwnd));
+          HPEN pen = CreatePen(PS_INSIDEFRAME, pen_width, blended);
+          HGDIOBJ old_pen = pen ? SelectObject(hdc, pen) : nullptr;
+          HGDIOBJ old_brush = SelectObject(hdc, GetStockObject(HOLLOW_BRUSH));
+          ::Rectangle(hdc, client.left, client.top, client.right, client.bottom);
+          if (old_brush) SelectObject(hdc, old_brush);
+          if (old_pen) SelectObject(hdc, old_pen);
+          if (pen) DeleteObject(pen);
+        }
       }
       EndPaint(hwnd, &ps);
       return 0;
@@ -203,11 +323,62 @@ LRESULT CALLBACK ContainerWindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM 
       RemovePropW(hwnd, kViewBackgroundProperty);
       RemovePropW(hwnd, kViewBorderColorProperty);
       RemovePropW(hwnd, kViewBorderWidthProperty);
+      RemovePropW(hwnd, kViewCornerRadiusProperty);
+      RemovePropW(hwnd, kViewOpaqueSurfaceProperty);
+      RemovePropW(hwnd, kViewWheelScrollableProperty);
+      RemovePropW(hwnd, kViewImplProperty);
       break;
     default:
       break;
   }
   return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+LRESULT CALLBACK ImageWindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+  switch (msg) {
+    case WM_ERASEBKGND:
+      return 1;
+    case WM_PAINT: {
+      PAINTSTRUCT ps = {};
+      BeginPaint(hwnd, &ps);
+      EndPaint(hwnd, &ps);
+      return 0;
+    }
+    case WM_SIZE:
+    case kMsgRefreshLayered: {
+      if (auto* impl =
+              reinterpret_cast<ViewInternal::Impl*>(GetPropW(hwnd, kViewImplProperty))) {
+        if (impl->platform) {
+          impl->platform->RenderImage();
+        }
+      }
+      return 0;
+    }
+    case WM_NCDESTROY:
+      RemovePropW(hwnd, kViewImplProperty);
+      break;
+    default:
+      break;
+  }
+  return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+void EnsureImageClass() {
+  static bool registered = false;
+  if (registered) {
+    return;
+  }
+  WNDCLASSEXW wc = {};
+  wc.cbSize = sizeof(wc);
+  wc.style = CS_HREDRAW | CS_VREDRAW;
+  wc.lpfnWndProc = ImageWindowProc;
+  wc.hInstance = GetModuleHandleW(nullptr);
+  wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+  wc.hbrBackground = nullptr;
+  wc.lpszClassName = kViewImageClass;
+  if (RegisterClassExW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+    registered = true;
+  }
 }
 
 void EnsureContainerClass() {
@@ -512,22 +683,72 @@ LRESULT CALLBACK EditSubclassProc(HWND hwnd,
 // ---------------------------------------------------------------------------
 
 COLORREF EffectiveBackgroundColor(HWND hwnd) {
+  std::vector<Color> layers;
+  COLORREF base = GetSysColor(COLOR_WINDOW);
   for (HWND ancestor = hwnd; ancestor; ancestor = GetAncestor(ancestor, GA_PARENT)) {
     if (IsContainerClass(ancestor)) {
       if (const auto stored =
               reinterpret_cast<uintptr_t>(GetPropW(ancestor, kViewBackgroundProperty))) {
-        return StoredColor(stored);
+        const Color c = DecodeArgbColor(stored);
+        layers.push_back(c);
+        if (c.a == 255) {
+          base = RGB(c.r, c.g, c.b);
+          layers.pop_back();
+          break;
+        }
       }
       continue;
     }
     // A window, of the library's class or not: the walk ends here.
     if (const auto stored =
             reinterpret_cast<uintptr_t>(GetPropW(ancestor, kWindowBackgroundProperty))) {
-      return StoredColor(stored);
+      base = StoredWindowColor(stored);
+      break;
     }
-    break;
+    // Keep walking past VirtualList / intermediate custom HWNDs until top-level window.
+    if ((GetWindowLongPtrW(ancestor, GWL_STYLE) & WS_CHILD) == 0) {
+      break;
+    }
   }
-  return GetSysColor(COLOR_WINDOW);
+  COLORREF result = base;
+  for (auto it = layers.rbegin(); it != layers.rend(); ++it) {
+    result = BlendColorOver(*it, result);
+  }
+  return result;
+}
+
+void InvalidateOpaqueAncestor(HWND hwnd) {
+  if (!hwnd || !IsWindow(hwnd)) {
+    return;
+  }
+  HWND target = FindOpaqueAncestor(hwnd);
+  if (!target || !IsWindow(target)) {
+    InvalidateRect(hwnd, nullptr, TRUE);
+    return;
+  }
+  RECT rc = {};
+  if (!GetWindowRect(hwnd, &rc)) {
+    InvalidateRect(target, nullptr, TRUE);
+    return;
+  }
+  MapWindowPoints(nullptr, target, reinterpret_cast<POINT*>(&rc), 2);
+  RedrawWindow(target, &rc, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+}
+
+HWND CreateLayeredImageViewHwnd() {
+  EnsureImageClass();
+  HWND host = WindowMessageDispatcher::GetInstance().GetHostWindow();
+  if (!host) {
+    return nullptr;
+  }
+  HWND hwnd = CreateWindowExW(WS_EX_LAYERED, kViewImageClass, L"",
+                              WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 0, 0, host, nullptr,
+                              GetModuleHandleW(nullptr), nullptr);
+  if (!hwnd) {
+    hwnd = CreateWindowExW(0, kViewImageClass, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0,
+                           0, 0, host, nullptr, GetModuleHandleW(nullptr), nullptr);
+  }
+  return hwnd;
 }
 
 std::string WindowTextUtf8(HWND hwnd) {
@@ -576,9 +797,17 @@ void EnsureCommonControls() {
 
 View::Impl::Platform::Platform(Impl* impl, HWND hwnd)
     : impl(impl), hwnd(hwnd), kind(DetectKind(hwnd)) {
-  if (impl->owned && kind != ViewKind::Container) {
-    ApplyFont();
-    Subclass();
+  if (hwnd && IsWindow(hwnd)) {
+    SetPropW(hwnd, kViewImplProperty, impl);
+  }
+  if (impl->owned) {
+    if (IsFontControl(kind)) {
+      ApplyFont();
+    }
+    if (kind == ViewKind::TextField) {
+      Subclass();
+    }
+    UpdateInputSubclass();
   }
 }
 
@@ -592,6 +821,7 @@ View::Impl::Platform::~Platform() {
   }
   DestroyTooltip();
   if (hwnd && IsWindow(hwnd)) {
+    RemovePropW(hwnd, kViewImplProperty);
     if (has_acc_name) {
       ApplyHwndAccessibleName(hwnd, has_acc_name, std::nullopt);
     }
@@ -619,8 +849,9 @@ View::Impl::Platform::~Platform() {
 }
 
 void View::Impl::Platform::HookParent() {
-  if (!hwnd || kind == ViewKind::Container) {
-    return;  // containers paint themselves and send no notifications
+  if (!hwnd || kind == ViewKind::Container || kind == ViewKind::Canvas ||
+      kind == ViewKind::ImageView || kind == ViewKind::VirtualList) {
+    return;  // containers/canvas/image/virtual-list paint themselves and send no WM_CTLCOLOR*
   }
   HWND parent = GetAncestor(hwnd, GA_PARENT);
   auto& dispatcher = WindowMessageDispatcher::GetInstance();
@@ -714,7 +945,29 @@ int CurrentWin32Modifiers() {
   return static_cast<int>(mods);
 }
 
-void Win32ToRootCoords(ViewInternal::Impl* impl,
+ViewInternal::Impl* FindListeningRoot(HWND hwnd, ViewInternal::Impl* self) {
+  if (self && self->platform && self->platform->listening) {
+    return self;
+  }
+  for (HWND cur = GetAncestor(hwnd, GA_PARENT); cur; cur = GetAncestor(cur, GA_PARENT)) {
+    auto* candidate = reinterpret_cast<ViewInternal::Impl*>(GetPropW(cur, kViewImplProperty));
+    if (candidate && candidate->platform && candidate->platform->listening) {
+      return candidate;
+    }
+  }
+  if (self) {
+    View* root_view = self->Root();
+    if (root_view) {
+      auto& root_impl = ViewInternal::Of(*root_view);
+      if (root_impl.platform && root_impl.platform->listening) {
+        return &root_impl;
+      }
+    }
+  }
+  return nullptr;
+}
+
+void Win32ToRootCoords(ViewInternal::Impl* target_root,
                        HWND hwnd,
                        LPARAM lparam,
                        bool is_screen_coords,
@@ -725,10 +978,13 @@ void Win32ToRootCoords(ViewInternal::Impl* impl,
   if (!is_screen_coords) {
     ::ClientToScreen(hwnd, &pt);
   }
-  View* root_view = impl->Root();
-  HWND root_hwnd = (root_view && ViewInternal::Of(*root_view).platform)
-                       ? ViewInternal::Of(*root_view).platform->hwnd
-                       : nullptr;
+  HWND root_hwnd = (target_root && target_root->platform) ? target_root->platform->hwnd : nullptr;
+  if (!root_hwnd || !IsWindow(root_hwnd)) {
+    View* root_view = target_root ? target_root->Root() : nullptr;
+    root_hwnd = (root_view && ViewInternal::Of(*root_view).platform)
+                    ? ViewInternal::Of(*root_view).platform->hwnd
+                    : nullptr;
+  }
   if (root_hwnd && IsWindow(root_hwnd)) {
     ::ScreenToClient(root_hwnd, &pt);
   } else {
@@ -766,40 +1022,70 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
   if (msg == WM_NCHITTEST && !impl->hit_test_visible) {
     return HTTRANSPARENT;
   }
-  if (impl->platform->listening) {
-    auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+
+  // Route mouse wheel to the scrollable ancestor under the cursor even when
+  // focus sits on the top-level window or a non-scrollable child control.
+  if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) {
+    const POINT screen_pt{static_cast<int>(static_cast<short>(LOWORD(lparam))),
+                          static_cast<int>(static_cast<short>(HIWORD(lparam)))};
+    HWND under = WindowFromPoint(screen_pt);
+    HWND my_top = GetAncestor(hwnd, GA_ROOT);
+    if (under && my_top && GetAncestor(under, GA_ROOT) == my_top) {
+      for (HWND cur = under; cur && cur != my_top; cur = GetAncestor(cur, GA_PARENT)) {
+        if (GetPropW(cur, kViewWheelScrollableProperty) != nullptr) {
+          if (cur == hwnd) {
+            break;  // let this scrollable HWND's own subclass handle it
+          }
+          return SendMessageW(cur, msg, wparam, lparam);
+        }
+      }
+    }
+  }
+
+  const bool forward_pointer =
+      impl->platform->listening || !IsInteractiveNativeControl(impl->platform->kind);
+  ViewInternal::Impl* target = forward_pointer ? FindListeningRoot(hwnd, impl) : nullptr;
+  if (target) {
+    auto keep_self = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+    auto keep_target = target->owner ? target->owner->weak_from_this().lock() : nullptr;
     const int mods = CurrentWin32Modifiers();
     switch (msg) {
       case WM_LBUTTONDOWN: {
         if (impl->hit_test_visible) {
           double rx = 0.0, ry = 0.0;
-          Win32ToRootCoords(impl, hwnd, lparam, false, &rx, &ry);
+          Win32ToRootCoords(target, hwnd, lparam, false, &rx, &ry);
           impl->platform->pointer_captured = true;
-          impl->Emit(ViewPointerEvent(impl->id, ViewPointerEventKind::Down, rx, ry, mods));
+          SetCapture(hwnd);
+          target->Emit(ViewPointerEvent(target->id, ViewPointerEventKind::Down, rx, ry, mods));
         }
         break;
       }
       case WM_LBUTTONUP: {
         if (impl->hit_test_visible || impl->platform->pointer_captured) {
           double rx = 0.0, ry = 0.0;
-          Win32ToRootCoords(impl, hwnd, lparam, false, &rx, &ry);
+          Win32ToRootCoords(target, hwnd, lparam, false, &rx, &ry);
+          const bool was_captured = impl->platform->pointer_captured;
           impl->platform->pointer_captured = false;
-          impl->Emit(ViewPointerEvent(impl->id, ViewPointerEventKind::Up, rx, ry, mods));
+          if (was_captured && GetCapture() == hwnd) {
+            ReleaseCapture();
+          }
+          target->Emit(ViewPointerEvent(target->id, ViewPointerEventKind::Up, rx, ry, mods));
         }
         break;
       }
       case WM_RBUTTONDOWN: {
         if (impl->hit_test_visible) {
           double rx = 0.0, ry = 0.0;
-          Win32ToRootCoords(impl, hwnd, lparam, false, &rx, &ry);
-          impl->Emit(ViewPointerEvent(impl->id, ViewPointerEventKind::SecondaryDown, rx, ry, mods));
+          Win32ToRootCoords(target, hwnd, lparam, false, &rx, &ry);
+          target->Emit(
+              ViewPointerEvent(target->id, ViewPointerEventKind::SecondaryDown, rx, ry, mods));
         }
         break;
       }
       case WM_MOUSEMOVE: {
         if (impl->hit_test_visible || impl->platform->pointer_captured) {
           double rx = 0.0, ry = 0.0;
-          Win32ToRootCoords(impl, hwnd, lparam, false, &rx, &ry);
+          Win32ToRootCoords(target, hwnd, lparam, false, &rx, &ry);
           if (!impl->platform->pointer_inside) {
             impl->platform->pointer_inside = true;
             TRACKMOUSEEVENT tme = {};
@@ -807,9 +1093,9 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
             tme.dwFlags = TME_LEAVE;
             tme.hwndTrack = hwnd;
             TrackMouseEvent(&tme);
-            impl->Emit(ViewPointerEvent(impl->id, ViewPointerEventKind::Enter, rx, ry, mods));
+            target->Emit(ViewPointerEvent(target->id, ViewPointerEventKind::Enter, rx, ry, mods));
           }
-          impl->Emit(ViewPointerEvent(impl->id, ViewPointerEventKind::Move, rx, ry, mods));
+          target->Emit(ViewPointerEvent(target->id, ViewPointerEventKind::Move, rx, ry, mods));
         }
         break;
       }
@@ -818,8 +1104,8 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
         POINT pt = {};
         GetCursorPos(&pt);
         double rx = 0.0, ry = 0.0;
-        Win32ToRootCoords(impl, hwnd, MAKELPARAM(pt.x, pt.y), true, &rx, &ry);
-        impl->Emit(ViewPointerEvent(impl->id, ViewPointerEventKind::Leave, rx, ry, mods));
+        Win32ToRootCoords(target, hwnd, MAKELPARAM(pt.x, pt.y), true, &rx, &ry);
+        target->Emit(ViewPointerEvent(target->id, ViewPointerEventKind::Leave, rx, ry, mods));
         break;
       }
       case WM_CAPTURECHANGED: {
@@ -828,34 +1114,38 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
           POINT pt = {};
           GetCursorPos(&pt);
           double rx = 0.0, ry = 0.0;
-          Win32ToRootCoords(impl, hwnd, MAKELPARAM(pt.x, pt.y), true, &rx, &ry);
-          impl->Emit(ViewPointerEvent(impl->id, ViewPointerEventKind::Cancel, rx, ry, mods));
+          Win32ToRootCoords(target, hwnd, MAKELPARAM(pt.x, pt.y), true, &rx, &ry);
+          target->Emit(ViewPointerEvent(target->id, ViewPointerEventKind::Cancel, rx, ry, mods));
         }
         break;
       }
       case WM_MOUSEWHEEL:
       case WM_MOUSEHWHEEL: {
-        if (impl->hit_test_visible) {
+        if (impl->platform->listening && impl->hit_test_visible) {
           double rx = 0.0, ry = 0.0;
-          Win32ToRootCoords(impl, hwnd, lparam, true, &rx, &ry);
+          Win32ToRootCoords(target, hwnd, lparam, true, &rx, &ry);
           const double delta =
               static_cast<double>(GET_WHEEL_DELTA_WPARAM(wparam)) / static_cast<double>(WHEEL_DELTA);
           const double dx = msg == WM_MOUSEHWHEEL ? delta : 0.0;
           const double dy = msg == WM_MOUSEWHEEL ? delta : 0.0;
-          impl->Emit(ViewScrollEvent(impl->id, rx, ry, dx, dy, mods));
+          target->Emit(ViewScrollEvent(target->id, rx, ry, dx, dy, mods));
         }
         break;
       }
       case WM_KEYDOWN:
       case WM_SYSKEYDOWN: {
-        impl->Emit(ViewKeyEvent(impl->id, static_cast<int>(wparam), true, mods,
-                                Win32KeyToUtf8(wparam, lparam)));
+        if (impl->platform->listening) {
+          impl->Emit(ViewKeyEvent(impl->id, static_cast<int>(wparam), true, mods,
+                                  Win32KeyToUtf8(wparam, lparam)));
+        }
         break;
       }
       case WM_KEYUP:
       case WM_SYSKEYUP: {
-        impl->Emit(ViewKeyEvent(impl->id, static_cast<int>(wparam), false, mods,
-                                Win32KeyToUtf8(wparam, lparam)));
+        if (impl->platform->listening) {
+          impl->Emit(ViewKeyEvent(impl->id, static_cast<int>(wparam), false, mods,
+                                  Win32KeyToUtf8(wparam, lparam)));
+        }
         break;
       }
       default:
@@ -868,7 +1158,7 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
 }  // namespace
 
 void View::Impl::Platform::UpdateInputSubclass() {
-  const bool need = hwnd && IsWindow(hwnd) && (listening || !impl->hit_test_visible);
+  const bool need = hwnd && IsWindow(hwnd) && (listening || impl->owned || !impl->hit_test_visible);
   if (need && !input_subclassed) {
     input_subclassed = SetWindowSubclass(hwnd, InputSubclassProc, kInputSubclassId,
                                          reinterpret_cast<DWORD_PTR>(impl)) != FALSE;
@@ -894,9 +1184,13 @@ void View::Impl::Platform::UpdateCornerRegion() {
     return;
   }
   if (impl->corner_radius <= 0.0) {
+    RemovePropW(hwnd, kViewCornerRadiusProperty);
     SetWindowRgn(hwnd, nullptr, TRUE);
     return;
   }
+  const int radius_px = (std::max)(1, ToPixels(impl->corner_radius, ScaleFor(hwnd)));
+  SetPropW(hwnd, kViewCornerRadiusProperty,
+           reinterpret_cast<HANDLE>(static_cast<uintptr_t>(radius_px)));
   RECT client = {};
   GetClientRect(hwnd, &client);
   const int w = client.right - client.left;
@@ -912,26 +1206,26 @@ void View::Impl::Platform::UpdateCornerRegion() {
 }
 
 HBRUSH View::Impl::Platform::OnControlColor(HDC hdc) {
-  COLORREF text;
-  if (text_color.a != 0) {
-    text = ToColorRef(text_color);
-  } else {
-    text = GetSysColor(IsWindowEnabled(hwnd) ? COLOR_WINDOWTEXT : COLOR_GRAYTEXT);
-  }
-  SetTextColor(hdc, text);
-  if (kind == ViewKind::TextField && !bordered && impl->background_color.a == 0) {
-    SetBkMode(hdc, TRANSPARENT);
-    return static_cast<HBRUSH>(GetStockObject(HOLLOW_BRUSH));
-  }
-  COLORREF background;
+  const COLORREF parent_bg = EffectiveBackgroundColor(GetAncestor(hwnd, GA_PARENT));
+  COLORREF background = parent_bg;
   if (impl->background_color.a != 0) {
-    background = ToColorRef(impl->background_color);
+    background = BlendColorOver(impl->background_color, parent_bg);
   } else if (kind == ViewKind::TextField) {
     // The theme colour: white while editable, face colour while read-only or
     // disabled, as a plain EDIT would be.
     background = GetSysColor(editable && IsWindowEnabled(hwnd) ? COLOR_WINDOW : COLOR_3DFACE);
+  }
+  COLORREF text;
+  if (text_color.a != 0) {
+    text = BlendColorOver(text_color, background);
   } else {
-    background = EffectiveBackgroundColor(GetAncestor(hwnd, GA_PARENT));
+    text = GetSysColor(IsWindowEnabled(hwnd) ? COLOR_WINDOWTEXT : COLOR_GRAYTEXT);
+  }
+  SetTextColor(hdc, text);
+  if ((kind == ViewKind::TextField && !bordered && impl->background_color.a == 0) ||
+      (kind == ViewKind::Label && impl->background_color.a == 0)) {
+    SetBkMode(hdc, TRANSPARENT);
+    return static_cast<HBRUSH>(GetStockObject(HOLLOW_BRUSH));
   }
   SetBkColor(hdc, background);
   SetBkMode(hdc, OPAQUE);
@@ -967,7 +1261,7 @@ void View::Impl::Platform::OnCommand(UINT code) {
 }
 
 void View::Impl::Platform::ApplyFont() {
-  if (!hwnd || kind == ViewKind::Container) {
+  if (!hwnd || !IsFontControl(kind)) {
     return;
   }
   LOGFONTW logfont = {};
@@ -980,8 +1274,9 @@ void View::Impl::Platform::ApplyFont() {
   }
   const double scale = ScaleFor(hwnd);
   if (font_size > 0.0) {
-    // Points to pixels at this DPI: 1pt is 96/72 px at 96 DPI.
-    logfont.lfHeight = -ToPixels(font_size * 96.0 / 72.0, scale);
+    // `font_size` is in logical DIPs (96 DPI), matching DirectWrite text
+    // measurement (`ResolveWindowsFontSizeDips`) and SwiftUI logical points.
+    logfont.lfHeight = -ToPixels(font_size, scale);
   } else {
     // The metrics are for the system DPI; rescale to the control's monitor.
     logfont.lfHeight = static_cast<LONG>(std::lround(logfont.lfHeight * scale / ScaleFor(nullptr)));
@@ -1013,13 +1308,20 @@ void View::Impl::Platform::ApplyFont() {
     DeleteObject(font);
   }
   font = created;
+  if (kind == ViewKind::Label) {
+    InvalidateOpaqueAncestor(hwnd);
+  }
 }
 
 void View::Impl::Platform::RefreshFontsRecursive() {
-  if (impl->owned)
+  if (impl->owned && IsFontControl(kind)) {
     ApplyFont();
+  }
   if (impl->owned && kind == ViewKind::ImageView) {
     RenderImage();
+  }
+  if (impl->owned && kind == ViewKind::Canvas && hwnd && IsWindow(hwnd)) {
+    SendMessageW(hwnd, kMsgRefreshLayered, 0, 0);
   }
   for (const auto& subview : impl->subviews) {
     if (subview && subview->pimpl_ && subview->pimpl_->platform) {
@@ -1052,6 +1354,7 @@ void View::Impl::Platform::ReplaceHwnd(HWND replacement) {
   RemoveInputSubclass();
   DestroyTooltip();
   if (old && IsWindow(old)) {
+    RemovePropW(old, kViewImplProperty);
     if (has_acc_name) {
       ApplyHwndAccessibleName(old, has_acc_name, std::nullopt);
     }
@@ -1074,6 +1377,7 @@ void View::Impl::Platform::ReplaceHwnd(HWND replacement) {
     }
   }
   hwnd = replacement;
+  SetPropW(hwnd, kViewImplProperty, impl);
   ime_composing = false;
   multiline_cue_drawn = false;
   impl->native = replacement;
@@ -1098,26 +1402,101 @@ void View::Impl::Platform::RenderImage() {
   if (!hwnd || kind != ViewKind::ImageView) {
     return;
   }
-  HBITMAP previous = bitmap;
-  bitmap = nullptr;
   RECT rect = {};
-  GetWindowRect(hwnd, &rect);
+  GetClientRect(hwnd, &rect);
   const int width = rect.right - rect.left;
   const int height = rect.bottom - rect.top;
+  if (width <= 0 || height <= 0 || !EnsureGdiPlusStarted()) {
+    return;
+  }
+  wchar_t cls[64] = {};
+  const bool is_layered_image =
+      GetClassNameW(hwnd, cls, 64) > 0 && _wcsicmp(cls, kViewImageClass) == 0;
   auto* source = image ? static_cast<Gdiplus::Bitmap*>(image->GetNativeObject()) : nullptr;
-  if (source && width > 0 && height > 0) {
+
+  if (is_layered_image) {
+    const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if (!(ex & WS_EX_LAYERED)) {
+      SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+    }
+    Gdiplus::Bitmap canvas(width, height, PixelFormat32bppPARGB);
+    Gdiplus::Graphics graphics(&canvas);
+    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+    if (impl->background_color.a != 0) {
+      graphics.Clear(Gdiplus::Color(impl->background_color.a, impl->background_color.r,
+                                    impl->background_color.g, impl->background_color.b));
+    } else {
+      graphics.Clear(Gdiplus::Color(0, 0, 0, 0));
+    }
+    if (source) {
+      const double image_width = source->GetWidth();
+      const double image_height = source->GetHeight();
+      if (image_width > 0.0 && image_height > 0.0) {
+        const double fit = (std::min)(width / image_width, height / image_height);
+        const int dest_width = (std::max)(1, static_cast<int>(std::lround(image_width * fit)));
+        const int dest_height = (std::max)(1, static_cast<int>(std::lround(image_height * fit)));
+        const int dest_x = (width - dest_width) / 2;
+        const int dest_y = (height - dest_height) / 2;
+        graphics.DrawImage(source, Gdiplus::Rect(dest_x, dest_y, dest_width, dest_height));
+      }
+    }
+    HDC screen_dc = GetDC(nullptr);
+    HDC mem_dc = screen_dc ? CreateCompatibleDC(screen_dc) : nullptr;
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = width;
+    bmi.bmiHeader.biHeight = -height;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP dib = mem_dc ? CreateDIBSection(screen_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0)
+                         : nullptr;
+    if (dib && bits) {
+      Gdiplus::BitmapData bd{};
+      Gdiplus::Rect lock_rect(0, 0, width, height);
+      if (canvas.LockBits(&lock_rect, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB, &bd) ==
+          Gdiplus::Ok) {
+        const size_t row_bytes = static_cast<size_t>(width) * 4u;
+        for (int y = 0; y < height; ++y) {
+          std::memcpy(static_cast<uint8_t*>(bits) + static_cast<size_t>(y) * row_bytes,
+                      static_cast<const uint8_t*>(bd.Scan0) + y * bd.Stride, row_bytes);
+        }
+        canvas.UnlockBits(&bd);
+      }
+      HGDIOBJ old_bmp = SelectObject(mem_dc, dib);
+      SIZE sz{width, height};
+      POINT pt_src{0, 0};
+      BLENDFUNCTION bf{};
+      bf.BlendOp = AC_SRC_OVER;
+      bf.BlendFlags = 0;
+      bf.SourceConstantAlpha =
+          static_cast<BYTE>((std::clamp)(std::lround(impl->opacity * 255.0), 0L, 255L));
+      bf.AlphaFormat = AC_SRC_ALPHA;
+      UpdateLayeredWindow(hwnd, screen_dc, nullptr, &sz, mem_dc, &pt_src, 0, &bf, ULW_ALPHA);
+      SelectObject(mem_dc, old_bmp);
+    }
+    if (dib) DeleteObject(dib);
+    if (mem_dc) DeleteDC(mem_dc);
+    if (screen_dc) ReleaseDC(nullptr, screen_dc);
+    return;
+  }
+
+  HBITMAP previous = bitmap;
+  bitmap = nullptr;
+  if (source) {
     const double image_width = source->GetWidth();
     const double image_height = source->GetHeight();
     if (image_width > 0.0 && image_height > 0.0) {
-      // Scaled to fit, up or down, and centred.
       const double fit = (std::min)(width / image_width, height / image_height);
       const int dest_width = (std::max)(1, static_cast<int>(std::lround(image_width * fit)));
       const int dest_height = (std::max)(1, static_cast<int>(std::lround(image_height * fit)));
       const int dest_x = (width - dest_width) / 2;
       const int dest_y = (height - dest_height) / 2;
-      // A STATIC blits the bitmap without alpha: flatten onto the background.
       const COLORREF background = impl->background_color.a != 0
-                                      ? ToColorRef(impl->background_color)
+                                      ? BlendColorOver(impl->background_color,
+                                                       EffectiveBackgroundColor(GetAncestor(hwnd, GA_PARENT)))
                                       : EffectiveBackgroundColor(GetAncestor(hwnd, GA_PARENT));
       const Gdiplus::Color fill(255, GetRValue(background), GetGValue(background),
                                 GetBValue(background));
@@ -1222,7 +1601,9 @@ void* View::Impl::CreateNativeContainer() {
   if (!host) {
     return nullptr;  // a WS_CHILD needs a parent
   }
-  HWND hwnd = CreateWindowExW(0, kViewContainerClass, L"",
+  // Transparent by default so ZStack / .background siblings underneath show
+  // through; SetNativeBackgroundColor clears WS_EX_TRANSPARENT when a > 0.
+  HWND hwnd = CreateWindowExW(WS_EX_TRANSPARENT, kViewContainerClass, L"",
                               WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 0, 0,
                               host, nullptr, GetModuleHandleW(nullptr), nullptr);
   if (!hwnd) {
@@ -1414,7 +1795,14 @@ bool MeasureTextWithDirectWrite(const std::string& text,
 
   layout->Release();
   format->Release();
-  *out_size = Size{(std::max)(0.0, width), (std::max)(0.0, height)};
+  // Round up slightly so GDI-hinted Win32 STATIC never clips trailing glyphs
+  // or wraps single-line text onto line 2 from subpixel rounding differences.
+  double final_w = width > 0.0 ? std::ceil(width) + 2.0 : 0.0;
+  if (options.max_width > 0.0 && final_w > options.max_width) {
+    final_w = options.max_width;
+  }
+  const double final_h = height > 0.0 ? std::ceil(height) + 1.0 : 0.0;
+  *out_size = Size{(std::max)(0.0, final_w), (std::max)(0.0, final_h)};
   return true;
 }
 
@@ -1691,6 +2079,29 @@ Size View::Impl::GetNativeIntrinsicSize() const {
     }
     case ViewKind::ImageView:
       return platform->image ? platform->image->GetSize() : Size{0, 0};
+    case ViewKind::Slider:
+      return Size{120.0, 24.0};
+    case ViewKind::ProgressBar:
+      return Size{120.0, 14.0};
+    case ViewKind::Picker: {
+      const int count = static_cast<int>(SendMessageW(hwnd, CB_GETCOUNT, 0, 0));
+      int max_text_px = ToPixels(48.0, scale);
+      int text_h_px = FontLineHeight(hwnd, platform->font);
+      for (int i = 0; i < count; ++i) {
+        const int len = static_cast<int>(SendMessageW(hwnd, CB_GETLBTEXTLEN, i, 0));
+        if (len > 0) {
+          std::wstring item(static_cast<size_t>(len) + 1, L'\0');
+          SendMessageW(hwnd, CB_GETLBTEXT, i, reinterpret_cast<LPARAM>(&item[0]));
+          item.resize(static_cast<size_t>(len));
+          const SIZE s = MeasureControlText(hwnd, platform->font, item);
+          if (s.cx > max_text_px) max_text_px = s.cx;
+          if (s.cy > text_h_px) text_h_px = s.cy;
+        }
+      }
+      const int w = max_text_px + ToPixels(32.0, scale);
+      const int h = (std::max)(text_h_px + ToPixels(10.0, scale), ToPixels(24.0, scale));
+      return Size{w / scale, h / scale};
+    }
     case ViewKind::Container:
     default:
       return Size{0, 0};
@@ -1740,6 +2151,7 @@ void View::Impl::RemoveNativeSubview(Impl& child) {
   child.platform->UnhookParent();
   child.platform->DestroyTooltip();
   CancelMove(child_hwnd);
+  InvalidateOpaqueAncestor(child_hwnd);
   child.SetNativeVisible(false);
   // Back under the hidden host, where it was created, until it is added again.
   SetParent(child_hwnd, WindowMessageDispatcher::GetInstance().GetHostWindow());
@@ -1760,6 +2172,9 @@ void View::Impl::SetNativeVisible(bool is_visible) {
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW |
                      SWP_DEFERERASE | (is_visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
   } else {
+    if (!is_visible) {
+      InvalidateOpaqueAncestor(hwnd);
+    }
     ShowWindow(hwnd, is_visible ? SW_SHOWNA : SW_HIDE);
   }
 }
@@ -1794,15 +2209,32 @@ void View::Impl::SetNativeBackgroundColor(Color color) {
     if (!IsContainerClass(hwnd)) {
       return;
     }
+    const bool opaque_surface = GetPropW(hwnd, kViewOpaqueSurfaceProperty) != nullptr;
+    const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     if (color.a == 0) {
       RemovePropW(hwnd, kViewBackgroundProperty);
+      if (!opaque_surface && !(ex & WS_EX_TRANSPARENT)) {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT);
+      }
+      InvalidateOpaqueAncestor(hwnd);
     } else {
-      const uintptr_t stored = 0x1000000u | (static_cast<uintptr_t>(color.r) << 16) |
-                               (static_cast<uintptr_t>(color.g) << 8) | color.b;
-      SetPropW(hwnd, kViewBackgroundProperty, reinterpret_cast<HANDLE>(stored));
+      SetPropW(hwnd, kViewBackgroundProperty, reinterpret_cast<HANDLE>(EncodeArgbColor(color)));
+      if (ex & WS_EX_TRANSPARENT) {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_TRANSPARENT);
+      }
     }
   } else if (platform->kind == ViewKind::ImageView) {
     platform->RenderImage();
+    return;
+  } else if (platform->kind == ViewKind::Label) {
+    const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if (color.a == 0 && !(ex & WS_EX_TRANSPARENT)) {
+      SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT);
+    } else if (color.a != 0 && (ex & WS_EX_TRANSPARENT)) {
+      SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_TRANSPARENT);
+    }
+    InvalidateOpaqueAncestor(hwnd);
+    return;
   }
   // The controls read `background_color` on their next WM_CTLCOLOR*; the
   // children of a container show through to it.
@@ -1819,25 +2251,36 @@ void View::Impl::SetNativeBorder(Color color, double width) {
     RemovePropW(hwnd, kViewBorderColorProperty);
     RemovePropW(hwnd, kViewBorderWidthProperty);
   } else {
-    const uintptr_t stored = 0x1000000u | (static_cast<uintptr_t>(color.r) << 16) |
-                             (static_cast<uintptr_t>(color.g) << 8) | color.b;
     const int px = (std::max)(1, ToPixels(width, ScaleFor(hwnd)));
-    SetPropW(hwnd, kViewBorderColorProperty, reinterpret_cast<HANDLE>(stored));
+    SetPropW(hwnd, kViewBorderColorProperty, reinterpret_cast<HANDLE>(EncodeArgbColor(color)));
     SetPropW(hwnd, kViewBorderWidthProperty,
              reinterpret_cast<HANDLE>(static_cast<uintptr_t>(px)));
   }
-  InvalidateRect(hwnd, nullptr, TRUE);
+  InvalidateOpaqueAncestor(hwnd);
 }
 
 void View::Impl::SetNativeCornerRadius(double radius) {
   NATIVEAPI_VIEW_XAML(*this, SetCornerRadius(radius))
   platform->UpdateCornerRegion();
+  if (platform->hwnd && IsWindow(platform->hwnd)) {
+    InvalidateOpaqueAncestor(platform->hwnd);
+  }
 }
 
 void View::Impl::SetNativeOpacity(double value) {
   NATIVEAPI_VIEW_XAML(*this, SetOpacity(value))
   HWND hwnd = platform->hwnd;
   if (!hwnd || !IsWindow(hwnd) || is_root) {
+    return;
+  }
+  // Layered surfaces driven by UpdateLayeredWindow must never call
+  // SetLayeredWindowAttributes; instead re-upload with SourceConstantAlpha.
+  if (platform->kind == ViewKind::Canvas) {
+    SendMessageW(hwnd, kMsgRefreshLayered, 0, 0);
+    return;
+  }
+  if (platform->kind == ViewKind::ImageView) {
+    platform->RenderImage();
     return;
   }
   const LONG_PTR ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -1857,17 +2300,9 @@ void View::Impl::SetNativeOpacity(double value) {
 
 void View::Impl::SetNativeClipToBounds(bool is_clip_to_bounds) {
   NATIVEAPI_VIEW_XAML(*this, SetClipToBounds(is_clip_to_bounds))
-  HWND hwnd = platform->hwnd;
-  if (!hwnd || !IsWindow(hwnd) || is_root) {
-    return;
-  }
-  const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-  const LONG_PTR updated =
-      is_clip_to_bounds ? (style | WS_CLIPCHILDREN) : (style & ~WS_CLIPCHILDREN);
-  if (updated != style) {
-    SetWindowLongPtrW(hwnd, GWL_STYLE, updated);
-    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
-  }
+  // Win32 child HWNDs are always clipped to their parent's client rectangle;
+  // keep WS_CLIPCHILDREN intact so containers never overpaint their children.
+  (void)is_clip_to_bounds;
 }
 
 void View::Impl::SetNativeHitTestVisible(bool is_hit_test_visible) {

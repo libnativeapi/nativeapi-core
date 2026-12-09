@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "view_internal_windows.h"
+#include "window_message_dispatcher.h"
 
 #ifdef NATIVEAPI_ENABLE_WINUI3
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
@@ -167,6 +168,16 @@ struct VirtualListWinHost {
 LRESULT CALLBACK VirtualListWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
   auto* host = reinterpret_cast<VirtualListWinHost*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
   switch (msg) {
+    case WM_ERASEBKGND: {
+      RECT client{};
+      GetClientRect(hwnd, &client);
+      HBRUSH brush = CreateSolidBrush(EffectiveBackgroundColor(hwnd));
+      if (brush) {
+        FillRect(reinterpret_cast<HDC>(wparam), &client, brush);
+        DeleteObject(brush);
+      }
+      return 1;
+    }
     case WM_NCHITTEST:
       if (host && host->impl && !host->impl->hit_test_visible) {
         return HTTRANSPARENT;
@@ -228,6 +239,16 @@ LRESULT CALLBACK VirtualListWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
       }
       return 0;
     }
+    case WM_MOUSEHWHEEL: {
+      if (host && host->owner && host->scroll_delta_fn) {
+        const short delta = GET_WHEEL_DELTA_WPARAM(wparam);
+        host->scroll_delta_fn(host->owner, static_cast<double>(delta) * 0.5);
+      }
+      return 0;
+    }
+    case WM_NCDESTROY:
+      RemovePropW(hwnd, kViewWheelScrollableProperty);
+      break;
     default:
       break;
   }
@@ -265,10 +286,17 @@ View::NativeControl VirtualList::CreateNativeList() {
   }
 #endif
   EnsureVirtualListClass();
+  HWND parent = WindowMessageDispatcher::GetInstance().GetHostWindow();
+  if (!parent) {
+    return ViewInternal::NativeControl{nullptr};
+  }
   HWND hwnd = CreateWindowExW(
       0, kVirtualListWindowClass, L"",
       WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | WS_VSCROLL, 0, 0, 0, 0,
-      HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+      parent, nullptr, GetModuleHandleW(nullptr), nullptr);
+  if (hwnd) {
+    SetPropW(hwnd, kViewWheelScrollableProperty, reinterpret_cast<HANDLE>(1));
+  }
   return ViewInternal::NativeControl{hwnd};
 }
 
@@ -517,6 +545,8 @@ void VirtualList::NativeAttachSlotView(int64_t slot_id,
   (void)slot_id;
   if (host->hwnd && child_impl.platform && child_impl.platform->hwnd) {
     SetParent(child_impl.platform->hwnd, host->hwnd);
+    child_impl.platform->RefreshFontsRecursive();
+    child_impl.platform->HookParent();
   }
 }
 
@@ -542,8 +572,10 @@ void VirtualList::NativeDetachSlotView(int64_t slot_id,
   }
   auto& child_impl = ViewInternal::Of(*content_view);
   if (child_impl.platform && child_impl.platform->hwnd) {
+    child_impl.platform->UnhookParent();
+    InvalidateOpaqueAncestor(child_impl.platform->hwnd);
     ShowWindow(child_impl.platform->hwnd, SW_HIDE);
-    SetParent(child_impl.platform->hwnd, HWND_MESSAGE);
+    SetParent(child_impl.platform->hwnd, WindowMessageDispatcher::GetInstance().GetHostWindow());
   }
 }
 

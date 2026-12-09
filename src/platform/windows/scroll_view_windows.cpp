@@ -81,6 +81,9 @@ void SyncWin32ScrollLayout(Win32ScrollState* state, bool emit) {
     SetWindowPos(state->content, nullptr, ToPixels(-state->offset.x, scale),
                  ToPixels(-state->offset.y, scale), ToPixels(state->content_size.width, scale),
                  ToPixels(state->content_size.height, scale), SWP_NOZORDER | SWP_NOACTIVATE);
+    if (changed) {
+      RedrawWindow(state->viewport, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+    }
   }
 
   auto update_bar = [&](int bar, bool enabled, double total, double page, double pos) {
@@ -232,6 +235,12 @@ ViewInternal::NativeControl CreateNativeScrollView() {
   if (hwnd && IsWindow(hwnd)) {
     LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
     SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_CLIPCHILDREN);
+    LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if (ex & WS_EX_TRANSPARENT) {
+      SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_TRANSPARENT);
+    }
+    SetPropW(hwnd, kViewOpaqueSurfaceProperty, reinterpret_cast<HANDLE>(1));
+    SetPropW(hwnd, kViewWheelScrollableProperty, reinterpret_cast<HANDLE>(1));
     auto* state = new Win32ScrollState();
     state->viewport = hwnd;
     if (SetWindowSubclass(hwnd, Win32ScrollSubclass, reinterpret_cast<UINT_PTR>(state),

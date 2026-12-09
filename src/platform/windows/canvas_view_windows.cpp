@@ -18,6 +18,7 @@ using std::min;
 #include <vector>
 
 #include "view_internal_windows.h"
+#include "window_message_dispatcher.h"
 
 #ifdef NATIVEAPI_ENABLE_WINUI3
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
@@ -124,7 +125,9 @@ void BuildGdipPath(Gdiplus::GraphicsPath& path,
 struct CanvasWin32Host {
   CanvasView* owner = nullptr;
   ViewInternal::Impl* impl = nullptr;
-  void (*paint_fn)(CanvasView*, HDC, int, int, double) = nullptr;
+  bool layered_mode = false;
+  void (*render_bitmap_fn)(CanvasView*, Gdiplus::Bitmap&, int, int, double, bool) = nullptr;
+  void (*refresh_layered_fn)(CanvasView*, HWND) = nullptr;
 #ifdef NATIVEAPI_ENABLE_WINUI3
   winrt::Microsoft::UI::Xaml::Controls::Grid xaml_root{nullptr};
   winrt::Microsoft::UI::Xaml::Shapes::Path xaml_path{nullptr};
@@ -143,6 +146,16 @@ LRESULT CALLBACK CanvasWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
         return HTTRANSPARENT;
       }
       return HTCLIENT;
+    case WM_SIZE:
+    case WM_SHOWWINDOW:
+    case kMsgRefreshLayered:
+      if (host && host->owner && host->refresh_layered_fn) {
+        host->refresh_layered_fn(host->owner, hwnd);
+      }
+      if (msg == kMsgRefreshLayered) {
+        return 0;
+      }
+      break;
     case WM_PAINT: {
       PAINTSTRUCT ps{};
       HDC hdc = BeginPaint(hwnd, &ps);
@@ -150,8 +163,12 @@ LRESULT CALLBACK CanvasWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
       GetClientRect(hwnd, &rc);
       const int w = rc.right - rc.left;
       const int h = rc.bottom - rc.top;
-      if (host && host->owner && host->paint_fn && w > 0 && h > 0) {
-        host->paint_fn(host->owner, hdc, w, h, ScaleFor(hwnd));
+      if (host && host->owner && host->render_bitmap_fn && !host->layered_mode && w > 0 && h > 0) {
+        EnsureGdiPlus();
+        Gdiplus::Bitmap back_buffer(w, h, PixelFormat32bppPARGB);
+        host->render_bitmap_fn(host->owner, back_buffer, w, h, ScaleFor(hwnd), false);
+        Gdiplus::Graphics screen_g(hdc);
+        screen_g.DrawImage(&back_buffer, 0, 0);
       }
       EndPaint(hwnd, &ps);
       return 0;
@@ -277,9 +294,12 @@ View::NativeControl CanvasView::CreateNativeCanvas() {
 #endif
   EnsureGdiPlus();
   EnsureCanvasClass();
+  HWND parent = WindowMessageDispatcher::GetInstance().GetHostWindow();
+  if (!parent) {
+    return ViewInternal::NativeControl{nullptr};
+  }
   HWND hwnd = CreateWindowExW(0, kCanvasWindowClass, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-                              0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr),
-                              nullptr);
+                              0, 0, 0, 0, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
   return ViewInternal::NativeControl{hwnd};
 }
 
@@ -288,16 +308,25 @@ void CanvasView::AttachNativeCanvas() {
   auto* host = new CanvasWin32Host();
   host->owner = this;
   host->impl = &impl;
-  host->paint_fn = [](CanvasView* self, HDC hdc, int width_px, int height_px, double scale) {
+  host->render_bitmap_fn = [](CanvasView* self, Gdiplus::Bitmap& back_buffer, int width_px,
+                              int height_px, double scale, bool transparent_bg) {
     if (!self || !self->state_) {
       return;
     }
     const auto& s = *self->state_;
     EnsureGdiPlus();
-    Gdiplus::Bitmap back_buffer(width_px, height_px, PixelFormat32bppPARGB);
     Gdiplus::Graphics g(&back_buffer);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    g.Clear(Gdiplus::Color(0, 0, 0, 0));
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+    if (transparent_bg) {
+      g.Clear(Gdiplus::Color(0, 0, 0, 0));
+    } else {
+      auto& view_impl = ViewInternal::Of(*self);
+      HWND hwnd = view_impl.platform ? view_impl.platform->hwnd : nullptr;
+      const COLORREF bg =
+          hwnd ? EffectiveBackgroundColor(GetAncestor(hwnd, GA_PARENT)) : GetSysColor(COLOR_WINDOW);
+      g.Clear(Gdiplus::Color(255, GetRValue(bg), GetGValue(bg), GetBValue(bg)));
+    }
 
     Gdiplus::GraphicsPath path(s.even_odd ? Gdiplus::FillModeAlternate : Gdiplus::FillModeWinding);
     BuildGdipPath(path, s.commands, static_cast<float>(width_px), static_cast<float>(height_px),
@@ -374,9 +403,105 @@ void CanvasView::AttachNativeCanvas() {
       Gdiplus::Pen pen(ToGdipColor(s.stroke_color), static_cast<float>(s.stroke_width * scale));
       g.DrawPath(&pen, &path);
     }
+  };
+  host->refresh_layered_fn = [](CanvasView* self, HWND hwnd) {
+    if (!self || !self->state_ || !hwnd || !IsWindow(hwnd)) {
+      return;
+    }
+    auto* h = static_cast<CanvasWin32Host*>(self->state_->platform_data);
+    if (!h) {
+      return;
+    }
+    const auto& s = *self->state_;
+    auto& view_impl = ViewInternal::Of(*self);
+    // Stroke-only or empty canvases (e.g. `.overlay { RoundedRectangle().strokeBorder(...) }`)
+    // use WS_EX_LAYERED + UpdateLayeredWindow so alpha==0 interior pixels stay
+    // 100% transparent and click-through over underlying controls. Filled
+    // canvases stay non-layered in normal GDI Z-order (behind siblings) and
+    // alpha-blend over EffectiveBackgroundColor(parent).
+    const bool want_layered = (s.fill_kind == State::kFillNone);
+    const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if (!want_layered) {
+      if (h->layered_mode) {
+        h->layered_mode = false;
+        if (ex & WS_EX_LAYERED) {
+          SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+        }
+      }
+      if (view_impl.opacity < 1.0) {
+        const LONG_PTR cur_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if (!(cur_ex & WS_EX_LAYERED)) {
+          SetWindowLongPtrW(hwnd, GWL_EXSTYLE, cur_ex | WS_EX_LAYERED);
+        }
+        const auto alpha =
+            static_cast<BYTE>((std::clamp)(std::lround(view_impl.opacity * 255.0), 0L, 255L));
+        SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+      }
+      InvalidateRect(hwnd, nullptr, FALSE);
+      return;
+    }
 
-    Gdiplus::Graphics screen_g(hdc);
-    screen_g.DrawImage(&back_buffer, 0, 0);
+    if (!h->layered_mode) {
+      // Clear WS_EX_LAYERED first if SetLayeredWindowAttributes was previously used.
+      if (ex & WS_EX_LAYERED) {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+      }
+      SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex & ~WS_EX_LAYERED) | WS_EX_LAYERED);
+      h->layered_mode = true;
+    } else if (!(ex & WS_EX_LAYERED)) {
+      SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+    }
+
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    const int w = rc.right - rc.left;
+    const int hh = rc.bottom - rc.top;
+    if (w <= 0 || hh <= 0) {
+      return;
+    }
+    EnsureGdiPlus();
+    Gdiplus::Bitmap back_buffer(w, hh, PixelFormat32bppPARGB);
+    h->render_bitmap_fn(self, back_buffer, w, hh, ScaleFor(hwnd), true);
+
+    HDC screen_dc = GetDC(nullptr);
+    HDC mem_dc = screen_dc ? CreateCompatibleDC(screen_dc) : nullptr;
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -hh;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP dib = mem_dc ? CreateDIBSection(screen_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0)
+                         : nullptr;
+    if (dib && bits) {
+      Gdiplus::BitmapData bd{};
+      Gdiplus::Rect lock_rect(0, 0, w, hh);
+      if (back_buffer.LockBits(&lock_rect, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB,
+                               &bd) == Gdiplus::Ok) {
+        const size_t row_bytes = static_cast<size_t>(w) * 4u;
+        for (int y = 0; y < hh; ++y) {
+          std::memcpy(static_cast<uint8_t*>(bits) + static_cast<size_t>(y) * row_bytes,
+                      static_cast<const uint8_t*>(bd.Scan0) + y * bd.Stride, row_bytes);
+        }
+        back_buffer.UnlockBits(&bd);
+      }
+      HGDIOBJ old_bmp = SelectObject(mem_dc, dib);
+      SIZE sz{w, hh};
+      POINT pt_src{0, 0};
+      BLENDFUNCTION bf{};
+      bf.BlendOp = AC_SRC_OVER;
+      bf.BlendFlags = 0;
+      bf.SourceConstantAlpha =
+          static_cast<BYTE>((std::clamp)(std::lround(view_impl.opacity * 255.0), 0L, 255L));
+      bf.AlphaFormat = AC_SRC_ALPHA;
+      UpdateLayeredWindow(hwnd, screen_dc, nullptr, &sz, mem_dc, &pt_src, 0, &bf, ULW_ALPHA);
+      SelectObject(mem_dc, old_bmp);
+    }
+    if (dib) DeleteObject(dib);
+    if (mem_dc) DeleteDC(mem_dc);
+    if (screen_dc) ReleaseDC(nullptr, screen_dc);
   };
   state_->platform_data = host;
 
@@ -505,7 +630,12 @@ void CanvasView::InvalidateNativeCanvas() {
   }
 #endif
   if (impl.platform && impl.platform->hwnd) {
-    InvalidateRect(impl.platform->hwnd, nullptr, FALSE);
+    auto* host = static_cast<CanvasWin32Host*>(state_ ? state_->platform_data : nullptr);
+    if (host && host->refresh_layered_fn) {
+      host->refresh_layered_fn(this, impl.platform->hwnd);
+    } else {
+      InvalidateRect(impl.platform->hwnd, nullptr, FALSE);
+    }
   }
 }
 

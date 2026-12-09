@@ -68,7 +68,9 @@ DWORD EditAlignmentStyle(TextAlignment alignment) {
 
 HWND CreateLabelHwnd(const std::string& text) {
   // SS_EDITCONTROL wraps like a multi-line edit; SS_NOPREFIX keeps '&' literal.
-  HWND hwnd = CreateControl(L"STATIC", SS_LEFT | SS_NOPREFIX | SS_EDITCONTROL, 0);
+  // WS_EX_TRANSPARENT lets underlying ZStack/card backgrounds show through
+  // until an explicit opaque background is set on the label itself.
+  HWND hwnd = CreateControl(L"STATIC", SS_LEFT | SS_NOPREFIX | SS_EDITCONTROL, WS_EX_TRANSPARENT);
   if (hwnd) {
     SetWindowTextUtf8(hwnd, text);
   }
@@ -120,9 +122,7 @@ HWND CreateEditHwnd(TextAlignment alignment,
 }
 
 HWND CreateImageViewHwnd() {
-  // SS_REALSIZECONTROL: STM_SETIMAGE must not resize the control to the
-  // bitmap; the bitmap is rendered at the control's size anyway.
-  return CreateControl(L"STATIC", SS_BITMAP | SS_CENTERIMAGE | SS_REALSIZECONTROL, 0);
+  return CreateLayeredImageViewHwnd();
 }
 
 void SetCueBanner(HWND hwnd, const std::optional<std::string>& placeholder) {
@@ -143,8 +143,13 @@ void SetControlTextColor(ViewInternal::Impl& impl, Color color) {
   impl.platform->text_color = color;
   NATIVEAPI_VIEW_XAML(impl, SetTextColor(color))
   if (impl.platform->hwnd) {
-    // Picked up by the next WM_CTLCOLOR* on the parent.
-    InvalidateRect(impl.platform->hwnd, nullptr, TRUE);
+    // Picked up by the next WM_CTLCOLOR* on the parent. Transparent STATIC
+    // labels must invalidate their nearest opaque ancestor so old pixels clear.
+    if (impl.platform->kind == ViewKind::Label && impl.background_color.a == 0) {
+      InvalidateOpaqueAncestor(impl.platform->hwnd);
+    } else {
+      InvalidateRect(impl.platform->hwnd, nullptr, TRUE);
+    }
   }
 }
 
@@ -213,6 +218,9 @@ Label::Label(const std::string& text)
 void Label::SetText(const std::string& text) {
   NATIVEAPI_VIEW_XAML(*pimpl_, SetText(text))
   SetWindowTextUtf8(pimpl_->platform->hwnd, text);
+  if (pimpl_->platform->hwnd && pimpl_->background_color.a == 0) {
+    InvalidateOpaqueAncestor(pimpl_->platform->hwnd);
+  }
   pimpl_->InvalidateIntrinsicSize();
 }
 
@@ -265,7 +273,11 @@ void Label::SetTextAlignment(TextAlignment alignment) {
   SetWindowLongPtrW(hwnd, GWL_STYLE,
                     (style & ~static_cast<LONG_PTR>(SS_TYPEMASK)) |
                         static_cast<LONG_PTR>(StaticAlignmentStyle(alignment)));
-  InvalidateRect(hwnd, nullptr, TRUE);
+  if (pimpl_->background_color.a == 0) {
+    InvalidateOpaqueAncestor(hwnd);
+  } else {
+    InvalidateRect(hwnd, nullptr, TRUE);
+  }
 }
 
 TextAlignment Label::GetTextAlignment() const {
@@ -319,6 +331,9 @@ void Label::SetTextRuns(const std::vector<TextRun>& runs) {
     combined += run.text;
   }
   SetWindowTextUtf8(pimpl_->platform->hwnd, combined);
+  if (pimpl_->platform->hwnd && pimpl_->background_color.a == 0) {
+    InvalidateOpaqueAncestor(pimpl_->platform->hwnd);
+  }
   pimpl_->InvalidateIntrinsicSize();
 }
 

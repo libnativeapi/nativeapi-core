@@ -13,6 +13,19 @@ namespace {
 constexpr double kDefaultEstimatedExtent = 44.0;
 constexpr int kOverscanRows = 2;
 
+struct SyncGuardState {
+  bool syncing = false;
+  bool needs_resync = false;
+  double scroll_offset = 0.0;
+  double viewport_main = 0.0;
+  double viewport_cross = 0.0;
+};
+
+std::unordered_map<const VirtualList*, SyncGuardState>& ActiveSyncGuards() {
+  thread_local std::unordered_map<const VirtualList*, SyncGuardState> guards;
+  return guards;
+}
+
 double SanitizeNonNegative(double value, double fallback = 0.0) {
   if (!std::isfinite(value) || value < 0.0) {
     return fallback;
@@ -135,6 +148,12 @@ void VirtualList::SetSlotExtent(int64_t slot_id, double extent) {
       return;
     }
     state_->measured_extents[it->second.row_index] = extent;
+    auto& guards = ActiveSyncGuards();
+    auto guard_it = guards.find(this);
+    if (guard_it != guards.end() && guard_it->second.syncing) {
+      guard_it->second.needs_resync = true;
+      return;
+    }
     RefreshNativeList(/*reload_all=*/false);
   }
 }
@@ -234,16 +253,82 @@ void VirtualList::NotifyTeardownSlot(int64_t slot_id) {
 void VirtualList::SyncViewportSlots(double scroll_offset,
                                     double viewport_main,
                                     double viewport_cross) {
-  state_->scroll_offset = std::max(0.0, SanitizeNonNegative(scroll_offset, 0.0));
-  state_->viewport_main = std::max(0.0, SanitizeNonNegative(viewport_main, 0.0));
-  state_->viewport_cross = std::max(0.0, SanitizeNonNegative(viewport_cross, 0.0));
+  auto& guards = ActiveSyncGuards();
+  auto& guard = guards[this];
+  guard.scroll_offset = scroll_offset;
+  guard.viewport_main = viewport_main;
+  guard.viewport_cross = viewport_cross;
+  if (guard.syncing) {
+    guard.needs_resync = true;
+    return;
+  }
+  guard.syncing = true;
+  struct SyncGuardReset {
+    const VirtualList* owner;
+    ~SyncGuardReset() { ActiveSyncGuards().erase(owner); }
+  } reset_guard{this};
 
-  const int count = state_->item_count;
-  if (count <= 0 || state_->viewport_main <= 0.0) {
+  for (int pass = 0; pass < 8; ++pass) {
+    auto& active_guard = ActiveSyncGuards()[this];
+    active_guard.needs_resync = false;
+    state_->scroll_offset = std::max(0.0, SanitizeNonNegative(active_guard.scroll_offset, 0.0));
+    state_->viewport_main = std::max(0.0, SanitizeNonNegative(active_guard.viewport_main, 0.0));
+    state_->viewport_cross = std::max(0.0, SanitizeNonNegative(active_guard.viewport_cross, 0.0));
+
+    const int count = state_->item_count;
+    if (count <= 0 || state_->viewport_main <= 0.0) {
+      std::vector<int64_t> to_recycle;
+      for (auto& [slot_id, record] : state_->slots) {
+        if (record.active) {
+          to_recycle.push_back(slot_id);
+        }
+      }
+      for (int64_t slot_id : to_recycle) {
+        auto it = state_->slots.find(slot_id);
+        if (it == state_->slots.end()) {
+          continue;
+        }
+        it->second.active = false;
+        it->second.row_index = -1;
+        NativePositionSlotView(slot_id, Rectangle{0.0, 0.0, 0.0, 0.0}, false);
+        NotifyRecycleSlot(slot_id);
+        state_->free_slots.push_back(slot_id);
+      }
+      return;
+    }
+
+    // Binary search for the first row whose bottom/right edge >= scroll_offset.
+    int lo = 0;
+    int hi = count - 1;
+    while (lo < hi) {
+      const int mid = lo + (hi - lo) / 2;
+      if (OffsetForRow(mid) + ExtentForRow(mid) < state_->scroll_offset) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    const int first = std::max(0, lo - kOverscanRows);
+    const double view_end = state_->scroll_offset + state_->viewport_main;
+    int last = first;
+    double cursor = OffsetForRow(first);
+    while (last + 1 < count && cursor < view_end) {
+      cursor += ExtentForRow(last) + state_->spacing;
+      ++last;
+    }
+    last = std::min(count - 1, last + kOverscanRows);
+
+    // 1. Recycle slots outside `[first, last]`.
     std::vector<int64_t> to_recycle;
-    for (auto& [slot_id, record] : state_->slots) {
-      if (record.active) {
+    std::unordered_map<int, int64_t> bound_rows;
+    for (const auto& [slot_id, record] : state_->slots) {
+      if (!record.active) {
+        continue;
+      }
+      if (record.row_index < first || record.row_index > last) {
         to_recycle.push_back(slot_id);
+      } else {
+        bound_rows[record.row_index] = slot_id;
       }
     }
     for (int64_t slot_id : to_recycle) {
@@ -257,109 +342,66 @@ void VirtualList::SyncViewportSlots(double scroll_offset,
       NotifyRecycleSlot(slot_id);
       state_->free_slots.push_back(slot_id);
     }
-    return;
-  }
 
-  // Binary search for the first row whose bottom/right edge >= scroll_offset.
-  int lo = 0;
-  int hi = count - 1;
-  while (lo < hi) {
-    const int mid = lo + (hi - lo) / 2;
-    if (OffsetForRow(mid) + ExtentForRow(mid) < state_->scroll_offset) {
-      lo = mid + 1;
-    } else {
-      hi = mid;
-    }
-  }
-  const int first = std::max(0, lo - kOverscanRows);
-  const double view_end = state_->scroll_offset + state_->viewport_main;
-  int last = first;
-  double cursor = OffsetForRow(first);
-  while (last + 1 < count && cursor < view_end) {
-    cursor += ExtentForRow(last) + state_->spacing;
-    ++last;
-  }
-  last = std::min(count - 1, last + kOverscanRows);
-
-  // 1. Recycle slots outside `[first, last]`.
-  std::vector<int64_t> to_recycle;
-  std::unordered_map<int, int64_t> bound_rows;
-  for (const auto& [slot_id, record] : state_->slots) {
-    if (!record.active) {
-      continue;
-    }
-    if (record.row_index < first || record.row_index > last) {
-      to_recycle.push_back(slot_id);
-    } else {
-      bound_rows[record.row_index] = slot_id;
-    }
-  }
-  for (int64_t slot_id : to_recycle) {
-    auto it = state_->slots.find(slot_id);
-    if (it == state_->slots.end()) {
-      continue;
-    }
-    it->second.active = false;
-    it->second.row_index = -1;
-    NativePositionSlotView(slot_id, Rectangle{0.0, 0.0, 0.0, 0.0}, false);
-    NotifyRecycleSlot(slot_id);
-    state_->free_slots.push_back(slot_id);
-  }
-
-  // 2. Bind any newly visible rows in `[first, last]` using recycled slots first.
-  for (int row = first; row <= last; ++row) {
-    if (bound_rows.find(row) != bound_rows.end()) {
-      continue;
-    }
-    int64_t slot_id = 0;
-    if (!state_->free_slots.empty()) {
-      slot_id = state_->free_slots.back();
-      state_->free_slots.pop_back();
-    } else {
-      slot_id = AllocateSlotId();
-      SlotRecord record;
-      record.slot_id = slot_id;
-      record.extent = ExtentForRow(row);
-      state_->slots.emplace(slot_id, std::move(record));
-    }
-    auto it = state_->slots.find(slot_id);
-    if (it == state_->slots.end()) {
-      continue;
-    }
-    it->second.active = true;
-    it->second.row_index = row;
-    it->second.extent = ExtentForRow(row);
-    bound_rows[row] = slot_id;
-    NotifyBindSlot(slot_id, row);
-  }
-
-  // 3. Position every active slot in `[first, last]`.
-  double pos = OffsetForRow(first);
-  for (int row = first; row <= last; ++row) {
-    const double extent = ExtentForRow(row);
-    auto row_it = bound_rows.find(row);
-    if (row_it != bound_rows.end()) {
-      const Rectangle rect =
-          state_->vertical
-              ? Rectangle{0.0, pos, state_->viewport_cross, extent}
-              : Rectangle{pos, 0.0, extent, state_->viewport_cross};
-      NativePositionSlotView(row_it->second, rect, true);
-    }
-    pos += extent + state_->spacing;
-  }
-
-  // 4. Trim excess pooled slots to keep memory strictly O(viewport).
-  const size_t max_pool = static_cast<size_t>(std::max(8, (last - first + 1) + 4));
-  while (state_->free_slots.size() > max_pool) {
-    const int64_t victim = state_->free_slots.back();
-    state_->free_slots.pop_back();
-    auto it = state_->slots.find(victim);
-    if (it != state_->slots.end()) {
-      if (it->second.content_view) {
-        NativeDetachSlotView(victim, it->second.content_view);
+    // 2. Bind any newly visible rows in `[first, last]` using recycled slots first.
+    for (int row = first; row <= last; ++row) {
+      if (bound_rows.find(row) != bound_rows.end()) {
+        continue;
       }
-      state_->slots.erase(it);
-      NotifyTeardownSlot(victim);
+      int64_t slot_id = 0;
+      if (!state_->free_slots.empty()) {
+        slot_id = state_->free_slots.back();
+        state_->free_slots.pop_back();
+      } else {
+        slot_id = AllocateSlotId();
+        SlotRecord record;
+        record.slot_id = slot_id;
+        record.extent = ExtentForRow(row);
+        state_->slots.emplace(slot_id, std::move(record));
+      }
+      auto it = state_->slots.find(slot_id);
+      if (it == state_->slots.end()) {
+        continue;
+      }
+      it->second.active = true;
+      it->second.row_index = row;
+      it->second.extent = ExtentForRow(row);
+      bound_rows[row] = slot_id;
+      NotifyBindSlot(slot_id, row);
+    }
+
+    // 3. Position every active slot in `[first, last]`.
+    double pos = OffsetForRow(first);
+    for (int row = first; row <= last; ++row) {
+      const double extent = ExtentForRow(row);
+      auto row_it = bound_rows.find(row);
+      if (row_it != bound_rows.end()) {
+        const Rectangle rect =
+            state_->vertical
+                ? Rectangle{0.0, pos, state_->viewport_cross, extent}
+                : Rectangle{pos, 0.0, extent, state_->viewport_cross};
+        NativePositionSlotView(row_it->second, rect, true);
+      }
+      pos += extent + state_->spacing;
+    }
+
+    // 4. Trim excess pooled slots to keep memory strictly O(viewport).
+    const size_t max_pool = static_cast<size_t>(std::max(8, (last - first + 1) + 4));
+    while (state_->free_slots.size() > max_pool) {
+      const int64_t victim = state_->free_slots.back();
+      state_->free_slots.pop_back();
+      auto it = state_->slots.find(victim);
+      if (it != state_->slots.end()) {
+        if (it->second.content_view) {
+          NativeDetachSlotView(victim, it->second.content_view);
+        }
+        state_->slots.erase(it);
+        NotifyTeardownSlot(victim);
+      }
+    }
+
+    if (!ActiveSyncGuards()[this].needs_resync) {
+      break;
     }
   }
 }

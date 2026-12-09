@@ -23,6 +23,17 @@ namespace nativeapi {
 
 /// Window class of a plain container View. Registered once, on first use.
 extern const wchar_t* const kViewContainerClass;
+/// Window class of a layered ImageView. Registered once, on first use.
+extern const wchar_t* const kViewImageClass;
+/// Window property marking a container HWND (e.g. ScrollView viewport) as an
+/// opaque erase surface even when its own background color is transparent.
+extern const wchar_t* const kViewOpaqueSurfaceProperty;
+/// Window property marking a scrollable HWND (ScrollView / VirtualList) so
+/// ancestor/child wheel routing can target it under the cursor.
+extern const wchar_t* const kViewWheelScrollableProperty;
+/// Custom message asking a layered child (CanvasView / ImageView) to refresh
+/// its DWM surface after reparenting, DPI change, or opacity change.
+constexpr UINT kMsgRefreshLayered = WM_APP + 0x41;
 
 /// What the wrapped HWND is. Decided once from its window class and style;
 /// a control that rebuilds its HWND (TextField) keeps its kind.
@@ -34,6 +45,11 @@ enum class ViewKind {
   Button,
   TextField,
   ImageView,
+  Canvas,
+  Picker,
+  Slider,
+  ProgressBar,
+  VirtualList,
 };
 
 struct View::Impl::Platform {
@@ -164,9 +180,28 @@ inline COLORREF ToColorRef(Color color) {
   return RGB(color.r, color.g, color.b);
 }
 
+inline COLORREF BlendColorOver(Color fg, COLORREF bg) {
+  if (fg.a == 255) {
+    return RGB(fg.r, fg.g, fg.b);
+  }
+  if (fg.a == 0) {
+    return bg;
+  }
+  const int a = fg.a;
+  const int inv = 255 - a;
+  return RGB((fg.r * a + GetRValue(bg) * inv + 127) / 255,
+             (fg.g * a + GetGValue(bg) * inv + 127) / 255,
+             (fg.b * a + GetBValue(bg) * inv + 127) / 255);
+}
+
 /// The colour a control with no background of its own shows through to: the
-/// nearest ancestor container's colour, else the window's, else COLOR_WINDOW.
+/// alpha-composited ancestor container colours over the window's background.
 COLORREF EffectiveBackgroundColor(HWND hwnd);
+/// Invalidates `hwnd`'s rectangle on the nearest opaque ancestor so transparent
+/// containers and labels redraw without ghosting or trails.
+void InvalidateOpaqueAncestor(HWND hwnd);
+/// Creates a layered HWND for ImageView (true per-pixel alpha over ZStack siblings).
+HWND CreateLayeredImageViewHwnd();
 
 /// Reads the control's text as UTF-8 with LF line endings.
 std::string WindowTextUtf8(HWND hwnd);
