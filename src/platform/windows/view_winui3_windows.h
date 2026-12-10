@@ -41,6 +41,12 @@ class XamlView {
   /// remembered for the thread, which then creates Native views.
   static bool IsActive();
 
+  /// Coalesced visual/layout flush for every loaded root XAML Island on this
+  /// thread. Called at the end of a view update transaction so mutations made
+  /// outside WinUI 3's DispatcherQueue (e.g. Win32 WM_TIMER / libdispatch
+  /// callbacks) commit a DComp frame immediately without waiting for input.
+  static void FlushRoots();
+
   /// A new XAML control of `kind` showing `text` (ignored for ImageView), as an
   /// IInspectable* carrying one reference for View(NativeControl) to take over.
   /// nullptr if it could not be created.

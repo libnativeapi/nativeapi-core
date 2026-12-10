@@ -313,6 +313,12 @@ void ApplyNativeScrollContentSize(ViewInternal::Impl& scroll_impl,
     try {
       content.Width(size.width);
       content.Height(size.height);
+      content.InvalidateMeasure();
+      content.InvalidateArrange();
+      if (auto viewer = BorrowXamlElement(scroll_impl).try_as<C::ScrollViewer>()) {
+        viewer.InvalidateMeasure();
+        viewer.InvalidateArrange();
+      }
     } catch (...) {
     }
     return;

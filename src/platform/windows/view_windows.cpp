@@ -2510,6 +2510,11 @@ void View::Impl::EndNativeUpdates(bool redraw) {
     if (redraw && IsWindow(hwnd))
       RedrawWindow(hwnd, &rect, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
   }
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  if (redraw) {
+    XamlView::FlushRoots();
+  }
+#endif
 }
 
 void View::Impl::SetNativeFrame(Rectangle frame) {
@@ -3065,6 +3070,7 @@ struct XamlView::State {};
 bool XamlView::IsActive() {
   return false;
 }
+void XamlView::FlushRoots() {}
 void* XamlView::CreateControl(ViewKind, const std::string&) {
   return nullptr;
 }

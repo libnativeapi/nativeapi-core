@@ -194,9 +194,12 @@ static LRESULT CALLBACK LightDismissGetMsgProc(int code, WPARAM wparam, LPARAM l
   if (code >= 0 && wparam == PM_REMOVE && lparam) {
     const MSG* msg = reinterpret_cast<const MSG*>(lparam);
     const UINT message = msg->message;
+    constexpr UINT kWmNcPointerDown = 0x0242;
+    constexpr UINT kWmPointerDown = 0x0246;
     const bool is_click = message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN ||
                           message == WM_MBUTTONDOWN || message == WM_NCLBUTTONDOWN ||
-                          message == WM_NCRBUTTONDOWN || message == WM_NCMBUTTONDOWN;
+                          message == WM_NCRBUTTONDOWN || message == WM_NCMBUTTONDOWN ||
+                          message == kWmPointerDown || message == kWmNcPointerDown;
     const bool is_escape = message == WM_KEYDOWN && msg->wParam == VK_ESCAPE;
     if (is_click || is_escape) {
       std::vector<HWND> snapshot = state.windows;

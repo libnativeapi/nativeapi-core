@@ -20,6 +20,7 @@ using std::min;
 
 #include <winrt/Microsoft.UI.Composition.h>
 #include <winrt/Microsoft.UI.Content.h>
+#include <winrt/Microsoft.UI.Dispatching.h>
 #include <winrt/Microsoft.UI.Input.h>
 #include <winrt/Microsoft.UI.Interop.h>
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
@@ -54,6 +55,7 @@ namespace {
 
 namespace X = winrt::Microsoft::UI::Xaml;
 namespace C = X::Controls;
+namespace D = winrt::Microsoft::UI::Dispatching;
 namespace H = X::Hosting;
 namespace M = X::Media;
 using winrt::Windows::Foundation::IInspectable;
@@ -114,6 +116,7 @@ struct TransparentSystemBackdrop
       brush = compositor.CreateColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
     }
     target.SystemBackdrop(brush);
+    XamlView::FlushRoots();
   }
 
   void OnTargetDisconnected(
@@ -148,6 +151,34 @@ X::FrameworkElement FindDescendantByName(X::DependencyObject const& root,
     }
   }
   return nullptr;
+}
+
+void InvalidateSubtree(X::DependencyObject const& root, int depth = 0) {
+  if (!root || depth > 32) return;
+  if (auto ui = root.try_as<X::UIElement>()) {
+    ui.InvalidateMeasure();
+    ui.InvalidateArrange();
+  }
+  const int32_t visual_count = M::VisualTreeHelper::GetChildrenCount(root);
+  if (visual_count > 0) {
+    for (int32_t i = 0; i < visual_count; ++i) {
+      InvalidateSubtree(M::VisualTreeHelper::GetChild(root, i), depth + 1);
+    }
+    return;
+  }
+  if (auto panel = root.try_as<C::Panel>()) {
+    for (auto const& child : panel.Children()) {
+      InvalidateSubtree(child, depth + 1);
+    }
+  } else if (auto border = root.try_as<C::Border>()) {
+    InvalidateSubtree(border.Child(), depth + 1);
+  } else if (auto sv = root.try_as<C::ScrollViewer>()) {
+    if (auto content_obj = sv.Content()) {
+      if (auto content = content_obj.try_as<X::DependencyObject>()) {
+        InvalidateSubtree(content, depth + 1);
+      }
+    }
+  }
 }
 
 X::Shapes::Path FindChildShapePath(X::DependencyObject const& root, int depth = 0) {
@@ -237,6 +268,9 @@ bool Same(const IInspectable& a, const IInspectable& b) {
 // The process-wide default is read through View::GetDefaultBackend(); whether
 // the runtime came up is per thread, like the runtime itself.
 thread_local int g_runtime_state = 0;  // 0 unknown, 1 running, -1 failed
+thread_local std::vector<XamlView::State*> g_root_views;
+thread_local bool g_flush_pending = false;
+thread_local winrt::event_token g_render_tick_token{};
 
 }  // namespace
 
@@ -317,6 +351,13 @@ struct XamlView::State {
   X::UIElement::PointerEntered_revoker pointer_entered;
   X::UIElement::PointerExited_revoker pointer_exited;
   X::UIElement::PointerWheelChanged_revoker pointer_wheel;
+  X::Input::PointerEventHandler root_pointer_pressed{nullptr};
+  X::Input::PointerEventHandler root_pointer_moved{nullptr};
+  X::Input::PointerEventHandler root_pointer_released{nullptr};
+  X::Input::PointerEventHandler root_pointer_canceled{nullptr};
+  X::Input::PointerEventHandler root_pointer_entered{nullptr};
+  X::Input::PointerEventHandler root_pointer_exited{nullptr};
+  X::Input::PointerEventHandler root_pointer_wheel{nullptr};
   X::UIElement::KeyDown_revoker raw_key_down;
   X::UIElement::KeyUp_revoker raw_key_up;
   X::UIElement::PreviewKeyDown_revoker root_key_down;
@@ -363,6 +404,18 @@ struct XamlView::State {
     GetClientRect(window, &rect);
     source.SiteBridge().MoveAndResize({0, 0, rect.right - rect.left, rect.bottom - rect.top});
     source.SiteBridge().MoveInZOrderAtTop();
+    if (root_grid) {
+      root_grid.InvalidateMeasure();
+      root_grid.InvalidateArrange();
+      if (canvas) {
+        canvas.InvalidateMeasure();
+        canvas.InvalidateArrange();
+      }
+      if (canvas && canvas.IsLoaded()) {
+        root_grid.UpdateLayout();
+        XamlView::FlushRoots();
+      }
+    }
   }
 
   void ApplyRootThemeFromBrightness() {
@@ -432,6 +485,25 @@ struct XamlView::State {
     }
     drop_shadow = nullptr;
     shadow_visual = nullptr;
+  }
+
+  void ApplyCornerRadius() {
+    double effective = corner_radius;
+    if (has_frame && frame.width > 0.0 && frame.height > 0.0) {
+      // WinUI 3 Border scales radii > min(w, h)/2 proportionally into a football
+      // ellipse rather than clamping to a stadium capsule; clamp explicitly.
+      effective = (std::min)(effective, (std::min)(frame.width, frame.height) * 0.5);
+    }
+    const X::CornerRadius cr{effective, effective, effective, effective};
+    if (container_border) {
+      container_border.CornerRadius(cr);
+    }
+    if (label_border) {
+      label_border.CornerRadius(cr);
+    }
+    for (auto& control : Controls()) {
+      control.CornerRadius(cr);
+    }
   }
 
   void RefreshShadow() {
@@ -508,6 +580,23 @@ struct XamlView::State {
     }
   }
 
+  void MarkVisualDirty() {
+    if (element) {
+      element.InvalidateMeasure();
+      element.InvalidateArrange();
+    }
+    if (container_border) {
+      container_border.InvalidateArrange();
+    }
+    if (label_text) {
+      label_text.InvalidateMeasure();
+      label_text.InvalidateArrange();
+    }
+    if (!View::IsUpdating()) {
+      XamlView::FlushRoots();
+    }
+  }
+
   template <typename E>
   void Emit(const E& event) {
     // The listener may destroy the view: nothing may touch `this` afterwards.
@@ -537,6 +626,53 @@ bool XamlView::IsActive() {
     }
   }
   return g_runtime_state == 1;
+}
+
+void XamlView::FlushRoots() {
+  if (g_flush_pending || g_root_views.empty()) {
+    return;
+  }
+  Guard("FlushRoots", [] {
+    auto queue = D::DispatcherQueue::GetForCurrentThread();
+    if (!queue) {
+      return;
+    }
+    g_flush_pending = true;
+    const bool queued = queue.TryEnqueue(D::DispatcherQueueHandler([] {
+      g_flush_pending = false;
+      auto roots = g_root_views;
+      bool any_loaded = false;
+      for (XamlView::State* s : roots) {
+        if (std::find(g_root_views.begin(), g_root_views.end(), s) == g_root_views.end()) {
+          continue;
+        }
+        if (s && s->root_grid && s->canvas && s->canvas.IsLoaded()) {
+          any_loaded = true;
+          Guard("FlushRoots.UpdateLayout", [s] {
+            s->root_grid.InvalidateMeasure();
+            s->root_grid.InvalidateArrange();
+            s->canvas.InvalidateMeasure();
+            s->canvas.InvalidateArrange();
+            s->root_grid.UpdateLayout();
+          });
+        }
+      }
+      if (any_loaded && g_render_tick_token.value == 0) {
+        Guard("FlushRoots.RenderTick", [] {
+          g_render_tick_token = M::CompositionTarget::Rendering([](auto&&, auto&&) {
+            if (g_render_tick_token.value != 0) {
+              const auto token = g_render_tick_token;
+              g_render_tick_token = {};
+              M::CompositionTarget::Rendering(token);
+            }
+          });
+        });
+      }
+    }));
+    if (!queued) {
+      g_flush_pending = false;
+    }
+  });
 }
 
 void* XamlView::CreateControl(ViewKind kind, const std::string& text) {
@@ -640,10 +776,20 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
       }
       s.FitIsland();
       s.source.SiteBridge().Show();
-      // Measuring needs a live tree; lay out again once there is one.
+      g_root_views.push_back(state_.get());
+      // Measuring needs a live tree; lay out again once there is one and force
+      // an immediate visual commit so popup windows resized before Loaded paint
+      // on frame 1 rather than staying blank until a hover/input mutation.
+      State* state = state_.get();
       ViewInternal::Impl* root = &impl;
-      s.loaded = s.canvas.Loaded(winrt::auto_revoke,
-                                 [root](auto&&, auto&&) { root->OnNativeResized(); });
+      s.loaded = s.canvas.Loaded(winrt::auto_revoke, [state, root](auto&&, auto&&) {
+        Guard("Loaded.FitIsland", [state] {
+          InvalidateSubtree(state->root_grid);
+          state->FitIsland();
+        });
+        root->OnNativeResized();
+        XamlView::FlushRoots();
+      });
       return;  // impl.native stays the HWND: Window's cache compares against it
     }
     if (native) {
@@ -684,6 +830,7 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
       case ViewKind::Checkbox:
       case ViewKind::Slider:
       case ViewKind::Picker:
+      case ViewKind::ScrollView:
         s.generic_control = s.element.try_as<C::Control>();
         break;
       case ViewKind::ProgressBar:
@@ -705,6 +852,17 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
 
 XamlView::~XamlView() {
   auto& s = *state_;
+  if (!s.owned) {
+    g_root_views.erase(std::remove(g_root_views.begin(), g_root_views.end(), state_.get()),
+                       g_root_views.end());
+    if (g_root_views.empty() && g_render_tick_token.value != 0) {
+      Guard("FlushRoots.RevokeOnDestroy", [] {
+        const auto token = g_render_tick_token;
+        g_render_tick_token = {};
+        M::CompositionTarget::Rendering(token);
+      });
+    }
+  }
   Guard("destroying a view", [&] {
     s.focus_when_loaded.revoke();
     s.shadow_when_loaded.revoke();
@@ -793,8 +951,18 @@ void XamlView::SetFrame(Rectangle frame) {
           static_cast<float>((std::max)(0.0, frame.height))});
       s.element.Clip(rect);
     }
+    if (s.kind == ViewKind::ScrollView || s.clip_to_bounds) {
+      s.element.InvalidateMeasure();
+      s.element.InvalidateArrange();
+    }
+    if (s.corner_radius > 0.0) {
+      s.ApplyCornerRadius();
+    }
     if (s.has_shadow) {
       s.RefreshShadow();
+    }
+    if (!View::IsUpdating()) {
+      XamlView::FlushRoots();
     }
   });
 }
@@ -990,8 +1158,15 @@ void XamlView::AddSubview(XamlView* child, size_t index) {
     const auto count = children.Size();
     children.InsertAt(static_cast<uint32_t>((std::min)(index, static_cast<size_t>(count))),
                       child->state_->element);
+    if (child->state_->element) {
+      child->state_->element.InvalidateMeasure();
+      child->state_->element.InvalidateArrange();
+    }
     if (s.has_shadow) {
       s.RefreshShadow();
+    }
+    if (!View::IsUpdating()) {
+      XamlView::FlushRoots();
     }
   });
 }
@@ -1004,6 +1179,9 @@ void XamlView::RemoveSubview(XamlView* child) {
     if (s.canvas.Children().IndexOf(child->state_->element, index)) {
       s.canvas.Children().RemoveAt(index);
     }
+    if (!View::IsUpdating()) {
+      XamlView::FlushRoots();
+    }
   });
 }
 
@@ -1012,6 +1190,7 @@ void XamlView::SetVisible(bool is_visible) {
   if (s.window) return;
   Guard("SetVisible", [&] {
     s.element.Visibility(is_visible ? X::Visibility::Visible : X::Visibility::Collapsed);
+    s.MarkVisualDirty();
   });
 }
 
@@ -1022,6 +1201,7 @@ void XamlView::SetEnabled(bool is_enabled) {
   Guard("SetEnabled", [&] {
     for (auto& control : s.Controls()) control.IsEnabled(is_enabled);
     if (s.label_text) s.label_text.Opacity(is_enabled ? 1.0 : 0.5);
+    s.MarkVisualDirty();
   });
 }
 
@@ -1109,6 +1289,7 @@ void XamlView::SetBackgroundColor(Color color) {
         }
       }
     }
+    s.MarkVisualDirty();
   });
 }
 
@@ -1143,6 +1324,7 @@ void XamlView::SetBorder(Color color, double width) {
         control.BorderThickness(thickness);
       }
     }
+    s.MarkVisualDirty();
   });
 }
 
@@ -1150,19 +1332,11 @@ void XamlView::SetCornerRadius(double radius) {
   auto& s = *state_;
   s.corner_radius = radius > 0.0 ? radius : 0.0;
   Guard("SetCornerRadius", [&] {
-    const X::CornerRadius cr{radius, radius, radius, radius};
-    if (s.container_border) {
-      s.container_border.CornerRadius(cr);
-    }
-    if (s.label_border) {
-      s.label_border.CornerRadius(cr);
-    }
-    for (auto& control : s.Controls()) {
-      control.CornerRadius(cr);
-    }
+    s.ApplyCornerRadius();
     if (s.has_shadow) {
       s.RefreshShadow();
     }
+    s.MarkVisualDirty();
   });
 }
 
@@ -1171,6 +1345,7 @@ void XamlView::SetOpacity(double opacity) {
   Guard("SetOpacity", [&] {
     if (s.element) {
       s.element.Opacity(opacity);
+      s.MarkVisualDirty();
     }
   });
 }
@@ -1182,6 +1357,7 @@ void XamlView::SetClipToBounds(bool is_clip_to_bounds) {
     if (!s.element) return;
     if (!is_clip_to_bounds) {
       s.element.Clip(nullptr);
+      s.MarkVisualDirty();
       return;
     }
     const Rectangle f = GetFrame();
@@ -1190,6 +1366,7 @@ void XamlView::SetClipToBounds(bool is_clip_to_bounds) {
         0.0f, 0.0f, static_cast<float>((std::max)(0.0, f.width)),
         static_cast<float>((std::max)(0.0, f.height))});
     s.element.Clip(rect);
+    s.MarkVisualDirty();
   });
 }
 
@@ -1215,6 +1392,7 @@ void XamlView::SetShadow(bool has_shadow, Color color, double radius, double off
     s.element.Shadow(nullptr);
     s.element.Translation({0.0f, 0.0f, 0.0f});
     s.RefreshShadow();
+    s.MarkVisualDirty();
   });
 }
 
@@ -1224,6 +1402,7 @@ void XamlView::SetTransform(double scale_x, double scale_y, double rotation_degr
     if (!s.element) return;
     if (scale_x == 1.0 && scale_y == 1.0 && rotation_degrees == 0.0) {
       s.element.RenderTransform(nullptr);
+      s.MarkVisualDirty();
       return;
     }
     M::CompositeTransform transform;
@@ -1232,6 +1411,7 @@ void XamlView::SetTransform(double scale_x, double scale_y, double rotation_degr
     transform.Rotation(rotation_degrees);
     s.element.RenderTransformOrigin(winrt::Windows::Foundation::Point{0.5f, 0.5f});
     s.element.RenderTransform(transform);
+    s.MarkVisualDirty();
   });
 }
 
@@ -1388,62 +1568,89 @@ void XamlView::StartListening() {
         if ((m & VM::Windows) != VM::None) mods |= static_cast<uint32_t>(ModifierKey::Meta);
         return static_cast<int>(mods);
       };
-      s.pointer_pressed = s.element.PointerPressed(
-          winrt::auto_revoke,
-          [state, root_point, xaml_modifiers](auto&&, const X::Input::PointerRoutedEventArgs& args) {
-            auto pt = root_point(args);
-            const auto pos = pt.Position();
-            const ViewPointerEventKind kind = pt.Properties().IsRightButtonPressed()
-                                                  ? ViewPointerEventKind::SecondaryDown
-                                                  : ViewPointerEventKind::Down;
-            state->Emit(ViewPointerEvent(state->impl->id, kind, pos.X, pos.Y,
-                                         xaml_modifiers(args.KeyModifiers())));
-          });
-      s.pointer_moved = s.element.PointerMoved(
-          winrt::auto_revoke,
-          [state, root_point, xaml_modifiers](auto&&, const X::Input::PointerRoutedEventArgs& args) {
-            const auto pos = root_point(args).Position();
-            state->Emit(ViewPointerEvent(state->impl->id, ViewPointerEventKind::Move, pos.X, pos.Y,
-                                         xaml_modifiers(args.KeyModifiers())));
-          });
-      s.pointer_released = s.element.PointerReleased(
-          winrt::auto_revoke,
-          [state, root_point, xaml_modifiers](auto&&, const X::Input::PointerRoutedEventArgs& args) {
-            const auto pos = root_point(args).Position();
-            state->Emit(ViewPointerEvent(state->impl->id, ViewPointerEventKind::Up, pos.X, pos.Y,
-                                         xaml_modifiers(args.KeyModifiers())));
-          });
-      s.pointer_canceled = s.element.PointerCanceled(
-          winrt::auto_revoke,
-          [state, root_point, xaml_modifiers](auto&&, const X::Input::PointerRoutedEventArgs& args) {
-            const auto pos = root_point(args).Position();
-            state->Emit(ViewPointerEvent(state->impl->id, ViewPointerEventKind::Cancel, pos.X,
-                                         pos.Y, xaml_modifiers(args.KeyModifiers())));
-          });
-      s.pointer_entered = s.element.PointerEntered(
-          winrt::auto_revoke,
-          [state, root_point, xaml_modifiers](auto&&, const X::Input::PointerRoutedEventArgs& args) {
-            const auto pos = root_point(args).Position();
-            state->Emit(ViewPointerEvent(state->impl->id, ViewPointerEventKind::Enter, pos.X, pos.Y,
-                                         xaml_modifiers(args.KeyModifiers())));
-          });
-      s.pointer_exited = s.element.PointerExited(
-          winrt::auto_revoke,
-          [state, root_point, xaml_modifiers](auto&&, const X::Input::PointerRoutedEventArgs& args) {
-            const auto pos = root_point(args).Position();
-            state->Emit(ViewPointerEvent(state->impl->id, ViewPointerEventKind::Leave, pos.X, pos.Y,
-                                         xaml_modifiers(args.KeyModifiers())));
-          });
-      s.pointer_wheel = s.element.PointerWheelChanged(
-          winrt::auto_revoke,
-          [state, root_point, xaml_modifiers](auto&&, const X::Input::PointerRoutedEventArgs& args) {
-            auto pt = root_point(args);
-            const auto pos = pt.Position();
-            const double delta = static_cast<double>(pt.Properties().MouseWheelDelta()) / 120.0;
-            const bool horiz = pt.Properties().IsHorizontalMouseWheel();
-            state->Emit(ViewScrollEvent(state->impl->id, pos.X, pos.Y, horiz ? delta : 0.0,
-                                        horiz ? 0.0 : delta, xaml_modifiers(args.KeyModifiers())));
-          });
+      auto on_pressed = [state, root_point, xaml_modifiers](
+                            IInspectable const&, const X::Input::PointerRoutedEventArgs& args) {
+        auto pt = root_point(args);
+        const auto pos = pt.Position();
+        const ViewPointerEventKind kind = pt.Properties().IsRightButtonPressed()
+                                              ? ViewPointerEventKind::SecondaryDown
+                                              : ViewPointerEventKind::Down;
+        state->Emit(ViewPointerEvent(state->impl->id, kind, pos.X, pos.Y,
+                                     xaml_modifiers(args.KeyModifiers())));
+      };
+      auto on_moved = [state, root_point, xaml_modifiers](
+                          IInspectable const&, const X::Input::PointerRoutedEventArgs& args) {
+        const auto pos = root_point(args).Position();
+        state->Emit(ViewPointerEvent(state->impl->id, ViewPointerEventKind::Move, pos.X, pos.Y,
+                                     xaml_modifiers(args.KeyModifiers())));
+      };
+      auto on_released = [state, root_point, xaml_modifiers](
+                             IInspectable const&, const X::Input::PointerRoutedEventArgs& args) {
+        const auto pos = root_point(args).Position();
+        state->Emit(ViewPointerEvent(state->impl->id, ViewPointerEventKind::Up, pos.X, pos.Y,
+                                     xaml_modifiers(args.KeyModifiers())));
+      };
+      auto on_canceled = [state, root_point, xaml_modifiers](
+                             IInspectable const&, const X::Input::PointerRoutedEventArgs& args) {
+        const auto pos = root_point(args).Position();
+        state->Emit(ViewPointerEvent(state->impl->id, ViewPointerEventKind::Cancel, pos.X, pos.Y,
+                                     xaml_modifiers(args.KeyModifiers())));
+      };
+      auto on_entered = [state, root_point, xaml_modifiers](
+                            IInspectable const&, const X::Input::PointerRoutedEventArgs& args) {
+        const auto pos = root_point(args).Position();
+        state->Emit(ViewPointerEvent(state->impl->id, ViewPointerEventKind::Enter, pos.X, pos.Y,
+                                     xaml_modifiers(args.KeyModifiers())));
+      };
+      auto on_exited = [state, root_point, xaml_modifiers](
+                           IInspectable const&, const X::Input::PointerRoutedEventArgs& args) {
+        const auto pos = root_point(args).Position();
+        state->Emit(ViewPointerEvent(state->impl->id, ViewPointerEventKind::Leave, pos.X, pos.Y,
+                                     xaml_modifiers(args.KeyModifiers())));
+      };
+      auto on_wheel = [state, root_point, xaml_modifiers](
+                          IInspectable const&, const X::Input::PointerRoutedEventArgs& args) {
+        auto pt = root_point(args);
+        const auto pos = pt.Position();
+        const double delta = static_cast<double>(pt.Properties().MouseWheelDelta()) / 120.0;
+        const bool horiz = pt.Properties().IsHorizontalMouseWheel();
+        state->Emit(ViewScrollEvent(state->impl->id, pos.X, pos.Y, horiz ? delta : 0.0,
+                                    horiz ? 0.0 : delta, xaml_modifiers(args.KeyModifiers())));
+      };
+      if (s.window) {
+        // Use AddHandler(..., handledEventsToo=true) on root islands so native
+        // controls (ScrollViewer, TextBox, Button, Slider, ComboBox) that mark
+        // pointer events Handled never starve Layer 3 hover/click routing.
+        s.root_pointer_pressed = X::Input::PointerEventHandler(on_pressed);
+        s.root_pointer_moved = X::Input::PointerEventHandler(on_moved);
+        s.root_pointer_released = X::Input::PointerEventHandler(on_released);
+        s.root_pointer_canceled = X::Input::PointerEventHandler(on_canceled);
+        s.root_pointer_entered = X::Input::PointerEventHandler(on_entered);
+        s.root_pointer_exited = X::Input::PointerEventHandler(on_exited);
+        s.root_pointer_wheel = X::Input::PointerEventHandler(on_wheel);
+        s.element.AddHandler(X::UIElement::PointerPressedEvent(),
+                             winrt::box_value(s.root_pointer_pressed), true);
+        s.element.AddHandler(X::UIElement::PointerMovedEvent(),
+                             winrt::box_value(s.root_pointer_moved), true);
+        s.element.AddHandler(X::UIElement::PointerReleasedEvent(),
+                             winrt::box_value(s.root_pointer_released), true);
+        s.element.AddHandler(X::UIElement::PointerCanceledEvent(),
+                             winrt::box_value(s.root_pointer_canceled), true);
+        s.element.AddHandler(X::UIElement::PointerEnteredEvent(),
+                             winrt::box_value(s.root_pointer_entered), true);
+        s.element.AddHandler(X::UIElement::PointerExitedEvent(),
+                             winrt::box_value(s.root_pointer_exited), true);
+        s.element.AddHandler(X::UIElement::PointerWheelChangedEvent(),
+                             winrt::box_value(s.root_pointer_wheel), true);
+      } else {
+        s.pointer_pressed = s.element.PointerPressed(winrt::auto_revoke, on_pressed);
+        s.pointer_moved = s.element.PointerMoved(winrt::auto_revoke, on_moved);
+        s.pointer_released = s.element.PointerReleased(winrt::auto_revoke, on_released);
+        s.pointer_canceled = s.element.PointerCanceled(winrt::auto_revoke, on_canceled);
+        s.pointer_entered = s.element.PointerEntered(winrt::auto_revoke, on_entered);
+        s.pointer_exited = s.element.PointerExited(winrt::auto_revoke, on_exited);
+        s.pointer_wheel = s.element.PointerWheelChanged(winrt::auto_revoke, on_wheel);
+      }
       auto current_key_modifiers = []() -> int {
         uint32_t mods = 0;
         if (GetKeyState(VK_SHIFT) & 0x8000) mods |= static_cast<uint32_t>(ModifierKey::Shift);
@@ -1502,6 +1709,45 @@ void XamlView::StopListening() {
   s.pointer_entered.revoke();
   s.pointer_exited.revoke();
   s.pointer_wheel.revoke();
+  if (s.element) {
+    Guard("StopListening.RemoveHandler", [&] {
+      if (s.root_pointer_pressed) {
+        s.element.RemoveHandler(X::UIElement::PointerPressedEvent(),
+                                winrt::box_value(s.root_pointer_pressed));
+      }
+      if (s.root_pointer_moved) {
+        s.element.RemoveHandler(X::UIElement::PointerMovedEvent(),
+                                winrt::box_value(s.root_pointer_moved));
+      }
+      if (s.root_pointer_released) {
+        s.element.RemoveHandler(X::UIElement::PointerReleasedEvent(),
+                                winrt::box_value(s.root_pointer_released));
+      }
+      if (s.root_pointer_canceled) {
+        s.element.RemoveHandler(X::UIElement::PointerCanceledEvent(),
+                                winrt::box_value(s.root_pointer_canceled));
+      }
+      if (s.root_pointer_entered) {
+        s.element.RemoveHandler(X::UIElement::PointerEnteredEvent(),
+                                winrt::box_value(s.root_pointer_entered));
+      }
+      if (s.root_pointer_exited) {
+        s.element.RemoveHandler(X::UIElement::PointerExitedEvent(),
+                                winrt::box_value(s.root_pointer_exited));
+      }
+      if (s.root_pointer_wheel) {
+        s.element.RemoveHandler(X::UIElement::PointerWheelChangedEvent(),
+                                winrt::box_value(s.root_pointer_wheel));
+      }
+    });
+  }
+  s.root_pointer_pressed = nullptr;
+  s.root_pointer_moved = nullptr;
+  s.root_pointer_released = nullptr;
+  s.root_pointer_canceled = nullptr;
+  s.root_pointer_entered = nullptr;
+  s.root_pointer_exited = nullptr;
+  s.root_pointer_wheel = nullptr;
   s.raw_key_down.revoke();
   s.raw_key_up.revoke();
   s.root_key_down.revoke();
@@ -1550,8 +1796,10 @@ void XamlView::SetText(const std::string& text) {
     if (s.label_text) {
       s.label_text.Inlines().Clear();
       s.label_text.Text(value);
+      s.MarkVisualDirty();
     } else if (s.button) {
       s.button.Content(winrt::box_value(value));
+      s.MarkVisualDirty();
     } else if (s.text_box) {
       const auto current = s.secure ? s.password_box.Password() : s.text_box.Text();
       if (current == value) {
@@ -1616,6 +1864,7 @@ void XamlView::SetTextColor(Color color) {
         control.Foreground(Brush(color));
       }
     }
+    s.MarkVisualDirty();
   });
 }
 
@@ -1646,6 +1895,7 @@ void XamlView::SetFontSize(double size) {
         control.ClearValue(C::Control::FontSizeProperty());
       }
     }
+    s.MarkVisualDirty();
   });
   s.impl->InvalidateIntrinsicSize();
 }
@@ -1680,6 +1930,7 @@ void XamlView::SetFontFamily(const std::optional<std::string>& family) {
         control.ClearValue(C::Control::FontFamilyProperty());
       }
     }
+    s.MarkVisualDirty();
   });
   s.impl->InvalidateIntrinsicSize();
 }
@@ -1703,6 +1954,7 @@ void XamlView::SetFontWeight(int weight) {
         control.ClearValue(C::Control::FontWeightProperty());
       }
     }
+    s.MarkVisualDirty();
   });
   s.impl->InvalidateIntrinsicSize();
 }
@@ -1713,6 +1965,7 @@ void XamlView::SetTextAlignment(TextAlignment alignment) {
     if (s.label_text) s.label_text.TextAlignment(ToXamlAlignment(alignment));
     if (s.text_box) s.text_box.TextAlignment(ToXamlAlignment(alignment));
     // PasswordBox has no alignment of its own.
+    s.MarkVisualDirty();
   });
 }
 
@@ -1726,6 +1979,7 @@ void XamlView::SetLineLimit(int limit) {
                                                   : X::TextWrapping::Wrap);
       s.label_text.TextTrimming(s.line_limit > 0 ? X::TextTrimming::CharacterEllipsis
                                                  : X::TextTrimming::None);
+      s.MarkVisualDirty();
     }
   });
 }
@@ -1741,6 +1995,7 @@ void XamlView::SetLineSpacing(double spacing) {
       const double base_size = s.font_size > 0.0 ? s.font_size : 14.0;
       s.label_text.LineHeight((std::max)(1.0, base_size * 1.25 + spacing));
     }
+    s.MarkVisualDirty();
   });
 }
 
@@ -1751,6 +2006,7 @@ void XamlView::SetTracking(double tracking) {
     if (!s.label_text) return;
     const double base_size = s.font_size > 0.0 ? s.font_size : 14.0;
     s.label_text.CharacterSpacing(static_cast<int32_t>(std::lround(tracking * 1000.0 / base_size)));
+    s.MarkVisualDirty();
   });
 }
 
@@ -1803,6 +2059,7 @@ void XamlView::SetTextRuns(const std::vector<TextRun>& runs) {
       }
       inlines.Append(r);
     }
+    s.MarkVisualDirty();
   });
   s.impl->InvalidateIntrinsicSize();
 }
@@ -1814,6 +2071,7 @@ void XamlView::ClearTextRuns() {
     const auto plain = s.label_text.Text();
     s.label_text.Inlines().Clear();
     s.label_text.Text(plain);
+    s.MarkVisualDirty();
   });
   s.impl->InvalidateIntrinsicSize();
 }
@@ -2015,6 +2273,7 @@ void XamlView::SetImage(const std::shared_ptr<Image>& image) {
     bitmap->UnlockBits(&data);
     target.Invalidate();
     s.image.Source(target);
+    s.MarkVisualDirty();
   });
   s.impl->InvalidateIntrinsicSize();
 }
