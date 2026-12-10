@@ -1065,7 +1065,10 @@ bool XamlView::MeasureText(const std::string& text,
     if (desired.Width <= 0.0f && desired.Height <= 0.0f) {
       return;
     }
-    double final_w = std::ceil(static_cast<double>(desired.Width));
+    // Reserve >= 0.5 DIP of horizontal cushion so fractional-DPI layout
+    // rounding (e.g. 125%/150% UseLayoutRounding) never wraps a single-line
+    // TextBlock whose detached 1x measure landed on an exact integer DIP.
+    double final_w = std::ceil(static_cast<double>(desired.Width) + 0.5);
     if (options.max_width > 0.0 && final_w > options.max_width) {
       final_w = options.max_width;
     }
