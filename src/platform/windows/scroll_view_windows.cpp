@@ -15,8 +15,10 @@
 #ifdef NATIVEAPI_ENABLE_WINUI3
 #undef GetCurrentTime
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
+#include <winrt/Microsoft.UI.Xaml.Media.h>
 #include <winrt/Microsoft.UI.Xaml.h>
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.UI.h>
 #endif
 
 #include "view_internal_windows.h"
@@ -224,6 +226,7 @@ ViewInternal::NativeControl CreateNativeScrollView() {
       viewer.HorizontalScrollBarVisibility(C::ScrollBarVisibility::Disabled);
       viewer.VerticalScrollBarVisibility(C::ScrollBarVisibility::Auto);
       viewer.ZoomMode(C::ZoomMode::Disabled);
+      viewer.Background(X::Media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0}));
       return ViewInternal::NativeControl{winrt::detach_abi(viewer.as<IInspectable>())};
     } catch (...) {
       return ViewInternal::NativeControl{nullptr};
@@ -258,6 +261,10 @@ void AttachNativeScrollContent(ViewInternal::Impl& scroll_impl, ViewInternal::Im
   if (auto viewer = BorrowXamlElement(scroll_impl).try_as<C::ScrollViewer>()) {
     if (auto content = BorrowXamlElement(content_impl).try_as<X::UIElement>()) {
       try {
+        if (auto fe = content.try_as<X::FrameworkElement>()) {
+          fe.HorizontalAlignment(X::HorizontalAlignment::Left);
+          fe.VerticalAlignment(X::VerticalAlignment::Top);
+        }
         viewer.Content(content);
       } catch (...) {
       }

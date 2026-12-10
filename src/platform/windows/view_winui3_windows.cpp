@@ -8,6 +8,7 @@
 using std::max;
 using std::min;
 #include <gdiplus.h>
+#include <dwmapi.h>
 // clang-format on
 #undef GetCurrentTime
 
@@ -17,6 +18,7 @@ using std::min;
 #include <limits>
 #include <vector>
 
+#include <winrt/Microsoft.UI.Composition.h>
 #include <winrt/Microsoft.UI.Content.h>
 #include <winrt/Microsoft.UI.Input.h>
 #include <winrt/Microsoft.UI.Interop.h>
@@ -28,16 +30,19 @@ using std::min;
 #include <winrt/Microsoft.UI.Xaml.Input.h>
 #include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
 #include <winrt/Microsoft.UI.Xaml.Media.h>
+#include <winrt/Microsoft.UI.Xaml.Shapes.h>
 #include <winrt/Microsoft.UI.Xaml.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Windows.System.h>
+#include <winrt/Windows.UI.Composition.h>
 #include <winrt/Windows.UI.Text.h>
 #include <winrt/Windows.UI.h>
 
 #include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
+#include "application_theme_windows.h"
 #include "view_internal_windows.h"
 #include "view_winui3_windows.h"
 #include "window_message_dispatcher.h"
@@ -55,13 +60,119 @@ using winrt::Windows::Foundation::IInspectable;
 
 // What an element is, recorded on its Tag so a view can tell from the element
 // alone (View(NativeControl) hands over only a pointer).
+const wchar_t* const kContainerTag = L"nativeapi.Container";
 const wchar_t* const kLabelTag = L"nativeapi.Label";
 const wchar_t* const kButtonTag = L"nativeapi.Button";
 const wchar_t* const kTextFieldTag = L"nativeapi.TextField";
 const wchar_t* const kImageViewTag = L"nativeapi.ImageView";
+const wchar_t* const kProgressBarTag = L"nativeapi.ProgressBar";
+
+// Windows.UI.Composition.Compositor requires a system DispatcherQueue on the
+// calling thread (separate from WinUI 3's Microsoft.UI.Dispatching queue).
+void EnsureWindowsSystemDispatcherQueue() {
+  if (winrt::Windows::System::DispatcherQueue::GetForCurrentThread()) {
+    return;
+  }
+  struct DispatcherQueueOptions {
+    DWORD dwSize;
+    int threadType;
+    int apartmentType;
+  };
+  using CreateDispatcherQueueControllerFn =
+      HRESULT(WINAPI*)(DispatcherQueueOptions, void**);
+  HMODULE mod = LoadLibraryW(L"CoreMessaging.dll");
+  if (!mod) return;
+  auto create_fn = reinterpret_cast<CreateDispatcherQueueControllerFn>(
+      GetProcAddress(mod, "CreateDispatcherQueueController"));
+  if (!create_fn) return;
+  thread_local void* controller = nullptr;
+  if (!controller) {
+    DispatcherQueueOptions opts{sizeof(DispatcherQueueOptions), /*DQTYPE_THREAD_CURRENT*/ 2,
+                                /*DQTAT_COM_NONE*/ 0};
+    create_fn(opts, &controller);
+  }
+}
+
+// Custom SystemBackdrop that replaces DesktopWindowXamlSource's default opaque
+// theme backdrop with a fully transparent CompositionColorBrush so floating
+// panels composite per-pixel over the Windows desktop.
+struct TransparentSystemBackdrop
+    : winrt::Microsoft::UI::Xaml::Media::SystemBackdropT<TransparentSystemBackdrop> {
+  winrt::Windows::UI::Composition::Compositor compositor{nullptr};
+  winrt::Windows::UI::Composition::CompositionColorBrush brush{nullptr};
+
+  void OnTargetConnected(
+      winrt::Microsoft::UI::Composition::ICompositionSupportsSystemBackdrop const& target,
+      winrt::Microsoft::UI::Xaml::XamlRoot const& xamlRoot) {
+    winrt::Microsoft::UI::Xaml::Media::SystemBackdropT<TransparentSystemBackdrop>::
+        OnTargetConnected(target, xamlRoot);
+    EnsureWindowsSystemDispatcherQueue();
+    if (!compositor) {
+      compositor = winrt::Windows::UI::Composition::Compositor();
+    }
+    if (!brush) {
+      brush = compositor.CreateColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
+    }
+    target.SystemBackdrop(brush);
+  }
+
+  void OnTargetDisconnected(
+      winrt::Microsoft::UI::Composition::ICompositionSupportsSystemBackdrop const& target) {
+    winrt::Microsoft::UI::Xaml::Media::SystemBackdropT<TransparentSystemBackdrop>::
+        OnTargetDisconnected(target);
+    if (target) {
+      target.SystemBackdrop(nullptr);
+    }
+    if (brush) {
+      brush.Close();
+      brush = nullptr;
+    }
+    if (compositor) {
+      compositor.Close();
+      compositor = nullptr;
+    }
+  }
+};
+
+X::FrameworkElement FindDescendantByName(X::DependencyObject const& root,
+                                         winrt::hstring const& name,
+                                         int depth = 0) {
+  if (!root || depth > 8) return nullptr;
+  if (auto fe = root.try_as<X::FrameworkElement>(); fe && fe.Name() == name) {
+    return fe;
+  }
+  const int32_t count = M::VisualTreeHelper::GetChildrenCount(root);
+  for (int32_t i = 0; i < count; ++i) {
+    if (auto found = FindDescendantByName(M::VisualTreeHelper::GetChild(root, i), name, depth + 1)) {
+      return found;
+    }
+  }
+  return nullptr;
+}
+
+X::Shapes::Path FindChildShapePath(X::DependencyObject const& root, int depth = 0) {
+  if (!root || depth > 4) return nullptr;
+  if (auto path = root.try_as<X::Shapes::Path>()) {
+    return path;
+  }
+  if (auto panel = root.try_as<C::Panel>()) {
+    for (auto const& child : panel.Children()) {
+      if (auto found = FindChildShapePath(child, depth + 1)) {
+        return found;
+      }
+    }
+    return nullptr;
+  }
+  if (auto border = root.try_as<C::Border>()) {
+    return FindChildShapePath(border.Child(), depth + 1);
+  }
+  return nullptr;
+}
 
 void Log(const char* where, const winrt::hresult_error& error) {
-  NATIVEAPI_LOG_WARN("View", "WinUI3 view (" << where << "): " << winrt::to_string(error.message()));
+  NATIVEAPI_LOG_WARN("View", "WinUI3 view (" << where << ", hr=0x" << std::hex
+                                             << static_cast<uint32_t>(error.code().value) << std::dec
+                                             << "): " << winrt::to_string(error.message()));
 }
 
 // Runs `body`, turning a WinRT failure into a diagnostic: the public API does
@@ -98,11 +209,21 @@ X::TextAlignment ToXamlAlignment(TextAlignment alignment) {
 }
 
 ViewKind KindOf(const X::FrameworkElement& element) {
+  if (!element) return ViewKind::Container;
   const auto tag = winrt::unbox_value_or<winrt::hstring>(element.Tag(), winrt::hstring());
+  if (tag == kContainerTag) return ViewKind::Container;
   if (tag == kLabelTag) return ViewKind::Label;
   if (tag == kButtonTag) return ViewKind::Button;
   if (tag == kTextFieldTag) return ViewKind::TextField;
   if (tag == kImageViewTag) return ViewKind::ImageView;
+  if (tag == kProgressBarTag) return ViewKind::ProgressBar;
+  if (element.try_as<C::ToggleSwitch>()) return ViewKind::Toggle;
+  if (element.try_as<C::CheckBox>()) return ViewKind::Checkbox;
+  if (element.try_as<C::Slider>()) return ViewKind::Slider;
+  if (element.try_as<C::ComboBox>()) return ViewKind::Picker;
+  if (element.try_as<C::ProgressBar>()) return ViewKind::ProgressBar;
+  if (element.try_as<C::ScrollViewer>()) return ViewKind::ScrollView;
+  if (element.try_as<C::Grid>()) return ViewKind::Canvas;
   return ViewKind::Container;
 }
 
@@ -129,7 +250,10 @@ struct XamlView::State {
   bool owned = true;
 
   X::FrameworkElement element{nullptr};
-  C::Canvas canvas{nullptr};  // container and root
+  C::Grid container_host{nullptr};      // owned container root: [shadow_host, container_border]
+  C::Canvas shadow_host{nullptr};       // behind container_border; hosts Composition DropShadow
+  C::Border container_border{nullptr};  // owned container wrapper for border/cornerRadius
+  C::Canvas canvas{nullptr};            // container and root
 
   C::Border label_border{nullptr};
   C::TextBlock label_text{nullptr};
@@ -138,21 +262,44 @@ struct XamlView::State {
   C::TextBox text_box{nullptr};
   C::PasswordBox password_box{nullptr};
   C::Image image{nullptr};
+  C::ProgressBar progress_bar{nullptr};
+  C::ProgressRing progress_ring{nullptr};
+  C::Control generic_control{nullptr};  // ToggleSwitch, CheckBox, Slider, ComboBox
 
   // Root only.
   HWND window = nullptr;
+  C::Grid root_grid{nullptr};
+  C::Border shadow_receiver{nullptr};
   H::DesktopWindowXamlSource source{nullptr};
+  bool using_transparent_backdrop = false;
   int resize_handler_id = 0;
   X::FrameworkElement::Loaded_revoker loaded;
+  X::FrameworkElement::Loaded_revoker shadow_when_loaded;
+  X::FrameworkElement::Loaded_revoker borderless_loaded;
+
+  // Composition DropShadow state (no Translation.Z perspective shift).
+  bool has_shadow = false;
+  Color shadow_color{0, 0, 0, 0};
+  double shadow_radius = 0.0;
+  double shadow_offset_x = 0.0;
+  double shadow_offset_y = 0.0;
+  double corner_radius = 0.0;
+  uint8_t container_bg_alpha = 0;
+  winrt::Microsoft::UI::Composition::DropShadow drop_shadow{nullptr};
+  winrt::Microsoft::UI::Composition::SpriteVisual shadow_visual{nullptr};
 
   Rectangle frame{0, 0, 0, 0};
   bool has_frame = false;
   bool enabled = true;
+  bool bordered = true;
   bool secure = false;
   bool multiline = false;
   bool listening = false;
   bool clip_to_bounds = false;
   double font_size = 0.0;
+  double line_spacing = 0.0;
+  double tracking = 0.0;
+  int line_limit = 0;
   /// Set around a programmatic text change, so it is not reported as input.
   int suppress_change = 0;
 
@@ -172,15 +319,18 @@ struct XamlView::State {
   X::UIElement::PointerWheelChanged_revoker pointer_wheel;
   X::UIElement::KeyDown_revoker raw_key_down;
   X::UIElement::KeyUp_revoker raw_key_up;
+  X::UIElement::PreviewKeyDown_revoker root_key_down;
+  X::UIElement::PreviewKeyUp_revoker root_key_up;
   X::FrameworkElement::SizeChanged_revoker size_changed;
   /// A Focus() that came before the target was loaded, which XAML ignores:
   /// applied when it loads.
   X::FrameworkElement::Loaded_revoker focus_when_loaded;
 
-  /// The element that takes keyboard focus: the button, or the text field's
-  /// visible box. Null for the kinds that take none.
+  /// The element that takes keyboard focus: the button, ext control, or the
+  /// text field's visible box. Null for the kinds that take none.
   C::Control FocusTarget() const {
     if (button) return button;
+    if (generic_control) return generic_control;
     if (kind == ViewKind::TextField) {
       return secure ? C::Control(password_box) : C::Control(text_box);
     }
@@ -191,6 +341,9 @@ struct XamlView::State {
   std::vector<C::Control> Controls() const {
     std::vector<C::Control> controls;
     if (button) controls.push_back(button);
+    if (generic_control) controls.push_back(generic_control);
+    if (progress_bar) controls.push_back(progress_bar);
+    if (progress_ring) controls.push_back(progress_ring);
     if (text_box) controls.push_back(text_box);
     if (password_box) controls.push_back(password_box);
     return controls;
@@ -210,6 +363,149 @@ struct XamlView::State {
     GetClientRect(window, &rect);
     source.SiteBridge().MoveAndResize({0, 0, rect.right - rect.left, rect.bottom - rect.top});
     source.SiteBridge().MoveInZOrderAtTop();
+  }
+
+  void ApplyRootThemeFromBrightness() {
+    X::ElementTheme theme = X::ElementTheme::Default;
+    switch (application_brightness.load()) {
+      case Brightness::Light:
+        theme = X::ElementTheme::Light;
+        break;
+      case Brightness::Dark:
+        theme = X::ElementTheme::Dark;
+        break;
+      case Brightness::System:
+        theme = X::ElementTheme::Default;
+        break;
+    }
+    if (root_grid) root_grid.RequestedTheme(theme);
+    if (canvas) canvas.RequestedTheme(theme);
+  }
+
+  void ApplyRootTransparency(bool transparent) {
+    if (!source) return;
+    if (transparent && !using_transparent_backdrop) {
+      source.SystemBackdrop(winrt::make<TransparentSystemBackdrop>());
+      if (root_grid) root_grid.Background(nullptr);
+      using_transparent_backdrop = true;
+    } else if (!transparent && using_transparent_backdrop) {
+      source.SystemBackdrop(nullptr);
+      using_transparent_backdrop = false;
+    }
+  }
+
+  void ApplyBorderlessTemplateParts() {
+    if (!text_box) return;
+    text_box.ApplyTemplate();
+    if (auto del = FindDescendantByName(text_box, L"DeleteButton")) {
+      if (bordered) {
+        del.ClearValue(X::FrameworkElement::MaxWidthProperty());
+        del.ClearValue(X::FrameworkElement::MinWidthProperty());
+        del.ClearValue(X::FrameworkElement::WidthProperty());
+        del.ClearValue(X::UIElement::OpacityProperty());
+        del.IsHitTestVisible(true);
+      } else {
+        del.MaxWidth(0.0);
+        del.MinWidth(0.0);
+        del.Width(0.0);
+        del.Opacity(0.0);
+        del.IsHitTestVisible(false);
+        del.Visibility(X::Visibility::Collapsed);
+      }
+    }
+    if (auto border = FindDescendantByName(text_box, L"BorderElement").try_as<C::Border>()) {
+      if (bordered) {
+        border.ClearValue(C::Border::BorderThicknessProperty());
+        border.ClearValue(C::Border::BorderBrushProperty());
+        border.ClearValue(C::Border::BackgroundProperty());
+      } else {
+        border.BorderThickness(X::Thickness{0, 0, 0, 0});
+        border.BorderBrush(Brush(Color{0, 0, 0, 0}));
+        border.Background(Brush(Color{0, 0, 0, 0}));
+      }
+    }
+  }
+
+  void ClearCompositionShadow() {
+    if (shadow_host) {
+      H::ElementCompositionPreview::SetElementChildVisual(shadow_host, nullptr);
+    }
+    drop_shadow = nullptr;
+    shadow_visual = nullptr;
+  }
+
+  void RefreshShadow() {
+    if (!element) return;
+    if (!has_shadow || shadow_color.a == 0 || shadow_radius <= 0.0) {
+      shadow_when_loaded.revoke();
+      ClearCompositionShadow();
+      return;
+    }
+    if (!shadow_host && kind == ViewKind::Canvas) {
+      if (auto grid = element.try_as<C::Grid>()) {
+        shadow_host = C::Canvas();
+        shadow_host.IsHitTestVisible(false);
+        grid.Children().InsertAt(0, shadow_host);
+      }
+    }
+    if (!shadow_host) return;
+    const double w = has_frame ? frame.width : element.ActualWidth();
+    const double h = has_frame ? frame.height : element.ActualHeight();
+    if (w <= 0.0 || h <= 0.0) return;
+
+    auto host_visual = H::ElementCompositionPreview::GetElementVisual(shadow_host);
+    auto compositor = host_visual.Compositor();
+    if (!drop_shadow) drop_shadow = compositor.CreateDropShadow();
+    if (!shadow_visual) shadow_visual = compositor.CreateSpriteVisual();
+
+    const float fw = static_cast<float>(w);
+    const float fh = static_cast<float>(h);
+    drop_shadow.Color(winrt::Windows::UI::Color{
+        shadow_color.a, shadow_color.r, shadow_color.g, shadow_color.b});
+    drop_shadow.BlurRadius(
+        (std::clamp)(static_cast<float>(shadow_radius * 1.5), 0.0f, 100.0f));
+    drop_shadow.Offset({static_cast<float>(shadow_offset_x),
+                        static_cast<float>(shadow_offset_y), 0.0f});
+
+    winrt::Microsoft::UI::Composition::CompositionBrush mask{nullptr};
+    if (kind == ViewKind::Canvas) {
+      if (auto path = FindChildShapePath(element)) {
+        mask = path.GetAlphaMask();
+      }
+    } else if (container_bg_alpha == 0 && canvas) {
+      if (auto path = FindChildShapePath(canvas)) {
+        mask = path.GetAlphaMask();
+      }
+    }
+    if (!mask && corner_radius > 0.0) {
+      const float r = static_cast<float>(
+          (std::min)(corner_radius, (std::min)(w, h) * 0.5));
+      auto geom = compositor.CreateRoundedRectangleGeometry();
+      geom.Size({fw, fh});
+      geom.CornerRadius({r, r});
+      auto shape = compositor.CreateSpriteShape();
+      shape.Geometry(geom);
+      shape.FillBrush(compositor.CreateColorBrush(winrt::Windows::UI::Color{255, 255, 255, 255}));
+      auto mask_visual = compositor.CreateShapeVisual();
+      mask_visual.Size({fw, fh});
+      mask_visual.Shapes().Append(shape);
+      auto surface = compositor.CreateVisualSurface();
+      surface.SourceVisual(mask_visual);
+      surface.SourceSize({fw, fh});
+      mask = compositor.CreateSurfaceBrush(surface);
+    }
+    drop_shadow.Mask(mask);
+    shadow_visual.Size({fw, fh});
+    shadow_visual.Shadow(drop_shadow);
+    H::ElementCompositionPreview::SetElementChildVisual(shadow_host, shadow_visual);
+
+    if (!element.IsLoaded() && !shadow_when_loaded) {
+      State* self = this;
+      shadow_when_loaded = element.Loaded(winrt::auto_revoke, [self](auto&&, auto&&) {
+        self->shadow_when_loaded.revoke();
+        Guard("RefreshShadow.Loaded", [self] { self->RefreshShadow(); });
+      });
+    }
   }
 
   template <typename E>
@@ -252,6 +548,8 @@ void* XamlView::CreateControl(ViewKind kind, const std::string& text) {
         block.Text(ToHString(text));
         block.TextWrapping(X::TextWrapping::Wrap);
         C::Border border;
+        border.Padding(X::Thickness{0, 0, 0, 0});
+        border.Background(Brush(Color{0, 0, 0, 0}));
         border.Child(block);
         border.Tag(winrt::box_value(kLabelTag));
         element = border;
@@ -266,7 +564,11 @@ void* XamlView::CreateControl(ViewKind kind, const std::string& text) {
       }
       case ViewKind::TextField: {
         C::TextBox box;
-        box.Text(ToHString(text));
+        const auto htext = ToHString(text);
+        box.Text(htext);
+        if (!htext.empty()) {
+          box.SelectionStart(static_cast<int32_t>(htext.size()));
+        }
         C::PasswordBox password;
         password.Visibility(X::Visibility::Collapsed);
         C::Grid grid;
@@ -301,16 +603,41 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
   s.owned = owned;
   Guard("creating a view", [&] {
     if (!owned) {
-      // A window's root: an island over its client area.
+      // A window's root: an island over its client area. Wrap the content
+      // Canvas beside a background Border inside a root Grid so descendant
+      // ThemeShadows can attach the sibling Border as their shadow receiver.
       s.window = static_cast<HWND>(native);
+      s.root_grid = C::Grid();
+      s.shadow_receiver = C::Border();
+      s.shadow_receiver.Background(Brush(Color{0, 0, 0, 0}));
+      s.shadow_receiver.IsHitTestVisible(false);
       s.canvas = C::Canvas();
       s.canvas.Background(Brush(Color{0, 0, 0, 0}));  // hit-testable, invisible
+      X::ElementTheme initial_theme = X::ElementTheme::Default;
+      switch (application_brightness.load()) {
+        case Brightness::Light:
+          initial_theme = X::ElementTheme::Light;
+          break;
+        case Brightness::Dark:
+          initial_theme = X::ElementTheme::Dark;
+          break;
+        case Brightness::System:
+          initial_theme = X::ElementTheme::Default;
+          break;
+      }
+      s.root_grid.RequestedTheme(initial_theme);
+      s.canvas.RequestedTheme(initial_theme);
+      s.root_grid.Children().Append(s.shadow_receiver);
+      s.root_grid.Children().Append(s.canvas);
       s.element = s.canvas;
       s.source = H::DesktopWindowXamlSource();
       s.source.Initialize(winrt::Microsoft::UI::GetWindowIdFromWindow(s.window));
       s.source.SiteBridge().ResizePolicy(
           winrt::Microsoft::UI::Content::ContentSizePolicy::ResizeContentToParentWindow);
-      s.source.Content(s.canvas);
+      s.source.Content(s.root_grid);
+      if (GetPropW(s.window, L"NativeAPITranslucentBackground") != nullptr) {
+        s.ApplyRootTransparency(true);
+      }
       s.FitIsland();
       s.source.SiteBridge().Show();
       // Measuring needs a live tree; lay out again once there is one.
@@ -325,7 +652,16 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
       s.element = inspectable.as<X::FrameworkElement>();
     } else {
       s.canvas = C::Canvas();
-      s.element = s.canvas;
+      s.shadow_host = C::Canvas();
+      s.shadow_host.IsHitTestVisible(false);
+      s.container_border = C::Border();
+      s.container_border.Background(Brush(Color{0, 0, 0, 0}));  // hit-testable, invisible
+      s.container_border.Child(s.canvas);
+      s.container_host = C::Grid();
+      s.container_host.Tag(winrt::box_value(kContainerTag));
+      s.container_host.Children().Append(s.shadow_host);
+      s.container_host.Children().Append(s.container_border);
+      s.element = s.container_host;
     }
     s.kind = KindOf(s.element);
     switch (s.kind) {
@@ -344,6 +680,20 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
       case ViewKind::ImageView:
         s.image = s.element.as<C::Image>();
         break;
+      case ViewKind::Toggle:
+      case ViewKind::Checkbox:
+      case ViewKind::Slider:
+      case ViewKind::Picker:
+        s.generic_control = s.element.try_as<C::Control>();
+        break;
+      case ViewKind::ProgressBar:
+        if (auto grid = s.element.try_as<C::Grid>(); grid && grid.Children().Size() >= 2) {
+          s.progress_bar = grid.Children().GetAt(0).try_as<C::ProgressBar>();
+          s.progress_ring = grid.Children().GetAt(1).try_as<C::ProgressRing>();
+        } else {
+          s.progress_bar = s.element.try_as<C::ProgressBar>();
+        }
+        break;
       case ViewKind::Container:
       default:
         if (!s.canvas) s.canvas = s.element.try_as<C::Canvas>();
@@ -357,10 +707,17 @@ XamlView::~XamlView() {
   auto& s = *state_;
   Guard("destroying a view", [&] {
     s.focus_when_loaded.revoke();
+    s.shadow_when_loaded.revoke();
+    s.borderless_loaded.revoke();
+    s.ClearCompositionShadow();
     StopListening();
     ObserveResize(false);
     s.loaded.revoke();
     if (s.source) {
+      if (s.using_transparent_backdrop) {
+        s.source.SystemBackdrop(nullptr);
+        s.using_transparent_backdrop = false;
+      }
       s.source.Close();
       s.source = nullptr;
     }
@@ -384,16 +741,60 @@ void XamlView::SetFrame(Rectangle frame) {
   s.frame = frame;
   s.has_frame = true;
   Guard("SetFrame", [&] {
-    C::Canvas::SetLeft(s.element, frame.x);
-    C::Canvas::SetTop(s.element, frame.y);
-    s.element.Width((std::max)(0.0, frame.width));
-    s.element.Height((std::max)(0.0, frame.height));
+    if (s.kind == ViewKind::Toggle) {
+      // WinUI 3 ToggleSwitch draws its 20-DIP pill centered vertically inside
+      // a 40-DIP template (10 top + 20 pill + 10 bottom). Give the element its
+      // full 40-DIP template height and shift Canvas.Top so the pill centers
+      // inside `frame` without clipping.
+      constexpr double kToggleTemplateHeight = 40.0;
+      const double actual_w = (std::max)(40.0, frame.width);
+      const double actual_h = (std::max)(kToggleTemplateHeight, frame.height);
+      const double top_offset = (actual_h - frame.height) * 0.5;
+      C::Canvas::SetLeft(s.element, frame.x);
+      C::Canvas::SetTop(s.element, frame.y - top_offset);
+      s.element.Width(actual_w);
+      s.element.Height(actual_h);
+    } else if (s.kind == ViewKind::Slider) {
+      // WinUI 3 Slider centers its 20-DIP circular thumb inside a 32-DIP
+      // template; keep at least 32 DIPs centered on `frame` so compact rows
+      // never clip the bottom of the thumb.
+      constexpr double kSliderTemplateHeight = 32.0;
+      const double actual_h = (std::max)(kSliderTemplateHeight, frame.height);
+      const double top_offset = (actual_h - frame.height) * 0.5;
+      C::Canvas::SetLeft(s.element, frame.x);
+      C::Canvas::SetTop(s.element, frame.y - top_offset);
+      s.element.Width((std::max)(0.0, frame.width));
+      s.element.Height(actual_h);
+    } else {
+      C::Canvas::SetLeft(s.element, frame.x);
+      C::Canvas::SetTop(s.element, frame.y);
+      s.element.Width((std::max)(0.0, frame.width));
+      s.element.Height((std::max)(0.0, frame.height));
+      if (s.progress_ring) {
+        const double ring_d = (std::max)(12.0, (std::min)(frame.width, frame.height));
+        s.progress_ring.Width(ring_d);
+        s.progress_ring.Height(ring_d);
+      }
+      if (s.button) {
+        s.button.MinWidth(0.0);
+        s.button.MinHeight(0.0);
+        if (frame.height > 0.0 && frame.height < 30.0) {
+          s.button.Padding(X::Thickness{8.0, 0.0, 8.0, 0.0});
+          s.button.VerticalContentAlignment(X::VerticalAlignment::Center);
+        } else {
+          s.button.ClearValue(C::Control::PaddingProperty());
+        }
+      }
+    }
     if (s.clip_to_bounds) {
       M::RectangleGeometry rect;
       rect.Rect(winrt::Windows::Foundation::Rect{
           0.0f, 0.0f, static_cast<float>((std::max)(0.0, frame.width)),
           static_cast<float>((std::max)(0.0, frame.height))});
       s.element.Clip(rect);
+    }
+    if (s.has_shadow) {
+      s.RefreshShadow();
     }
   });
 }
@@ -417,24 +818,43 @@ Rectangle XamlView::GetFrame() const {
 
 Rectangle XamlView::GetBoundsInRoot(const XamlView* root) const {
   auto& s = *state_;
-  if (!root || this == root) {
+  if (s.window) {
     const Rectangle own = GetFrame();
     return Rectangle{0.0, 0.0, own.width, own.height};
   }
-  if (s.element && root->state_->element) {
+  if (s.element) {
     bool resolved = false;
     Rectangle bounds{0.0, 0.0, 0.0, 0.0};
     Guard("GetBoundsInRoot", [&] {
-      if (s.element.IsLoaded() && root->state_->element.IsLoaded()) {
-        auto transform = s.element.TransformToVisual(root->state_->element);
-        auto origin = transform.TransformPoint(winrt::Windows::Foundation::Point{0.0f, 0.0f});
-        double width = s.element.ActualWidth();
-        double height = s.element.ActualHeight();
-        if (width == 0.0 && height == 0.0 && s.has_frame) {
-          width = s.frame.width;
-          height = s.frame.height;
+      // Prefer XamlRoot().Content() over View::Impl::Root() so views inside
+      // ScrollViewer/VirtualList (whose content_view has no View parent pointer)
+      // still report exact window-root coordinates including scroll offsets.
+      X::UIElement target_root = root ? root->state_->element : X::UIElement{nullptr};
+      if (auto xr = s.element.XamlRoot(); xr) {
+        if (auto content = xr.Content()) {
+          target_root = content;
         }
-        bounds = Rectangle{origin.X, origin.Y, width, height};
+      }
+      if (s.element.IsLoaded() && target_root) {
+        if (Same(s.element, target_root)) {
+          const Rectangle own = GetFrame();
+          bounds = Rectangle{0.0, 0.0, own.width, own.height};
+        } else {
+          auto transform = s.element.TransformToVisual(target_root);
+          auto origin = transform.TransformPoint(winrt::Windows::Foundation::Point{0.0f, 0.0f});
+          double width = s.element.ActualWidth();
+          double height = s.element.ActualHeight();
+          if (width == 0.0 && height == 0.0 && s.has_frame) {
+            width = s.frame.width;
+            height = s.frame.height;
+          }
+          if ((s.kind == ViewKind::Toggle || s.kind == ViewKind::Slider) && s.has_frame &&
+              height > s.frame.height) {
+            origin.Y += static_cast<float>((height - s.frame.height) * 0.5);
+            height = s.frame.height;
+          }
+          bounds = Rectangle{origin.X, origin.Y, width, height};
+        }
         resolved = true;
       }
     });
@@ -442,12 +862,19 @@ Rectangle XamlView::GetBoundsInRoot(const XamlView* root) const {
       return bounds;
     }
   }
+  if (!root || this == root) {
+    const Rectangle own = GetFrame();
+    return Rectangle{0.0, 0.0, own.width, own.height};
+  }
   return s.impl->AccumulateBoundsInRoot(*root->state_->impl);
 }
 
 Size XamlView::GetIntrinsicSize() const {
   auto& s = *state_;
-  if (s.kind == ViewKind::Container || s.window) return Size{0, 0};
+  if (s.kind == ViewKind::Container || s.kind == ViewKind::Canvas ||
+      s.kind == ViewKind::ScrollView || s.kind == ViewKind::VirtualList || s.window) {
+    return Size{0, 0};
+  }
   Size size{0, 0};
   Guard("GetIntrinsicSize", [&] {
     // Measure what the element wants, not the size the layout gave it.
@@ -466,6 +893,92 @@ Size XamlView::GetIntrinsicSize() const {
     size = Size{desired.Width, desired.Height};
     if (s.kind == ViewKind::TextField) size.width = 0;  // like an editable field elsewhere
   });
+  // Detached WinUI 3 controls before entering a live XamlRoot may return 0x0;
+  // fall back to WinUI 3 Fluent control defaults so LayoutEngine allocates
+  // accurate native chrome sizes.
+  switch (s.kind) {
+    case ViewKind::Toggle:
+      // WinUI 3's ToggleSwitch pill is 40x20 DIPs inside a 40-DIP template;
+      // report 40x22 (matching macOS 38x22) and center the template in SetFrame.
+      size = Size{40.0, 22.0};
+      break;
+    case ViewKind::Checkbox:
+      if (size.width <= 0.0) size.width = 20.0;
+      if (size.height <= 0.0) size.height = 24.0;
+      break;
+    case ViewKind::Slider:
+      if (size.width <= 0.0) size.width = 120.0;
+      if (size.height <= 0.0) size.height = 32.0;
+      break;
+    case ViewKind::Picker: {
+      double max_item_width = 0.0;
+      Guard("MeasurePickerItems", [&] {
+        if (auto combo = s.element.try_as<C::ComboBox>()) {
+          TextMeasureOptions opts{};
+          opts.font_size = combo.FontSize() > 0.0 ? combo.FontSize() : 14.0;
+          opts.font_weight = 400;
+          opts.line_limit = 1;
+          auto items = combo.Items();
+          const uint32_t count = items.Size();
+          for (uint32_t i = 0; i < count; ++i) {
+            const auto text = winrt::unbox_value_or<winrt::hstring>(items.GetAt(i), winrt::hstring{});
+            if (!text.empty()) {
+              const Size m = View::MeasureText(winrt::to_string(text), opts);
+              max_item_width = (std::max)(max_item_width, m.width);
+            }
+          }
+        }
+      });
+      // Detached WinUI 3 ComboBox.Measure() only measures its ~38 DIP chevron
+      // before entering a live XamlRoot. Add left/right padding + chevron chrome
+      // so the selected item text is never squeezed out.
+      const double content_floor =
+          max_item_width > 0.0 ? (std::ceil(max_item_width) + 54.0) : 100.0;
+      size.width = (std::max)(size.width, content_floor);
+      if (size.height <= 0.0) size.height = 32.0;
+      break;
+    }
+    case ViewKind::ProgressBar:
+      if (s.progress_ring && s.progress_ring.IsActive()) {
+        size = Size{20.0, 20.0};
+      } else {
+        if (size.width <= 0.0) size.width = 120.0;
+        if (size.height <= 0.0) size.height = 6.0;
+      }
+      break;
+    case ViewKind::Button: {
+      double text_w = 0.0;
+      double text_h = 0.0;
+      Guard("MeasureButtonContent", [&] {
+        if (s.button) {
+          const auto text =
+              winrt::unbox_value_or<winrt::hstring>(s.button.Content(), winrt::hstring{});
+          if (!text.empty()) {
+            TextMeasureOptions opts{};
+            opts.font_size = s.button.FontSize() > 0.0 ? s.button.FontSize() : 14.0;
+            opts.font_weight = static_cast<int>(s.button.FontWeight().Weight);
+            opts.line_limit = 1;
+            const Size m = View::MeasureText(winrt::to_string(text), opts);
+            text_w = m.width;
+            text_h = m.height;
+          }
+        }
+      });
+      // Detached WinUI 3 Button.Measure() before entering a live XamlRoot can
+      // return 0x19.3 (text height without button template padding). Enforce
+      // Fluent chrome padding so toolbar & standard buttons never clip text.
+      const double min_w = text_w > 0.0 ? (std::max)(44.0, std::ceil(text_w) + 24.0) : 80.0;
+      const double min_h = text_h > 0.0 ? (std::max)(30.0, std::ceil(text_h) + 12.0) : 32.0;
+      size.width = (std::max)(size.width, min_w);
+      size.height = (std::max)(size.height, min_h);
+      break;
+    }
+    case ViewKind::TextField:
+      if (size.height <= 0.0) size.height = 32.0;
+      break;
+    default:
+      break;
+  }
   return size;
 }
 
@@ -477,6 +990,9 @@ void XamlView::AddSubview(XamlView* child, size_t index) {
     const auto count = children.Size();
     children.InsertAt(static_cast<uint32_t>((std::min)(index, static_cast<size_t>(count))),
                       child->state_->element);
+    if (s.has_shadow) {
+      s.RefreshShadow();
+    }
   });
 }
 
@@ -517,19 +1033,77 @@ void XamlView::SetBackgroundColor(Color color) {
   auto& s = *state_;
   Guard("SetBackgroundColor", [&] {
     const bool none = color.a == 0;
-    if (s.canvas) {
+    if (s.window && s.canvas) {
+      if (s.shadow_receiver) {
+        s.shadow_receiver.Background(Brush(none ? Color{0, 0, 0, 0} : color));
+      } else {
+        s.canvas.Background(Brush(none ? Color{0, 0, 0, 0} : color));
+      }
+      s.ApplyRootTransparency(color.a < 255);
+      if (!none) {
+        const int luma = (color.r * 299 + color.g * 587 + color.b * 114) / 1000;
+        const bool is_dark = luma < 128;
+        const auto theme = is_dark ? X::ElementTheme::Dark : X::ElementTheme::Light;
+        if (s.root_grid) s.root_grid.RequestedTheme(theme);
+        s.canvas.RequestedTheme(theme);
+        const BOOL dark_mode = is_dark ? TRUE : FALSE;
+        constexpr DWORD kDwmUseImmersiveDarkMode = 20;
+        constexpr DWORD kDwmUseImmersiveDarkModeLegacy = 19;
+        if (FAILED(DwmSetWindowAttribute(s.window, kDwmUseImmersiveDarkMode, &dark_mode,
+                                         sizeof(dark_mode)))) {
+          DwmSetWindowAttribute(s.window, kDwmUseImmersiveDarkModeLegacy, &dark_mode,
+                                sizeof(dark_mode));
+        }
+      } else {
+        s.ApplyRootThemeFromBrightness();
+      }
+      return;
+    }
+    if (s.container_border) {
       // Kept hit-testable when transparent, as a Win32 container is.
+      s.container_bg_alpha = none ? 0 : color.a;
+      s.container_border.Background(Brush(none ? Color{0, 0, 0, 0} : color));
+      if (s.has_shadow) {
+        s.RefreshShadow();
+      }
+    } else if (s.canvas) {
       s.canvas.Background(Brush(none ? Color{0, 0, 0, 0} : color));
     } else if (s.label_border) {
+      // Keep Label Border hit-testable when transparent (matching container_border)
+      // so .onTapGesture on labels / checkbox text rows reliably reaches hostView.
+      s.label_border.Background(Brush(none ? Color{0, 0, 0, 0} : color));
+    } else if (s.kind == ViewKind::Toggle && s.generic_control) {
+      // Apply Toggle tint to the native ToggleSwitch ON-track resource brushes
+      // rather than painting a rectangular background behind the pill.
+      auto res = s.generic_control.Resources();
+      static const wchar_t* const kKeys[] = {L"ToggleSwitchFillOn",
+                                             L"ToggleSwitchFillOnPointerOver",
+                                             L"ToggleSwitchFillOnPressed"};
+      for (const wchar_t* key : kKeys) {
+        auto boxed_key = winrt::box_value(winrt::hstring(key));
+        if (none) {
+          res.Remove(boxed_key);
+        } else {
+          res.Insert(boxed_key, Brush(color));
+        }
+      }
+    } else if (s.kind == ViewKind::ProgressBar && (s.progress_bar || s.progress_ring)) {
       if (none) {
-        s.label_border.ClearValue(C::Border::BackgroundProperty());
+        if (s.progress_bar) s.progress_bar.ClearValue(C::Control::ForegroundProperty());
+        if (s.progress_ring) s.progress_ring.ClearValue(C::Control::ForegroundProperty());
       } else {
-        s.label_border.Background(Brush(color));
+        auto brush = Brush(color);
+        if (s.progress_bar) s.progress_bar.Foreground(brush);
+        if (s.progress_ring) s.progress_ring.Foreground(brush);
       }
     } else {
       for (auto& control : s.Controls()) {
         if (none) {
-          control.ClearValue(C::Control::BackgroundProperty());
+          if (s.kind == ViewKind::TextField && !s.bordered) {
+            control.Background(Brush(Color{0, 0, 0, 0}));
+          } else {
+            control.ClearValue(C::Control::BackgroundProperty());
+          }
         } else {
           control.Background(Brush(color));
         }
@@ -543,19 +1117,27 @@ void XamlView::SetBorder(Color color, double width) {
   Guard("SetBorder", [&] {
     const bool visible_border = width > 0.0 && color.a != 0;
     const X::Thickness thickness{width, width, width, width};
-    if (s.label_border) {
+    auto apply_border = [&](const C::Border& border) {
+      if (!border) return;
       if (!visible_border) {
-        s.label_border.BorderThickness(X::Thickness{0, 0, 0, 0});
-        s.label_border.ClearValue(C::Border::BorderBrushProperty());
+        border.BorderThickness(X::Thickness{0, 0, 0, 0});
+        border.ClearValue(C::Border::BorderBrushProperty());
       } else {
-        s.label_border.BorderBrush(Brush(color));
-        s.label_border.BorderThickness(thickness);
+        border.BorderBrush(Brush(color));
+        border.BorderThickness(thickness);
       }
-    }
+    };
+    apply_border(s.container_border);
+    apply_border(s.label_border);
     for (auto& control : s.Controls()) {
       if (!visible_border) {
-        control.ClearValue(C::Control::BorderThicknessProperty());
-        control.ClearValue(C::Control::BorderBrushProperty());
+        if (s.kind == ViewKind::TextField && !s.bordered) {
+          control.BorderThickness(X::Thickness{0, 0, 0, 0});
+          control.BorderBrush(Brush(Color{0, 0, 0, 0}));
+        } else {
+          control.ClearValue(C::Control::BorderThicknessProperty());
+          control.ClearValue(C::Control::BorderBrushProperty());
+        }
       } else {
         control.BorderBrush(Brush(color));
         control.BorderThickness(thickness);
@@ -566,13 +1148,20 @@ void XamlView::SetBorder(Color color, double width) {
 
 void XamlView::SetCornerRadius(double radius) {
   auto& s = *state_;
+  s.corner_radius = radius > 0.0 ? radius : 0.0;
   Guard("SetCornerRadius", [&] {
     const X::CornerRadius cr{radius, radius, radius, radius};
+    if (s.container_border) {
+      s.container_border.CornerRadius(cr);
+    }
     if (s.label_border) {
       s.label_border.CornerRadius(cr);
     }
     for (auto& control : s.Controls()) {
       control.CornerRadius(cr);
+    }
+    if (s.has_shadow) {
+      s.RefreshShadow();
     }
   });
 }
@@ -613,17 +1202,19 @@ void XamlView::SetHitTestVisible(bool is_hit_test_visible) {
   });
 }
 
-void XamlView::SetShadow(bool has_shadow, Color color, double radius, double, double) {
+void XamlView::SetShadow(bool has_shadow, Color color, double radius, double offset_x,
+                         double offset_y) {
   auto& s = *state_;
+  s.has_shadow = has_shadow && color.a != 0 && radius > 0.0;
+  s.shadow_color = color;
+  s.shadow_radius = radius;
+  s.shadow_offset_x = offset_x;
+  s.shadow_offset_y = offset_y;
   Guard("SetShadow", [&] {
     if (!s.element) return;
-    if (!has_shadow || color.a == 0) {
-      s.element.Shadow(nullptr);
-      s.element.Translation({0.0f, 0.0f, 0.0f});
-      return;
-    }
-    s.element.Shadow(M::ThemeShadow());
-    s.element.Translation({0.0f, 0.0f, static_cast<float>((std::max)(0.0, radius))});
+    s.element.Shadow(nullptr);
+    s.element.Translation({0.0f, 0.0f, 0.0f});
+    s.RefreshShadow();
   });
 }
 
@@ -672,8 +1263,19 @@ void XamlView::Focus() {
     auto target = s.FocusTarget();
     if (!target) return;
     s.focus_when_loaded.revoke();
-    if (target.IsLoaded()) {
+    auto focus_now = [&]() {
+      const bool already = IsFocused();
       target.Focus(X::FocusState::Programmatic);
+      if (!already && s.text_box && !s.secure &&
+          s.text_box.SelectionStart() == 0 && s.text_box.SelectionLength() == 0) {
+        const auto len = static_cast<int32_t>(s.text_box.Text().size());
+        if (len > 0) {
+          s.text_box.SelectionStart(len);
+        }
+      }
+    };
+    if (target.IsLoaded()) {
+      focus_now();
       return;
     }
     // Views are usually built and focused before the window is shown, when
@@ -682,7 +1284,16 @@ void XamlView::Focus() {
     s.focus_when_loaded = target.Loaded(winrt::auto_revoke, [state](auto&&, auto&&) {
       state->focus_when_loaded.revoke();
       Guard("Focus", [state] {
-        if (auto loaded = state->FocusTarget()) loaded.Focus(X::FocusState::Programmatic);
+        if (auto loaded = state->FocusTarget()) {
+          loaded.Focus(X::FocusState::Programmatic);
+          if (state->text_box && !state->secure &&
+              state->text_box.SelectionStart() == 0 && state->text_box.SelectionLength() == 0) {
+            const auto len = static_cast<int32_t>(state->text_box.Text().size());
+            if (len > 0) {
+              state->text_box.SelectionStart(len);
+            }
+          }
+        }
       });
     });
   });
@@ -755,7 +1366,11 @@ void XamlView::StartListening() {
     if (s.element) {
       auto root_point = [state](const X::Input::PointerRoutedEventArgs& args) {
         X::UIElement rel = state->element;
-        if (View* root_view = state->impl->Root()) {
+        if (auto xr = state->element.XamlRoot(); xr) {
+          if (auto content = xr.Content()) {
+            rel = content;
+          }
+        } else if (View* root_view = state->impl->Root()) {
           if (auto& root_impl = ViewInternal::Of(*root_view);
               root_impl.platform && root_impl.platform->xaml &&
               root_impl.platform->xaml->state_->element) {
@@ -829,14 +1444,43 @@ void XamlView::StartListening() {
             state->Emit(ViewScrollEvent(state->impl->id, pos.X, pos.Y, horiz ? delta : 0.0,
                                         horiz ? 0.0 : delta, xaml_modifiers(args.KeyModifiers())));
           });
-      s.raw_key_down = s.element.KeyDown(
-          winrt::auto_revoke, [state](auto&&, const X::Input::KeyRoutedEventArgs& args) {
-            state->Emit(ViewKeyEvent(state->impl->id, static_cast<int>(args.Key()), true, 0, ""));
-          });
-      s.raw_key_up = s.element.KeyUp(
-          winrt::auto_revoke, [state](auto&&, const X::Input::KeyRoutedEventArgs& args) {
-            state->Emit(ViewKeyEvent(state->impl->id, static_cast<int>(args.Key()), false, 0, ""));
-          });
+      auto current_key_modifiers = []() -> int {
+        uint32_t mods = 0;
+        if (GetKeyState(VK_SHIFT) & 0x8000) mods |= static_cast<uint32_t>(ModifierKey::Shift);
+        if (GetKeyState(VK_CONTROL) & 0x8000) mods |= static_cast<uint32_t>(ModifierKey::Ctrl);
+        if (GetKeyState(VK_MENU) & 0x8000) mods |= static_cast<uint32_t>(ModifierKey::Alt);
+        if ((GetKeyState(VK_LWIN) & 0x8000) || (GetKeyState(VK_RWIN) & 0x8000)) {
+          mods |= static_cast<uint32_t>(ModifierKey::Meta);
+        }
+        return static_cast<int>(mods);
+      };
+      if (s.window) {
+        s.root_key_down = s.element.PreviewKeyDown(
+            winrt::auto_revoke,
+            [state, current_key_modifiers](auto&&, const X::Input::KeyRoutedEventArgs& args) {
+              state->Emit(ViewKeyEvent(state->impl->id, static_cast<int>(args.Key()), true,
+                                       current_key_modifiers(), ""));
+            });
+        s.root_key_up = s.element.PreviewKeyUp(
+            winrt::auto_revoke,
+            [state, current_key_modifiers](auto&&, const X::Input::KeyRoutedEventArgs& args) {
+              state->Emit(ViewKeyEvent(state->impl->id, static_cast<int>(args.Key()), false,
+                                       current_key_modifiers(), ""));
+            });
+      } else {
+        s.raw_key_down = s.element.KeyDown(
+            winrt::auto_revoke,
+            [state, current_key_modifiers](auto&&, const X::Input::KeyRoutedEventArgs& args) {
+              state->Emit(ViewKeyEvent(state->impl->id, static_cast<int>(args.Key()), true,
+                                       current_key_modifiers(), ""));
+            });
+        s.raw_key_up = s.element.KeyUp(
+            winrt::auto_revoke,
+            [state, current_key_modifiers](auto&&, const X::Input::KeyRoutedEventArgs& args) {
+              state->Emit(ViewKeyEvent(state->impl->id, static_cast<int>(args.Key()), false,
+                                       current_key_modifiers(), ""));
+            });
+      }
     }
   });
 }
@@ -860,6 +1504,8 @@ void XamlView::StopListening() {
   s.pointer_wheel.revoke();
   s.raw_key_down.revoke();
   s.raw_key_up.revoke();
+  s.root_key_down.revoke();
+  s.root_key_up.revoke();
 }
 
 void XamlView::ObserveResize(bool observe) {
@@ -902,14 +1548,35 @@ void XamlView::SetText(const std::string& text) {
   Guard("SetText", [&] {
     const auto value = ToHString(text);
     if (s.label_text) {
+      s.label_text.Inlines().Clear();
       s.label_text.Text(value);
     } else if (s.button) {
       s.button.Content(winrt::box_value(value));
     } else if (s.text_box) {
+      const auto current = s.secure ? s.password_box.Password() : s.text_box.Text();
+      if (current == value) {
+        return;
+      }
+      const int32_t old_start = s.text_box.SelectionStart();
+      const int32_t old_sel_len = s.text_box.SelectionLength();
+      const int32_t old_len = static_cast<int32_t>(s.text_box.Text().size());
       ++s.suppress_change;
-      s.text_box.Text(value);
-      s.password_box.Password(value);
+      if (s.text_box.Text() != value) {
+        s.text_box.Text(value);
+      }
+      if (s.password_box.Password() != value) {
+        s.password_box.Password(value);
+      }
       --s.suppress_change;
+      if (!s.secure) {
+        const int32_t new_len = static_cast<int32_t>(value.size());
+        const int32_t next_start =
+            (old_len == 0 || (old_sel_len == 0 && old_start >= old_len))
+                ? new_len
+                : (std::clamp)(old_start, int32_t{0}, new_len);
+        s.text_box.SelectionStart(next_start);
+        s.text_box.SelectionLength(0);
+      }
       return;  // a text field's height does not follow its text
     }
   });
@@ -961,6 +1628,15 @@ void XamlView::SetFontSize(double size) {
         s.label_text.FontSize(size);
       } else {
         s.label_text.ClearValue(C::TextBlock::FontSizeProperty());
+      }
+      if (s.line_spacing != 0.0) {
+        const double base_size = s.font_size > 0.0 ? s.font_size : 14.0;
+        s.label_text.LineHeight((std::max)(1.0, base_size * 1.25 + s.line_spacing));
+      }
+      if (s.tracking != 0.0) {
+        const double base_size = s.font_size > 0.0 ? s.font_size : 14.0;
+        s.label_text.CharacterSpacing(
+            static_cast<int32_t>(std::lround(s.tracking * 1000.0 / base_size)));
       }
     }
     for (auto& control : s.Controls()) {
@@ -1042,17 +1718,21 @@ void XamlView::SetTextAlignment(TextAlignment alignment) {
 
 void XamlView::SetLineLimit(int limit) {
   auto& s = *state_;
+  s.line_limit = limit > 0 ? limit : 0;
   Guard("SetLineLimit", [&] {
     if (s.label_text) {
-      s.label_text.MaxLines(limit > 0 ? limit : 0);
-      s.label_text.TextTrimming(limit > 0 ? X::TextTrimming::CharacterEllipsis
-                                          : X::TextTrimming::None);
+      s.label_text.MaxLines(s.line_limit);
+      s.label_text.TextWrapping(s.line_limit == 1 ? X::TextWrapping::NoWrap
+                                                  : X::TextWrapping::Wrap);
+      s.label_text.TextTrimming(s.line_limit > 0 ? X::TextTrimming::CharacterEllipsis
+                                                 : X::TextTrimming::None);
     }
   });
 }
 
 void XamlView::SetLineSpacing(double spacing) {
   auto& s = *state_;
+  s.line_spacing = spacing;
   Guard("SetLineSpacing", [&] {
     if (!s.label_text) return;
     if (spacing == 0.0) {
@@ -1066,6 +1746,7 @@ void XamlView::SetLineSpacing(double spacing) {
 
 void XamlView::SetTracking(double tracking) {
   auto& s = *state_;
+  s.tracking = tracking;
   Guard("SetTracking", [&] {
     if (!s.label_text) return;
     const double base_size = s.font_size > 0.0 ? s.font_size : 14.0;
@@ -1184,6 +1865,10 @@ void XamlView::SetMultiline(bool is_multiline) {
   Guard("SetMultiline", [&] {
     s.text_box.AcceptsReturn(is_multiline);
     s.text_box.TextWrapping(is_multiline ? X::TextWrapping::Wrap : X::TextWrapping::NoWrap);
+    s.text_box.VerticalContentAlignment(
+        is_multiline ? X::VerticalAlignment::Top : X::VerticalAlignment::Center);
+    C::ScrollViewer::SetVerticalScrollBarVisibility(
+        s.text_box, is_multiline ? C::ScrollBarVisibility::Auto : C::ScrollBarVisibility::Disabled);
   });
   s.impl->InvalidateIntrinsicSize();
 }
@@ -1191,15 +1876,81 @@ void XamlView::SetMultiline(bool is_multiline) {
 void XamlView::SetBordered(bool is_bordered) {
   auto& s = *state_;
   if (!s.text_box) return;
+  s.bordered = is_bordered;
   Guard("SetBordered", [&] {
+    static const wchar_t* const kBrushKeys[] = {
+        L"TextControlBackground",
+        L"TextControlBackgroundPointerOver",
+        L"TextControlBackgroundFocused",
+        L"TextControlBackgroundDisabled",
+        L"TextControlBorderBrush",
+        L"TextControlBorderBrushPointerOver",
+        L"TextControlBorderBrushFocused",
+        L"TextControlBorderBrushDisabled",
+        L"TextControlElevationBorderBrush",
+        L"TextControlElevationBorderFocusedBrush",
+        L"TextControlButtonForeground",
+        L"TextControlButtonForegroundPointerOver",
+        L"TextControlButtonForegroundPressed",
+        L"TextControlButtonBackground",
+        L"TextControlButtonBackgroundPointerOver",
+        L"TextControlButtonBackgroundPressed",
+        L"TextControlButtonBorderBrush",
+        L"TextControlButtonBorderBrushPointerOver",
+        L"TextControlButtonBorderBrushPressed",
+    };
+    static const wchar_t* const kThicknessKeys[] = {
+        L"TextControlBorderThemeThickness",
+        L"TextControlBorderThemeThicknessFocused",
+    };
+    const auto transparent = Brush(Color{0, 0, 0, 0});
+    const X::Thickness zero{0, 0, 0, 0};
     for (auto& control : s.Controls()) {
+      auto res = control.Resources();
       if (is_bordered) {
+        for (const wchar_t* key : kBrushKeys) {
+          res.Remove(winrt::box_value(winrt::hstring(key)));
+        }
+        for (const wchar_t* key : kThicknessKeys) {
+          res.Remove(winrt::box_value(winrt::hstring(key)));
+        }
         control.ClearValue(C::Control::BorderThicknessProperty());
+        control.ClearValue(C::Control::BorderBrushProperty());
         control.ClearValue(C::Control::PaddingProperty());
+        control.ClearValue(C::Control::BackgroundProperty());
+        control.ClearValue(X::FrameworkElement::MinHeightProperty());
+        control.ClearValue(X::FrameworkElement::MinWidthProperty());
+        control.ClearValue(X::FrameworkElement::FocusVisualPrimaryThicknessProperty());
+        control.ClearValue(X::FrameworkElement::FocusVisualSecondaryThicknessProperty());
+        control.ClearValue(X::UIElement::UseSystemFocusVisualsProperty());
       } else {
-        control.BorderThickness(X::Thickness{0, 0, 0, 0});
-        control.Padding(X::Thickness{0, 0, 0, 0});
+        for (const wchar_t* key : kBrushKeys) {
+          res.Insert(winrt::box_value(winrt::hstring(key)), transparent);
+        }
+        for (const wchar_t* key : kThicknessKeys) {
+          res.Insert(winrt::box_value(winrt::hstring(key)), winrt::box_value(zero));
+        }
+        control.BorderThickness(zero);
+        control.BorderBrush(transparent);
+        control.Padding(zero);
+        control.Background(transparent);
+        control.MinHeight(0.0);
+        control.MinWidth(0.0);
+        control.FocusVisualPrimaryThickness(zero);
+        control.FocusVisualSecondaryThickness(zero);
+        control.UseSystemFocusVisuals(false);
+        control.VerticalContentAlignment(
+            s.multiline ? X::VerticalAlignment::Top : X::VerticalAlignment::Center);
       }
+    }
+    s.ApplyBorderlessTemplateParts();
+    s.borderless_loaded.revoke();
+    if (!is_bordered && !s.text_box.IsLoaded()) {
+      State* state = state_.get();
+      s.borderless_loaded = s.text_box.Loaded(winrt::auto_revoke, [state](auto&&, auto&&) {
+        state->borderless_loaded.revoke();
+        Guard("SetBordered.Loaded", [state] { state->ApplyBorderlessTemplateParts(); });
+      });
     }
   });
   s.impl->InvalidateIntrinsicSize();

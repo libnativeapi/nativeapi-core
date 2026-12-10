@@ -1,5 +1,8 @@
 #ifdef NATIVEAPI_ENABLE_WINUI3
 #include "window_winui3_windows.h"
+#ifndef NATIVEAPI_EXCLUDE_VIEW
+#include "../../view.h"
+#endif
 #endif
 #include <dwmapi.h>
 #include <windows.h>
@@ -139,6 +142,7 @@ static const wchar_t* kLightDismissProperty = L"NativeAPILightDismissPolicy";
 struct LightDismissPolicy {
   HWND hwnd = nullptr;
   bool enabled = false;
+  ULONGLONG armed_tick = 0;
 };
 
 struct LightDismissThreadState {
@@ -255,10 +259,16 @@ static LRESULT CALLBACK LightDismissSubclass(HWND window, UINT message, WPARAM w
     delete policy;
     return DefSubclassProc(window, message, wparam, lparam);
   }
+  if (message == WM_SHOWWINDOW && wparam == TRUE && policy) {
+    policy->armed_tick = GetTickCount64();
+  }
   if (policy && policy->enabled && IsWindowVisible(window)) {
     if (message == WM_ACTIVATE && LOWORD(wparam) == WA_INACTIVE) {
       HWND activated = reinterpret_cast<HWND>(lparam);
-      if (!IsOwnedDescendantHwnd(window, activated)) {
+      HWND owner = GetWindow(window, GW_OWNER);
+      const bool startup_owner_return =
+          owner && activated == owner && (GetTickCount64() - policy->armed_tick) < 250;
+      if (!startup_owner_return && !IsOwnedDescendantHwnd(window, activated)) {
         EmitLightDismissForHwnd(window);
       }
     } else if (message == WM_ACTIVATEAPP && wparam == FALSE) {
@@ -343,6 +353,16 @@ bool SetAccentPolicy(HWND hwnd, AccentState state, DWORD gradient_color, int acc
 // The accent a see-through background color asks for. A visual effect takes the accent
 // over while it is active, and hands it back through here.
 void ApplyBackgroundAccent(HWND hwnd) {
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) != 0) {
+    // On a DirectComposition (WS_EX_NOREDIRECTIONBITMAP) WinUI 3 window,
+    // DesktopWindowXamlSource's TransparentSystemBackdrop composites per-pixel
+    // alpha directly; ACCENT_ENABLE_TRANSPARENTGRADIENT with alpha=0 would
+    // instead paint an opaque black slab on Windows 11.
+    SetAccentPolicy(hwnd, kAccentDisabled, 0);
+    return;
+  }
+#endif
   const auto stored = reinterpret_cast<uintptr_t>(GetPropW(hwnd, kTranslucentBackgroundProperty));
   if (!stored) {
     SetAccentPolicy(hwnd, kAccentDisabled, 0);
@@ -905,8 +925,15 @@ static void UpdateFrameRendering(HWND hwnd, bool keep_content) {
   const bool hidden = GetPropW(hwnd, kTitleBarHiddenProperty) != nullptr;
   const bool shadow = GetPropW(hwnd, kNoShadowProperty) == nullptr;
 #ifdef NATIVEAPI_ENABLE_WINUI3
-  // WinUI 3 owns the frame of a window whose title bar it hides.
-  const bool compositor = !hidden;
+  // WinUI 3 OverlappedPresenter removes the border/titlebar on explicit
+  // frameless windows; keep DWM non-client rendering enabled when shadow or
+  // translucency is wanted so Windows 11 draws rounded corners + Fluent shadow
+  // or composites transparent XAML Islands cleanly instead of an opaque frame.
+  const bool translucent = GetPropW(hwnd, kTranslucentBackgroundProperty) != nullptr;
+  const bool compositor =
+      !hidden || translucent ||
+      (shadow && GetPropW(hwnd, kExplicitFramelessProperty) != nullptr &&
+       !GetPropW(hwnd, kShapedProperty) && !GetPropW(hwnd, shape_shadow::kConfig));
 #else
   const bool compositor = !hidden || (shadow && !(GetPropW(hwnd, kExplicitFramelessProperty) ||
                                                   GetPropW(hwnd, kShapedProperty) ||
@@ -915,7 +942,10 @@ static void UpdateFrameRendering(HWND hwnd, bool keep_content) {
   DWMNCRENDERINGPOLICY policy = compositor ? DWMNCRP_USEWINDOWSTYLE : DWMNCRP_DISABLED;
   DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, &policy, sizeof(policy));
   constexpr DWORD kDwmwaBorderColor = 34;
-  const COLORREF border_color = (hidden && !compositor) ? 0xFFFFFFFEu : 0xFFFFFFFFu;
+  const COLORREF border_color =
+      (hidden && (!compositor || GetPropW(hwnd, kTranslucentBackgroundProperty) != nullptr))
+          ? 0xFFFFFFFEu
+          : 0xFFFFFFFFu;
   DwmSetWindowAttribute(hwnd, kDwmwaBorderColor, &border_color, sizeof(border_color));
   // Before the shadow below reads the region for its contour.
   DropThemeRegion(hwnd);
@@ -1167,9 +1197,11 @@ class Window::Impl {
 static LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
   switch (uMsg) {
     case WM_ERASEBKGND:
-      // The compositor draws a visual effect where the client area is black with no
-      // alpha, which is what GDI's black is. The class brush would paint over it.
-      if (GetPropW(hwnd, kVisualEffectProperty)) {
+      // The compositor draws a visual effect or translucent background where
+      // the client area is black with no alpha, which is what GDI's black is.
+      // Falling through to DefWindowProcW would paint COLOR_WINDOW+1 (white).
+      if (GetPropW(hwnd, kVisualEffectProperty) ||
+          GetPropW(hwnd, kTranslucentBackgroundProperty)) {
         RECT client;
         GetClientRect(hwnd, &client);
         FillRect(reinterpret_cast<HDC>(wParam), &client,
@@ -1288,6 +1320,14 @@ Window::Window() {
   // Create the window
   DWORD style = WS_OVERLAPPEDWINDOW;
   DWORD exStyle = 0;
+#if defined(NATIVEAPI_ENABLE_WINUI3) && !defined(NATIVEAPI_EXCLUDE_VIEW)
+  if (View::GetDefaultBackend() == ViewBackend::WinUI3) {
+    // WinUI 3 XAML Islands render via DirectComposition (DesktopChildSiteBridge);
+    // omitting the GDI redirection bitmap eliminates the opaque GDI slab behind
+    // transparent SystemBackdrops and prevents white flashes during resize.
+    exStyle |= WS_EX_NOREDIRECTIONBITMAP;
+  }
+#endif
 
   HWND hwnd = CreateWindowExW(exStyle, wclass_name.c_str(), L"", style, CW_USEDEFAULT,
                               CW_USEDEFAULT, 800, 600, nullptr, nullptr, hInstance, nullptr);
@@ -1775,13 +1815,18 @@ bool Window::IsFullScreen() const {
 // accounts for the new factor: put the rectangle back once the DPI has changed.
 static void MoveWindowTo(HWND hwnd, const RECT& target) {
   const UINT dpi_before = static_cast<UINT>(std::lround(GetScaleFactorForWindow(hwnd) * 96));
+  UINT flags = SWP_NOZORDER;
+  if (!IsWindowVisible(hwnd) || GetPropW(hwnd, kLightDismissProperty) != nullptr ||
+      GetPropW(hwnd, kNonActivatingProperty) != nullptr) {
+    flags |= SWP_NOACTIVATE;
+  }
   SetWindowPos(hwnd, nullptr, target.left, target.top, target.right - target.left,
-               target.bottom - target.top, SWP_NOZORDER);
+               target.bottom - target.top, flags);
   RECT actual;
   if (static_cast<UINT>(std::lround(GetScaleFactorForWindow(hwnd) * 96)) != dpi_before &&
       GetWindowRect(hwnd, &actual) && !EqualRect(&actual, &target)) {
     SetWindowPos(hwnd, nullptr, target.left, target.top, target.right - target.left,
-                 target.bottom - target.top, SWP_NOZORDER);
+                 target.bottom - target.top, flags);
   }
 }
 
@@ -1894,9 +1939,14 @@ void Window::SetContentBounds(Rectangle bounds) {
     const LONG top_inset = client_origin.y - window_rect.top;
     const LONG right_inset = window_rect.right - (client_origin.x + client_rect.right);
     const LONG bottom_inset = window_rect.bottom - (client_origin.y + client_rect.bottom);
+    UINT flags = SWP_NOZORDER;
+    if (!IsWindowVisible(hwnd) || GetPropW(hwnd, kLightDismissProperty) != nullptr ||
+        GetPropW(hwnd, kNonActivatingProperty) != nullptr) {
+      flags |= SWP_NOACTIVATE;
+    }
     SetWindowPos(hwnd, nullptr, content.left - left_inset, content.top - top_inset,
                  (content.right - content.left) + left_inset + right_inset,
-                 (content.bottom - content.top) + top_inset + bottom_inset, SWP_NOZORDER);
+                 (content.bottom - content.top) + top_inset + bottom_inset, flags);
   }
   if (sync_client)
     SyncFullScreenClientArea(hwnd);
@@ -2545,6 +2595,7 @@ bool Window::SetLightDismiss(bool is_light_dismiss) {
   }
   policy->enabled = is_light_dismiss;
   if (is_light_dismiss) {
+    policy->armed_tick = GetTickCount64();
     RegisterLightDismissHwnd(window);
   } else {
     UnregisterLightDismissHwnd(window);
@@ -2936,6 +2987,7 @@ void Window::SetBackgroundColor(const Color& color) {
                              (static_cast<uintptr_t>(color.g) << 8) | color.b;
     SetPropW(pimpl_->hwnd_, kTranslucentBackgroundProperty, reinterpret_cast<HANDLE>(stored));
     RemovePropW(pimpl_->hwnd_, kBackgroundColorProperty);
+    UpdateFrameRendering(pimpl_->hwnd_, true);
     UpdateFrameExtent(pimpl_->hwnd_);
     // While a visual effect is active the accent is its; the color waits in the property.
     if (!GetPropW(pimpl_->hwnd_, kVisualEffectProperty))

@@ -21,9 +21,11 @@
 
 #ifdef NATIVEAPI_ENABLE_WINUI3
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
+#include <winrt/Microsoft.UI.Xaml.Media.h>
 #include <winrt/Microsoft.UI.Xaml.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.UI.h>
 #endif
 
 namespace nativeapi {
@@ -117,6 +119,8 @@ struct VirtualListElementFactory
       return host;
     }
     winrt::Microsoft::UI::Xaml::Controls::Border host;
+    host.HorizontalAlignment(winrt::Microsoft::UI::Xaml::HorizontalAlignment::Stretch);
+    host.VerticalAlignment(winrt::Microsoft::UI::Xaml::VerticalAlignment::Stretch);
     const int64_t slot_id = alloc_slot ? alloc_slot() : 0;
     host.Tag(winrt::box_value(slot_id));
     if (slot_hosts) {
@@ -127,6 +131,8 @@ struct VirtualListElementFactory
 
   void RecycleElement(winrt::Microsoft::UI::Xaml::ElementFactoryRecycleArgs const& args) {
     if (auto host = args.Element().try_as<winrt::Microsoft::UI::Xaml::Controls::Border>()) {
+      host.ClearValue(winrt::Microsoft::UI::Xaml::FrameworkElement::HeightProperty());
+      host.ClearValue(winrt::Microsoft::UI::Xaml::FrameworkElement::WidthProperty());
       if (pool.size() < 32) {
         pool.push_back(host);
       } else {
@@ -160,6 +166,8 @@ struct VirtualListWinHost {
   winrt::Microsoft::UI::Xaml::Controls::StackLayout xaml_layout{nullptr};
   winrt::com_ptr<VirtualListElementFactory> xaml_factory;
   std::unordered_map<int64_t, winrt::Microsoft::UI::Xaml::Controls::Border> xaml_slot_hosts;
+  int xaml_item_count = -1;
+  bool xaml_vertical = true;
   winrt::event_token prepared_token{};
   winrt::event_token clearing_token{};
 #endif
@@ -171,7 +179,7 @@ LRESULT CALLBACK VirtualListWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
     case WM_ERASEBKGND: {
       RECT client{};
       GetClientRect(hwnd, &client);
-      HBRUSH brush = CreateSolidBrush(EffectiveBackgroundColor(hwnd));
+      HBRUSH brush = CreateSolidBrush(EffectiveBackgroundBehind(hwnd));
       if (brush) {
         FillRect(reinterpret_cast<HDC>(wparam), &client, brush);
         DeleteObject(brush);
@@ -290,9 +298,11 @@ View::NativeControl VirtualList::CreateNativeList() {
   if (!parent) {
     return ViewInternal::NativeControl{nullptr};
   }
+  // Omit WS_VSCROLL/WS_HSCROLL so classic 17pt Win32 non-client scrollbars
+  // never shrink the client rect or clip right-aligned row badges / card strips.
   HWND hwnd = CreateWindowExW(
       0, kVirtualListWindowClass, L"",
-      WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | WS_VSCROLL, 0, 0, 0, 0,
+      WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, 0, 0, 0, 0,
       parent, nullptr, GetModuleHandleW(nullptr), nullptr);
   if (hwnd) {
     SetPropW(hwnd, kViewWheelScrollableProperty, reinterpret_cast<HANDLE>(1));
@@ -315,9 +325,15 @@ void VirtualList::AttachNativeList() {
       winrt::copy_from_abi(unk, impl.native);
       if (auto scroll = unk.try_as<C::ScrollViewer>()) {
         host->xaml_scroll = scroll;
+        scroll.Background(
+            winrt::Microsoft::UI::Xaml::Media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0}));
         host->xaml_layout = C::StackLayout{};
         host->xaml_layout.Orientation(C::Orientation::Vertical);
         host->xaml_repeater = C::ItemsRepeater{};
+        host->xaml_repeater.HorizontalAlignment(
+            winrt::Microsoft::UI::Xaml::HorizontalAlignment::Stretch);
+        host->xaml_repeater.VerticalAlignment(
+            winrt::Microsoft::UI::Xaml::VerticalAlignment::Stretch);
         host->xaml_repeater.Layout(host->xaml_layout);
         host->xaml_factory = winrt::make_self<VirtualListElementFactory>();
         host->xaml_factory->slot_hosts = &host->xaml_slot_hosts;
@@ -345,6 +361,14 @@ void VirtualList::AttachNativeList() {
                   if (it != state_->slots.end()) {
                     it->second.active = true;
                     it->second.row_index = row;
+                  }
+                  const double initial_extent = ExtentForRow(row);
+                  if (state_->vertical) {
+                    border.Height(initial_extent);
+                    border.ClearValue(winrt::Microsoft::UI::Xaml::FrameworkElement::WidthProperty());
+                  } else {
+                    border.Width(initial_extent);
+                    border.ClearValue(winrt::Microsoft::UI::Xaml::FrameworkElement::HeightProperty());
                   }
                   NotifyBindSlot(slot_id, row);
                 }
@@ -389,21 +413,11 @@ void VirtualList::AttachNativeList() {
     const double vp_cross = self->state_->vertical ? w : hh;
     const double total_px = self->TotalContentExtent() * scale;
     const double vp_px = vp_main * scale;
-    const int max_px = std::max(0, static_cast<int>(std::ceil(total_px)));
-    const int page_px = std::max(1, static_cast<int>(std::floor(vp_px)));
-    const int max_scroll = std::max(0, max_px - page_px);
-    h->scroll_px = std::clamp(h->scroll_px, 0.0, static_cast<double>(max_scroll));
-
-    SCROLLINFO si{};
-    si.cbSize = sizeof(si);
-    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
-    si.nMin = 0;
-    si.nMax = max_px > 0 ? max_px - 1 : 0;
-    si.nPage = static_cast<UINT>(page_px);
-    si.nPos = static_cast<int>(std::round(h->scroll_px));
-    SetScrollInfo(h->hwnd, self->state_->vertical ? SB_VERT : SB_HORZ, &si, TRUE);
+    const double max_scroll = std::max(0.0, total_px - vp_px);
+    h->scroll_px = std::clamp(h->scroll_px, 0.0, max_scroll);
 
     self->SyncViewportSlots(h->scroll_px / scale, vp_main, vp_cross);
+    RedrawWindow(h->hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
   };
   host->scroll_delta_fn = [](VirtualList* self, double delta_px) {
     if (!self || !self->state_) {
@@ -473,26 +487,38 @@ void VirtualList::RefreshNativeList(bool reload_all) {
           state_->vertical ? C::ScrollMode::Auto : C::ScrollMode::Disabled);
       host->xaml_scroll.HorizontalScrollMode(
           state_->vertical ? C::ScrollMode::Disabled : C::ScrollMode::Auto);
-      if (reload_all) {
-        host->xaml_repeater.ItemsSource(nullptr);
+      // Update active slot host extents in place without churning ItemsSource.
+      for (const auto& [slot_id, rec] : state_->slots) {
+        if (!rec.active || rec.row_index < 0) continue;
+        auto it = host->xaml_slot_hosts.find(slot_id);
+        if (it == host->xaml_slot_hosts.end()) continue;
+        const double extent = ExtentForRow(rec.row_index);
+        if (state_->vertical) {
+          it->second.Height(extent);
+          it->second.ClearValue(winrt::Microsoft::UI::Xaml::FrameworkElement::WidthProperty());
+        } else {
+          it->second.Width(extent);
+          it->second.ClearValue(winrt::Microsoft::UI::Xaml::FrameworkElement::HeightProperty());
+        }
       }
-      auto source = winrt::make<VirtualIndexVector>(static_cast<uint32_t>(state_->item_count));
-      host->xaml_repeater.ItemsSource(source);
+      const bool needs_source_reset =
+          reload_all || host->xaml_item_count != state_->item_count ||
+          host->xaml_vertical != state_->vertical;
+      if (needs_source_reset) {
+        if (reload_all || host->xaml_vertical != state_->vertical) {
+          host->xaml_repeater.ItemsSource(nullptr);
+        }
+        host->xaml_item_count = state_->item_count;
+        host->xaml_vertical = state_->vertical;
+        auto source = winrt::make<VirtualIndexVector>(static_cast<uint32_t>(state_->item_count));
+        host->xaml_repeater.ItemsSource(source);
+      }
     } catch (...) {
     }
     return;
   }
 #endif
   if (host->hwnd) {
-    LONG style = GetWindowLongW(host->hwnd, GWL_STYLE);
-    if (state_->vertical) {
-      style = (style | WS_VSCROLL) & ~WS_HSCROLL;
-    } else {
-      style = (style | WS_HSCROLL) & ~WS_VSCROLL;
-    }
-    SetWindowLongW(host->hwnd, GWL_STYLE, style);
-    SetWindowPos(host->hwnd, nullptr, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
     if (reload_all) {
       std::vector<int64_t> active_ids;
       for (const auto& [slot_id, rec] : state_->slots) {
@@ -534,6 +560,23 @@ void VirtualList::NativeAttachSlotView(int64_t slot_id,
         winrt::Windows::Foundation::IInspectable unk;
         winrt::copy_from_abi(unk, child_impl.native);
         if (auto elem = unk.try_as<winrt::Microsoft::UI::Xaml::UIElement>()) {
+          if (auto prev = winrt::Microsoft::UI::Xaml::Media::VisualTreeHelper::GetParent(elem)) {
+            if (auto prev_border = prev.try_as<winrt::Microsoft::UI::Xaml::Controls::Border>();
+                prev_border && prev_border != it->second) {
+              prev_border.Child(nullptr);
+            } else if (auto prev_panel = prev.try_as<winrt::Microsoft::UI::Xaml::Controls::Panel>()) {
+              uint32_t idx = 0;
+              if (prev_panel.Children().IndexOf(elem, idx)) {
+                prev_panel.Children().RemoveAt(idx);
+              }
+            }
+          }
+          if (auto fe = elem.try_as<winrt::Microsoft::UI::Xaml::FrameworkElement>()) {
+            fe.ClearValue(winrt::Microsoft::UI::Xaml::FrameworkElement::WidthProperty());
+            fe.ClearValue(winrt::Microsoft::UI::Xaml::FrameworkElement::HeightProperty());
+            fe.HorizontalAlignment(winrt::Microsoft::UI::Xaml::HorizontalAlignment::Stretch);
+            fe.VerticalAlignment(winrt::Microsoft::UI::Xaml::VerticalAlignment::Stretch);
+          }
           it->second.Child(elem);
         }
       } catch (...) {

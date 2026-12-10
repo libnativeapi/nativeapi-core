@@ -26,6 +26,7 @@ using std::min;
 #include <winrt/Microsoft.UI.Xaml.Media.h>
 #include <winrt/Microsoft.UI.Xaml.Shapes.h>
 #include <winrt/Microsoft.UI.Xaml.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Windows.UI.h>
@@ -37,25 +38,31 @@ namespace {
 
 const wchar_t* const kCanvasWindowClass = L"NativeApiCanvasView";
 
-struct GdiPlusGuard {
-  ULONG_PTR token = 0;
-  bool started = false;
-  GdiPlusGuard() {
-    Gdiplus::GdiplusStartupInput input;
-    if (Gdiplus::GdiplusStartup(&token, &input, nullptr) == Gdiplus::Ok) {
-      started = true;
-    }
-  }
-  ~GdiPlusGuard() {
-    if (started) {
-      Gdiplus::GdiplusShutdown(token);
-    }
-  }
-};
-
 void EnsureGdiPlus() {
-  static GdiPlusGuard guard;
-  (void)guard;
+  (void)EnsureGdiPlusStarted();
+}
+
+bool HasOverlappingSiblingAbove(HWND hwnd) {
+  if (!hwnd || !IsWindow(hwnd)) {
+    return false;
+  }
+  RECT my_rc{};
+  if (!GetWindowRect(hwnd, &my_rc) || my_rc.right <= my_rc.left || my_rc.bottom <= my_rc.top) {
+    return false;
+  }
+  for (HWND sib = GetWindow(hwnd, GW_HWNDPREV); sib; sib = GetWindow(sib, GW_HWNDPREV)) {
+    // Check the sibling's own WS_VISIBLE bit rather than IsWindowVisible(), which
+    // returns FALSE for every child HWND before the top-level window is first shown.
+    if ((GetWindowLongPtrW(sib, GWL_STYLE) & WS_VISIBLE) == 0) {
+      continue;
+    }
+    RECT sib_rc{};
+    RECT inter{};
+    if (GetWindowRect(sib, &sib_rc) && IntersectRect(&inter, &my_rc, &sib_rc)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 Gdiplus::Color ToGdipColor(Color c) {
@@ -126,7 +133,9 @@ struct CanvasWin32Host {
   CanvasView* owner = nullptr;
   ViewInternal::Impl* impl = nullptr;
   bool layered_mode = false;
+  bool transparent_paint = false;
   void (*render_bitmap_fn)(CanvasView*, Gdiplus::Bitmap&, int, int, double, bool) = nullptr;
+  void (*paint_direct_fn)(CanvasView*, HDC, int, int, double) = nullptr;
   void (*refresh_layered_fn)(CanvasView*, HWND) = nullptr;
 #ifdef NATIVEAPI_ENABLE_WINUI3
   winrt::Microsoft::UI::Xaml::Controls::Grid xaml_root{nullptr};
@@ -149,6 +158,9 @@ LRESULT CALLBACK CanvasWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
     case WM_SIZE:
     case WM_SHOWWINDOW:
     case kMsgRefreshLayered:
+      if (msg == WM_SHOWWINDOW && !wparam) {
+        break;
+      }
       if (host && host->owner && host->refresh_layered_fn) {
         host->refresh_layered_fn(host->owner, hwnd);
       }
@@ -163,16 +175,23 @@ LRESULT CALLBACK CanvasWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
       GetClientRect(hwnd, &rc);
       const int w = rc.right - rc.left;
       const int h = rc.bottom - rc.top;
-      if (host && host->owner && host->render_bitmap_fn && !host->layered_mode && w > 0 && h > 0) {
-        EnsureGdiPlus();
-        Gdiplus::Bitmap back_buffer(w, h, PixelFormat32bppPARGB);
-        host->render_bitmap_fn(host->owner, back_buffer, w, h, ScaleFor(hwnd), false);
-        Gdiplus::Graphics screen_g(hdc);
-        screen_g.DrawImage(&back_buffer, 0, 0);
+      if (host && host->owner && !host->layered_mode && w > 0 && h > 0) {
+        if (host->transparent_paint && host->paint_direct_fn) {
+          host->paint_direct_fn(host->owner, hdc, w, h, ScaleFor(hwnd));
+        } else if (host->render_bitmap_fn) {
+          EnsureGdiPlus();
+          Gdiplus::Bitmap back_buffer(w, h, PixelFormat32bppPARGB);
+          host->render_bitmap_fn(host->owner, back_buffer, w, h, ScaleFor(hwnd), false);
+          Gdiplus::Graphics screen_g(hdc);
+          screen_g.DrawImage(&back_buffer, 0, 0);
+        }
       }
       EndPaint(hwnd, &ps);
       return 0;
     }
+    case WM_NCDESTROY:
+      RemovePropW(hwnd, kViewBackgroundProperty);
+      break;
     default:
       break;
   }
@@ -203,6 +222,7 @@ winrt::Windows::UI::Color ToWinUIColor(Color c) {
 winrt::Microsoft::UI::Xaml::Media::PathGeometry BuildWinUIGeometry(
     const std::vector<PathCommand>& commands,
     bool even_odd,
+    bool is_filled,
     double width,
     double height) {
   namespace M = winrt::Microsoft::UI::Xaml::Media;
@@ -214,7 +234,7 @@ winrt::Microsoft::UI::Xaml::Media::PathGeometry BuildWinUIGeometry(
     M::PathFigure fig;
     fig.StartPoint(Point{0.0f, 0.0f});
     fig.IsClosed(true);
-    fig.IsFilled(true);
+    fig.IsFilled(is_filled);
     M::LineSegment l1;
     l1.Point(Point{static_cast<float>(width), 0.0f});
     M::LineSegment l2;
@@ -234,7 +254,7 @@ winrt::Microsoft::UI::Xaml::Media::PathGeometry BuildWinUIGeometry(
       case 0: {  // Move
         current = M::PathFigure{};
         current.StartPoint(Point{static_cast<float>(cmd.x1), static_cast<float>(cmd.y1)});
-        current.IsFilled(true);
+        current.IsFilled(is_filled);
         geom.Figures().Append(current);
         break;
       }
@@ -242,7 +262,7 @@ winrt::Microsoft::UI::Xaml::Media::PathGeometry BuildWinUIGeometry(
         if (!current) {
           current = M::PathFigure{};
           current.StartPoint(Point{static_cast<float>(cmd.x1), static_cast<float>(cmd.y1)});
-          current.IsFilled(true);
+          current.IsFilled(is_filled);
           geom.Figures().Append(current);
         } else {
           M::LineSegment seg;
@@ -255,7 +275,7 @@ winrt::Microsoft::UI::Xaml::Media::PathGeometry BuildWinUIGeometry(
         if (!current) {
           current = M::PathFigure{};
           current.StartPoint(Point{0.0f, 0.0f});
-          current.IsFilled(true);
+          current.IsFilled(is_filled);
           geom.Figures().Append(current);
         }
         M::BezierSegment seg;
@@ -318,22 +338,29 @@ void CanvasView::AttachNativeCanvas() {
     Gdiplus::Graphics g(&back_buffer);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+    auto& view_impl = ViewInternal::Of(*self);
     if (transparent_bg) {
       g.Clear(Gdiplus::Color(0, 0, 0, 0));
     } else {
-      auto& view_impl = ViewInternal::Of(*self);
       HWND hwnd = view_impl.platform ? view_impl.platform->hwnd : nullptr;
-      const COLORREF bg =
-          hwnd ? EffectiveBackgroundColor(GetAncestor(hwnd, GA_PARENT)) : GetSysColor(COLOR_WINDOW);
+      const COLORREF bg = hwnd ? EffectiveBackgroundBehind(hwnd) : GetSysColor(COLOR_WINDOW);
       g.Clear(Gdiplus::Color(255, GetRValue(bg), GetGValue(bg), GetBValue(bg)));
     }
+    const double op = transparent_bg ? 1.0 : (std::clamp)(view_impl.opacity, 0.0, 1.0);
+    auto color_with_op = [op](Color c) {
+      if (op >= 1.0) {
+        return ToGdipColor(c);
+      }
+      const auto a = static_cast<BYTE>((std::clamp)(std::lround(c.a * op), 0L, 255L));
+      return Gdiplus::Color(a, c.r, c.g, c.b);
+    };
 
     Gdiplus::GraphicsPath path(s.even_odd ? Gdiplus::FillModeAlternate : Gdiplus::FillModeWinding);
     BuildGdipPath(path, s.commands, static_cast<float>(width_px), static_cast<float>(height_px),
                   static_cast<float>(scale));
 
     if (s.fill_kind == State::kFillSolid && s.fill_color.a > 0) {
-      Gdiplus::SolidBrush brush(ToGdipColor(s.fill_color));
+      Gdiplus::SolidBrush brush(color_with_op(s.fill_color));
       g.FillPath(&brush, &path);
     } else if (s.fill_kind == State::kFillLinear && !s.gradient_stops.empty()) {
       const float sx = static_cast<float>(s.gradient_start.x * scale);
@@ -344,23 +371,23 @@ void CanvasView::AttachNativeCanvas() {
         ex = sx + 1.0f;
       }
       Gdiplus::LinearGradientBrush brush(Gdiplus::PointF(sx, sy), Gdiplus::PointF(ex, ey),
-                                         ToGdipColor(s.gradient_stops.front().color),
-                                         ToGdipColor(s.gradient_stops.back().color));
+                                         color_with_op(s.gradient_stops.front().color),
+                                         color_with_op(s.gradient_stops.back().color));
       brush.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
       std::vector<Gdiplus::Color> colors;
       std::vector<Gdiplus::REAL> positions;
       colors.reserve(s.gradient_stops.size() + 2);
       positions.reserve(s.gradient_stops.size() + 2);
       if (s.gradient_stops.front().location > 0.0) {
-        colors.push_back(ToGdipColor(s.gradient_stops.front().color));
+        colors.push_back(color_with_op(s.gradient_stops.front().color));
         positions.push_back(0.0f);
       }
       for (const auto& stop : s.gradient_stops) {
-        colors.push_back(ToGdipColor(stop.color));
+        colors.push_back(color_with_op(stop.color));
         positions.push_back(static_cast<Gdiplus::REAL>(stop.location));
       }
       if (s.gradient_stops.back().location < 1.0) {
-        colors.push_back(ToGdipColor(s.gradient_stops.back().color));
+        colors.push_back(color_with_op(s.gradient_stops.back().color));
         positions.push_back(1.0f);
       }
       brush.SetInterpolationColors(colors.data(), positions.data(),
@@ -384,11 +411,13 @@ void CanvasView::AttachNativeCanvas() {
                     ? RadialFraction(dx, dy, s.gradient_start_radius, s.gradient_end_radius)
                     : AngularFraction(dx, dy, s.gradient_start_angle, s.gradient_end_angle);
             const Color c = SampleGradientColor(s.gradient_stops, frac);
-            const double a = static_cast<double>(c.a) / 255.0;
+            const auto eff_a = static_cast<uint8_t>(
+                (std::clamp)(std::lround(static_cast<double>(c.a) * op), 0L, 255L));
+            const double a = static_cast<double>(eff_a) / 255.0;
             row[px * 4 + 0] = static_cast<uint8_t>(std::round(c.b * a));
             row[px * 4 + 1] = static_cast<uint8_t>(std::round(c.g * a));
             row[px * 4 + 2] = static_cast<uint8_t>(std::round(c.r * a));
-            row[px * 4 + 3] = c.a;
+            row[px * 4 + 3] = eff_a;
           }
         }
         grad_bmp.UnlockBits(&data);
@@ -400,8 +429,38 @@ void CanvasView::AttachNativeCanvas() {
     }
 
     if (s.has_stroke && s.stroke_width > 0.0 && s.stroke_color.a > 0) {
-      Gdiplus::Pen pen(ToGdipColor(s.stroke_color), static_cast<float>(s.stroke_width * scale));
+      Gdiplus::Pen pen(color_with_op(s.stroke_color), static_cast<float>(s.stroke_width * scale));
       g.DrawPath(&pen, &path);
+    }
+  };
+  host->paint_direct_fn = [](CanvasView* self, HDC hdc, int width_px, int height_px, double scale) {
+    if (!self || !self->state_) {
+      return;
+    }
+    auto* h = static_cast<CanvasWin32Host*>(self->state_->platform_data);
+    if (!h || !h->render_bitmap_fn) {
+      return;
+    }
+    EnsureGdiPlus();
+    Gdiplus::Bitmap back_buffer(width_px, height_px, PixelFormat32bppPARGB);
+    h->render_bitmap_fn(self, back_buffer, width_px, height_px, scale, /*transparent_bg=*/true);
+    Gdiplus::Graphics screen_g(hdc);
+    auto& view_impl = ViewInternal::Of(*self);
+    const double op = (std::clamp)(view_impl.opacity, 0.0, 1.0);
+    if (op < 1.0) {
+      Gdiplus::ColorMatrix cm = {{
+          {1.0f, 0.0f, 0.0f, 0.0f, 0.0f},
+          {0.0f, 1.0f, 0.0f, 0.0f, 0.0f},
+          {0.0f, 0.0f, 1.0f, 0.0f, 0.0f},
+          {0.0f, 0.0f, 0.0f, static_cast<Gdiplus::REAL>(op), 0.0f},
+          {0.0f, 0.0f, 0.0f, 0.0f, 1.0f},
+      }};
+      Gdiplus::ImageAttributes attrs;
+      attrs.SetColorMatrix(&cm, Gdiplus::ColorMatrixFlagsDefault, Gdiplus::ColorAdjustTypeBitmap);
+      screen_g.DrawImage(&back_buffer, Gdiplus::Rect(0, 0, width_px, height_px), 0, 0, width_px,
+                         height_px, Gdiplus::UnitPixel, &attrs);
+    } else {
+      screen_g.DrawImage(&back_buffer, 0, 0);
     }
   };
   host->refresh_layered_fn = [](CanvasView* self, HWND hwnd) {
@@ -414,42 +473,43 @@ void CanvasView::AttachNativeCanvas() {
     }
     const auto& s = *self->state_;
     auto& view_impl = ViewInternal::Of(*self);
-    // Stroke-only or empty canvases (e.g. `.overlay { RoundedRectangle().strokeBorder(...) }`)
-    // use WS_EX_LAYERED + UpdateLayeredWindow so alpha==0 interior pixels stay
-    // 100% transparent and click-through over underlying controls. Filled
-    // canvases stay non-layered in normal GDI Z-order (behind siblings) and
-    // alpha-blend over EffectiveBackgroundColor(parent).
-    const bool want_layered = (s.fill_kind == State::kFillNone);
+    // Treat solid fill with alpha == 0 identically to kFillNone so `.clear`
+    // stroke-only overlays and SF Symbol vector icons never paint opaque white.
+    const bool has_visible_fill =
+        (s.fill_kind == State::kFillLinear && !s.gradient_stops.empty()) ||
+        (s.fill_kind == State::kFillRadial && !s.gradient_stops.empty()) ||
+        (s.fill_kind == State::kFillAngular && !s.gradient_stops.empty()) ||
+        (s.fill_kind == State::kFillSolid && s.fill_color.a > 0);
+    const bool has_visible_stroke =
+        s.has_stroke && s.stroke_width > 0.0 && s.stroke_color.a > 0;
     const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    if (!want_layered) {
-      if (h->layered_mode) {
-        h->layered_mode = false;
-        if (ex & WS_EX_LAYERED) {
-          SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
-        }
-      }
-      if (view_impl.opacity < 1.0) {
-        const LONG_PTR cur_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        if (!(cur_ex & WS_EX_LAYERED)) {
-          SetWindowLongPtrW(hwnd, GWL_EXSTYLE, cur_ex | WS_EX_LAYERED);
-        }
-        const auto alpha =
-            static_cast<BYTE>((std::clamp)(std::lround(view_impl.opacity * 255.0), 0L, 255L));
-        SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
-      }
-      InvalidateRect(hwnd, nullptr, FALSE);
-      return;
+    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+
+    const bool is_background_canvas = has_visible_fill && HasOverlappingSiblingAbove(hwnd);
+    if (is_background_canvas && s.fill_kind == State::kFillSolid && s.fill_color.a > 0) {
+      SetPropW(hwnd, kViewBackgroundProperty,
+               reinterpret_cast<HANDLE>(EncodeArgbColor(s.fill_color)));
+    } else {
+      RemovePropW(hwnd, kViewBackgroundProperty);
     }
 
-    if (!h->layered_mode) {
-      // Clear WS_EX_LAYERED first if SetLayeredWindowAttributes was previously used.
-      if (ex & WS_EX_LAYERED) {
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+    if (is_background_canvas) {
+      // Background canvases behind siblings stay non-WS_EX_TRANSPARENT in normal
+      // GDI Z-order (so they paint behind sibling EDIT/BUTTON controls) and
+      // blend cleanly over EffectiveBackgroundBehind(hwnd).
+      if (h->layered_mode || h->transparent_paint) {
+        h->layered_mode = false;
+        h->transparent_paint = false;
+        SetWindowRgn(hwnd, nullptr, TRUE);
+        if (ex & (WS_EX_LAYERED | WS_EX_TRANSPARENT)) {
+          SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~(WS_EX_LAYERED | WS_EX_TRANSPARENT));
+        }
+        if (!(style & WS_CLIPSIBLINGS)) {
+          SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_CLIPSIBLINGS);
+        }
       }
-      SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex & ~WS_EX_LAYERED) | WS_EX_LAYERED);
-      h->layered_mode = true;
-    } else if (!(ex & WS_EX_LAYERED)) {
-      SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+      InvalidateOpaqueAncestor(hwnd);
+      return;
     }
 
     RECT rc{};
@@ -459,49 +519,111 @@ void CanvasView::AttachNativeCanvas() {
     if (w <= 0 || hh <= 0) {
       return;
     }
-    EnsureGdiPlus();
-    Gdiplus::Bitmap back_buffer(w, hh, PixelFormat32bppPARGB);
-    h->render_bitmap_fn(self, back_buffer, w, hh, ScaleFor(hwnd), true);
 
-    HDC screen_dc = GetDC(nullptr);
-    HDC mem_dc = screen_dc ? CreateCompatibleDC(screen_dc) : nullptr;
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = w;
-    bmi.bmiHeader.biHeight = -hh;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    void* bits = nullptr;
-    HBITMAP dib = mem_dc ? CreateDIBSection(screen_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0)
-                         : nullptr;
-    if (dib && bits) {
-      Gdiplus::BitmapData bd{};
-      Gdiplus::Rect lock_rect(0, 0, w, hh);
-      if (back_buffer.LockBits(&lock_rect, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB,
-                               &bd) == Gdiplus::Ok) {
-        const size_t row_bytes = static_cast<size_t>(w) * 4u;
-        for (int y = 0; y < hh; ++y) {
-          std::memcpy(static_cast<uint8_t*>(bits) + static_cast<size_t>(y) * row_bytes,
-                      static_cast<const uint8_t*>(bd.Scan0) + y * bd.Stride, row_bytes);
-        }
-        back_buffer.UnlockBits(&bd);
-      }
-      HGDIOBJ old_bmp = SelectObject(mem_dc, dib);
-      SIZE sz{w, hh};
-      POINT pt_src{0, 0};
-      BLENDFUNCTION bf{};
-      bf.BlendOp = AC_SRC_OVER;
-      bf.BlendFlags = 0;
-      bf.SourceConstantAlpha =
-          static_cast<BYTE>((std::clamp)(std::lround(view_impl.opacity * 255.0), 0L, 255L));
-      bf.AlphaFormat = AC_SRC_ALPHA;
-      UpdateLayeredWindow(hwnd, screen_dc, nullptr, &sz, mem_dc, &pt_src, 0, &bf, ULW_ALPHA);
-      SelectObject(mem_dc, old_bmp);
+    // First attempt true DWM per-pixel alpha via WS_EX_LAYERED + UpdateLayeredWindow
+    // (supported on WS_CHILD when the executable declares Win8+/10+ compatibility).
+    bool layered_ok = false;
+    if (!h->layered_mode && (ex & WS_EX_LAYERED)) {
+      SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
     }
-    if (dib) DeleteObject(dib);
-    if (mem_dc) DeleteDC(mem_dc);
-    if (screen_dc) ReleaseDC(nullptr, screen_dc);
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & ~WS_EX_TRANSPARENT) | WS_EX_LAYERED);
+    if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) != 0) {
+      SetWindowRgn(hwnd, nullptr, FALSE);
+      EnsureGdiPlus();
+      Gdiplus::Bitmap back_buffer(w, hh, PixelFormat32bppPARGB);
+      h->render_bitmap_fn(self, back_buffer, w, hh, ScaleFor(hwnd), true);
+
+      HDC screen_dc = GetDC(nullptr);
+      HDC mem_dc = screen_dc ? CreateCompatibleDC(screen_dc) : nullptr;
+      BITMAPINFO bmi{};
+      bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+      bmi.bmiHeader.biWidth = w;
+      bmi.bmiHeader.biHeight = -hh;
+      bmi.bmiHeader.biPlanes = 1;
+      bmi.bmiHeader.biBitCount = 32;
+      bmi.bmiHeader.biCompression = BI_RGB;
+      void* bits = nullptr;
+      HBITMAP dib = mem_dc ? CreateDIBSection(screen_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0)
+                           : nullptr;
+      if (dib && bits) {
+        Gdiplus::BitmapData bd{};
+        Gdiplus::Rect lock_rect(0, 0, w, hh);
+        if (back_buffer.LockBits(&lock_rect, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB,
+                                 &bd) == Gdiplus::Ok) {
+          const size_t row_bytes = static_cast<size_t>(w) * 4u;
+          for (int y = 0; y < hh; ++y) {
+            std::memcpy(static_cast<uint8_t*>(bits) + static_cast<size_t>(y) * row_bytes,
+                        static_cast<const uint8_t*>(bd.Scan0) + y * bd.Stride, row_bytes);
+          }
+          back_buffer.UnlockBits(&bd);
+        }
+        HGDIOBJ old_bmp = SelectObject(mem_dc, dib);
+        SIZE sz{w, hh};
+        POINT pt_src{0, 0};
+        BLENDFUNCTION bf{};
+        bf.BlendOp = AC_SRC_OVER;
+        bf.BlendFlags = 0;
+        bf.SourceConstantAlpha =
+            static_cast<BYTE>((std::clamp)(std::lround(view_impl.opacity * 255.0), 0L, 255L));
+        bf.AlphaFormat = AC_SRC_ALPHA;
+        layered_ok = UpdateLayeredWindow(hwnd, screen_dc, nullptr, &sz, mem_dc, &pt_src, 0, &bf,
+                                         ULW_ALPHA) != FALSE;
+        SelectObject(mem_dc, old_bmp);
+      }
+      if (dib) DeleteObject(dib);
+      if (mem_dc) DeleteDC(mem_dc);
+      if (screen_dc) ReleaseDC(nullptr, screen_dc);
+    }
+
+    if (layered_ok) {
+      h->layered_mode = true;
+      h->transparent_paint = false;
+      return;
+    }
+
+    // Manifest-independent fallback: never silence WM_PAINT when WS_EX_LAYERED
+    // is unavailable on WS_CHILD. Carve out the hollow interior with SetWindowRgn
+    // and paint anti-aliased strokes directly over underlying siblings.
+    h->layered_mode = false;
+    h->transparent_paint = true;
+    const LONG_PTR cur_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (cur_ex & ~WS_EX_LAYERED) | WS_EX_TRANSPARENT);
+    if (style & WS_CLIPSIBLINGS) {
+      SetWindowLongPtrW(hwnd, GWL_STYLE, style & ~WS_CLIPSIBLINGS);
+    }
+    if (!has_visible_fill && !has_visible_stroke) {
+      HRGN empty_rgn = CreateRectRgn(0, 0, 0, 0);
+      if (empty_rgn) {
+        SetWindowRgn(hwnd, empty_rgn, TRUE);
+      }
+    } else if (!has_visible_fill && has_visible_stroke) {
+      EnsureGdiPlus();
+      const double scale = ScaleFor(hwnd);
+      Gdiplus::GraphicsPath stroke_path(s.even_odd ? Gdiplus::FillModeAlternate
+                                                   : Gdiplus::FillModeWinding);
+      BuildGdipPath(stroke_path, s.commands, static_cast<float>(w), static_cast<float>(hh),
+                    static_cast<float>(scale));
+      const float widen_w = (std::max)(3.0f, static_cast<float>(s.stroke_width * scale) + 2.0f);
+      Gdiplus::Pen widen_pen(Gdiplus::Color(255, 0, 0, 0), widen_w);
+      if (stroke_path.Widen(&widen_pen) == Gdiplus::Ok) {
+        Gdiplus::Region region(&stroke_path);
+        HDC screen_dc = GetDC(nullptr);
+        if (screen_dc) {
+          Gdiplus::Graphics g(screen_dc);
+          HRGN hrgn = region.GetHRGN(&g);
+          ReleaseDC(nullptr, screen_dc);
+          if (hrgn) {
+            SetWindowRgn(hwnd, hrgn, TRUE);
+          }
+        }
+      }
+    } else {
+      // Foreground filled vector icons (sparkles, pin.fill, star.fill) and
+      // standalone shapes draw anti-aliased PARGB directly over whatever is
+      // beneath via WS_EX_TRANSPARENT without opaque clearing or jagged HRGNs.
+      SetWindowRgn(hwnd, nullptr, TRUE);
+    }
+    InvalidateOpaqueAncestor(hwnd);
   };
   state_->platform_data = host;
 
@@ -513,7 +635,15 @@ void CanvasView::AttachNativeCanvas() {
       if (auto grid = unk.try_as<winrt::Microsoft::UI::Xaml::Controls::Grid>()) {
         host->xaml_root = grid;
         host->xaml_path = winrt::Microsoft::UI::Xaml::Shapes::Path{};
+        host->xaml_path.HorizontalAlignment(winrt::Microsoft::UI::Xaml::HorizontalAlignment::Left);
+        host->xaml_path.VerticalAlignment(winrt::Microsoft::UI::Xaml::VerticalAlignment::Top);
+        host->xaml_path.Stretch(winrt::Microsoft::UI::Xaml::Media::Stretch::None);
+        host->xaml_path.StrokeLineJoin(winrt::Microsoft::UI::Xaml::Media::PenLineJoin::Round);
+        host->xaml_path.StrokeStartLineCap(winrt::Microsoft::UI::Xaml::Media::PenLineCap::Round);
+        host->xaml_path.StrokeEndLineCap(winrt::Microsoft::UI::Xaml::Media::PenLineCap::Round);
         host->xaml_image = winrt::Microsoft::UI::Xaml::Controls::Image{};
+        host->xaml_image.HorizontalAlignment(winrt::Microsoft::UI::Xaml::HorizontalAlignment::Left);
+        host->xaml_image.VerticalAlignment(winrt::Microsoft::UI::Xaml::VerticalAlignment::Top);
         host->xaml_image.Stretch(winrt::Microsoft::UI::Xaml::Media::Stretch::Fill);
         grid.Children().Append(host->xaml_image);
         grid.Children().Append(host->xaml_path);
@@ -564,7 +694,12 @@ void CanvasView::InvalidateNativeCanvas() {
                                                            : impl.frame.width;
       const double h = host->xaml_root.ActualHeight() > 0.0 ? host->xaml_root.ActualHeight()
                                                             : impl.frame.height;
-      const auto geom = BuildWinUIGeometry(s.commands, s.even_odd, w, h);
+      const bool has_fill =
+          (s.fill_kind == State::kFillSolid && s.fill_color.a > 0) ||
+          ((s.fill_kind == State::kFillLinear || s.fill_kind == State::kFillRadial ||
+            s.fill_kind == State::kFillAngular) &&
+           !s.gradient_stops.empty());
+      const auto geom = BuildWinUIGeometry(s.commands, s.even_odd, has_fill, w, h);
       host->xaml_path.Data(geom);
       host->xaml_image.Source(nullptr);
 
@@ -587,31 +722,75 @@ void CanvasView::InvalidateNativeCanvas() {
       } else if ((s.fill_kind == State::kFillRadial || s.fill_kind == State::kFillAngular) &&
                  !s.gradient_stops.empty() && w > 0.0 && h > 0.0) {
         host->xaml_path.Fill(nullptr);
-        const int px_w = std::clamp(static_cast<int>(std::ceil(w)), 1, 2048);
-        const int px_h = std::clamp(static_cast<int>(std::ceil(h)), 1, 2048);
-        M::Imaging::WriteableBitmap bmp(px_w, px_h);
-        if (auto buf = bmp.PixelBuffer(); buf) {
-          auto* bytes = buf.data();
+        EnsureGdiPlus();
+        double raster_scale = 1.5;
+        if (auto xr = host->xaml_root.XamlRoot(); xr) {
+          raster_scale = (std::clamp)(xr.RasterizationScale(), 1.0, 4.0);
+        }
+        const int px_w =
+            std::clamp(static_cast<int>(std::ceil(w * raster_scale)), 1, 2048);
+        const int px_h =
+            std::clamp(static_cast<int>(std::ceil(h * raster_scale)), 1, 2048);
+        const double inv_scale = 1.0 / raster_scale;
+
+        Gdiplus::Bitmap grad_bmp(px_w, px_h, PixelFormat32bppPARGB);
+        Gdiplus::BitmapData grad_data{};
+        Gdiplus::Rect lock_rect(0, 0, px_w, px_h);
+        if (grad_bmp.LockBits(&lock_rect, Gdiplus::ImageLockModeWrite, PixelFormat32bppPARGB,
+                              &grad_data) == Gdiplus::Ok) {
           for (int py = 0; py < px_h; ++py) {
-            const double dy = (static_cast<double>(py) + 0.5) - s.gradient_center.y;
+            auto* row = static_cast<uint8_t*>(grad_data.Scan0) + py * grad_data.Stride;
+            const double dy = (static_cast<double>(py) + 0.5) * inv_scale - s.gradient_center.y;
             for (int px = 0; px < px_w; ++px) {
-              const double dx = (static_cast<double>(px) + 0.5) - s.gradient_center.x;
+              const double dx = (static_cast<double>(px) + 0.5) * inv_scale - s.gradient_center.x;
               const double frac =
                   (s.fill_kind == State::kFillRadial)
                       ? RadialFraction(dx, dy, s.gradient_start_radius, s.gradient_end_radius)
                       : AngularFraction(dx, dy, s.gradient_start_angle, s.gradient_end_angle);
               const Color c = SampleGradientColor(s.gradient_stops, frac);
               const double a = static_cast<double>(c.a) / 255.0;
-              const size_t off =
-                  (static_cast<size_t>(py) * static_cast<size_t>(px_w) + static_cast<size_t>(px)) *
-                  4u;
-              bytes[off + 0] = static_cast<uint8_t>(std::round(c.b * a));
-              bytes[off + 1] = static_cast<uint8_t>(std::round(c.g * a));
-              bytes[off + 2] = static_cast<uint8_t>(std::round(c.r * a));
-              bytes[off + 3] = c.a;
+              row[px * 4 + 0] = static_cast<uint8_t>(std::round(c.b * a));
+              row[px * 4 + 1] = static_cast<uint8_t>(std::round(c.g * a));
+              row[px * 4 + 2] = static_cast<uint8_t>(std::round(c.r * a));
+              row[px * 4 + 3] = c.a;
             }
           }
+          grad_bmp.UnlockBits(&grad_data);
         }
+
+        // Clip radial/angular gradient to the exact anti-aliased Path/Shape.
+        Gdiplus::Bitmap masked_bmp(px_w, px_h, PixelFormat32bppPARGB);
+        {
+          Gdiplus::Graphics g(&masked_bmp);
+          g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+          g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+          g.Clear(Gdiplus::Color(0, 0, 0, 0));
+          Gdiplus::GraphicsPath gdip_path(
+              s.even_odd ? Gdiplus::FillModeAlternate : Gdiplus::FillModeWinding);
+          BuildGdipPath(gdip_path, s.commands, static_cast<float>(px_w), static_cast<float>(px_h),
+                        static_cast<float>(raster_scale));
+          Gdiplus::TextureBrush tex_brush(&grad_bmp);
+          g.FillPath(&tex_brush, &gdip_path);
+        }
+
+        M::Imaging::WriteableBitmap bmp(px_w, px_h);
+        Gdiplus::BitmapData src_data{};
+        if (masked_bmp.LockBits(&lock_rect, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB,
+                                &src_data) == Gdiplus::Ok) {
+          if (auto buf = bmp.PixelBuffer(); buf) {
+            auto* dst = buf.data();
+            for (int py = 0; py < px_h; ++py) {
+              std::memcpy(dst + static_cast<size_t>(py) * static_cast<size_t>(px_w) * 4u,
+                          static_cast<const uint8_t*>(src_data.Scan0) +
+                              static_cast<ptrdiff_t>(py) * src_data.Stride,
+                          static_cast<size_t>(px_w) * 4u);
+            }
+            bmp.Invalidate();
+          }
+          masked_bmp.UnlockBits(&src_data);
+        }
+        host->xaml_image.Width(w);
+        host->xaml_image.Height(h);
         host->xaml_image.Source(bmp);
       } else {
         host->xaml_path.Fill(nullptr);

@@ -216,10 +216,16 @@ Label::Label(const std::string& text)
     : View(AdoptFor(ViewKind::Label, text, [&] { return CreateLabelHwnd(text); })) {}
 
 void Label::SetText(const std::string& text) {
+  pimpl_->platform->text_runs.clear();
   NATIVEAPI_VIEW_XAML(*pimpl_, SetText(text))
   SetWindowTextUtf8(pimpl_->platform->hwnd, text);
-  if (pimpl_->platform->hwnd && pimpl_->background_color.a == 0) {
-    InvalidateOpaqueAncestor(pimpl_->platform->hwnd);
+  pimpl_->platform->UpdateLabelPaintSubclass();
+  if (pimpl_->platform->hwnd) {
+    if (pimpl_->background_color.a == 0) {
+      InvalidateOpaqueAncestor(pimpl_->platform->hwnd);
+    } else {
+      InvalidateRect(pimpl_->platform->hwnd, nullptr, TRUE);
+    }
   }
   pimpl_->InvalidateIntrinsicSize();
 }
@@ -291,6 +297,14 @@ void Label::SetLineLimit(int limit) {
   }
   pimpl_->platform->line_limit = normalized;
   NATIVEAPI_VIEW_XAML(*pimpl_, SetLineLimit(normalized))
+  pimpl_->platform->UpdateLabelPaintSubclass();
+  if (pimpl_->platform->hwnd) {
+    if (pimpl_->background_color.a == 0) {
+      InvalidateOpaqueAncestor(pimpl_->platform->hwnd);
+    } else {
+      InvalidateRect(pimpl_->platform->hwnd, nullptr, TRUE);
+    }
+  }
   pimpl_->InvalidateIntrinsicSize();
 }
 
@@ -304,6 +318,14 @@ void Label::SetLineSpacing(double spacing) {
   }
   pimpl_->platform->line_spacing = spacing;
   NATIVEAPI_VIEW_XAML(*pimpl_, SetLineSpacing(spacing))
+  pimpl_->platform->UpdateLabelPaintSubclass();
+  if (pimpl_->platform->hwnd) {
+    if (pimpl_->background_color.a == 0) {
+      InvalidateOpaqueAncestor(pimpl_->platform->hwnd);
+    } else {
+      InvalidateRect(pimpl_->platform->hwnd, nullptr, TRUE);
+    }
+  }
   pimpl_->InvalidateIntrinsicSize();
 }
 
@@ -317,6 +339,14 @@ void Label::SetTracking(double tracking) {
   }
   pimpl_->platform->tracking = tracking;
   NATIVEAPI_VIEW_XAML(*pimpl_, SetTracking(tracking))
+  pimpl_->platform->UpdateLabelPaintSubclass();
+  if (pimpl_->platform->hwnd) {
+    if (pimpl_->background_color.a == 0) {
+      InvalidateOpaqueAncestor(pimpl_->platform->hwnd);
+    } else {
+      InvalidateRect(pimpl_->platform->hwnd, nullptr, TRUE);
+    }
+  }
   pimpl_->InvalidateIntrinsicSize();
 }
 
@@ -325,20 +355,35 @@ double Label::GetTracking() const {
 }
 
 void Label::SetTextRuns(const std::vector<TextRun>& runs) {
+  pimpl_->platform->text_runs = runs;
   NATIVEAPI_VIEW_XAML(*pimpl_, SetTextRuns(runs))
   std::string combined;
   for (const auto& run : runs) {
     combined += run.text;
   }
   SetWindowTextUtf8(pimpl_->platform->hwnd, combined);
-  if (pimpl_->platform->hwnd && pimpl_->background_color.a == 0) {
-    InvalidateOpaqueAncestor(pimpl_->platform->hwnd);
+  pimpl_->platform->UpdateLabelPaintSubclass();
+  if (pimpl_->platform->hwnd) {
+    if (pimpl_->background_color.a == 0) {
+      InvalidateOpaqueAncestor(pimpl_->platform->hwnd);
+    } else {
+      InvalidateRect(pimpl_->platform->hwnd, nullptr, TRUE);
+    }
   }
   pimpl_->InvalidateIntrinsicSize();
 }
 
 void Label::ClearTextRuns() {
+  pimpl_->platform->text_runs.clear();
   NATIVEAPI_VIEW_XAML(*pimpl_, ClearTextRuns())
+  pimpl_->platform->UpdateLabelPaintSubclass();
+  if (pimpl_->platform->hwnd) {
+    if (pimpl_->background_color.a == 0) {
+      InvalidateOpaqueAncestor(pimpl_->platform->hwnd);
+    } else {
+      InvalidateRect(pimpl_->platform->hwnd, nullptr, TRUE);
+    }
+  }
   pimpl_->InvalidateIntrinsicSize();
 }
 

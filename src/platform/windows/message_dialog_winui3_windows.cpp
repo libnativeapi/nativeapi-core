@@ -6,6 +6,7 @@
 
 #include "../../message_dialog.h"
 #include "../../foundation/log.h"
+#include "application_theme_windows.h"
 #include "winui3_runtime_windows.h"
 #include <winrt/Microsoft.UI.Content.h>
 #include <winrt/Microsoft.UI.Interop.h>
@@ -102,6 +103,17 @@ class MessageDialog::Impl {
       source_.SiteBridge().Show();
       root_ = X::Markup::XamlReader::Load(
           LR"(<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Background="Transparent"/>)").as<C::Grid>();
+      switch (application_brightness.load()) {
+        case Brightness::Light:
+          root_.RequestedTheme(X::ElementTheme::Light);
+          break;
+        case Brightness::Dark:
+          root_.RequestedTheme(X::ElementTheme::Dark);
+          break;
+        case Brightness::System:
+          root_.RequestedTheme(X::ElementTheme::Default);
+          break;
+      }
       text_ = C::TextBlock();
       text_.Text(winrt::to_hstring(message_));
       text_.TextWrapping(X::TextWrapping::Wrap);

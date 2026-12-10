@@ -1,5 +1,6 @@
 #include "window_winui3_windows.h"
 #include "winui3_runtime_windows.h"
+#include <dwmapi.h>
 #undef GetCurrentTime
 #include "../../foundation/log.h"
 #include <winrt/Microsoft.UI.Interop.h>
@@ -21,7 +22,16 @@ bool SetWinUI3Frameless(HWND window) {
   try {
     auto presenter = GetAppWindow(window).Presenter().try_as<W::OverlappedPresenter>();
     if (!presenter) return false;
+    // OverlappedPresenter throws E_INVALIDARG if SetBorderAndTitleBar(false, false)
+    // is called while IsResizable is true.
+    presenter.IsResizable(false);
     presenter.SetBorderAndTitleBar(false, false);
+    // Give frameless WinUI 3 windows (popovers, menus, panels) native Win11
+    // hardware rounded corners and DWM shadow.
+    constexpr DWORD kDwmWindowCornerPreference = 33;
+    constexpr DWORD kDwmCornerRound = 2;
+    DwmSetWindowAttribute(window, kDwmWindowCornerPreference, &kDwmCornerRound,
+                          sizeof(kDwmCornerRound));
     return true;
   } catch (const winrt::hresult_error& e) {
     NATIVEAPI_LOG_WARN("Window",

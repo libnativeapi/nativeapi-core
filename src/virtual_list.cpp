@@ -113,6 +113,15 @@ void VirtualList::SetSlotContentView(int64_t slot_id, std::shared_ptr<View> cont
     it = inserted;
   }
   if (it->second.content_view == content_view) {
+    if (it->second.content_view && it->second.active && it->second.row_index >= 0) {
+      const double offset = OffsetForRow(it->second.row_index);
+      const double extent = ExtentForRow(it->second.row_index);
+      const Rectangle rect =
+          state_->vertical
+              ? Rectangle{0.0, offset, state_->viewport_cross, extent}
+              : Rectangle{offset, 0.0, extent, state_->viewport_cross};
+      NativePositionSlotView(slot_id, rect, true);
+    }
     return;
   }
   if (it->second.content_view) {
@@ -145,6 +154,14 @@ void VirtualList::SetSlotExtent(int64_t slot_id, double extent) {
   if (it->second.row_index >= 0 && it->second.row_index < state_->item_count) {
     const auto prev = state_->measured_extents.find(it->second.row_index);
     if (prev != state_->measured_extents.end() && std::fabs(prev->second - extent) <= 1e-4) {
+      if (it->second.active) {
+        const double offset = OffsetForRow(it->second.row_index);
+        const Rectangle rect =
+            state_->vertical
+                ? Rectangle{0.0, offset, state_->viewport_cross, extent}
+                : Rectangle{offset, 0.0, extent, state_->viewport_cross};
+        NativePositionSlotView(slot_id, rect, true);
+      }
       return;
     }
     state_->measured_extents[it->second.row_index] = extent;
@@ -168,6 +185,7 @@ void VirtualList::ScrollToIndex(int index, bool animated) {
 }
 
 void VirtualList::ReloadData() {
+  state_->measured_extents.clear();
   RefreshNativeList(/*reload_all=*/true);
 }
 

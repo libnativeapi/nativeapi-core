@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "../../image.h"
 #include "../../view_impl.h"
@@ -31,6 +32,13 @@ extern const wchar_t* const kViewOpaqueSurfaceProperty;
 /// Window property marking a scrollable HWND (ScrollView / VirtualList) so
 /// ancestor/child wheel routing can target it under the cursor.
 extern const wchar_t* const kViewWheelScrollableProperty;
+/// Window property storing an opaque/translucent background colour as 0xAARRGGBB
+/// on containers and solid-fill background CanvasViews.
+extern const wchar_t* const kViewBackgroundProperty;
+/// Window property pointing to the owning View::Impl.
+extern const wchar_t* const kViewImplProperty;
+/// Window property marking a BUTTON HWND that renders as a pill Toggle switch.
+extern const wchar_t* const kViewToggleSwitchProperty;
 /// Custom message asking a layered child (CanvasView / ImageView) to refresh
 /// its DWM surface after reparenting, DPI change, or opacity change.
 constexpr UINT kMsgRefreshLayered = WM_APP + 0x41;
@@ -46,9 +54,12 @@ enum class ViewKind {
   TextField,
   ImageView,
   Canvas,
+  Toggle,
+  Checkbox,
   Picker,
   Slider,
   ProgressBar,
+  ScrollView,
   VirtualList,
 };
 
@@ -85,6 +96,8 @@ struct View::Impl::Platform {
   int resize_handler_id = 0;
   /// Whether the Enter-key subclass is installed on an EDIT control.
   bool subclassed = false;
+  /// Whether the custom GDI paint subclass is installed on a STATIC Label.
+  bool label_paint_subclassed = false;
   /// Whether the input / hit-test subclass is installed on this HWND.
   bool input_subclassed = false;
   bool pointer_inside = false;
@@ -108,6 +121,7 @@ struct View::Impl::Platform {
   int line_limit = 0;
   double line_spacing = 0.0;
   double tracking = 0.0;
+  std::vector<TextRun> text_runs;
   TextAlignment text_alignment = TextAlignment::Start;
   std::optional<std::string> placeholder;
   bool editable = true;
@@ -135,6 +149,10 @@ struct View::Impl::Platform {
   /// Installs / removes the Enter-key subclass on an EDIT control.
   void Subclass();
   void Unsubclass();
+  /// Installs / removes the custom GDI paint subclass on a Label that uses
+  /// rich runs, tracking, line spacing, or line-limit ellipsis.
+  void UpdateLabelPaintSubclass();
+  void RemoveLabelPaintSubclass();
   /// Installs / removes the raw input and hit-test subclass on `hwnd`.
   void UpdateInputSubclass();
   void RemoveInputSubclass();
@@ -194,9 +212,19 @@ inline COLORREF BlendColorOver(Color fg, COLORREF bg) {
              (fg.b * a + GetBValue(bg) * inv + 127) / 255);
 }
 
+/// Encodes a non-zero-alpha Color as 0xAARRGGBB for `kViewBackgroundProperty`.
+uintptr_t EncodeArgbColor(Color color);
+/// Ensures GDI+ is initialized once for custom Win32 drawing.
+bool EnsureGdiPlusStarted();
+
 /// The colour a control with no background of its own shows through to: the
-/// alpha-composited ancestor container colours over the window's background.
+/// alpha-composited ancestor and underlying ZStack sibling colours over the
+/// window's background (including `hwnd`'s own background if it is a container).
 COLORREF EffectiveBackgroundColor(HWND hwnd);
+/// The composited background strictly behind `hwnd` (excluding `hwnd`'s own
+/// background property, including visible siblings behind `hwnd` and behind
+/// each ancestor that contain `hwnd`'s centre).
+COLORREF EffectiveBackgroundBehind(HWND hwnd);
 /// Invalidates `hwnd`'s rectangle on the nearest opaque ancestor so transparent
 /// containers and labels redraw without ghosting or trails.
 void InvalidateOpaqueAncestor(HWND hwnd);
