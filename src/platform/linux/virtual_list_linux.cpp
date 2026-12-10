@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 #include <vector>
 
 #include "view_internal_linux.h"
@@ -28,6 +29,7 @@ struct VirtualListLinuxHost {
 #endif
   bool syncing = false;
   bool needs_resync = false;
+  std::unordered_map<int64_t, GtkWidget*> slot_containers;
   void (*viewport_fn)(VirtualList*) = nullptr;
 };
 
@@ -242,6 +244,7 @@ void VirtualList::DetachNativeList() {
       DisconnectSignal(host->scrolled, host->size_id);
     }
 #endif
+    host->slot_containers.clear();
     host->fixed = nullptr;
     host->scrolled = nullptr;
     delete host;
@@ -309,7 +312,6 @@ void VirtualList::RefreshNativeList(bool reload_all) {
 
 void VirtualList::NativeAttachSlotView(int64_t slot_id,
                                        const std::shared_ptr<View>& content_view) {
-  (void)slot_id;
   auto* host = static_cast<VirtualListLinuxHost*>(state_ ? state_->platform_data : nullptr);
   if (!host || !content_view || !host->fixed || !GTK_IS_FIXED(host->fixed)) {
     return;
@@ -322,8 +324,23 @@ void VirtualList::NativeAttachSlotView(int64_t slot_id,
   if (!GTK_IS_WIDGET(child)) {
     return;
   }
+  // Wrap each slot inside its own GtkFixed container so the outer host->fixed
+  // owns the row's (x, y) position even if a later SetFrame({0, 0, w, h})
+  // updates the row content view's local frame.
+  GtkWidget* slot_box = nullptr;
+  auto box_it = host->slot_containers.find(slot_id);
+  if (box_it != host->slot_containers.end() && box_it->second && GTK_IS_FIXED(box_it->second)) {
+    slot_box = box_it->second;
+  } else {
+    slot_box = gtk_fixed_new();
+    gtk_fixed_put(GTK_FIXED(host->fixed), slot_box, 0, 0);
+#if !NATIVEAPI_GTK4
+    gtk_widget_show(slot_box);
+#endif
+    host->slot_containers[slot_id] = slot_box;
+  }
   if (GtkWidget* old_parent = gtk_widget_get_parent(child)) {
-    if (old_parent == host->fixed) {
+    if (old_parent == slot_box) {
       return;
     }
 #if NATIVEAPI_GTK4
@@ -340,28 +357,48 @@ void VirtualList::NativeAttachSlotView(int64_t slot_id,
     }
 #endif
   }
-  gtk_fixed_put(GTK_FIXED(host->fixed), child, 0, 0);
+  gtk_fixed_put(GTK_FIXED(slot_box), child, 0, 0);
 }
 
 void VirtualList::NativeDetachSlotView(int64_t slot_id,
                                        const std::shared_ptr<View>& content_view) {
-  (void)slot_id;
   auto* host = static_cast<VirtualListLinuxHost*>(state_ ? state_->platform_data : nullptr);
-  if (!content_view || !host || !host->fixed || !GTK_IS_FIXED(host->fixed)) {
+  if (!host || !host->fixed || !GTK_IS_FIXED(host->fixed)) {
     return;
   }
-  auto& child_impl = ViewInternal::Of(*content_view);
-  if (!child_impl.platform || !child_impl.platform->widget ||
-      !GTK_IS_WIDGET(child_impl.platform->widget)) {
-    return;
+  GtkWidget* slot_box = nullptr;
+  auto box_it = host->slot_containers.find(slot_id);
+  if (box_it != host->slot_containers.end()) {
+    slot_box = box_it->second;
   }
-  GtkWidget* child = child_impl.platform->widget;
-  if (gtk_widget_get_parent(child) == host->fixed) {
+  if (content_view) {
+    auto& child_impl = ViewInternal::Of(*content_view);
+    if (child_impl.platform && child_impl.platform->widget &&
+        GTK_IS_WIDGET(child_impl.platform->widget)) {
+      GtkWidget* child = child_impl.platform->widget;
+      GtkWidget* parent = gtk_widget_get_parent(child);
+      if (parent && (parent == slot_box || parent == host->fixed)) {
 #if NATIVEAPI_GTK4
-    gtk_fixed_remove(GTK_FIXED(host->fixed), child);
+        if (GTK_IS_FIXED(parent)) {
+          gtk_fixed_remove(GTK_FIXED(parent), child);
+        }
 #else
-    gtk_container_remove(GTK_CONTAINER(host->fixed), child);
+        if (GTK_IS_CONTAINER(parent)) {
+          gtk_container_remove(GTK_CONTAINER(parent), child);
+        }
 #endif
+      }
+    }
+  }
+  if (slot_box && GTK_IS_WIDGET(slot_box)) {
+    if (gtk_widget_get_parent(slot_box) == host->fixed) {
+#if NATIVEAPI_GTK4
+      gtk_fixed_remove(GTK_FIXED(host->fixed), slot_box);
+#else
+      gtk_container_remove(GTK_CONTAINER(host->fixed), slot_box);
+#endif
+    }
+    host->slot_containers.erase(slot_id);
   }
 }
 
@@ -380,12 +417,24 @@ void VirtualList::NativePositionSlotView(int64_t slot_id, Rectangle frame, bool 
     return;
   }
   GtkWidget* child = child_impl.platform->widget;
+  GtkWidget* slot_box = nullptr;
+  auto box_it = host->slot_containers.find(slot_id);
+  if (box_it != host->slot_containers.end() && box_it->second && GTK_IS_FIXED(box_it->second)) {
+    slot_box = box_it->second;
+  }
+  GtkWidget* positioned = slot_box ? slot_box : child;
+  gtk_widget_set_visible(positioned, visible ? TRUE : FALSE);
   gtk_widget_set_visible(child, visible ? TRUE : FALSE);
-  if (visible && gtk_widget_get_parent(child) == host->fixed) {
-    gtk_fixed_move(GTK_FIXED(host->fixed), child, static_cast<gint>(std::round(frame.x)),
+  if (visible && gtk_widget_get_parent(positioned) == host->fixed) {
+    const int w = std::max(0, static_cast<int>(std::round(frame.width)));
+    const int h = std::max(0, static_cast<int>(std::round(frame.height)));
+    gtk_fixed_move(GTK_FIXED(host->fixed), positioned, static_cast<gint>(std::round(frame.x)),
                    static_cast<gint>(std::round(frame.y)));
-    gtk_widget_set_size_request(child, std::max(0, static_cast<int>(std::round(frame.width))),
-                                std::max(0, static_cast<int>(std::round(frame.height))));
+    gtk_widget_set_size_request(positioned, w, h);
+    if (slot_box && gtk_widget_get_parent(child) == slot_box) {
+      gtk_fixed_move(GTK_FIXED(slot_box), child, 0, 0);
+      gtk_widget_set_size_request(child, w, h);
+    }
   }
 }
 

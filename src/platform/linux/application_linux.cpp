@@ -211,6 +211,8 @@ class Application::Impl {
         adw_scheme = 4;
       }
       if (linux_gtk::SetLibadwaitaColorScheme(adw_scheme)) {
+        // Libadwaita owns theme color-scheme; also setting
+        // gtk-application-prefer-dark-theme triggers Adwaita-WARNING.
         return true;
       }
     }
@@ -220,24 +222,53 @@ class Application::Impl {
       return false;
     }
 
-#if GTK_CHECK_VERSION(4, 20, 0)
-    GtkInterfaceColorScheme scheme = GTK_INTERFACE_COLOR_SCHEME_DEFAULT;
-    if (brightness == Brightness::Light) {
-      scheme = GTK_INTERFACE_COLOR_SCHEME_LIGHT;
-    } else if (brightness == Brightness::Dark) {
-      scheme = GTK_INTERFACE_COLOR_SCHEME_DARK;
-    }
-    g_object_set(settings, "gtk-interface-color-scheme", scheme, nullptr);
-    return true;
-#else
     if (brightness == Brightness::System) {
+#if GTK_CHECK_VERSION(4, 20, 0)
+      gtk_settings_reset_property(settings, "gtk-interface-color-scheme");
+#else
       gtk_settings_reset_property(settings, "gtk-application-prefer-dark-theme");
+#endif
+      if (!original_theme_name_.empty()) {
+        g_object_set(settings, "gtk-theme-name", original_theme_name_.c_str(), nullptr);
+        original_theme_name_.clear();
+      }
       return true;
     }
-    const gboolean dark = brightness == Brightness::Dark;
-    g_object_set(settings, "gtk-application-prefer-dark-theme", dark, nullptr);
-    return true;
+
+    const bool want_dark = brightness == Brightness::Dark;
+    if (!want_dark) {
+      // Setting color-scheme=LIGHT / prefer-dark-theme=FALSE is ignored when
+      // gtk-theme-name itself is explicitly a dark variant (e.g. "Adwaita-dark"
+      // or "Yaru-dark"). Switch to the base light theme and remember the
+      // original so Brightness::Dark / Brightness::System can restore it.
+      gchar* theme_name = nullptr;
+      g_object_get(settings, "gtk-theme-name", &theme_name, nullptr);
+      if (theme_name) {
+        const size_t len = std::strlen(theme_name);
+        if (len > 5 && g_ascii_strcasecmp(theme_name + len - 5, "-dark") == 0) {
+          if (original_theme_name_.empty()) {
+            original_theme_name_ = theme_name;
+          }
+          gchar* light_theme_name = g_strndup(theme_name, len - 5);
+          g_object_set(settings, "gtk-theme-name", light_theme_name, nullptr);
+          g_free(light_theme_name);
+        }
+      }
+      g_free(theme_name);
+    } else if (!original_theme_name_.empty()) {
+      g_object_set(settings, "gtk-theme-name", original_theme_name_.c_str(), nullptr);
+      original_theme_name_.clear();
+    }
+
+#if GTK_CHECK_VERSION(4, 20, 0)
+    GtkInterfaceColorScheme scheme =
+        want_dark ? GTK_INTERFACE_COLOR_SCHEME_DARK : GTK_INTERFACE_COLOR_SCHEME_LIGHT;
+    g_object_set(settings, "gtk-interface-color-scheme", scheme, nullptr);
+#else
+    g_object_set(settings, "gtk-application-prefer-dark-theme",
+                 static_cast<gboolean>(want_dark ? TRUE : FALSE), nullptr);
 #endif
+    return true;
 #else
     GtkSettings* settings = gtk_settings_get_default();
     if (!settings) {

@@ -40,7 +40,7 @@ GtkWidget* MakeLabel(const std::string& text) {
   gtk_label_set_line_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
 #endif
   gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
-  gtk_label_set_yalign(GTK_LABEL(label), 0.0f);
+  gtk_label_set_yalign(GTK_LABEL(label), 0.5f);
   return label;
 }
 
@@ -50,6 +50,15 @@ GtkWidget* MakeEntry(const std::string& text, const Platform* platform) {
   if (!entry) {
     return nullptr;
   }
+  // Allow LayoutEngine to size GtkEntry narrower than GTK's default 20-char
+  // minimum (~168px) inside compact HStacks, SecureFields, and Forms.
+#if NATIVEAPI_GTK4
+  gtk_editable_set_width_chars(GTK_EDITABLE(entry), 1);
+  gtk_editable_set_max_width_chars(GTK_EDITABLE(entry), 1);
+#else
+  gtk_entry_set_width_chars(GTK_ENTRY(entry), 1);
+  gtk_entry_set_max_width_chars(GTK_ENTRY(entry), 1);
+#endif
 #if NATIVEAPI_GTK4
   gtk_editable_set_text(GTK_EDITABLE(entry), text.c_str());
 #else
@@ -206,19 +215,13 @@ void ApplyLabelPangoAttributes(Impl& impl) {
         attr->end_index = end;
         pango_attr_list_insert(attrs, attr);
       };
-      if (!run.font_family.empty() && run.font_family != "system-ui") {
-        const char* fam = run.font_family.c_str();
-        if (run.font_family == "monospace" || run.font_family == "ui-monospace") {
-          fam = "monospace";
-        } else if (run.font_family == "serif" || run.font_family == "ui-serif") {
-          fam = "serif";
-        } else if (run.font_family == "sans-serif") {
-          fam = "sans-serif";
-        }
-        attach(pango_attr_family_new(fam));
+      const std::string normalized_family = NormalizeLinuxFontFamily(run.font_family);
+      if (!normalized_family.empty()) {
+        attach(pango_attr_family_new(normalized_family.c_str()));
       }
       if (run.font_size > 0.0) {
-        attach(pango_attr_size_new(static_cast<int>(std::lround(run.font_size * PANGO_SCALE))));
+        attach(pango_attr_size_new_absolute(
+            static_cast<int>(std::lround(run.font_size * PANGO_SCALE))));
       }
       if (run.font_weight > 0) {
         attach(pango_attr_weight_new(

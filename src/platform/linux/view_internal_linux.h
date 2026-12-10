@@ -139,6 +139,29 @@ struct View::Impl::Platform {
   void ScaleImage(int width, int height);
 };
 
+/// Maps cross-platform system UI font aliases (such as "Segoe UI" or "SF Pro")
+/// to empty string so Pango measurement and GTK CSS both inherit the exact same
+/// default GTK theme font, and normalizes generic family aliases.
+inline std::string NormalizeLinuxFontFamily(const std::string& family) {
+  if (family.empty() || family == "system-ui" || family == "-apple-system" ||
+      family == "BlinkMacSystemFont" || family == "Segoe UI" || family == "SF Pro" ||
+      family == "SF Pro Text" || family == "SF Pro Display" || family == ".AppleSystemUIFont") {
+    return "";
+  }
+  if (family == "monospace" || family == "ui-monospace" || family == "Consolas" ||
+      family == "SF Mono" || family == "Menlo" || family == "Courier New") {
+    return "monospace";
+  }
+  if (family == "serif" || family == "ui-serif" || family == "Georgia" ||
+      family == "New York" || family == "Times New Roman") {
+    return "serif";
+  }
+  if (family == "sans-serif" || family == "ui-sans-serif") {
+    return "sans-serif";
+  }
+  return family;
+}
+
 /// Disconnects `id` from `instance` if it is still connected, and zeroes it.
 inline void DisconnectSignal(gpointer instance, gulong& id) {
   if (instance && id != 0 && g_signal_handler_is_connected(instance, id)) {

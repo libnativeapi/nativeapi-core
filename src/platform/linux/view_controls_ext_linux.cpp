@@ -25,7 +25,7 @@ ViewInternal::NativeControl Adopt(GtkWidget* widget) {
   }
   g_object_ref_sink(widget);
 #if !NATIVEAPI_GTK4
-  gtk_widget_show(widget);
+  gtk_widget_show_all(widget);
 #endif
   return ViewInternal::NativeControl{widget};
 }

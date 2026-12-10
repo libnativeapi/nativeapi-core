@@ -938,7 +938,18 @@ Size Window::GetSize() const {
 
 void Window::SetContentSize(Size size) { SetSize(size, false); }
 
-Size Window::GetContentSize() const { return GetSize(); }
+Size Window::GetContentSize() const {
+  if (pimpl_->widget_ && GTK_IS_WINDOW(pimpl_->widget_)) {
+    if (GtkWidget* child = gtk_window_get_child(GTK_WINDOW(pimpl_->widget_))) {
+      const int w = gtk_widget_get_width(child);
+      const int h = gtk_widget_get_height(child);
+      if (w > 0 && h > 0) {
+        return {static_cast<double>(w), static_cast<double>(h)};
+      }
+    }
+  }
+  return GetSize();
+}
 
 void Window::SetContentBounds(Rectangle bounds) { SetBounds(bounds); }
 
@@ -4049,13 +4060,15 @@ void Window::Center() {
 
   // Get the screen size
   GdkDisplay* display = gdk_window_get_display(pimpl_->gdk_window_);
-  GdkMonitor* monitor = gdk_display_get_primary_monitor(display);
-  if (!monitor) {
-    // Fallback to first monitor if no primary monitor is found
+  GdkMonitor* monitor = (display && GDK_IS_DISPLAY(display))
+                            ? gdk_display_get_primary_monitor(display)
+                            : nullptr;
+  if (!monitor && display && GDK_IS_DISPLAY(display) && gdk_display_get_n_monitors(display) > 0) {
+    // Fallback to first monitor if no primary monitor is found (e.g. Wayland).
     monitor = gdk_display_get_monitor(display, 0);
   }
 
-  if (monitor) {
+  if (monitor && GDK_IS_MONITOR(monitor)) {
     GdkRectangle geometry;
     gdk_monitor_get_geometry(monitor, &geometry);
 

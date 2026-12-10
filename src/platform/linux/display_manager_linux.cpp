@@ -51,11 +51,11 @@ bool DisplayManager::EnumerateNativeDisplays(std::vector<NativeDisplayInfo>& nat
   }
   return true;
 #else
-  GdkMonitor* primary = gdk_display_get_primary_monitor(display);
-  int monitor_count = gdk_display_get_n_monitors(display);
+  GdkMonitor* primary = GDK_IS_DISPLAY(display) ? gdk_display_get_primary_monitor(display) : nullptr;
+  int monitor_count = GDK_IS_DISPLAY(display) ? gdk_display_get_n_monitors(display) : 0;
   for (int i = 0; i < monitor_count; ++i) {
     GdkMonitor* monitor = gdk_display_get_monitor(display, i);
-    if (!monitor) {
+    if (!monitor || !GDK_IS_MONITOR(monitor)) {
       continue;
     }
     // A GdkMonitor object is stable for as long as the monitor stays

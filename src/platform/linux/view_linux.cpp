@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <pango/pangocairo.h>
 #include <string>
 
@@ -22,14 +23,34 @@ bool View::Impl::RequestNativeUpdate() {
 }
 
 Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
-  PangoFontMap* font_map = pango_cairo_font_map_get_default();
-  PangoContext* context = font_map ? pango_font_map_create_context(font_map) : nullptr;
+  PangoContext* context = nullptr;
+  bool owns_context = false;
+#if NATIVEAPI_GTK4
+  if (gtk_is_initialized()) {
+    // GTK 4.16+ GtkLabel disables glyph position rounding (subpixel metrics),
+    // which a bare pango_cairo_font_map context does not match. Borrowing a
+    // cached GtkLabel's PangoContext measures with identical font options.
+    static GtkWidget* probe_label = nullptr;
+    if (!probe_label) {
+      probe_label = gtk_label_new(nullptr);
+      g_object_ref_sink(probe_label);
+    }
+    context = gtk_widget_get_pango_context(probe_label);
+  }
+#endif
+  if (!context) {
+    PangoFontMap* font_map = pango_cairo_font_map_get_default();
+    context = font_map ? pango_font_map_create_context(font_map) : nullptr;
+    owns_context = true;
+  }
   if (!context) {
     return MeasureTextFallback(text, options);
   }
   PangoLayout* layout = pango_layout_new(context);
   if (!layout) {
-    g_object_unref(context);
+    if (owns_context) {
+      g_object_unref(context);
+    }
     return MeasureTextFallback(text, options);
   }
 
@@ -45,22 +66,17 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
   if (!desc) {
     desc = pango_font_description_new();
     pango_font_description_set_family(desc, "Sans");
-    pango_font_description_set_size(desc, 10 * PANGO_SCALE);
+    pango_font_description_set_absolute_size(desc, 13 * PANGO_SCALE);
   }
 
-  if (!options.font_family.empty() && options.font_family != "system-ui") {
-    if (options.font_family == "monospace" || options.font_family == "ui-monospace") {
-      pango_font_description_set_family(desc, "monospace");
-    } else if (options.font_family == "serif" || options.font_family == "ui-serif") {
-      pango_font_description_set_family(desc, "serif");
-    } else if (options.font_family == "sans-serif") {
-      pango_font_description_set_family(desc, "sans-serif");
-    } else {
-      pango_font_description_set_family(desc, options.font_family.c_str());
-    }
+  const std::string normalized_family = NormalizeLinuxFontFamily(options.font_family);
+  if (!normalized_family.empty()) {
+    pango_font_description_set_family(desc, normalized_family.c_str());
   }
   if (options.font_size > 0.0) {
-    pango_font_description_set_size(
+    // NativeAPI font_size is in logical pixels (DIPs), matching CSS `px` and
+    // SwiftUI logical points; Pango `set_size` would inflate by 96/72 (1.333x).
+    pango_font_description_set_absolute_size(
         desc, static_cast<gint>(std::lround(options.font_size * PANGO_SCALE)));
   }
   pango_font_description_set_weight(desc, static_cast<PangoWeight>(options.font_weight));
@@ -119,16 +135,215 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
     result.width = std::max(0.0, static_cast<double>(logical.width) / PANGO_SCALE);
     result.height = std::max(0.0, static_cast<double>(logical.height) / PANGO_SCALE);
   }
+  if (result.width > 0.0) {
+    result.width = std::ceil(result.width) + 3.0;
+    if (options.max_width > 0.0 && result.width > options.max_width) {
+      result.width = options.max_width;
+    }
+  }
+  if (result.height > 0.0) {
+    result.height = std::ceil(result.height);
+  }
 
   pango_font_description_free(desc);
   g_object_unref(layout);
-  g_object_unref(context);
+  if (owns_context) {
+    g_object_unref(context);
+  }
   return result;
 }
 
 namespace {
 
 using Impl = ViewInternal::Impl;
+
+/// Set on the GTK wrapper widget (NativeApiRootBox or GtkOverlay) this library
+/// installs as a GtkWindow's child to point at its inner root GtkFixed.
+const char* kContentFixedKey = "nativeapi-content-fixed";
+
+#if NATIVEAPI_GTK4
+/// Single-child container wrapping the window's root GtkFixed so GTK 4 does
+/// not lock the GtkWindow's minimum size to the bounding box of all positioned
+/// children. Layer 3 re-layouts children whenever the window resizes.
+struct _NativeApiRootBox {
+  GtkWidget parent_instance;
+  GtkWidget* child;
+};
+
+struct _NativeApiRootBoxClass {
+  GtkWidgetClass parent_class;
+};
+
+using NativeApiRootBox = _NativeApiRootBox;
+using NativeApiRootBoxClass = _NativeApiRootBoxClass;
+
+G_DEFINE_TYPE(NativeApiRootBox, nativeapi_root_box, GTK_TYPE_WIDGET)
+
+static void nativeapi_root_box_measure(GtkWidget* /*widget*/,
+                                       GtkOrientation /*orientation*/,
+                                       int /*for_size*/,
+                                       int* minimum,
+                                       int* natural,
+                                       int* minimum_baseline,
+                                       int* natural_baseline) {
+  if (minimum) *minimum = 0;
+  if (natural) *natural = 0;
+  if (minimum_baseline) *minimum_baseline = -1;
+  if (natural_baseline) *natural_baseline = -1;
+}
+
+static void nativeapi_root_box_size_allocate(GtkWidget* widget,
+                                             int width,
+                                             int height,
+                                             int baseline) {
+  auto* self = reinterpret_cast<NativeApiRootBox*>(widget);
+  if (!self->child || !gtk_widget_should_layout(self->child)) {
+    return;
+  }
+  int min_w = 0;
+  int nat_w = 0;
+  int min_h = 0;
+  int nat_h = 0;
+  gtk_widget_measure(self->child, GTK_ORIENTATION_HORIZONTAL, -1, &min_w, &nat_w, nullptr,
+                     nullptr);
+  gtk_widget_measure(self->child, GTK_ORIENTATION_VERTICAL, -1, &min_h, &nat_h, nullptr, nullptr);
+  gtk_widget_allocate(self->child, std::max(width, min_w), std::max(height, min_h), baseline,
+                      nullptr);
+}
+
+static void nativeapi_root_box_dispose(GObject* object) {
+  auto* self = reinterpret_cast<NativeApiRootBox*>(object);
+  if (self->child) {
+    gtk_widget_unparent(self->child);
+    self->child = nullptr;
+  }
+  G_OBJECT_CLASS(nativeapi_root_box_parent_class)->dispose(object);
+}
+
+static void nativeapi_root_box_class_init(NativeApiRootBoxClass* klass) {
+  GObjectClass* object_class = G_OBJECT_CLASS(klass);
+  object_class->dispose = nativeapi_root_box_dispose;
+
+  GtkWidgetClass* widget_class = GTK_WIDGET_CLASS(klass);
+  widget_class->measure = nativeapi_root_box_measure;
+  widget_class->size_allocate = nativeapi_root_box_size_allocate;
+}
+
+static void nativeapi_root_box_init(NativeApiRootBox* self) {
+  self->child = nullptr;
+  gtk_widget_set_overflow(GTK_WIDGET(self), GTK_OVERFLOW_HIDDEN);
+}
+
+GtkWidget* MakeNativeApiRootBox(GtkWidget* child) {
+  auto* self =
+      reinterpret_cast<NativeApiRootBox*>(g_object_new(nativeapi_root_box_get_type(), nullptr));
+  self->child = child;
+  if (child) {
+    gtk_widget_set_parent(child, GTK_WIDGET(self));
+  }
+  return GTK_WIDGET(self);
+}
+
+GtkWidget* RootSizeWidget(GtkWidget* widget) {
+  GtkWidget* parent = widget ? gtk_widget_get_parent(widget) : nullptr;
+  if (parent && g_object_get_data(G_OBJECT(parent), kContentFixedKey) == widget) {
+    return parent;
+  }
+  return widget;
+}
+
+const char* const kClipRadiusKey = "nativeapi.clip_radius";
+
+void GetFixedPosition(GtkWidget* child, int* x, int* y);
+
+// GtkFixed subclass that enforces clip_to_bounds at the requested frame size
+// even when an oversized or CSS-scaled child (e.g. a scaled emoji halo) forces
+// allocation or post-transform visuals outside its requested clip rect.
+struct _NativeApiFixed {
+  GtkFixed parent_instance;
+};
+
+struct _NativeApiFixedClass {
+  GtkFixedClass parent_class;
+};
+
+using NativeApiFixed = _NativeApiFixed;
+using NativeApiFixedClass = _NativeApiFixedClass;
+
+G_DEFINE_TYPE(NativeApiFixed, nativeapi_fixed, GTK_TYPE_FIXED)
+
+static double GetWidgetClipRadius(GtkWidget* widget) {
+  if (!widget) return 0.0;
+  const auto bits = reinterpret_cast<uintptr_t>(g_object_get_data(G_OBJECT(widget), kClipRadiusKey));
+  return static_cast<double>(bits) / 100.0;
+}
+
+static void PushWidgetClip(GtkSnapshot* snapshot, float x, float y, float w, float h, double r_in) {
+  const float r = static_cast<float>(std::max(0.0, std::min(r_in, std::min<double>(w, h) * 0.5)));
+  graphene_rect_t bounds = GRAPHENE_RECT_INIT(x, y, w, h);
+  if (r > 0.0f) {
+    GskRoundedRect rr;
+    gsk_rounded_rect_init_from_rect(&rr, &bounds, r);
+    gtk_snapshot_push_rounded_clip(snapshot, &rr);
+  } else {
+    gtk_snapshot_push_clip(snapshot, &bounds);
+  }
+}
+
+static void nativeapi_fixed_snapshot(GtkWidget* widget, GtkSnapshot* snapshot) {
+  bool pushed_self = false;
+  if (gtk_widget_get_overflow(widget) == GTK_OVERFLOW_HIDDEN) {
+    int req_w = -1;
+    int req_h = -1;
+    gtk_widget_get_size_request(widget, &req_w, &req_h);
+    const int alloc_w = gtk_widget_get_width(widget);
+    const int alloc_h = gtk_widget_get_height(widget);
+    if ((req_w >= 0 && req_w < alloc_w) || (req_h >= 0 && req_h < alloc_h)) {
+      const float clip_w =
+          static_cast<float>(req_w >= 0 ? std::min(req_w, alloc_w) : alloc_w);
+      const float clip_h =
+          static_cast<float>(req_h >= 0 ? std::min(req_h, alloc_h) : alloc_h);
+      PushWidgetClip(snapshot, 0.0f, 0.0f, clip_w, clip_h, GetWidgetClipRadius(widget));
+      pushed_self = true;
+    }
+  }
+  for (GtkWidget* child = gtk_widget_get_first_child(widget); child != nullptr;
+       child = gtk_widget_get_next_sibling(child)) {
+    bool pushed_child = false;
+    if (gtk_widget_get_overflow(child) == GTK_OVERFLOW_HIDDEN) {
+      int cw = -1;
+      int ch = -1;
+      gtk_widget_get_size_request(child, &cw, &ch);
+      if (cw >= 0 && ch >= 0) {
+        int cx = 0;
+        int cy = 0;
+        GetFixedPosition(child, &cx, &cy);
+        PushWidgetClip(snapshot, static_cast<float>(cx), static_cast<float>(cy),
+                       static_cast<float>(cw), static_cast<float>(ch), GetWidgetClipRadius(child));
+        pushed_child = true;
+      }
+    }
+    gtk_widget_snapshot_child(widget, child, snapshot);
+    if (pushed_child) {
+      gtk_snapshot_pop(snapshot);
+    }
+  }
+  if (pushed_self) {
+    gtk_snapshot_pop(snapshot);
+  }
+}
+
+static void nativeapi_fixed_class_init(NativeApiFixedClass* klass) {
+  GtkWidgetClass* widget_class = GTK_WIDGET_CLASS(klass);
+  widget_class->snapshot = nativeapi_fixed_snapshot;
+}
+
+static void nativeapi_fixed_init(NativeApiFixed*) {}
+
+GtkWidget* MakeNativeApiFixed() {
+  return GTK_WIDGET(g_object_new(nativeapi_fixed_get_type(), nullptr));
+}
+#endif
 
 /// Whether GTK has allocated `widget` yet: a fresh widget carries the
 /// placeholder allocation {-1, -1, 1, 1} on GTK 3, or 0x0 on GTK 4.
@@ -456,24 +671,24 @@ gboolean OnScroll(GtkEventControllerScroll* controller, gdouble dx, gdouble dy, 
 
 gboolean OnKeyPressed(GtkEventControllerKey*,
                       guint keyval,
-                      guint keycode,
+                      guint /*keycode*/,
                       GdkModifierType state,
                       gpointer data) {
   auto* impl = static_cast<Impl*>(data);
   auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
-  impl->Emit(ViewKeyEvent(impl->id, static_cast<int>(keycode), true, FromGdkModifiers(state),
+  impl->Emit(ViewKeyEvent(impl->id, static_cast<int>(keyval), true, FromGdkModifiers(state),
                           KeyvalToUtf8(keyval)));
   return FALSE;
 }
 
 void OnKeyReleased(GtkEventControllerKey*,
                    guint keyval,
-                   guint keycode,
+                   guint /*keycode*/,
                    GdkModifierType state,
                    gpointer data) {
   auto* impl = static_cast<Impl*>(data);
   auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
-  impl->Emit(ViewKeyEvent(impl->id, static_cast<int>(keycode), false, FromGdkModifiers(state),
+  impl->Emit(ViewKeyEvent(impl->id, static_cast<int>(keyval), false, FromGdkModifiers(state),
                           KeyvalToUtf8(keyval)));
 }
 #else
@@ -626,7 +841,7 @@ gboolean OnKeyPressEvent(GtkWidget*, GdkEventKey* event, gpointer data) {
     return FALSE;
   }
   auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
-  impl->Emit(ViewKeyEvent(impl->id, static_cast<int>(event->hardware_keycode), true,
+  impl->Emit(ViewKeyEvent(impl->id, static_cast<int>(event->keyval), true,
                           FromGdkModifiers(event->state), KeyvalToUtf8(event->keyval)));
   return FALSE;
 }
@@ -637,7 +852,7 @@ gboolean OnKeyReleaseEvent(GtkWidget*, GdkEventKey* event, gpointer data) {
     return FALSE;
   }
   auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
-  impl->Emit(ViewKeyEvent(impl->id, static_cast<int>(event->hardware_keycode), false,
+  impl->Emit(ViewKeyEvent(impl->id, static_cast<int>(event->keyval), false,
                           FromGdkModifiers(event->state), KeyvalToUtf8(event->keyval)));
   return FALSE;
 }
@@ -654,8 +869,9 @@ gboolean RelayoutRootWhenIdle(gpointer data) {
 gboolean OnRootResizeTick(GtkWidget* widget, GdkFrameClock*, gpointer data) {
   auto* impl = static_cast<Impl*>(data);
   auto& platform = *impl->platform;
-  const int width = gtk_widget_get_width(widget);
-  const int height = gtk_widget_get_height(widget);
+  GtkWidget* size_widget = RootSizeWidget(widget);
+  const int width = gtk_widget_get_width(size_widget);
+  const int height = gtk_widget_get_height(size_widget);
   if ((width > 0 || height > 0) && (width != platform.last_width || height != platform.last_height)) {
     platform.last_width = width;
     platform.last_height = height;
@@ -862,6 +1078,7 @@ void View::Impl::Platform::HookControl() {
   gtk_widget_add_controller(widget, scroll_controller);
 
   key_controller = gtk_event_controller_key_new();
+  gtk_event_controller_set_propagation_phase(key_controller, GTK_PHASE_CAPTURE);
   g_signal_connect(key_controller, "key-pressed", G_CALLBACK(OnKeyPressed), impl);
   g_signal_connect(key_controller, "key-released", G_CALLBACK(OnKeyReleased), impl);
   gtk_widget_add_controller(widget, key_controller);
@@ -1013,17 +1230,17 @@ void View::Impl::Platform::ApplyCss() {
 
   std::string font_declarations;
   if (font_size > 0.0) {
-    font_declarations += "font-size: " + FormatDouble(font_size) + "pt; ";
+    font_declarations += "font-size: " + FormatDouble(font_size) + "px; ";
   }
-  if (font_family && !font_family->empty() && *font_family != "system-ui") {
-    if (*font_family == "monospace" || *font_family == "ui-monospace") {
-      font_declarations += "font-family: monospace; ";
-    } else if (*font_family == "sans-serif") {
-      font_declarations += "font-family: sans-serif; ";
-    } else if (*font_family == "serif" || *font_family == "ui-serif") {
-      font_declarations += "font-family: serif; ";
-    } else {
-      font_declarations += "font-family: \"" + EscapeCssString(*font_family) + "\"; ";
+  if (font_family) {
+    const std::string normalized_family = NormalizeLinuxFontFamily(*font_family);
+    if (!normalized_family.empty()) {
+      if (normalized_family == "monospace" || normalized_family == "sans-serif" ||
+          normalized_family == "serif") {
+        font_declarations += "font-family: " + normalized_family + "; ";
+      } else {
+        font_declarations += "font-family: \"" + EscapeCssString(normalized_family) + "\"; ";
+      }
     }
   }
   if (font_weight > 0) {
@@ -1039,22 +1256,38 @@ void View::Impl::Platform::ApplyCss() {
     declarations +=
         "border: none; box-shadow: none; outline: none; padding: 0; min-height: 0; min-width: 0; ";
   }
-  if (background_color.a != 0) {
-    // Themes paint buttons and entries with a gradient image; drop it or the
-    // colour never shows.
-    declarations +=
-        "background-color: " + ToCssRgba(background_color) + "; background-image: none; ";
-  } else if (unbordered_field) {
-    declarations += "background-color: transparent; background-image: none; ";
+  // GTK 4 GtkDrawingArea renders CSS box background/border/radius BEFORE
+  // draw_func, which turns filled SF Symbol icons into solid squares and
+  // capsules into sharp rectangles. CanvasView paints its own fills & strokes.
+  const bool is_drawing_area = GTK_IS_DRAWING_AREA(target);
+  const bool is_switch = GTK_IS_SWITCH(target);
+  std::string switch_checked_css;
+  if (!is_drawing_area) {
+    if (is_switch) {
+      if (background_color.a != 0) {
+        const gchar* name = gtk_widget_get_name(target);
+        const std::string selector = std::string("#") + (name ? name : "");
+        switch_checked_css = selector + ":checked { background-color: " +
+                             ToCssRgba(background_color) + "; background-image: none; }";
+      }
+    } else if (background_color.a != 0) {
+      // Themes paint buttons and entries with a gradient image; drop it or the
+      // colour never shows.
+      declarations +=
+          "background-color: " + ToCssRgba(background_color) + "; background-image: none; ";
+    } else if (unbordered_field) {
+      declarations += "background-color: transparent; background-image: none; ";
+    }
+    if (impl->border_width > 0.0 && impl->border_color.a != 0) {
+      declarations += "border: " + FormatDouble(impl->border_width) + "px solid " +
+                      ToCssRgba(impl->border_color) + "; ";
+    }
+    if (impl->corner_radius > 0.0) {
+      declarations += "border-radius: " + FormatDouble(impl->corner_radius) + "px; ";
+    }
   }
-  if (impl->border_width > 0.0 && impl->border_color.a != 0) {
-    declarations += "border: " + FormatDouble(impl->border_width) + "px solid " +
-                    ToCssRgba(impl->border_color) + "; ";
-  }
-  if (impl->corner_radius > 0.0) {
-    declarations += "border-radius: " + FormatDouble(impl->corner_radius) + "px; ";
-  }
-  if (impl->has_shadow && impl->shadow_color.a != 0) {
+  if (impl->has_shadow && impl->shadow_color.a != 0 &&
+      (background_color.a != 0 || impl->corner_radius > 0.0)) {
     declarations += "box-shadow: " + FormatDouble(impl->shadow_offset_x) + "px " +
                     FormatDouble(impl->shadow_offset_y) + "px " +
                     FormatDouble(impl->shadow_radius) + "px " +
@@ -1074,6 +1307,12 @@ void View::Impl::Platform::ApplyCss() {
     // "<name> text" reaches the text node a GtkTextView draws its contents in;
     // it matches nothing on the other controls.
     css = selector + ", " + selector + " text { " + declarations + "}";
+  }
+  if (!switch_checked_css.empty()) {
+    if (!css.empty()) {
+      css += " ";
+    }
+    css += switch_checked_css;
   }
   if (ph_target && !font_declarations.empty()) {
     if (!css.empty()) {
@@ -1367,7 +1606,11 @@ View::Impl::~Impl() {
 }
 
 void* View::Impl::CreateNativeContainer() {
+#if NATIVEAPI_GTK4
+  GtkWidget* fixed = MakeNativeApiFixed();
+#else
   GtkWidget* fixed = gtk_fixed_new();
+#endif
   if (!fixed) {
     return nullptr;
   }
@@ -1403,9 +1646,10 @@ Rectangle View::Impl::GetNativeFrame() const {
   }
   if (is_root) {
 #if NATIVEAPI_GTK4
-    int width = gtk_widget_get_width(widget);
-    int height = gtk_widget_get_height(widget);
-    if (!IsAllocated(widget)) {
+    GtkWidget* size_widget = RootSizeWidget(widget);
+    int width = gtk_widget_get_width(size_widget);
+    int height = gtk_widget_get_height(size_widget);
+    if (!IsAllocated(size_widget)) {
       width = 0;
       height = 0;
       GtkRoot* root = gtk_widget_get_root(widget);
@@ -1531,14 +1775,49 @@ Size View::Impl::GetNativeIntrinsicSize() const {
   if (has_request) {
     gtk_widget_set_size_request(widget, -1, -1);
   }
-  GtkRequisition minimum;
-  GtkRequisition natural;
+  GtkRequisition minimum{};
+  GtkRequisition natural{};
+  // Detached probe widgets (not inside any GtkWindow) miss the active desktop
+  // theme's CSS (e.g. GtkDropDown / GtkComboBoxText button padding + arrow).
+  // Temporarily host detached widgets inside a hidden top-level GtkWindow so
+  // GTK 4 and GTK 3 resolve true themed size.
+  GtkWidget* temp_probe_fixed = nullptr;
+  if (!gtk_widget_get_parent(widget) && !GTK_IS_WINDOW(widget)) {
+    static GtkWidget* probe_window = nullptr;
+    static GtkWidget* probe_fixed = nullptr;
+    if (!probe_window) {
+#if NATIVEAPI_GTK4
+      probe_window = gtk_window_new();
+      probe_fixed = gtk_fixed_new();
+      gtk_window_set_child(GTK_WINDOW(probe_window), probe_fixed);
+#else
+      probe_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+      probe_fixed = gtk_fixed_new();
+      gtk_container_add(GTK_CONTAINER(probe_window), probe_fixed);
+      gtk_widget_show(probe_fixed);
+#endif
+    }
+    if (probe_fixed && GTK_IS_FIXED(probe_fixed)) {
+      gtk_fixed_put(GTK_FIXED(probe_fixed), widget, 0, 0);
+#if !NATIVEAPI_GTK4
+      gtk_widget_show_all(widget);
+#endif
+      temp_probe_fixed = probe_fixed;
+    }
+  }
   gtk_widget_get_preferred_size(widget, &minimum, &natural);
+  if (temp_probe_fixed) {
+#if NATIVEAPI_GTK4
+    gtk_fixed_remove(GTK_FIXED(temp_probe_fixed), widget);
+#else
+    gtk_container_remove(GTK_CONTAINER(temp_probe_fixed), widget);
+#endif
+  }
   if (has_request) {
     gtk_widget_set_size_request(widget, request_width, request_height);
   }
-  return Size{static_cast<double>(std::max(0, natural.width)),
-              static_cast<double>(std::max(0, natural.height))};
+  return Size{static_cast<double>(std::max({0, minimum.width, natural.width})),
+              static_cast<double>(std::max({0, minimum.height, natural.height}))};
 }
 
 void View::Impl::AddNativeSubview(Impl& child, size_t index) {
@@ -1614,10 +1893,18 @@ void View::Impl::SetNativeBorder(Color, double) {
   gtk_widget_queue_draw(platform->widget);
 }
 
-void View::Impl::SetNativeCornerRadius(double) {
+void View::Impl::SetNativeCornerRadius(double radius) {
   if (!platform->widget) {
     return;
   }
+#if NATIVEAPI_GTK4
+  const auto encoded = static_cast<uintptr_t>(
+      std::llround(std::max(0.0, std::min(radius, 100000.0)) * 100.0));
+  g_object_set_data(G_OBJECT(platform->widget), kClipRadiusKey,
+                    reinterpret_cast<gpointer>(encoded));
+#else
+  (void)radius;
+#endif
   platform->ApplyCss();
   gtk_widget_queue_draw(platform->widget);
 }
@@ -1790,18 +2077,12 @@ ViewBackend View::GetDefaultBackend() {
 // Window::GetContentView
 // ---------------------------------------------------------------------------
 
-namespace {
-
-/// Set on the GtkOverlay this library installs to point at its GtkFixed.
-const char* kContentFixedKey = "nativeapi-content-fixed";
-
-}  // namespace
-
 // The root view is a GtkFixed that fills the window. A GtkWindow is a GtkBin
 // with a single child, and what that child is depends on who made the window:
 //
 // - A window this library created has no child: a GtkFixed is added as the
-//   content and the root view wraps it.
+//   content (wrapped in NativeApiRootBox on GTK 4 so child frames do not lock
+//   the window's minimum size) and the root view wraps it.
 // - The child is already a GtkFixed: it is wrapped as is (the case above on a
 //   second call, or a host that chose a GtkFixed itself).
 // - The child is a host framework's widget (a Flutter FlView, say): it is moved
@@ -1829,7 +2110,9 @@ std::shared_ptr<View> Window::GetContentView() const {
       return nullptr;
     }
 #if NATIVEAPI_GTK4
-    gtk_window_set_child(GTK_WINDOW(window), fixed);
+    GtkWidget* root_box = MakeNativeApiRootBox(fixed);
+    g_object_set_data(G_OBJECT(root_box), kContentFixedKey, fixed);
+    gtk_window_set_child(GTK_WINDOW(window), root_box);
 #else
     gtk_container_add(GTK_CONTAINER(window), fixed);
     gtk_widget_show(fixed);

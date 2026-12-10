@@ -21,7 +21,7 @@ class Display::Impl {
   // Let GDK clear the pointer so the getters below report defaults instead of
   // reading freed memory.
   void SetMonitor(GdkMonitor* monitor) {
-    if (!monitor) {
+    if (!monitor || !GDK_IS_MONITOR(monitor)) {
       return;
     }
     gdk_monitor_ = monitor;
@@ -71,7 +71,7 @@ Size Display::GetSize() const {
 }
 
 Rectangle Display::GetWorkArea() const {
-  if (!pimpl_->gdk_monitor_)
+  if (!pimpl_->gdk_monitor_ || !GDK_IS_MONITOR(pimpl_->gdk_monitor_))
     return {0.0, 0.0, 0.0, 0.0};
   GdkRectangle workarea{};
 #if NATIVEAPI_GTK4
@@ -85,16 +85,16 @@ Rectangle Display::GetWorkArea() const {
 }
 
 double Display::GetScaleFactor() const {
-  if (!pimpl_->gdk_monitor_)
+  if (!pimpl_->gdk_monitor_ || !GDK_IS_MONITOR(pimpl_->gdk_monitor_))
     return 1.0;
   return gdk_monitor_get_scale_factor(pimpl_->gdk_monitor_);
 }
 
 bool Display::IsPrimary() const {
-  if (!pimpl_->gdk_monitor_)
+  if (!pimpl_->gdk_monitor_ || !GDK_IS_MONITOR(pimpl_->gdk_monitor_))
     return false;
   GdkDisplay* display = gdk_monitor_get_display(pimpl_->gdk_monitor_);
-  if (!display)
+  if (!display || !GDK_IS_DISPLAY(display))
     return false;
 #if NATIVEAPI_GTK4
   GListModel* monitors = gdk_display_get_monitors(display);
@@ -107,12 +107,12 @@ bool Display::IsPrimary() const {
   return primary;
 #else
   GdkMonitor* primary = gdk_display_get_primary_monitor(display);
-  if (!primary) {
+  if (!primary && gdk_display_get_n_monitors(display) > 0) {
     // Wayland has no notion of a primary monitor; match the first-monitor
     // convention DisplayManager::EnumerateNativeDisplays() uses.
     primary = gdk_display_get_monitor(display, 0);
   }
-  return primary == pimpl_->gdk_monitor_;
+  return primary != nullptr && primary == pimpl_->gdk_monitor_;
 #endif
 }
 
