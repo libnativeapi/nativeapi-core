@@ -928,15 +928,15 @@ static void UpdateFrameRendering(HWND hwnd, bool keep_content) {
   const bool hidden = GetPropW(hwnd, kTitleBarHiddenProperty) != nullptr;
   const bool shadow = GetPropW(hwnd, kNoShadowProperty) == nullptr;
 #ifdef NATIVEAPI_ENABLE_WINUI3
-  // WinUI 3 OverlappedPresenter removes the border/titlebar on explicit
-  // frameless windows; keep DWM non-client rendering enabled when shadow or
-  // translucency is wanted so Windows 11 draws rounded corners + Fluent shadow
-  // or composites transparent XAML Islands cleanly instead of an opaque frame.
+  // Keep DWM non-client rendering enabled for both TitleBarStyle::Hidden and
+  // explicit frameless WinUI 3 windows whenever shadow or translucency is
+  // wanted, so Windows 11 draws hardware rounded corners, 1px DWM border, and
+  // Fluent shadow cleanly instead of disabling DWM or falling back to a classic
+  // square frame with shape_shadow.
   const bool translucent = GetPropW(hwnd, kTranslucentBackgroundProperty) != nullptr;
   const bool compositor =
       !hidden || translucent ||
-      (shadow && GetPropW(hwnd, kExplicitFramelessProperty) != nullptr &&
-       !GetPropW(hwnd, kShapedProperty) && !GetPropW(hwnd, shape_shadow::kConfig));
+      (shadow && !GetPropW(hwnd, kShapedProperty) && !GetPropW(hwnd, shape_shadow::kConfig));
 #else
   const bool compositor = !hidden || (shadow && !(GetPropW(hwnd, kExplicitFramelessProperty) ||
                                                   GetPropW(hwnd, kShapedProperty) ||

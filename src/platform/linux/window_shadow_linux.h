@@ -78,7 +78,8 @@ inline void ApplyCss(GtkWidget* widget, State* state) {
   }
   std::string css;
   if (!state->enabled) {
-    css = "window { box-shadow: none; }";
+    css =
+        "window, window.csd { box-shadow: none; border-radius: 0; outline: none; }";
   } else if (state->custom) {
     const auto& s = *state->custom;
     const auto c = s.GetColor();
@@ -91,6 +92,22 @@ inline void ApplyCss(GtkWidget* widget, State* state) {
           std::to_string(static_cast<int>(off.y)) + "px " +
           std::to_string(static_cast<int>(blur)) + "px rgba(" + std::to_string(c.r) + "," +
           std::to_string(c.g) + "," + std::to_string(c.b) + "," + alpha_buf + "); }";
+  } else {
+    // Ensure custom-titlebar CSD windows always carry crisp GNOME/Adwaita-style
+    // rounded corners, subtle 1px border separation on light backgrounds, and
+    // soft drop shadow (flattening automatically when maximized/fullscreen/tiled).
+    css =
+        "window.csd:not(.maximized):not(.fullscreen):not(.tiled) {"
+        "  border-radius: 12px;"
+        "  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.16), 0 0 0 1px rgba(0, 0, 0, 0.12);"
+        "}"
+        "window.csd:backdrop:not(.maximized):not(.fullscreen):not(.tiled) {"
+        "  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.10), 0 0 0 1px rgba(0, 0, 0, 0.09);"
+        "}"
+        "window.csd.maximized, window.csd.fullscreen, window.csd.tiled {"
+        "  border-radius: 0;"
+        "  box-shadow: none;"
+        "}";
   }
   G_GNUC_BEGIN_IGNORE_DEPRECATIONS
   gtk_css_provider_load_from_data(state->css_provider, css.c_str(), -1);

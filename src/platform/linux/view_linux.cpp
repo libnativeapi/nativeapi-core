@@ -2335,7 +2335,20 @@ void View::Impl::NativeFocus() {
 
 void View::Impl::NativeBlur() {
   GtkWidget* focusable = platform->FocusWidget();
-  if (!focusable || !IsNativeFocused()) {
+  if (!focusable) {
+    return;
+  }
+  if (!IsNativeFocused()) {
+#if NATIVEAPI_GTK4
+    // Blurring a container/root view clears focus from any focused descendant.
+    GtkRoot* root = gtk_widget_get_root(focusable);
+    if (root && GTK_IS_WINDOW(root)) {
+      GtkWidget* current = gtk_window_get_focus(GTK_WINDOW(root));
+      if (current && (current == focusable || gtk_widget_is_ancestor(current, focusable))) {
+        gtk_window_set_focus(GTK_WINDOW(root), nullptr);
+      }
+    }
+#endif
     return;
   }
 #if NATIVEAPI_GTK4

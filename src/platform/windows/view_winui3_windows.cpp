@@ -1800,7 +1800,10 @@ void XamlView::Focus() {
 }
 
 void XamlView::Blur() {
-  if (!IsFocused()) return;
+  auto& s = *state_;
+  // Blurring a container/root view clears focus from any descendant XAML control
+  // (e.g., when presenting a modal overlay over the window).
+  if (s.FocusTarget() && !IsFocused()) return;
   // XAML cannot focus "nothing": hand the keyboard focus from the island (the
   // Win32 focus is on it while a XAML control has the XAML focus) back to the
   // window that hosts it.
@@ -2244,18 +2247,30 @@ void XamlView::SetFontSize(double size) {
   s.impl->InvalidateIntrinsicSize();
 }
 
+namespace {
+bool IsWindowsSystemUIFont(const std::string& family) {
+  return family.empty() || family == "system-ui" || family == "-apple-system" ||
+         family == "BlinkMacSystemFont" || family == "sans-serif" || family == "ui-sans-serif" ||
+         family == "Segoe UI" || family == "Segoe UI Variable" ||
+         family == "Segoe UI Variable Text" || family == "SF Pro" || family == "SF Pro Text" ||
+         family == "SF Pro Display" || family == ".AppleSystemUIFont";
+}
+}  // namespace
+
 void XamlView::SetFontFamily(const std::optional<std::string>& family) {
   auto& s = *state_;
   Guard("SetFontFamily", [&] {
-    const bool custom = family && !family->empty() && *family != "system-ui";
+    // Keep WinUI 3's default composite XamlAutoFontFamily (Segoe UI Variable +
+    // Microsoft YaHei UI / CJK fallbacks) for system UI font requests; forcing
+    // bare "Segoe UI" breaks CJK fallback to SimSun at intermediate weights.
+    const bool custom = family && !IsWindowsSystemUIFont(*family);
     winrt::hstring name;
     if (custom) {
-      if (*family == "monospace" || *family == "ui-monospace") {
+      if (*family == "monospace" || *family == "ui-monospace" || *family == "SF Mono" ||
+          *family == "Menlo") {
         name = L"Consolas";
-      } else if (*family == "serif" || *family == "ui-serif") {
+      } else if (*family == "serif" || *family == "ui-serif" || *family == "New York") {
         name = L"Georgia";
-      } else if (*family == "sans-serif") {
-        name = L"Segoe UI";
       } else {
         name = ToHString(*family);
       }
@@ -2367,14 +2382,14 @@ void XamlView::SetTextRuns(const std::vector<TextRun>& runs) {
     for (const auto& run : runs) {
       X::Documents::Run r;
       r.Text(ToHString(run.text));
-      if (!run.font_family.empty() && run.font_family != "system-ui") {
+      if (!IsWindowsSystemUIFont(run.font_family)) {
         winrt::hstring name;
-        if (run.font_family == "monospace" || run.font_family == "ui-monospace") {
+        if (run.font_family == "monospace" || run.font_family == "ui-monospace" ||
+            run.font_family == "SF Mono" || run.font_family == "Menlo") {
           name = L"Consolas";
-        } else if (run.font_family == "serif" || run.font_family == "ui-serif") {
+        } else if (run.font_family == "serif" || run.font_family == "ui-serif" ||
+                   run.font_family == "New York") {
           name = L"Georgia";
-        } else if (run.font_family == "sans-serif") {
-          name = L"Segoe UI";
         } else {
           name = ToHString(run.font_family);
         }

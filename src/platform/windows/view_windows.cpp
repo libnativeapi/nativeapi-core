@@ -2154,9 +2154,43 @@ IDWriteFactory* GetDirectWriteFactory() {
   return factory;
 }
 
+const std::wstring& UserDefaultLocaleNameCached() {
+  static const std::wstring* locale = []() -> const std::wstring* {
+    wchar_t buf[LOCALE_NAME_MAX_LENGTH] = {};
+    if (GetUserDefaultLocaleName(buf, LOCALE_NAME_MAX_LENGTH) > 0 && buf[0] != L'\0') {
+      return new std::wstring(buf);
+    }
+    return new std::wstring(L"");
+  }();
+  return *locale;
+}
+
 std::wstring ResolveWindowsFontFamily(const std::string& family) {
-  if (family.empty() || family == "system-ui") {
+  if (family.empty() || family == "system-ui" || family == "-apple-system" ||
+      family == "BlinkMacSystemFont" || family == "sans-serif" || family == "ui-sans-serif" ||
+      family == "Segoe UI" || family == "Segoe UI Variable" ||
+      family == "Segoe UI Variable Text" || family == "SF Pro" || family == "SF Pro Text" ||
+      family == "SF Pro Display" || family == ".AppleSystemUIFont") {
     static const std::wstring* system_family = []() -> const std::wstring* {
+      // On Windows 11 WinUI 3, XamlAutoFontFamily uses Segoe UI Variable Text
+      // (with Microsoft YaHei UI for CJK via user-locale fallback). Fall back
+      // to the OS message font (e.g. Microsoft YaHei UI / Segoe UI) on older OSes.
+      if (View::GetDefaultBackend() == ViewBackend::WinUI3) {
+        if (IDWriteFactory* factory = GetDirectWriteFactory()) {
+          IDWriteFontCollection* collection = nullptr;
+          if (SUCCEEDED(factory->GetSystemFontCollection(&collection)) && collection) {
+            UINT32 index = 0;
+            BOOL exists = FALSE;
+            const bool has_var =
+                SUCCEEDED(collection->FindFamilyName(L"Segoe UI Variable Text", &index, &exists)) &&
+                exists;
+            collection->Release();
+            if (has_var) {
+              return new std::wstring(L"Segoe UI Variable Text");
+            }
+          }
+        }
+      }
       const auto& sys = CachedSystemMessageFont();
       if (sys.from_metrics && sys.logfont.lfFaceName[0] != L'\0') {
         return new std::wstring(sys.logfont.lfFaceName);
@@ -2165,14 +2199,12 @@ std::wstring ResolveWindowsFontFamily(const std::string& family) {
     }();
     return *system_family;
   }
-  if (family == "monospace" || family == "ui-monospace") {
+  if (family == "monospace" || family == "ui-monospace" || family == "SF Mono" ||
+      family == "Menlo") {
     return L"Consolas";
   }
-  if (family == "serif" || family == "ui-serif") {
+  if (family == "serif" || family == "ui-serif" || family == "New York") {
     return L"Georgia";
-  }
-  if (family == "sans-serif") {
-    return L"Segoe UI";
   }
   std::wstring wide = StringToWString(family);
   return wide.empty() ? L"Segoe UI" : wide;
@@ -2274,7 +2306,8 @@ struct DWriteFormatCache {
     const DWRITE_FONT_STYLE style =
         italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
     const HRESULT hr = factory->CreateTextFormat(family.c_str(), nullptr, weight, style,
-                                                 DWRITE_FONT_STRETCH_NORMAL, font_size, L"",
+                                                 DWRITE_FONT_STRETCH_NORMAL, font_size,
+                                                 UserDefaultLocaleNameCached().c_str(),
                                                  &format);
     if (FAILED(hr) || !format) {
       return nullptr;
@@ -2402,13 +2435,17 @@ bool MeasureTextWithDirectWrite(const std::string& text,
   }
 
   layout->Release();
-  // Round up slightly so GDI-hinted Win32 STATIC never clips trailing glyphs
-  // or wraps single-line text onto line 2 from subpixel rounding differences.
-  double final_w = width > 0.0 ? std::ceil(width) + 2.0 : 0.0;
+  // WinUI 3 TextBlock renders through DirectWrite directly, so adding Win32
+  // GDI STATIC padding (+2px) creates visible right-side whitespace in compact
+  // pills and badges; only pad on the legacy Win32 GDI backend.
+  const bool is_winui3 = View::GetDefaultBackend() == ViewBackend::WinUI3;
+  const double pad_w = is_winui3 ? 0.0 : 2.0;
+  const double pad_h = is_winui3 ? 0.0 : 1.0;
+  double final_w = width > 0.0 ? std::ceil(width) + pad_w : 0.0;
   if (options.max_width > 0.0 && final_w > options.max_width) {
     final_w = options.max_width;
   }
-  const double final_h = height > 0.0 ? std::ceil(height) + 1.0 : 0.0;
+  const double final_h = height > 0.0 ? std::ceil(height) + pad_h : 0.0;
   *out_size = Size{(std::max)(0.0, final_w), (std::max)(0.0, final_h)};
   return true;
 }

@@ -34,14 +34,25 @@ class Application::Impl {
     gtk_init(nullptr, nullptr);
 #endif
 
-    // Create GTK application with default ID. G_APPLICATION_DEFAULT_FLAGS is
-    // GLib 2.74+; older distributions (and manylinux wheels) spell it _NONE.
+    // Create GTK application. Honor NATIVEAPI_APPLICATION_ID when set by a host
+    // (e.g. CrossSwiftUI reading Bundle.main.bundleIdentifier) and mirror it to
+    // g_set_prgname() so Wayland xdg_toplevel.app_id matches the installed
+    // .desktop file for Dock/taskbar icon binding. Mark NON_UNIQUE when using a
+    // custom ID so side-by-side or helper launches do not collide on D-Bus.
 #if GLIB_CHECK_VERSION(2, 74, 0)
-    constexpr GApplicationFlags kFlags = G_APPLICATION_DEFAULT_FLAGS;
+    GApplicationFlags flags = G_APPLICATION_DEFAULT_FLAGS;
 #else
-    constexpr GApplicationFlags kFlags = G_APPLICATION_FLAGS_NONE;
+    GApplicationFlags flags = G_APPLICATION_FLAGS_NONE;
 #endif
-    gtk_app_ = gtk_application_new("com.nativeapi.application", kFlags);
+    std::string app_id = "com.nativeapi.application";
+    if (const char* env_id = std::getenv("NATIVEAPI_APPLICATION_ID")) {
+      if (env_id[0] != '\0' && g_application_id_is_valid(env_id)) {
+        app_id = env_id;
+        g_set_prgname(app_id.c_str());
+        flags = static_cast<GApplicationFlags>(flags | G_APPLICATION_NON_UNIQUE);
+      }
+    }
+    gtk_app_ = gtk_application_new(app_id.c_str(), flags);
 
     if (!gtk_app_) {
       NATIVEAPI_LOG_ERROR("Application", "gtk_application_new failed");

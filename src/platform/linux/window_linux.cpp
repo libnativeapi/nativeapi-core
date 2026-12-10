@@ -577,16 +577,32 @@ class Window::Impl {
       return;
     }
     GtkWindow* win = GTK_WINDOW(widget_);
-    const bool hidden =
-        (title_bar_style_ == TitleBarStyle::Hidden) || (gtk_window_get_decorated(win) == FALSE);
-    if (hidden) {
+    const bool undecorated = gtk_window_get_decorated(win) == FALSE;
+    if (undecorated) {
       if (gtk_window_get_titlebar(win) != nullptr) {
         gtk_window_set_titlebar(win, nullptr);
       }
       return;
     }
+    if (title_bar_style_ == TitleBarStyle::Hidden) {
+      // Keep GTK 4 CSD decorations enabled (rounded corners, native drop shadow,
+      // 1px border, and interactive resize edges on Wayland) while hiding the
+      // titlebar band itself by installing an invisible empty titlebar widget.
+      GtkWidget* existing = gtk_window_get_titlebar(win);
+      if (!existing || !g_object_get_data(G_OBJECT(existing), "NativeAPIHiddenTitleBar")) {
+        GtkWidget* empty = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+        gtk_widget_set_visible(empty, FALSE);
+        g_object_set_data(G_OBJECT(empty), "NativeAPIHiddenTitleBar", GINT_TO_POINTER(1));
+        gtk_window_set_titlebar(win, empty);
+      }
+      return;
+    }
 
     GtkWidget* titlebar = gtk_window_get_titlebar(win);
+    if (titlebar && g_object_get_data(G_OBJECT(titlebar), "NativeAPIHiddenTitleBar")) {
+      gtk_window_set_titlebar(win, nullptr);
+      titlebar = nullptr;
+    }
     if (!titlebar && (linux_gtk::HasLibadwaita() || has_titlebar_colors_)) {
       titlebar = gtk_header_bar_new();
       gtk_window_set_titlebar(win, titlebar);
@@ -1407,12 +1423,15 @@ void Window::SetTitleBarStyle(TitleBarStyle style) {
   if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) return;
   g_object_set_data(G_OBJECT(pimpl_->widget_), "NativeAPIGtk4TitleBarStyle",
                     GINT_TO_POINTER(static_cast<int>(style) + 1));
-  if (style == TitleBarStyle::Hidden) {
-    gtk_window_set_decorated(GTK_WINDOW(pimpl_->widget_), FALSE);
-  } else {
-    gtk_window_set_decorated(GTK_WINDOW(pimpl_->widget_), TRUE);
-  }
+  // Keep GTK 4 CSD decorations active for TitleBarStyle::Hidden so Wayland
+  // windows retain native rounded corners, drop shadow, 1px hairline border,
+  // and edge resize handles; SyncHeaderBar hides only the titlebar itself.
+  gtk_window_set_decorated(GTK_WINDOW(pimpl_->widget_), TRUE);
   pimpl_->SyncHeaderBar();
+  if (auto* state = linux_shadow::Ensure(pimpl_->widget_)) {
+    state->enabled = pimpl_->has_shadow_;
+    linux_shadow::ApplyCss(pimpl_->widget_, state);
+  }
   detail::WindowPropertyDispatch::Refresh(*this);
 }
 
