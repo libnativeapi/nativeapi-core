@@ -1017,8 +1017,11 @@ bool XamlView::MeasureText(const std::string& text,
       cache.last_italic = options.italic;
     }
 
+    // Only expand measurement for positive tracking; WinUI 3 TextBlock line
+    // breaking under TextWrapping::Wrap still needs the untracked advance width
+    // when CharacterSpacing is negative (e.g. tightened dialog headings).
     const int32_t char_spacing =
-        options.tracking != 0.0
+        options.tracking > 0.0
             ? static_cast<int32_t>(std::lround(options.tracking * 1000.0 / base_size))
             : 0;
     if (char_spacing != cache.last_char_spacing) {
