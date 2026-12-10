@@ -784,7 +784,22 @@ bool TextField::IsComposing() const {
 // ImageView
 // ---------------------------------------------------------------------------
 
+#if NATIVEAPI_GTK4
+static GtkWidget* CreateLinuxImageWidget() {
+  GtkWidget* picture = gtk_picture_new();
+  gtk_picture_set_can_shrink(GTK_PICTURE(picture), TRUE);
+#if GTK_CHECK_VERSION(4, 8, 0)
+  gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_CONTAIN);
+#else
+  gtk_picture_set_keep_aspect_ratio(GTK_PICTURE(picture), TRUE);
+#endif
+  return picture;
+}
+
+ImageView::ImageView() : View(Adopt(CreateLinuxImageWidget())) {}
+#else
 ImageView::ImageView() : View(Adopt(gtk_image_new())) {}
+#endif
 
 void ImageView::SetImage(std::shared_ptr<Image> image) {
   auto& platform = *pimpl_->platform;

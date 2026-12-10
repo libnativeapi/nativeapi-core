@@ -1667,6 +1667,34 @@ void View::Impl::Platform::ApplyCssNow() {
 }
 
 void View::Impl::Platform::ScaleImage(int width, int height) {
+#if NATIVEAPI_GTK4
+  if (!widget || !GTK_IS_PICTURE(widget)) {
+    return;
+  }
+  if (!pixbuf) {
+    gtk_picture_set_paintable(GTK_PICTURE(widget), nullptr);
+    scaled_width = 0;
+    scaled_height = 0;
+    return;
+  }
+  const int source_width = gdk_pixbuf_get_width(pixbuf);
+  const int source_height = gdk_pixbuf_get_height(pixbuf);
+  if (source_width == scaled_width && source_height == scaled_height &&
+      gtk_picture_get_paintable(GTK_PICTURE(widget)) != nullptr) {
+    return;
+  }
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  GdkTexture* texture = gdk_texture_new_for_pixbuf(pixbuf);
+  G_GNUC_END_IGNORE_DEPRECATIONS
+  if (texture) {
+    gtk_picture_set_paintable(GTK_PICTURE(widget), GDK_PAINTABLE(texture));
+    g_object_unref(texture);
+  }
+  scaled_width = source_width;
+  scaled_height = source_height;
+  (void)width;
+  (void)height;
+#else
   if (!widget || !GTK_IS_IMAGE(widget)) {
     return;
   }
@@ -1686,34 +1714,6 @@ void View::Impl::Platform::ScaleImage(int width, int height) {
     target_width = std::max(1, static_cast<int>(std::lround(source_width * scale)));
     target_height = std::max(1, static_cast<int>(std::lround(source_height * scale)));
   }
-#if NATIVEAPI_GTK4
-  if (target_width == scaled_width && target_height == scaled_height &&
-      gtk_image_get_paintable(GTK_IMAGE(widget)) != nullptr) {
-    return;
-  }
-  GdkPixbuf* src = pixbuf;
-  GdkPixbuf* scaled = nullptr;
-  if (target_width != source_width || target_height != source_height) {
-    scaled = gdk_pixbuf_scale_simple(pixbuf, target_width, target_height, GDK_INTERP_BILINEAR);
-    if (!scaled) {
-      NATIVEAPI_LOG_WARN("View",
-                         "gdk_pixbuf_scale_simple failed for " << target_width << "x"
-                                                               << target_height);
-      return;
-    }
-    src = scaled;
-  }
-  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
-  GdkTexture* texture = gdk_texture_new_for_pixbuf(src);
-  G_GNUC_END_IGNORE_DEPRECATIONS
-  if (texture) {
-    gtk_image_set_from_paintable(GTK_IMAGE(widget), GDK_PAINTABLE(texture));
-    g_object_unref(texture);
-  }
-  if (scaled) {
-    g_object_unref(scaled);
-  }
-#else
   if (target_width == scaled_width && target_height == scaled_height &&
       gtk_image_get_pixbuf(GTK_IMAGE(widget)) != nullptr) {
     return;
@@ -1732,9 +1732,9 @@ void View::Impl::Platform::ScaleImage(int width, int height) {
     gtk_image_set_from_pixbuf(GTK_IMAGE(widget), scaled);
     g_object_unref(scaled);
   }
-#endif
   scaled_width = target_width;
   scaled_height = target_height;
+#endif
 }
 
 void View::Impl::Platform::SyncPlaceholderVisibility() {
@@ -1977,7 +1977,11 @@ void View::Impl::SetNativeFrame(Rectangle frame) {
   if (size_changed) {
     gtk_widget_set_size_request(widget, width, height);
   }
+#if NATIVEAPI_GTK4
+  if (size_changed && GTK_IS_PICTURE(widget)) {
+#else
   if (size_changed && GTK_IS_IMAGE(widget)) {
+#endif
     platform->ScaleImage(width, height);
   }
 }
@@ -2100,7 +2104,11 @@ Size View::Impl::GetNativeIntrinsicSize() const {
   if (!widget || GTK_IS_FIXED(widget)) {
     return Size{0, 0};
   }
+#if NATIVEAPI_GTK4
+  if (GTK_IS_PICTURE(widget)) {
+#else
   if (GTK_IS_IMAGE(widget)) {
+#endif
     // The unscaled image, not the copy scaled into the current frame.
     if (!platform->pixbuf) {
       return Size{0, 0};
