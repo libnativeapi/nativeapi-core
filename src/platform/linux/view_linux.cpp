@@ -487,16 +487,25 @@ static void nativeapi_fixed_snapshot(GtkWidget* widget, GtkSnapshot* snapshot) {
   for (GtkWidget* child = gtk_widget_get_first_child(widget); child != nullptr;
        child = gtk_widget_get_next_sibling(child)) {
     bool pushed_child = false;
-    if (gtk_widget_get_overflow(child) == GTK_OVERFLOW_HIDDEN) {
+    // GTK 4 already clips GTK_OVERFLOW_HIDDEN children's descendants inside
+    // their border-radius without clipping their own box-shadow or border.
+    // Only clip non-container children whose allocated size exceeds their
+    // requested frame; pushing a clip outside gtk_widget_snapshot_child on a
+    // container would chop off its CSS box-shadow and outer border strokes.
+    if (!GTK_IS_FIXED(child) && gtk_widget_get_overflow(child) == GTK_OVERFLOW_HIDDEN) {
       int cw = -1;
       int ch = -1;
       gtk_widget_get_size_request(child, &cw, &ch);
-      if (cw >= 0 && ch >= 0) {
+      const int alloc_w = gtk_widget_get_width(child);
+      const int alloc_h = gtk_widget_get_height(child);
+      if ((cw >= 0 && cw < alloc_w) || (ch >= 0 && ch < alloc_h)) {
         int cx = 0;
         int cy = 0;
         GetFixedPosition(child, &cx, &cy);
-        PushWidgetClip(snapshot, static_cast<float>(cx), static_cast<float>(cy),
-                       static_cast<float>(cw), static_cast<float>(ch), GetWidgetClipRadius(child));
+        const float clip_w = static_cast<float>(cw >= 0 ? std::min(cw, alloc_w) : alloc_w);
+        const float clip_h = static_cast<float>(ch >= 0 ? std::min(ch, alloc_h) : alloc_h);
+        PushWidgetClip(snapshot, static_cast<float>(cx), static_cast<float>(cy), clip_w, clip_h,
+                       GetWidgetClipRadius(child));
         pushed_child = true;
       }
     }
@@ -571,6 +580,25 @@ void GetFixedPosition(GtkWidget* child, int* x, int* y) {
   }
 }
 
+#if NATIVEAPI_GTK4
+// GTK 4 leaves GTK_STATE_FLAG_INSENSITIVE cached on a widget detached from an
+// insensitive parent even after reparenting into a sensitive one, and a direct
+// gtk_widget_set_sensitive(w, TRUE) short-circuits because get_sensitive() is
+// already TRUE. Toggling FALSE -> TRUE forces GTK to recompute effective
+// sensitivity across the subtree while preserving explicitly disabled children.
+void SyncNativeSensitivityAfterReparent(GtkWidget* widget) {
+  if (!widget || !GTK_IS_WIDGET(widget) || !gtk_widget_get_sensitive(widget)) {
+    return;
+  }
+  GtkWidget* parent = gtk_widget_get_parent(widget);
+  const bool parent_sensitive = !parent || gtk_widget_is_sensitive(parent);
+  if (parent_sensitive && !gtk_widget_is_sensitive(widget)) {
+    gtk_widget_set_sensitive(widget, FALSE);
+    gtk_widget_set_sensitive(widget, TRUE);
+  }
+}
+#endif
+
 void RemoveFromParent(GtkWidget* parent, GtkWidget* child) {
   if (!parent || !child) {
     return;
@@ -589,6 +617,7 @@ void RemoveFromParent(GtkWidget* parent, GtkWidget* child) {
   } else {
     gtk_widget_unparent(child);
   }
+  SyncNativeSensitivityAfterReparent(child);
 #else
   gtk_container_remove(GTK_CONTAINER(parent), child);
 #endif
@@ -1956,8 +1985,11 @@ void View::Impl::SetNativeFrame(Rectangle frame) {
   }
   const int x = ToPixels(frame.x);
   const int y = ToPixels(frame.y);
-  const int width = std::max(0, ToPixels(frame.width));
-  const int height = std::max(0, ToPixels(frame.height));
+  const bool is_canvas = GTK_IS_DRAWING_AREA(widget) != FALSE;
+  const int width =
+      std::max(0, is_canvas ? static_cast<int>(std::ceil(frame.width)) : ToPixels(frame.width));
+  const int height =
+      std::max(0, is_canvas ? static_cast<int>(std::ceil(frame.height)) : ToPixels(frame.height));
   GtkWidget* parent = gtk_widget_get_parent(widget);
   if (parent && GTK_IS_FIXED(parent)) {
     int cur_x = 0;
@@ -2211,6 +2243,9 @@ void View::Impl::AddNativeSubview(Impl& child, size_t index) {
   if (gtk_widget_get_parent(child_widget) != widget) {
     // Position and size follow in the relayout the shared half runs next.
     gtk_fixed_put(GTK_FIXED(widget), child_widget, 0, 0);
+#if NATIVEAPI_GTK4
+    SyncNativeSensitivityAfterReparent(child_widget);
+#endif
   }
   // gtk_fixed_put appends: the subviews meant to stay above the new one are
   // re-appended in order so the paint order matches the subview list.

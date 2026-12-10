@@ -1,6 +1,7 @@
 #include "gtk_compat_linux.h"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -829,6 +830,13 @@ bool Menu::Open(const PositioningStrategy& strategy, Placement placement) {
     return false;
   }
 
+  GtkWidget* anchor_widget = parent_widget;
+  if (GTK_IS_WINDOW(parent_widget)) {
+    if (GtkWidget* child = gtk_window_get_child(GTK_WINDOW(parent_widget))) {
+      anchor_widget = child;
+    }
+  }
+
   pimpl_->DetachPopover();
   pimpl_->action_group_ = g_simple_action_group_new();
   int action_index = 0;
@@ -837,14 +845,22 @@ bool Menu::Open(const PositioningStrategy& strategy, Placement placement) {
   pimpl_->popover_ = gtk_popover_menu_new_from_model(G_MENU_MODEL(pimpl_->gmenu_));
   gtk_popover_set_has_arrow(GTK_POPOVER(pimpl_->popover_), FALSE);
   gtk_widget_insert_action_group(pimpl_->popover_, "menu", G_ACTION_GROUP(pimpl_->action_group_));
-  gtk_widget_set_parent(pimpl_->popover_, parent_widget);
+  gtk_widget_set_parent(pimpl_->popover_, anchor_widget);
 
   GdkRectangle rect{0, 0, 1, 1};
   if (strategy.GetType() == PositioningStrategy::Type::Relative) {
-    Rectangle r = strategy.GetRelativeRectangle();
     Point off = strategy.GetRelativeOffset();
-    rect.x = static_cast<int>(r.x + off.x);
-    rect.y = static_cast<int>(r.y + off.y);
+    if (strategy.GetRelativeWindow()) {
+      // Relative(window, offset) specifies content-local coordinates; using the
+      // window's child as the popover parent avoids CSD shadow offsets and
+      // prevents double-adding X11 screen origin from GetRelativeRectangle().
+      rect.x = static_cast<int>(std::lround(off.x));
+      rect.y = static_cast<int>(std::lround(off.y));
+    } else {
+      Rectangle r = strategy.GetRelativeRectangle();
+      rect.x = static_cast<int>(std::lround(r.x + off.x));
+      rect.y = static_cast<int>(std::lround(r.y + off.y));
+    }
   }
   gtk_popover_set_pointing_to(GTK_POPOVER(pimpl_->popover_), &rect);
 
