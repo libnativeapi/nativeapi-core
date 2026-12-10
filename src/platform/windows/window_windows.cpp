@@ -1478,7 +1478,12 @@ void Window::Focus() {
     const DWORD foreground_thread =
         foreground ? GetWindowThreadProcessId(foreground, nullptr) : 0;
     const DWORD self = GetCurrentThreadId();
+    // Attached, activation waits for the foreground window to answer, so a hung
+    // foreground thread would hang this one: attach only to one that responds.
+    DWORD_PTR unused = 0;
     const bool attached = foreground_thread && foreground_thread != self &&
+                          SendMessageTimeoutW(foreground, WM_NULL, 0, 0,
+                                              SMTO_ABORTIFHUNG | SMTO_NORMAL, 50, &unused) &&
                           AttachThreadInput(self, foreground_thread, TRUE);
     BringWindowToTop(hwnd);
     SetForegroundWindow(hwnd);
