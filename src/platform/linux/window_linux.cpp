@@ -825,6 +825,8 @@ void Window::Show() {
 void Window::ShowInactive() {
   if (pimpl_->widget_) {
     gtk_widget_set_visible(pimpl_->widget_, TRUE);
+    gtk_widget_queue_resize(pimpl_->widget_);
+    gtk_widget_queue_draw(pimpl_->widget_);
   }
 }
 

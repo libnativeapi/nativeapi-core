@@ -1062,6 +1062,12 @@ void View::Impl::Platform::HookControl() {
   input_controller_widget = widget;
   click_gesture = gtk_gesture_click_new();
   gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click_gesture), 0);
+  if (impl->is_root) {
+    // Capture phase ensures root hostView observes pointer presses/releases
+    // even when child GtkScrolledWindow/GtkEntry/GtkButton claim the bubble phase.
+    gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(click_gesture),
+                                               GTK_PHASE_CAPTURE);
+  }
   g_signal_connect(click_gesture, "pressed", G_CALLBACK(OnClickPressed), impl);
   g_signal_connect(click_gesture, "released", G_CALLBACK(OnClickReleased), impl);
   g_signal_connect(click_gesture, "cancel", G_CALLBACK(OnClickCancel), impl);

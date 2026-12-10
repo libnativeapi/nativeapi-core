@@ -262,7 +262,18 @@ bool RequestNativeWindowClose(void* window, WindowId id) {
   auto policy = GetPolicy(window, id);
   if (!policy || !policy->Valid())
     return false;
+#if NATIVEAPI_GTK4
+  if (gtk_widget_get_mapped(policy->widget)) {
+    gtk_window_close(GTK_WINDOW(policy->widget));
+  } else {
+    // gtk_window_close() is a no-op on already-hidden/unmapped GTK 4 windows;
+    // destroy directly so dismissed popup windows release their native surface.
+    policy->bypass = true;
+    gtk_window_destroy(GTK_WINDOW(policy->widget));
+  }
+#else
   gtk_window_close(GTK_WINDOW(policy->widget));
+#endif
   return true;
 }
 bool IsNativeWindowCloseSupported() {
