@@ -47,6 +47,15 @@ class XamlView {
   /// callbacks) commit a DComp frame immediately without waiting for input.
   static void FlushRoots();
 
+  /// Same-source text measurement using a reusable WinUI 3 TextBlock on the
+  /// active XAML UI thread so composite font fallback (XamlAutoFontFamily) and
+  /// synthetic weight advances match live TextBlock layout exactly. Returns
+  /// false if WinUI 3 is not active on this thread so the caller falls back to
+  /// DirectWrite.
+  static bool MeasureText(const std::string& text,
+                          const TextMeasureOptions& options,
+                          Size* out_size);
+
   /// A new XAML control of `kind` showing `text` (ignored for ImageView), as an
   /// IInspectable* carrying one reference for View(NativeControl) to take over.
   /// nullptr if it could not be created.

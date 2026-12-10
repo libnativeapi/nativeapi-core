@@ -2599,6 +2599,15 @@ bool MeasureTextWithGdi(const std::string& text,
 
 Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
   Size size{0.0, 0.0};
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  // Same-source measurement: WinUI 3 TextBlock uses XamlAutoFontFamily and
+  // synthetic bold advances at intermediate weights (500/600) that can exceed
+  // bare DirectWrite CreateTextFormat widths on CJK text.
+  if (View::GetDefaultBackend() == ViewBackend::WinUI3 &&
+      XamlView::MeasureText(text, options, &size)) {
+    return size;
+  }
+#endif
   // Same-source measurement: Win32 STATIC renders with GDI HFONT (ApplyFont),
   // whose hinted bold/semibold advances are wider than DirectWrite natural layout.
   if (View::GetDefaultBackend() == ViewBackend::Native &&

@@ -337,12 +337,77 @@ void StoreCachedImageBitmap(const std::shared_ptr<Image>& image,
   entries.insert_or_assign(image.get(), CachedImageBitmap{image, bitmap});
 }
 
+bool IsWindowsSystemUIFont(const std::string& family) {
+  return family.empty() || family == "system-ui" || family == "-apple-system" ||
+         family == "BlinkMacSystemFont" || family == "sans-serif" || family == "ui-sans-serif" ||
+         family == "Segoe UI" || family == "Segoe UI Variable" ||
+         family == "Segoe UI Variable Text" || family == "SF Pro" || family == "SF Pro Text" ||
+         family == "SF Pro Display" || family == ".AppleSystemUIFont";
+}
+
+winrt::hstring ResolveCustomWinUI3FontName(const std::string& family) {
+  if (family == "monospace" || family == "ui-monospace" || family == "SF Mono" ||
+      family == "Menlo") {
+    return L"Consolas";
+  }
+  if (family == "serif" || family == "ui-serif" || family == "New York") {
+    return L"Georgia";
+  }
+  return ToHString(family);
+}
+
+struct MeasureTextBlockCache;
+thread_local MeasureTextBlockCache* g_measure_text_cache = nullptr;
+
+struct MeasureTextBlockCache {
+  C::TextBlock tb{nullptr};
+  bool has_custom_family = false;
+  std::string last_family;
+  double last_font_size = -1.0;
+  int last_font_weight = -1;
+  bool last_italic = false;
+  int32_t last_char_spacing = 0;
+  double last_line_height = 0.0;
+  bool has_line_height = false;
+  int last_line_limit = -1;
+  bool last_wrap = false;
+
+  MeasureTextBlockCache() { g_measure_text_cache = this; }
+  ~MeasureTextBlockCache() {
+    g_measure_text_cache = nullptr;
+    if (!tb) return;
+    APTTYPE apt{};
+    APTTYPEQUALIFIER qual{};
+    if (FAILED(CoGetApartmentType(&apt, &qual))) {
+      (void)winrt::detach_abi(tb);
+    }
+    tb = nullptr;
+  }
+
+  void Clear() {
+    tb = nullptr;
+    has_custom_family = false;
+    last_family.clear();
+    last_font_size = -1.0;
+    last_font_weight = -1;
+    last_italic = false;
+    last_char_spacing = 0;
+    last_line_height = 0.0;
+    has_line_height = false;
+    last_line_limit = -1;
+    last_wrap = false;
+  }
+};
+
 void ClearWinUI3Caches() {
   if (g_brush_cache) {
     g_brush_cache->entries.clear();
   }
   if (g_image_bitmap_cache) {
     g_image_bitmap_cache->entries.clear();
+  }
+  if (g_measure_text_cache) {
+    g_measure_text_cache->Clear();
   }
 #ifndef NATIVEAPI_EXCLUDE_CANVAS_VIEW
   ClearWinUI3CanvasBrushCache();
@@ -895,6 +960,117 @@ bool XamlView::IsActive() {
     }
   }
   return g_runtime_state == 1;
+}
+
+bool XamlView::MeasureText(const std::string& text,
+                           const TextMeasureOptions& options,
+                           Size* out_size) {
+  if (!out_size) return false;
+  if (text.empty()) {
+    *out_size = Size{0.0, 0.0};
+    return true;
+  }
+  if (View::GetDefaultBackend() != ViewBackend::WinUI3 || g_runtime_state != 1) {
+    return false;
+  }
+  bool ok = false;
+  Guard("MeasureText", [&] {
+    if (!D::DispatcherQueue::GetForCurrentThread()) {
+      return;
+    }
+    thread_local MeasureTextBlockCache cache;
+    if (!cache.tb) {
+      cache.tb = C::TextBlock();
+      cache.tb.TextTrimming(X::TextTrimming::None);
+      cache.tb.IsTextSelectionEnabled(false);
+    }
+    auto& tb = cache.tb;
+
+    const bool custom_family = !IsWindowsSystemUIFont(options.font_family);
+    if (custom_family != cache.has_custom_family ||
+        (custom_family && options.font_family != cache.last_family)) {
+      if (custom_family) {
+        tb.FontFamily(M::FontFamily(ResolveCustomWinUI3FontName(options.font_family)));
+        cache.last_family = options.font_family;
+      } else {
+        tb.ClearValue(C::TextBlock::FontFamilyProperty());
+        cache.last_family.clear();
+      }
+      cache.has_custom_family = custom_family;
+    }
+
+    const double base_size = options.font_size > 0.0 ? options.font_size : 14.0;
+    if (base_size != cache.last_font_size) {
+      tb.FontSize(base_size);
+      cache.last_font_size = base_size;
+    }
+
+    const int weight = options.font_weight > 0 ? (std::clamp)(options.font_weight, 100, 900) : 400;
+    if (weight != cache.last_font_weight) {
+      tb.FontWeight(winrt::Windows::UI::Text::FontWeight{static_cast<uint16_t>(weight)});
+      cache.last_font_weight = weight;
+    }
+
+    if (options.italic != cache.last_italic) {
+      tb.FontStyle(options.italic ? winrt::Windows::UI::Text::FontStyle::Italic
+                                  : winrt::Windows::UI::Text::FontStyle::Normal);
+      cache.last_italic = options.italic;
+    }
+
+    const int32_t char_spacing =
+        options.tracking != 0.0
+            ? static_cast<int32_t>(std::lround(options.tracking * 1000.0 / base_size))
+            : 0;
+    if (char_spacing != cache.last_char_spacing) {
+      tb.CharacterSpacing(char_spacing);
+      cache.last_char_spacing = char_spacing;
+    }
+
+    const bool want_line_height = options.line_spacing != 0.0;
+    const double line_height =
+        want_line_height ? (std::max)(1.0, base_size * 1.25 + options.line_spacing) : 0.0;
+    if (want_line_height != cache.has_line_height ||
+        (want_line_height && line_height != cache.last_line_height)) {
+      if (want_line_height) {
+        tb.LineHeight(line_height);
+        cache.last_line_height = line_height;
+      } else {
+        tb.ClearValue(C::TextBlock::LineHeightProperty());
+        cache.last_line_height = 0.0;
+      }
+      cache.has_line_height = want_line_height;
+    }
+
+    const int limit = options.line_limit > 0 ? options.line_limit : 0;
+    if (limit != cache.last_line_limit) {
+      tb.MaxLines(limit);
+      cache.last_line_limit = limit;
+    }
+
+    const bool wrap = options.max_width > 0.0 && limit != 1;
+    if (wrap != cache.last_wrap) {
+      tb.TextWrapping(wrap ? X::TextWrapping::Wrap : X::TextWrapping::NoWrap);
+      cache.last_wrap = wrap;
+    }
+
+    tb.Text(ToHString(text));
+
+    const float inf = std::numeric_limits<float>::infinity();
+    const float avail_w = wrap ? static_cast<float>(options.max_width) : inf;
+    tb.Measure(winrt::Windows::Foundation::Size{avail_w, inf});
+    const auto desired = tb.DesiredSize();
+    if (desired.Width <= 0.0f && desired.Height <= 0.0f) {
+      return;
+    }
+    double final_w = std::ceil(static_cast<double>(desired.Width));
+    if (options.max_width > 0.0 && final_w > options.max_width) {
+      final_w = options.max_width;
+    }
+    const double final_h = std::ceil(static_cast<double>(desired.Height));
+    *out_size = Size{(std::max)(0.0, final_w), (std::max)(0.0, final_h)};
+    ok = true;
+  });
+  return ok;
 }
 
 void XamlView::FlushRoots() {
@@ -2247,16 +2423,6 @@ void XamlView::SetFontSize(double size) {
   s.impl->InvalidateIntrinsicSize();
 }
 
-namespace {
-bool IsWindowsSystemUIFont(const std::string& family) {
-  return family.empty() || family == "system-ui" || family == "-apple-system" ||
-         family == "BlinkMacSystemFont" || family == "sans-serif" || family == "ui-sans-serif" ||
-         family == "Segoe UI" || family == "Segoe UI Variable" ||
-         family == "Segoe UI Variable Text" || family == "SF Pro" || family == "SF Pro Text" ||
-         family == "SF Pro Display" || family == ".AppleSystemUIFont";
-}
-}  // namespace
-
 void XamlView::SetFontFamily(const std::optional<std::string>& family) {
   auto& s = *state_;
   Guard("SetFontFamily", [&] {
@@ -2266,14 +2432,7 @@ void XamlView::SetFontFamily(const std::optional<std::string>& family) {
     const bool custom = family && !IsWindowsSystemUIFont(*family);
     winrt::hstring name;
     if (custom) {
-      if (*family == "monospace" || *family == "ui-monospace" || *family == "SF Mono" ||
-          *family == "Menlo") {
-        name = L"Consolas";
-      } else if (*family == "serif" || *family == "ui-serif" || *family == "New York") {
-        name = L"Georgia";
-      } else {
-        name = ToHString(*family);
-      }
+      name = ResolveCustomWinUI3FontName(*family);
     }
     if (s.label_text) {
       if (custom) {
