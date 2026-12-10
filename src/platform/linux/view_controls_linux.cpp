@@ -156,7 +156,7 @@ void SetFieldTextColor(Impl& impl, Color color) {
     return;
   }
   impl.platform->text_color = color;
-  impl.platform->ApplyCss();
+  impl.platform->ApplyCss(false);
 }
 
 void SetFieldFontSize(Impl& impl, double size) {
@@ -165,7 +165,7 @@ void SetFieldFontSize(Impl& impl, double size) {
     return;
   }
   impl.platform->font_size = clamped;
-  impl.platform->ApplyCss();
+  impl.platform->ApplyCss(true);
   impl.InvalidateIntrinsicSize();
 }
 
@@ -174,7 +174,7 @@ void SetControlFontFamily(Impl& impl, const std::optional<std::string>& family) 
     return;
   }
   impl.platform->font_family = family;
-  impl.platform->ApplyCss();
+  impl.platform->ApplyCss(true);
   impl.InvalidateIntrinsicSize();
 }
 
@@ -184,7 +184,7 @@ void SetControlFontWeight(Impl& impl, int weight) {
     return;
   }
   impl.platform->font_weight = clamped;
-  impl.platform->ApplyCss();
+  impl.platform->ApplyCss(true);
   impl.InvalidateIntrinsicSize();
 }
 
@@ -271,6 +271,12 @@ void Label::SetText(const std::string& text) {
   if (!widget || !GTK_IS_LABEL(widget)) {
     return;
   }
+  if (pimpl_->platform->text_runs.empty()) {
+    const gchar* current = gtk_label_get_text(GTK_LABEL(widget));
+    if (current && text == current) {
+      return;
+    }
+  }
   pimpl_->platform->text_runs.clear();
   gtk_label_set_text(GTK_LABEL(widget), text.c_str());
   ApplyLabelPangoAttributes(*pimpl_);
@@ -320,7 +326,7 @@ int Label::GetFontWeight() const {
 
 void Label::SetTextAlignment(TextAlignment alignment) {
   GtkWidget* widget = pimpl_->platform->widget;
-  if (!widget || !GTK_IS_LABEL(widget)) {
+  if (!widget || !GTK_IS_LABEL(widget) || pimpl_->platform->text_alignment == alignment) {
     return;
   }
   pimpl_->platform->text_alignment = alignment;
@@ -408,6 +414,10 @@ Button::Button(const std::string& text) : View(Adopt(gtk_button_new_with_label(t
 void Button::SetText(const std::string& text) {
   GtkWidget* widget = pimpl_->platform->widget;
   if (!widget || !GTK_IS_BUTTON(widget)) {
+    return;
+  }
+  const gchar* current = gtk_button_get_label(GTK_BUTTON(widget));
+  if (current && text == current) {
     return;
   }
   gtk_button_set_label(GTK_BUTTON(widget), text.c_str());
@@ -514,6 +524,9 @@ int TextField::GetFontWeight() const {
 
 void TextField::SetTextAlignment(TextAlignment alignment) {
   auto& platform = *pimpl_->platform;
+  if (platform.text_alignment == alignment) {
+    return;
+  }
   platform.text_alignment = alignment;
   if (platform.text_view) {
     gtk_text_view_set_justification(platform.text_view, ToGtkJustification(alignment));
@@ -549,6 +562,9 @@ std::optional<std::string> TextField::GetPlaceholder() const {
 
 void TextField::SetEditable(bool is_editable) {
   auto& platform = *pimpl_->platform;
+  if (platform.editable == is_editable) {
+    return;
+  }
   platform.editable = is_editable;
   if (platform.text_view) {
     gtk_text_view_set_editable(platform.text_view, is_editable ? TRUE : FALSE);
@@ -563,6 +579,9 @@ bool TextField::IsEditable() const {
 
 void TextField::SetSecure(bool is_secure) {
   auto& platform = *pimpl_->platform;
+  if (platform.secure == is_secure) {
+    return;
+  }
   platform.secure = is_secure;
   // GtkTextView cannot mask its text: a multi-line field only remembers the
   // flag, for the entry it turns back into.
@@ -646,7 +665,7 @@ void TextField::SetBordered(bool is_bordered) {
     gtk_entry_set_has_frame(GTK_ENTRY(platform.widget), is_bordered ? TRUE : FALSE);
   }
 #endif
-  platform.ApplyCss();
+  platform.ApplyCss(true);
   pimpl_->InvalidateIntrinsicSize();
 }
 
@@ -772,6 +791,16 @@ void ImageView::SetImage(std::shared_ptr<Image> image) {
   if (!platform.widget) {
     return;
   }
+  GdkPixbuf* next_pixbuf = nullptr;
+  if (image) {
+    void* native = image->GetNativeObject();
+    if (native && GDK_IS_PIXBUF(native)) {
+      next_pixbuf = GDK_PIXBUF(native);
+    }
+  }
+  if (platform.image == image && platform.pixbuf == next_pixbuf) {
+    return;
+  }
   if (platform.pixbuf) {
     g_object_unref(platform.pixbuf);
     platform.pixbuf = nullptr;
@@ -779,11 +808,8 @@ void ImageView::SetImage(std::shared_ptr<Image> image) {
   platform.image = image;
   // Image::GetNativeObject() is the GdkPixbuf*; keep our own reference so a
   // later change to the Image cannot pull it from under the GtkImage.
-  if (image) {
-    void* native = image->GetNativeObject();
-    if (native && GDK_IS_PIXBUF(native)) {
-      platform.pixbuf = GDK_PIXBUF(g_object_ref(native));
-    }
+  if (next_pixbuf) {
+    platform.pixbuf = GDK_PIXBUF(g_object_ref(next_pixbuf));
   }
   platform.scaled_width = 0;
   platform.scaled_height = 0;

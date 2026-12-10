@@ -97,6 +97,18 @@ struct XamlThread {
   }
 
   ~XamlThread() {
+    APTTYPE apartment{};
+    APTTYPEQUALIFIER qualifier{};
+    if (FAILED(CoGetApartmentType(&apartment, &qualifier))) {
+      // COM is already uninitialized (e.g. process exit TLS teardown after
+      // Application::~Application() called CoUninitialize()). Detach WinRT
+      // refs rather than touching the XAML runtime or calling FreeLibrary
+      // under the loader lock.
+      (void)winrt::detach_abi(manager);
+      (void)winrt::detach_abi(controller);
+      (void)winrt::detach_abi(application);
+      return;
+    }
     try {
       if (manager) manager.Close();
       manager = nullptr;

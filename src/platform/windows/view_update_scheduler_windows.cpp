@@ -160,7 +160,10 @@ class Scheduler {
     }
     // Paint once after every client finished publication. Do not invalidate
     // unchanged content or disable redraw; only drain already-pending damage.
+    // WinUI 3 roots compose via DirectComposition (FlushRoots), not GDI WM_PAINT.
     for (auto& view : paint) {
+      if (view->GetBackend() == ViewBackend::WinUI3)
+        continue;
       auto hwnd = static_cast<HWND>(view->GetNativeObject());
       if (IsWindow(hwnd) && IsWindowVisible(hwnd))
         RedrawWindow(hwnd, nullptr, nullptr, RDW_UPDATENOW | RDW_ALLCHILDREN);

@@ -15,10 +15,15 @@ using std::min;
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <unordered_map>
 #include <vector>
 
 #include "view_internal_windows.h"
 #include "window_message_dispatcher.h"
+#ifdef NATIVEAPI_ENABLE_WINUI3
+#include <combaseapi.h>
+#include "winui3_perf_windows.h"
+#endif
 
 #ifdef NATIVEAPI_ENABLE_WINUI3
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
@@ -138,10 +143,34 @@ struct CanvasWin32Host {
   void (*paint_direct_fn)(CanvasView*, HDC, int, int, double) = nullptr;
   void (*refresh_layered_fn)(CanvasView*, HWND) = nullptr;
 #ifdef NATIVEAPI_ENABLE_WINUI3
+  void (*flush_winui3_fn)(CanvasView*) = nullptr;
   winrt::Microsoft::UI::Xaml::Controls::Grid xaml_root{nullptr};
   winrt::Microsoft::UI::Xaml::Shapes::Path xaml_path{nullptr};
   winrt::Microsoft::UI::Xaml::Controls::Image xaml_image{nullptr};
   winrt::event_token size_changed_token{};
+  winrt::event_token loaded_token{};
+  bool perf_has_bitmap = false;
+  bool pending_paint = false;
+  bool deferred_paint = false;
+  bool painted_once = false;
+  double last_w = -1.0;
+  double last_h = -1.0;
+  bool last_has_fill = false;
+  bool last_even_odd = false;
+  std::vector<PathCommand> last_commands;
+  int last_fill_kind = -1;
+  uint32_t last_fill_rgba = 0;
+  bool last_has_stroke = false;
+  uint32_t last_stroke_rgba = 0;
+  double last_stroke_width = -1.0;
+  std::vector<GradientStop> last_gradient_stops;
+  Point last_grad_start{0.0, 0.0};
+  Point last_grad_end{0.0, 0.0};
+  Point last_grad_center{0.0, 0.0};
+  double last_grad_r0 = 0.0;
+  double last_grad_r1 = 0.0;
+  double last_grad_a0 = 0.0;
+  double last_grad_a1 = 0.0;
 #endif
 };
 
@@ -217,6 +246,103 @@ void EnsureCanvasClass() {
 #ifdef NATIVEAPI_ENABLE_WINUI3
 winrt::Windows::UI::Color ToWinUIColor(Color c) {
   return winrt::Windows::UI::Color{c.a, c.r, c.g, c.b};
+}
+
+uint32_t PackColor(Color c) {
+  return (static_cast<uint32_t>(c.a) << 24) | (static_cast<uint32_t>(c.r) << 16) |
+         (static_cast<uint32_t>(c.g) << 8) | static_cast<uint32_t>(c.b);
+}
+
+struct CanvasBrushCache;
+thread_local CanvasBrushCache* g_canvas_brush_cache = nullptr;
+
+struct CanvasBrushCache {
+  std::unordered_map<uint32_t, winrt::Microsoft::UI::Xaml::Media::SolidColorBrush> entries;
+
+  CanvasBrushCache() { g_canvas_brush_cache = this; }
+  ~CanvasBrushCache() {
+    g_canvas_brush_cache = nullptr;
+    if (entries.empty()) return;
+    APTTYPE apt{};
+    APTTYPEQUALIFIER qual{};
+    if (FAILED(CoGetApartmentType(&apt, &qual))) {
+      for (auto& [key, brush] : entries) {
+        (void)winrt::detach_abi(brush);
+      }
+    }
+    entries.clear();
+  }
+};
+
+winrt::Microsoft::UI::Xaml::Media::SolidColorBrush CachedCanvasBrush(Color c) {
+  namespace M = winrt::Microsoft::UI::Xaml::Media;
+  thread_local CanvasBrushCache cache;
+  const uint32_t key = PackColor(c);
+  if (auto it = cache.entries.find(key); it != cache.entries.end()) {
+    return it->second;
+  }
+  if (cache.entries.size() >= 256) {
+    cache.entries.clear();
+  }
+  M::SolidColorBrush brush(ToWinUIColor(c));
+  cache.entries.emplace(key, brush);
+  return brush;
+}
+
+bool SameCommands(const std::vector<PathCommand>& a, const std::vector<PathCommand>& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (a[i].op != b[i].op || a[i].x1 != b[i].x1 || a[i].y1 != b[i].y1 ||
+        a[i].x2 != b[i].x2 || a[i].y2 != b[i].y2 || a[i].x3 != b[i].x3 || a[i].y3 != b[i].y3) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool SameStops(const std::vector<GradientStop>& a, const std::vector<GradientStop>& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (a[i].location != b[i].location || PackColor(a[i].color) != PackColor(b[i].color)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+struct DirtyCanvasQueue;
+thread_local DirtyCanvasQueue* g_dirty_canvas_queue = nullptr;
+thread_local bool g_flushing_winui3_canvases = false;
+
+struct DirtyCanvasQueue {
+  std::vector<CanvasWin32Host*> entries;
+
+  DirtyCanvasQueue() { g_dirty_canvas_queue = this; }
+  ~DirtyCanvasQueue() { g_dirty_canvas_queue = nullptr; }
+};
+
+std::vector<CanvasWin32Host*>& EnsureDirtyCanvasQueue() {
+  thread_local DirtyCanvasQueue queue;
+  return queue.entries;
+}
+
+bool IsWinUI3CanvasAttached(CanvasWin32Host* host) {
+  if (!host || !host->impl || !host->xaml_root) {
+    return false;
+  }
+  if (!host->impl->parent.expired()) {
+    return true;
+  }
+  try {
+    if (host->xaml_root.IsLoaded()) {
+      return true;
+    }
+    if (winrt::Microsoft::UI::Xaml::Media::VisualTreeHelper::GetParent(host->xaml_root)) {
+      return true;
+    }
+  } catch (...) {
+  }
+  return false;
 }
 
 winrt::Microsoft::UI::Xaml::Media::PathGeometry BuildWinUIGeometry(
@@ -633,6 +759,9 @@ void CanvasView::AttachNativeCanvas() {
       winrt::Windows::Foundation::IInspectable unk;
       winrt::copy_from_abi(unk, impl.native);
       if (auto grid = unk.try_as<winrt::Microsoft::UI::Xaml::Controls::Grid>()) {
+        host->flush_winui3_fn = [](CanvasView* self) {
+          if (self) self->InvalidateNativeCanvas();
+        };
         host->xaml_root = grid;
         host->xaml_path = winrt::Microsoft::UI::Xaml::Shapes::Path{};
         host->xaml_path.HorizontalAlignment(winrt::Microsoft::UI::Xaml::HorizontalAlignment::Left);
@@ -641,13 +770,32 @@ void CanvasView::AttachNativeCanvas() {
         host->xaml_path.StrokeLineJoin(winrt::Microsoft::UI::Xaml::Media::PenLineJoin::Round);
         host->xaml_path.StrokeStartLineCap(winrt::Microsoft::UI::Xaml::Media::PenLineCap::Round);
         host->xaml_path.StrokeEndLineCap(winrt::Microsoft::UI::Xaml::Media::PenLineCap::Round);
-        host->xaml_image = winrt::Microsoft::UI::Xaml::Controls::Image{};
-        host->xaml_image.HorizontalAlignment(winrt::Microsoft::UI::Xaml::HorizontalAlignment::Left);
-        host->xaml_image.VerticalAlignment(winrt::Microsoft::UI::Xaml::VerticalAlignment::Top);
-        host->xaml_image.Stretch(winrt::Microsoft::UI::Xaml::Media::Stretch::Fill);
-        grid.Children().Append(host->xaml_image);
         grid.Children().Append(host->xaml_path);
-        host->size_changed_token = grid.SizeChanged([this](auto const&, auto const&) {
+        host->size_changed_token = grid.SizeChanged([this, host](auto const&, auto const&) {
+          if (!state_ || !host->xaml_root) return;
+          if (host->deferred_paint) {
+            host->deferred_paint = false;
+            InvalidateNativeCanvas();
+            return;
+          }
+          const double w = host->xaml_root.ActualWidth();
+          const double h = host->xaml_root.ActualHeight();
+          if (host->painted_once && w == host->last_w && h == host->last_h) {
+            return;
+          }
+          const bool size_dependent =
+              state_->commands.empty() || state_->fill_kind == State::kFillRadial ||
+              state_->fill_kind == State::kFillAngular;
+          if (host->painted_once && !size_dependent) {
+            host->last_w = w;
+            host->last_h = h;
+            return;
+          }
+          InvalidateNativeCanvas();
+        });
+        host->loaded_token = grid.Loaded([this, host](auto const&, auto const&) {
+          if (!state_ || !host->deferred_paint) return;
+          host->deferred_paint = false;
           InvalidateNativeCanvas();
         });
       }
@@ -669,10 +817,30 @@ void CanvasView::DetachNativeCanvas() {
     SetWindowLongPtrW(impl.platform->hwnd, GWLP_USERDATA, 0);
   }
 #ifdef NATIVEAPI_ENABLE_WINUI3
-  if (host && host->xaml_root) {
-    try {
-      host->xaml_root.SizeChanged(host->size_changed_token);
-    } catch (...) {
+  if (host) {
+    if (host->pending_paint) {
+      host->pending_paint = false;
+      if (g_dirty_canvas_queue) {
+        auto& q = g_dirty_canvas_queue->entries;
+        q.erase(std::remove(q.begin(), q.end(), host), q.end());
+      }
+    }
+    if (host->perf_has_bitmap) {
+      host->perf_has_bitmap = false;
+      winui3_perf::AddWriteableBitmap(-1);
+    }
+    if (host->xaml_root) {
+      try {
+        if (host->size_changed_token.value != 0) {
+          host->xaml_root.SizeChanged(host->size_changed_token);
+          host->size_changed_token = {};
+        }
+        if (host->loaded_token.value != 0) {
+          host->xaml_root.Loaded(host->loaded_token);
+          host->loaded_token = {};
+        }
+      } catch (...) {
+      }
     }
   }
 #endif
@@ -682,128 +850,276 @@ void CanvasView::DetachNativeCanvas() {
   delete host;
 }
 
+#ifdef NATIVEAPI_ENABLE_WINUI3
+void FlushPendingWinUI3Canvases() {
+  if (!g_dirty_canvas_queue || g_dirty_canvas_queue->entries.empty() ||
+      g_flushing_winui3_canvases) {
+    return;
+  }
+  g_flushing_winui3_canvases = true;
+  auto dirty = std::move(g_dirty_canvas_queue->entries);
+  g_dirty_canvas_queue->entries.clear();
+  for (CanvasWin32Host* host : dirty) {
+    if (!host) continue;
+    host->pending_paint = false;
+    if (!IsWinUI3CanvasAttached(host)) {
+      host->deferred_paint = true;
+      continue;
+    }
+    host->deferred_paint = false;
+    if (host->owner && host->flush_winui3_fn) {
+      host->flush_winui3_fn(host->owner);
+    }
+  }
+  g_flushing_winui3_canvases = false;
+}
+
+void ClearWinUI3CanvasBrushCache() {
+  if (g_canvas_brush_cache) {
+    g_canvas_brush_cache->entries.clear();
+  }
+}
+#endif
+
 void CanvasView::InvalidateNativeCanvas() {
   auto& impl = ViewInternal::Of(*this);
 #ifdef NATIVEAPI_ENABLE_WINUI3
   auto* host = static_cast<CanvasWin32Host*>(state_ ? state_->platform_data : nullptr);
-  if (host && host->xaml_root && host->xaml_path && host->xaml_image && state_) {
+  if (host && host->xaml_root && host->xaml_path && state_) {
+    if (View::IsUpdating() && !g_flushing_winui3_canvases) {
+      if (!host->pending_paint) {
+        host->pending_paint = true;
+        EnsureDirtyCanvasQueue().push_back(host);
+      }
+      return;
+    }
+    host->deferred_paint = false;
+    const auto& s = *state_;
+    const double w = host->xaml_root.ActualWidth() > 0.0 ? host->xaml_root.ActualWidth()
+                                                         : impl.frame.width;
+    const double h = host->xaml_root.ActualHeight() > 0.0 ? host->xaml_root.ActualHeight()
+                                                          : impl.frame.height;
+    const bool has_fill =
+        (s.fill_kind == State::kFillSolid && s.fill_color.a > 0) ||
+        ((s.fill_kind == State::kFillLinear || s.fill_kind == State::kFillRadial ||
+          s.fill_kind == State::kFillAngular) &&
+         !s.gradient_stops.empty());
+    const uint32_t fill_rgba = PackColor(s.fill_color);
+    const uint32_t stroke_rgba = PackColor(s.stroke_color);
+    const bool effective_stroke = s.has_stroke && s.stroke_width > 0.0 && s.stroke_color.a > 0;
+
+    const bool size_changed = !host->painted_once || w != host->last_w || h != host->last_h;
+    const bool path_changed =
+        !host->painted_once || has_fill != host->last_has_fill || s.even_odd != host->last_even_odd ||
+        !SameCommands(s.commands, host->last_commands) || (s.commands.empty() && size_changed);
+
+    bool fill_changed = !host->painted_once || s.fill_kind != host->last_fill_kind;
+    if (!fill_changed) {
+      if (s.fill_kind == State::kFillSolid) {
+        fill_changed = fill_rgba != host->last_fill_rgba;
+      } else if (s.fill_kind == State::kFillLinear) {
+        fill_changed = s.gradient_start.x != host->last_grad_start.x ||
+                       s.gradient_start.y != host->last_grad_start.y ||
+                       s.gradient_end.x != host->last_grad_end.x ||
+                       s.gradient_end.y != host->last_grad_end.y ||
+                       !SameStops(s.gradient_stops, host->last_gradient_stops);
+      } else if (s.fill_kind == State::kFillRadial || s.fill_kind == State::kFillAngular) {
+        fill_changed = size_changed || path_changed ||
+                       s.gradient_center.x != host->last_grad_center.x ||
+                       s.gradient_center.y != host->last_grad_center.y ||
+                       s.gradient_start_radius != host->last_grad_r0 ||
+                       s.gradient_end_radius != host->last_grad_r1 ||
+                       s.gradient_start_angle != host->last_grad_a0 ||
+                       s.gradient_end_angle != host->last_grad_a1 ||
+                       !SameStops(s.gradient_stops, host->last_gradient_stops);
+      }
+    }
+
+    const bool stroke_changed =
+        !host->painted_once || effective_stroke != host->last_has_stroke ||
+        (effective_stroke &&
+         (stroke_rgba != host->last_stroke_rgba || s.stroke_width != host->last_stroke_width));
+
+    if (!path_changed && !fill_changed && !stroke_changed) {
+      host->last_w = w;
+      host->last_h = h;
+      return;
+    }
+
+    const bool perf_on = winui3_perf::Enabled();
+    const int64_t perf_t0 = perf_on ? winui3_perf::NowTicks() : 0;
+    bool allocated_bitmap = false;
     try {
       namespace M = winrt::Microsoft::UI::Xaml::Media;
-      const auto& s = *state_;
-      const double w = host->xaml_root.ActualWidth() > 0.0 ? host->xaml_root.ActualWidth()
-                                                           : impl.frame.width;
-      const double h = host->xaml_root.ActualHeight() > 0.0 ? host->xaml_root.ActualHeight()
-                                                            : impl.frame.height;
-      const bool has_fill =
-          (s.fill_kind == State::kFillSolid && s.fill_color.a > 0) ||
-          ((s.fill_kind == State::kFillLinear || s.fill_kind == State::kFillRadial ||
-            s.fill_kind == State::kFillAngular) &&
-           !s.gradient_stops.empty());
-      const auto geom = BuildWinUIGeometry(s.commands, s.even_odd, has_fill, w, h);
-      host->xaml_path.Data(geom);
-      host->xaml_image.Source(nullptr);
-
-      if (s.fill_kind == State::kFillSolid && s.fill_color.a > 0) {
-        host->xaml_path.Fill(M::SolidColorBrush(ToWinUIColor(s.fill_color)));
-      } else if (s.fill_kind == State::kFillLinear && !s.gradient_stops.empty()) {
-        M::LinearGradientBrush brush;
-        brush.MappingMode(M::BrushMappingMode::Absolute);
-        brush.StartPoint(winrt::Windows::Foundation::Point{
-            static_cast<float>(s.gradient_start.x), static_cast<float>(s.gradient_start.y)});
-        brush.EndPoint(winrt::Windows::Foundation::Point{
-            static_cast<float>(s.gradient_end.x), static_cast<float>(s.gradient_end.y)});
-        for (const auto& stop : s.gradient_stops) {
-          M::GradientStop gs;
-          gs.Color(ToWinUIColor(stop.color));
-          gs.Offset(stop.location);
-          brush.GradientStops().Append(gs);
-        }
-        host->xaml_path.Fill(brush);
-      } else if ((s.fill_kind == State::kFillRadial || s.fill_kind == State::kFillAngular) &&
-                 !s.gradient_stops.empty() && w > 0.0 && h > 0.0) {
-        host->xaml_path.Fill(nullptr);
-        EnsureGdiPlus();
-        double raster_scale = 1.5;
-        if (auto xr = host->xaml_root.XamlRoot(); xr) {
-          raster_scale = (std::clamp)(xr.RasterizationScale(), 1.0, 4.0);
-        }
-        const int px_w =
-            std::clamp(static_cast<int>(std::ceil(w * raster_scale)), 1, 2048);
-        const int px_h =
-            std::clamp(static_cast<int>(std::ceil(h * raster_scale)), 1, 2048);
-        const double inv_scale = 1.0 / raster_scale;
-
-        Gdiplus::Bitmap grad_bmp(px_w, px_h, PixelFormat32bppPARGB);
-        Gdiplus::BitmapData grad_data{};
-        Gdiplus::Rect lock_rect(0, 0, px_w, px_h);
-        if (grad_bmp.LockBits(&lock_rect, Gdiplus::ImageLockModeWrite, PixelFormat32bppPARGB,
-                              &grad_data) == Gdiplus::Ok) {
-          for (int py = 0; py < px_h; ++py) {
-            auto* row = static_cast<uint8_t*>(grad_data.Scan0) + py * grad_data.Stride;
-            const double dy = (static_cast<double>(py) + 0.5) * inv_scale - s.gradient_center.y;
-            for (int px = 0; px < px_w; ++px) {
-              const double dx = (static_cast<double>(px) + 0.5) * inv_scale - s.gradient_center.x;
-              const double frac =
-                  (s.fill_kind == State::kFillRadial)
-                      ? RadialFraction(dx, dy, s.gradient_start_radius, s.gradient_end_radius)
-                      : AngularFraction(dx, dy, s.gradient_start_angle, s.gradient_end_angle);
-              const Color c = SampleGradientColor(s.gradient_stops, frac);
-              const double a = static_cast<double>(c.a) / 255.0;
-              row[px * 4 + 0] = static_cast<uint8_t>(std::round(c.b * a));
-              row[px * 4 + 1] = static_cast<uint8_t>(std::round(c.g * a));
-              row[px * 4 + 2] = static_cast<uint8_t>(std::round(c.r * a));
-              row[px * 4 + 3] = c.a;
-            }
-          }
-          grad_bmp.UnlockBits(&grad_data);
-        }
-
-        // Clip radial/angular gradient to the exact anti-aliased Path/Shape.
-        Gdiplus::Bitmap masked_bmp(px_w, px_h, PixelFormat32bppPARGB);
-        {
-          Gdiplus::Graphics g(&masked_bmp);
-          g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-          g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
-          g.Clear(Gdiplus::Color(0, 0, 0, 0));
-          Gdiplus::GraphicsPath gdip_path(
-              s.even_odd ? Gdiplus::FillModeAlternate : Gdiplus::FillModeWinding);
-          BuildGdipPath(gdip_path, s.commands, static_cast<float>(px_w), static_cast<float>(px_h),
-                        static_cast<float>(raster_scale));
-          Gdiplus::TextureBrush tex_brush(&grad_bmp);
-          g.FillPath(&tex_brush, &gdip_path);
-        }
-
-        M::Imaging::WriteableBitmap bmp(px_w, px_h);
-        Gdiplus::BitmapData src_data{};
-        if (masked_bmp.LockBits(&lock_rect, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB,
-                                &src_data) == Gdiplus::Ok) {
-          if (auto buf = bmp.PixelBuffer(); buf) {
-            auto* dst = buf.data();
-            for (int py = 0; py < px_h; ++py) {
-              std::memcpy(dst + static_cast<size_t>(py) * static_cast<size_t>(px_w) * 4u,
-                          static_cast<const uint8_t*>(src_data.Scan0) +
-                              static_cast<ptrdiff_t>(py) * src_data.Stride,
-                          static_cast<size_t>(px_w) * 4u);
-            }
-            bmp.Invalidate();
-          }
-          masked_bmp.UnlockBits(&src_data);
-        }
-        host->xaml_image.Width(w);
-        host->xaml_image.Height(h);
-        host->xaml_image.Source(bmp);
-      } else {
-        host->xaml_path.Fill(nullptr);
+      if (path_changed) {
+        const auto geom = BuildWinUIGeometry(s.commands, s.even_odd, has_fill, w, h);
+        host->xaml_path.Data(geom);
       }
 
-      if (s.has_stroke && s.stroke_width > 0.0 && s.stroke_color.a > 0) {
-        host->xaml_path.Stroke(M::SolidColorBrush(ToWinUIColor(s.stroke_color)));
-        host->xaml_path.StrokeThickness(s.stroke_width);
-      } else {
-        host->xaml_path.Stroke(nullptr);
-        host->xaml_path.StrokeThickness(0.0);
+      if (fill_changed) {
+        if (host->perf_has_bitmap) {
+          if (host->xaml_image) {
+            host->xaml_image.Source(nullptr);
+          }
+          host->perf_has_bitmap = false;
+          winui3_perf::AddWriteableBitmap(-1);
+        }
+        if (s.fill_kind == State::kFillSolid && s.fill_color.a > 0) {
+          host->xaml_path.Fill(CachedCanvasBrush(s.fill_color));
+        } else if (s.fill_kind == State::kFillLinear && !s.gradient_stops.empty()) {
+          M::LinearGradientBrush brush;
+          brush.MappingMode(M::BrushMappingMode::Absolute);
+          brush.StartPoint(winrt::Windows::Foundation::Point{
+              static_cast<float>(s.gradient_start.x), static_cast<float>(s.gradient_start.y)});
+          brush.EndPoint(winrt::Windows::Foundation::Point{
+              static_cast<float>(s.gradient_end.x), static_cast<float>(s.gradient_end.y)});
+          for (const auto& stop : s.gradient_stops) {
+            M::GradientStop gs;
+            gs.Color(ToWinUIColor(stop.color));
+            gs.Offset(stop.location);
+            brush.GradientStops().Append(gs);
+          }
+          host->xaml_path.Fill(brush);
+        } else if ((s.fill_kind == State::kFillRadial || s.fill_kind == State::kFillAngular) &&
+                   !s.gradient_stops.empty() && w > 0.0 && h > 0.0) {
+          host->xaml_path.Fill(nullptr);
+          EnsureGdiPlus();
+          double raster_scale = 1.5;
+          if (auto xr = host->xaml_root.XamlRoot(); xr) {
+            raster_scale = (std::clamp)(xr.RasterizationScale(), 1.0, 4.0);
+          }
+          const int px_w =
+              std::clamp(static_cast<int>(std::ceil(w * raster_scale)), 1, 2048);
+          const int px_h =
+              std::clamp(static_cast<int>(std::ceil(h * raster_scale)), 1, 2048);
+          const double inv_scale = 1.0 / raster_scale;
+
+          Gdiplus::Bitmap grad_bmp(px_w, px_h, PixelFormat32bppPARGB);
+          Gdiplus::BitmapData grad_data{};
+          Gdiplus::Rect lock_rect(0, 0, px_w, px_h);
+          if (grad_bmp.LockBits(&lock_rect, Gdiplus::ImageLockModeWrite, PixelFormat32bppPARGB,
+                                &grad_data) == Gdiplus::Ok) {
+            for (int py = 0; py < px_h; ++py) {
+              auto* row = static_cast<uint8_t*>(grad_data.Scan0) + py * grad_data.Stride;
+              const double dy = (static_cast<double>(py) + 0.5) * inv_scale - s.gradient_center.y;
+              for (int px = 0; px < px_w; ++px) {
+                const double dx = (static_cast<double>(px) + 0.5) * inv_scale - s.gradient_center.x;
+                const double frac =
+                    (s.fill_kind == State::kFillRadial)
+                        ? RadialFraction(dx, dy, s.gradient_start_radius, s.gradient_end_radius)
+                        : AngularFraction(dx, dy, s.gradient_start_angle, s.gradient_end_angle);
+                const Color c = SampleGradientColor(s.gradient_stops, frac);
+                const double a = static_cast<double>(c.a) / 255.0;
+                row[px * 4 + 0] = static_cast<uint8_t>(std::round(c.b * a));
+                row[px * 4 + 1] = static_cast<uint8_t>(std::round(c.g * a));
+                row[px * 4 + 2] = static_cast<uint8_t>(std::round(c.r * a));
+                row[px * 4 + 3] = c.a;
+              }
+            }
+            grad_bmp.UnlockBits(&grad_data);
+          }
+
+          // Clip radial/angular gradient to the exact anti-aliased Path/Shape.
+          Gdiplus::Bitmap masked_bmp(px_w, px_h, PixelFormat32bppPARGB);
+          {
+            Gdiplus::Graphics g(&masked_bmp);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+            g.Clear(Gdiplus::Color(0, 0, 0, 0));
+            Gdiplus::GraphicsPath gdip_path(
+                s.even_odd ? Gdiplus::FillModeAlternate : Gdiplus::FillModeWinding);
+            BuildGdipPath(gdip_path, s.commands, static_cast<float>(px_w), static_cast<float>(px_h),
+                          static_cast<float>(raster_scale));
+            Gdiplus::TextureBrush tex_brush(&grad_bmp);
+            g.FillPath(&tex_brush, &gdip_path);
+          }
+
+          M::Imaging::WriteableBitmap bmp(px_w, px_h);
+          Gdiplus::BitmapData src_data{};
+          if (masked_bmp.LockBits(&lock_rect, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB,
+                                  &src_data) == Gdiplus::Ok) {
+            if (auto buf = bmp.PixelBuffer(); buf) {
+              auto* dst = buf.data();
+              for (int py = 0; py < px_h; ++py) {
+                std::memcpy(dst + static_cast<size_t>(py) * static_cast<size_t>(px_w) * 4u,
+                            static_cast<const uint8_t*>(src_data.Scan0) +
+                                static_cast<ptrdiff_t>(py) * src_data.Stride,
+                            static_cast<size_t>(px_w) * 4u);
+              }
+              bmp.Invalidate();
+            }
+            masked_bmp.UnlockBits(&src_data);
+          }
+          if (!host->xaml_image) {
+            host->xaml_image = winrt::Microsoft::UI::Xaml::Controls::Image{};
+            host->xaml_image.HorizontalAlignment(
+                winrt::Microsoft::UI::Xaml::HorizontalAlignment::Left);
+            host->xaml_image.VerticalAlignment(
+                winrt::Microsoft::UI::Xaml::VerticalAlignment::Top);
+            host->xaml_image.Stretch(winrt::Microsoft::UI::Xaml::Media::Stretch::Fill);
+            uint32_t path_index = 0;
+            if (host->xaml_root.Children().IndexOf(host->xaml_path, path_index)) {
+              host->xaml_root.Children().InsertAt(path_index, host->xaml_image);
+            } else {
+              host->xaml_root.Children().InsertAt(0, host->xaml_image);
+            }
+          }
+          host->xaml_image.Width(w);
+          host->xaml_image.Height(h);
+          host->xaml_image.Source(bmp);
+          allocated_bitmap = true;
+          host->perf_has_bitmap = true;
+          winui3_perf::AddWriteableBitmap(1);
+        } else {
+          host->xaml_path.Fill(nullptr);
+        }
+      }
+
+      if (stroke_changed) {
+        if (effective_stroke) {
+          host->xaml_path.Stroke(CachedCanvasBrush(s.stroke_color));
+          host->xaml_path.StrokeThickness(s.stroke_width);
+        } else {
+          host->xaml_path.Stroke(nullptr);
+          host->xaml_path.StrokeThickness(0.0);
+        }
+      }
+
+      host->painted_once = true;
+      host->last_w = w;
+      host->last_h = h;
+      if (path_changed) {
+        host->last_has_fill = has_fill;
+        host->last_even_odd = s.even_odd;
+        host->last_commands = s.commands;
+      }
+      if (fill_changed) {
+        host->last_fill_kind = s.fill_kind;
+        host->last_fill_rgba = fill_rgba;
+        host->last_gradient_stops = s.gradient_stops;
+        host->last_grad_start = s.gradient_start;
+        host->last_grad_end = s.gradient_end;
+        host->last_grad_center = s.gradient_center;
+        host->last_grad_r0 = s.gradient_start_radius;
+        host->last_grad_r1 = s.gradient_end_radius;
+        host->last_grad_a0 = s.gradient_start_angle;
+        host->last_grad_a1 = s.gradient_end_angle;
+      }
+      if (stroke_changed) {
+        host->last_has_stroke = effective_stroke;
+        host->last_stroke_rgba = stroke_rgba;
+        host->last_stroke_width = effective_stroke ? s.stroke_width : 0.0;
+      }
+      if (host->xaml_root.IsLoaded()) {
+        host->xaml_path.InvalidateArrange();
+        if (allocated_bitmap && host->xaml_image) {
+          host->xaml_image.InvalidateArrange();
+        }
       }
     } catch (...) {
+    }
+    if (perf_on) {
+      winui3_perf::RecordSince(perf_t0, "canvasPaint", allocated_bitmap ? 1 : 0);
     }
     return;
   }

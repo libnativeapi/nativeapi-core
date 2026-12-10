@@ -17,9 +17,11 @@ using std::min;
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
+#include <functional>
 #include <limits>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "../../foundation/id_allocator.h"
@@ -326,6 +328,27 @@ LRESULT CALLBACK ContainerWindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM 
   return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
+struct SystemMessageFontCache {
+  LOGFONTW logfont = {};
+  bool from_metrics = false;
+};
+
+const SystemMessageFontCache& CachedSystemMessageFont() {
+  static const SystemMessageFontCache cached = []() -> SystemMessageFontCache {
+    SystemMessageFontCache result;
+    NONCLIENTMETRICSW metrics = {};
+    metrics.cbSize = sizeof(metrics);
+    if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0)) {
+      result.logfont = metrics.lfMessageFont;
+      result.from_metrics = true;
+    } else {
+      GetObjectW(GetStockObject(DEFAULT_GUI_FONT), sizeof(result.logfont), &result.logfont);
+    }
+    return result;
+  }();
+  return cached;
+}
+
 LOGFONTW BuildWindowsLogFont(const std::optional<std::string>& font_family,
                              double font_size,
                              int font_weight,
@@ -333,14 +356,7 @@ LOGFONTW BuildWindowsLogFont(const std::optional<std::string>& font_family,
                              double scale,
                              bool underline = false,
                              bool strikethrough = false) {
-  LOGFONTW logfont = {};
-  NONCLIENTMETRICSW metrics = {};
-  metrics.cbSize = sizeof(metrics);
-  if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0)) {
-    logfont = metrics.lfMessageFont;
-  } else {
-    GetObjectW(GetStockObject(DEFAULT_GUI_FONT), sizeof(logfont), &logfont);
-  }
+  LOGFONTW logfont = CachedSystemMessageFont().logfont;
   const double safe_scale = scale > 0.0 ? scale : 1.0;
   if (font_size > 0.0) {
     // `font_size` is in logical DIPs (96 DPI), matching SwiftUI logical points.
@@ -2110,7 +2126,7 @@ void View::Impl::BeginNativeUpdates() {
 }
 
 bool View::Impl::RequestNativeUpdate() {
-  return backend == ViewBackend::Native &&
+  return (backend == ViewBackend::Native || is_root) &&
          detail::ScheduleViewUpdate(owner->weak_from_this().lock());
 }
 
@@ -2140,13 +2156,14 @@ IDWriteFactory* GetDirectWriteFactory() {
 
 std::wstring ResolveWindowsFontFamily(const std::string& family) {
   if (family.empty() || family == "system-ui") {
-    NONCLIENTMETRICSW metrics = {};
-    metrics.cbSize = sizeof(metrics);
-    if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0) &&
-        metrics.lfMessageFont.lfFaceName[0] != L'\0') {
-      return metrics.lfMessageFont.lfFaceName;
-    }
-    return L"Segoe UI";
+    static const std::wstring* system_family = []() -> const std::wstring* {
+      const auto& sys = CachedSystemMessageFont();
+      if (sys.from_metrics && sys.logfont.lfFaceName[0] != L'\0') {
+        return new std::wstring(sys.logfont.lfFaceName);
+      }
+      return new std::wstring(L"Segoe UI");
+    }();
+    return *system_family;
   }
   if (family == "monospace" || family == "ui-monospace") {
     return L"Consolas";
@@ -2168,17 +2185,123 @@ FLOAT ResolveWindowsFontSizeDips(double font_size) {
   if (View::GetDefaultBackend() == ViewBackend::WinUI3) {
     return 14.0f;
   }
-  NONCLIENTMETRICSW metrics = {};
-  metrics.cbSize = sizeof(metrics);
-  if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0) &&
-      metrics.lfMessageFont.lfHeight != 0) {
+  const auto& sys = CachedSystemMessageFont();
+  if (sys.from_metrics && sys.logfont.lfHeight != 0) {
     const double scale = ScaleFor(nullptr);
-    const double dips = std::abs(static_cast<double>(metrics.lfMessageFont.lfHeight)) / scale;
+    const double dips = std::abs(static_cast<double>(sys.logfont.lfHeight)) / scale;
     if (dips > 0.0) {
       return static_cast<FLOAT>(dips);
     }
   }
   return 12.0f;
+}
+
+// Flipped during atexit (before ExitProcess / LdrShutdownProcess runs main-thread
+// thread_local destructors under the loader lock) so cached IDWriteTextFormat
+// objects are released normally on worker-thread exit and runtime eviction,
+// without calling COM Release() during late process teardown.
+std::atomic<bool> g_dwrite_process_exiting{false};
+
+struct DWriteExitGuard {
+  ~DWriteExitGuard() { g_dwrite_process_exiting.store(true, std::memory_order_release); }
+};
+
+void EnsureDWriteExitGuard() {
+  static DWriteExitGuard guard;
+  (void)guard;
+}
+
+struct DWriteFormatKey {
+  std::wstring family;
+  int64_t size_milli = 0;
+  int weight = 400;
+  bool italic = false;
+  bool wrap = false;
+
+  bool operator==(const DWriteFormatKey& other) const {
+    return size_milli == other.size_milli && weight == other.weight && italic == other.italic &&
+           wrap == other.wrap && family == other.family;
+  }
+};
+
+struct DWriteFormatKeyHash {
+  size_t operator()(const DWriteFormatKey& k) const noexcept {
+    size_t h = std::hash<std::wstring>{}(k.family);
+    auto mix = [&h](size_t v) {
+      h ^= v + static_cast<size_t>(0x9e3779b9u) + (h << 6) + (h >> 2);
+    };
+    mix(std::hash<int64_t>{}(k.size_milli));
+    mix(static_cast<size_t>(k.weight));
+    mix(static_cast<size_t>((k.italic ? 2 : 0) | (k.wrap ? 1 : 0)));
+    return h;
+  }
+};
+
+struct DWriteFormatCache {
+  static constexpr size_t kMaxEntries = 128;
+  std::unordered_map<DWriteFormatKey, IDWriteTextFormat*, DWriteFormatKeyHash> entries;
+
+  ~DWriteFormatCache() {
+    if (!g_dwrite_process_exiting.load(std::memory_order_acquire)) {
+      for (auto& [key, fmt] : entries) {
+        if (fmt) {
+          fmt->Release();
+        }
+      }
+    }
+    entries.clear();
+  }
+
+  IDWriteTextFormat* GetOrCreate(IDWriteFactory* factory,
+                                 const std::wstring& family,
+                                 FLOAT font_size,
+                                 int font_weight,
+                                 bool italic,
+                                 bool wrap) {
+    const double clamped_size = (std::clamp)(static_cast<double>(font_size), 0.0, 1.0e6);
+    DWriteFormatKey key{
+        family,
+        static_cast<int64_t>(std::llround(clamped_size * 1000.0)),
+        font_weight,
+        italic,
+        wrap,
+    };
+    if (auto it = entries.find(key); it != entries.end()) {
+      return it->second;
+    }
+    IDWriteTextFormat* format = nullptr;
+    const auto weight = static_cast<DWRITE_FONT_WEIGHT>(font_weight);
+    const DWRITE_FONT_STYLE style =
+        italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
+    const HRESULT hr = factory->CreateTextFormat(family.c_str(), nullptr, weight, style,
+                                                 DWRITE_FONT_STRETCH_NORMAL, font_size, L"",
+                                                 &format);
+    if (FAILED(hr) || !format) {
+      return nullptr;
+    }
+    format->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+    if (entries.size() >= kMaxEntries) {
+      for (auto& [k, fmt] : entries) {
+        if (fmt) {
+          fmt->Release();
+        }
+      }
+      entries.clear();
+    }
+    entries.emplace(std::move(key), format);
+    return format;
+  }
+};
+
+IDWriteTextFormat* GetCachedDWriteTextFormat(IDWriteFactory* factory,
+                                             const std::wstring& family,
+                                             FLOAT font_size,
+                                             int font_weight,
+                                             bool italic,
+                                             bool wrap) {
+  EnsureDWriteExitGuard();
+  thread_local DWriteFormatCache cache;
+  return cache.GetOrCreate(factory, family, font_size, font_weight, italic, wrap);
 }
 
 bool MeasureTextWithDirectWrite(const std::string& text,
@@ -2195,21 +2318,17 @@ bool MeasureTextWithDirectWrite(const std::string& text,
   }
   const std::wstring family = ResolveWindowsFontFamily(options.font_family);
   const FLOAT font_size = ResolveWindowsFontSizeDips(options.font_size);
-  const auto weight = static_cast<DWRITE_FONT_WEIGHT>(options.font_weight);
-  const DWRITE_FONT_STYLE style =
-      options.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
+  const bool wrap = options.max_width > 0.0;
 
-  IDWriteTextFormat* format = nullptr;
-  HRESULT hr = factory->CreateTextFormat(family.c_str(), nullptr, weight, style,
-                                         DWRITE_FONT_STRETCH_NORMAL, font_size, L"", &format);
-  if (FAILED(hr) || !format) {
+  IDWriteTextFormat* format =
+      GetCachedDWriteTextFormat(factory, family, font_size, options.font_weight, options.italic,
+                                wrap);
+  if (!format) {
     return false;
   }
-  format->SetWordWrapping(options.max_width > 0.0 ? DWRITE_WORD_WRAPPING_WRAP
-                                                  : DWRITE_WORD_WRAPPING_NO_WRAP);
 
-  const FLOAT max_w = options.max_width > 0.0 ? static_cast<FLOAT>(options.max_width)
-                                              : (std::numeric_limits<float>::max)();
+  const FLOAT max_w = wrap ? static_cast<FLOAT>(options.max_width)
+                           : (std::numeric_limits<float>::max)();
   const FLOAT max_h = (std::numeric_limits<float>::max)();
 
   auto create_layout = [&](const wchar_t* str, UINT32 len) -> IDWriteTextLayout* {
@@ -2232,15 +2351,13 @@ bool MeasureTextWithDirectWrite(const std::string& text,
 
   IDWriteTextLayout* layout = create_layout(wide.c_str(), static_cast<UINT32>(wide.size()));
   if (!layout) {
-    format->Release();
     return false;
   }
 
   DWRITE_TEXT_METRICS metrics = {};
-  hr = layout->GetMetrics(&metrics);
+  const HRESULT hr = layout->GetMetrics(&metrics);
   if (FAILED(hr)) {
     layout->Release();
-    format->Release();
     return false;
   }
 
@@ -2285,7 +2402,6 @@ bool MeasureTextWithDirectWrite(const std::string& text,
   }
 
   layout->Release();
-  format->Release();
   // Round up slightly so GDI-hinted Win32 STATIC never clips trailing glyphs
   // or wraps single-line text onto line 2 from subpixel rounding differences.
   double final_w = width > 0.0 ? std::ceil(width) + 2.0 : 0.0;
@@ -2511,6 +2627,9 @@ void View::Impl::EndNativeUpdates(bool redraw) {
       RedrawWindow(hwnd, &rect, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
   }
 #ifdef NATIVEAPI_ENABLE_WINUI3
+#ifndef NATIVEAPI_EXCLUDE_CANVAS_VIEW
+  FlushPendingWinUI3Canvases();
+#endif
   if (redraw) {
     XamlView::FlushRoots();
   }

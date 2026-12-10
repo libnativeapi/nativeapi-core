@@ -5,6 +5,7 @@
 
 #include "gtk_compat_linux.h"
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -85,10 +86,17 @@ struct View::Impl::Platform {
 
   // The stylesheet. One GtkCssProvider per view, selecting the widget by the
   // unique CSS name set at creation ("nativeapi-view-<id>"); rebuilt whenever
-  // one of the three values changes. A zero alpha / zero size drops the rule.
+  // one of the styled values changes. A zero alpha / zero size drops the rule.
   GtkCssProvider* css_provider = nullptr;
   GtkWidget* css_widget = nullptr;  // where the provider is currently added
   GtkWidget* placeholder_css_widget = nullptr;
+  std::string last_css;
+  std::string last_font_css;
+  bool last_unbordered_field = false;
+  bool last_has_border = false;
+  int64_t last_border_width_cpx = 0;
+  bool css_dirty = false;
+  bool css_needs_resize = false;
   Color text_color{0, 0, 0, 0};
   double font_size = 0.0;
   std::optional<std::string> font_family;
@@ -131,9 +139,12 @@ struct View::Impl::Platform {
   /// (Re)connects the signals that produce ViewEvents on the current widget.
   void HookControl();
   void UnhookControl();
-  /// Regenerates and reloads the stylesheet from text_color / font_size /
-  /// background_color.
-  void ApplyCss();
+  /// Regenerates and reloads the stylesheet (or defers it while View::IsUpdating()).
+  void ApplyCss(bool affects_layout = true);
+  /// Immediately flushes any deferred CSS update for this view.
+  void FlushCss();
+  /// Formats, deduplicates, and loads the stylesheet immediately.
+  void ApplyCssNow();
   /// ImageView: replaces the GtkImage's pixbuf with one scaled proportionally
   /// into `width` x `height` (the unscaled one when either is zero).
   void ScaleImage(int width, int height);

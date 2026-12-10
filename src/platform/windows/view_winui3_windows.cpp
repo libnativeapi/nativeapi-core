@@ -3,6 +3,7 @@
 
 // clang-format off
 #include <windows.h>
+#include <combaseapi.h>
 #include <algorithm>
 // gdiplus.h spells min / max unqualified and breaks under NOMINMAX without these.
 using std::max;
@@ -16,6 +17,7 @@ using std::min;
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <unordered_map>
 #include <vector>
 
 #include <winrt/Microsoft.UI.Composition.h>
@@ -47,6 +49,7 @@ using std::min;
 #include "view_internal_windows.h"
 #include "view_winui3_windows.h"
 #include "window_message_dispatcher.h"
+#include "winui3_perf_windows.h"
 #include "winui3_runtime_windows.h"
 
 namespace nativeapi {
@@ -153,8 +156,9 @@ X::FrameworkElement FindDescendantByName(X::DependencyObject const& root,
   return nullptr;
 }
 
-void InvalidateSubtree(X::DependencyObject const& root, int depth = 0) {
-  if (!root || depth > 32) return;
+int64_t InvalidateSubtree(X::DependencyObject const& root, int depth = 0) {
+  if (!root || depth > 32) return 0;
+  int64_t visited = 1;
   if (auto ui = root.try_as<X::UIElement>()) {
     ui.InvalidateMeasure();
     ui.InvalidateArrange();
@@ -162,23 +166,24 @@ void InvalidateSubtree(X::DependencyObject const& root, int depth = 0) {
   const int32_t visual_count = M::VisualTreeHelper::GetChildrenCount(root);
   if (visual_count > 0) {
     for (int32_t i = 0; i < visual_count; ++i) {
-      InvalidateSubtree(M::VisualTreeHelper::GetChild(root, i), depth + 1);
+      visited += InvalidateSubtree(M::VisualTreeHelper::GetChild(root, i), depth + 1);
     }
-    return;
+    return visited;
   }
   if (auto panel = root.try_as<C::Panel>()) {
     for (auto const& child : panel.Children()) {
-      InvalidateSubtree(child, depth + 1);
+      visited += InvalidateSubtree(child, depth + 1);
     }
   } else if (auto border = root.try_as<C::Border>()) {
-    InvalidateSubtree(border.Child(), depth + 1);
+    visited += InvalidateSubtree(border.Child(), depth + 1);
   } else if (auto sv = root.try_as<C::ScrollViewer>()) {
     if (auto content_obj = sv.Content()) {
       if (auto content = content_obj.try_as<X::DependencyObject>()) {
-        InvalidateSubtree(content, depth + 1);
+        visited += InvalidateSubtree(content, depth + 1);
       }
     }
   }
+  return visited;
 }
 
 X::Shapes::Path FindChildShapePath(X::DependencyObject const& root, int depth = 0) {
@@ -223,8 +228,125 @@ winrt::hstring ToHString(const std::string& text) {
   return winrt::to_hstring(text);
 }
 
+uint32_t PackRgba(Color color) {
+  return (static_cast<uint32_t>(color.a) << 24) | (static_cast<uint32_t>(color.r) << 16) |
+         (static_cast<uint32_t>(color.g) << 8) | static_cast<uint32_t>(color.b);
+}
+
+struct BrushCache;
+thread_local BrushCache* g_brush_cache = nullptr;
+
+struct BrushCache {
+  std::unordered_map<uint32_t, M::SolidColorBrush> entries;
+
+  BrushCache() { g_brush_cache = this; }
+  ~BrushCache() {
+    g_brush_cache = nullptr;
+    if (entries.empty()) return;
+    APTTYPE apt{};
+    APTTYPEQUALIFIER qual{};
+    if (FAILED(CoGetApartmentType(&apt, &qual))) {
+      for (auto& [key, brush] : entries) {
+        (void)winrt::detach_abi(brush);
+      }
+    }
+    entries.clear();
+  }
+};
+
 M::SolidColorBrush Brush(Color color) {
-  return M::SolidColorBrush(winrt::Windows::UI::Color{color.a, color.r, color.g, color.b});
+  thread_local BrushCache cache;
+  const uint32_t key = PackRgba(color);
+  if (auto it = cache.entries.find(key); it != cache.entries.end()) {
+    return it->second;
+  }
+  if (cache.entries.size() >= 512) {
+    cache.entries.clear();
+  }
+  M::SolidColorBrush brush(winrt::Windows::UI::Color{color.a, color.r, color.g, color.b});
+  cache.entries.emplace(key, brush);
+  return brush;
+}
+
+struct CachedImageBitmap {
+  std::weak_ptr<Image> owner;
+  M::Imaging::WriteableBitmap bitmap{nullptr};
+};
+
+struct ImageBitmapCache;
+thread_local ImageBitmapCache* g_image_bitmap_cache = nullptr;
+
+struct ImageBitmapCache {
+  static constexpr size_t kMaxEntries = 64;
+  static constexpr UINT kMaxCachedDimension = 256;
+  std::unordered_map<const Image*, CachedImageBitmap> entries;
+
+  ImageBitmapCache() { g_image_bitmap_cache = this; }
+  ~ImageBitmapCache() {
+    g_image_bitmap_cache = nullptr;
+    if (entries.empty()) return;
+    APTTYPE apt{};
+    APTTYPEQUALIFIER qual{};
+    if (FAILED(CoGetApartmentType(&apt, &qual))) {
+      for (auto& [key, entry] : entries) {
+        (void)winrt::detach_abi(entry.bitmap);
+      }
+    }
+    entries.clear();
+  }
+};
+
+M::Imaging::WriteableBitmap LookupCachedImageBitmap(const std::shared_ptr<Image>& image) {
+  if (!image || !g_image_bitmap_cache) {
+    return nullptr;
+  }
+  auto& entries = g_image_bitmap_cache->entries;
+  auto it = entries.find(image.get());
+  if (it == entries.end()) {
+    return nullptr;
+  }
+  if (it->second.owner.lock() == image) {
+    return it->second.bitmap;
+  }
+  entries.erase(it);
+  return nullptr;
+}
+
+void StoreCachedImageBitmap(const std::shared_ptr<Image>& image,
+                            const M::Imaging::WriteableBitmap& bitmap,
+                            UINT width,
+                            UINT height) {
+  if (!image || !bitmap || width > ImageBitmapCache::kMaxCachedDimension ||
+      height > ImageBitmapCache::kMaxCachedDimension) {
+    return;
+  }
+  thread_local ImageBitmapCache cache;
+  auto& entries = cache.entries;
+  if (entries.size() >= ImageBitmapCache::kMaxEntries) {
+    for (auto it = entries.begin(); it != entries.end();) {
+      if (it->second.owner.expired()) {
+        it = entries.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    if (entries.size() >= ImageBitmapCache::kMaxEntries) {
+      entries.clear();
+    }
+  }
+  entries.insert_or_assign(image.get(), CachedImageBitmap{image, bitmap});
+}
+
+void ClearWinUI3Caches() {
+  if (g_brush_cache) {
+    g_brush_cache->entries.clear();
+  }
+  if (g_image_bitmap_cache) {
+    g_image_bitmap_cache->entries.clear();
+  }
+#ifndef NATIVEAPI_EXCLUDE_CANVAS_VIEW
+  ClearWinUI3CanvasBrushCache();
+#endif
 }
 
 X::TextAlignment ToXamlAlignment(TextAlignment alignment) {
@@ -284,8 +406,8 @@ struct XamlView::State {
   bool owned = true;
 
   X::FrameworkElement element{nullptr};
-  C::Grid container_host{nullptr};      // owned container root: [shadow_host, container_border]
-  C::Canvas shadow_host{nullptr};       // behind container_border; hosts Composition DropShadow
+  C::Grid container_host{nullptr};      // owned container root: [shadow_host?, container_border]
+  C::Canvas shadow_host{nullptr};       // lazily created behind container_border; hosts DropShadow
   C::Border container_border{nullptr};  // owned container wrapper for border/cornerRadius
   C::Canvas canvas{nullptr};            // container and root
 
@@ -305,6 +427,7 @@ struct XamlView::State {
   C::Grid root_grid{nullptr};
   C::Border shadow_receiver{nullptr};
   H::DesktopWindowXamlSource source{nullptr};
+  bool registered_root = false;
   bool using_transparent_backdrop = false;
   int resize_handler_id = 0;
   X::FrameworkElement::Loaded_revoker loaded;
@@ -321,10 +444,35 @@ struct XamlView::State {
   uint8_t container_bg_alpha = 0;
   winrt::Microsoft::UI::Composition::DropShadow drop_shadow{nullptr};
   winrt::Microsoft::UI::Composition::SpriteVisual shadow_visual{nullptr};
+  winrt::Microsoft::UI::Composition::ShapeVisual shadow_mask_visual{nullptr};
+  winrt::Microsoft::UI::Composition::CompositionVisualSurface shadow_mask_surface{nullptr};
+  winrt::Microsoft::UI::Composition::CompositionSurfaceBrush shadow_mask_brush{nullptr};
+  double shadow_mask_w = -1.0;
+  double shadow_mask_h = -1.0;
+  double shadow_mask_r = -1.0;
+  bool shadow_mask_is_rounded = false;
+  bool perf_has_drop_shadow = false;
+  bool perf_has_image_bitmap = false;
+  std::weak_ptr<Image> current_image;
+  bool has_image_source = false;
 
   Rectangle frame{0, 0, 0, 0};
   bool has_frame = false;
   bool enabled = true;
+  bool visible = true;
+  bool hit_test_visible = true;
+  double opacity = 1.0;
+  bool has_bg_cache = false;
+  uint32_t cached_bg_rgba = 0;
+  bool has_border_cache = false;
+  uint32_t cached_border_rgba = 0;
+  double cached_border_width = 0.0;
+  bool has_fg_cache = false;
+  uint32_t cached_fg_rgba = 0;
+  double applied_corner_radius = 0.0;
+  double scale_x = 1.0;
+  double scale_y = 1.0;
+  double rotation_degrees = 0.0;
   bool bordered = true;
   bool secure = false;
   bool multiline = false;
@@ -479,12 +627,90 @@ struct XamlView::State {
     }
   }
 
+  void CloseIsland() {
+    bool removed_root = false;
+    if (registered_root) {
+      registered_root = false;
+      const auto prev_size = g_root_views.size();
+      g_root_views.erase(std::remove(g_root_views.begin(), g_root_views.end(), this),
+                         g_root_views.end());
+      if (g_root_views.size() < prev_size) {
+        winui3_perf::AddRootIsland(-1);
+        removed_root = true;
+      }
+    }
+    loaded.revoke();
+    if (source) {
+      auto closing = std::move(source);
+      source = nullptr;
+      const bool had_transparent = using_transparent_backdrop;
+      using_transparent_backdrop = false;
+      Guard("CloseIsland", [&] {
+        if (had_transparent) {
+          closing.SystemBackdrop(nullptr);
+        }
+        closing.Content(nullptr);
+        closing.Close();
+      });
+    }
+    if (removed_root && g_root_views.empty()) {
+      if (g_render_tick_token.value != 0) {
+        Guard("FlushRoots.RevokeOnDestroy", [] {
+          const auto token = g_render_tick_token;
+          g_render_tick_token = {};
+          M::CompositionTarget::Rendering(token);
+        });
+      }
+      ClearWinUI3Caches();
+      winui3_perf::Flush();
+    }
+  }
+
+  void ClearShadowMask() {
+    if (drop_shadow) {
+      drop_shadow.Mask(nullptr);
+    }
+    if (shadow_mask_brush) {
+      shadow_mask_brush.Surface(nullptr);
+      shadow_mask_brush.Close();
+      shadow_mask_brush = nullptr;
+    }
+    if (shadow_mask_surface) {
+      shadow_mask_surface.SourceVisual(nullptr);
+      shadow_mask_surface.Close();
+      shadow_mask_surface = nullptr;
+    }
+    if (shadow_mask_visual) {
+      shadow_mask_visual.Shapes().Clear();
+      shadow_mask_visual.Close();
+      shadow_mask_visual = nullptr;
+    }
+    shadow_mask_w = -1.0;
+    shadow_mask_h = -1.0;
+    shadow_mask_r = -1.0;
+    shadow_mask_is_rounded = false;
+  }
+
   void ClearCompositionShadow() {
     if (shadow_host) {
       H::ElementCompositionPreview::SetElementChildVisual(shadow_host, nullptr);
     }
-    drop_shadow = nullptr;
-    shadow_visual = nullptr;
+    if (perf_has_drop_shadow) {
+      perf_has_drop_shadow = false;
+      winui3_perf::AddDropShadow(-1);
+    }
+    if (shadow_visual) {
+      shadow_visual.Shadow(nullptr);
+    }
+    ClearShadowMask();
+    if (drop_shadow) {
+      drop_shadow.Close();
+      drop_shadow = nullptr;
+    }
+    if (shadow_visual) {
+      shadow_visual.Close();
+      shadow_visual = nullptr;
+    }
   }
 
   void ApplyCornerRadius() {
@@ -494,6 +720,10 @@ struct XamlView::State {
       // ellipse rather than clamping to a stadium capsule; clamp explicitly.
       effective = (std::min)(effective, (std::min)(frame.width, frame.height) * 0.5);
     }
+    if (effective == applied_corner_radius) {
+      return;
+    }
+    applied_corner_radius = effective;
     const X::CornerRadius cr{effective, effective, effective, effective};
     if (container_border) {
       container_border.CornerRadius(cr);
@@ -513,21 +743,36 @@ struct XamlView::State {
       ClearCompositionShadow();
       return;
     }
-    if (!shadow_host && kind == ViewKind::Canvas) {
-      if (auto grid = element.try_as<C::Grid>()) {
-        shadow_host = C::Canvas();
-        shadow_host.IsHitTestVisible(false);
-        grid.Children().InsertAt(0, shadow_host);
-      }
-    }
-    if (!shadow_host) return;
     const double w = has_frame ? frame.width : element.ActualWidth();
     const double h = has_frame ? frame.height : element.ActualHeight();
     if (w <= 0.0 || h <= 0.0) return;
+    if (!shadow_host) {
+      if (container_host) {
+        shadow_host = C::Canvas();
+        shadow_host.IsHitTestVisible(false);
+        container_host.Children().InsertAt(0, shadow_host);
+      } else if (kind == ViewKind::Canvas) {
+        if (auto grid = element.try_as<C::Grid>()) {
+          shadow_host = C::Canvas();
+          shadow_host.IsHitTestVisible(false);
+          grid.Children().InsertAt(0, shadow_host);
+        }
+      }
+    }
+    if (!shadow_host) return;
+
+    const bool perf_on = winui3_perf::Enabled();
+    const int64_t perf_t0 = perf_on ? winui3_perf::NowTicks() : 0;
 
     auto host_visual = H::ElementCompositionPreview::GetElementVisual(shadow_host);
     auto compositor = host_visual.Compositor();
-    if (!drop_shadow) drop_shadow = compositor.CreateDropShadow();
+    if (!drop_shadow) {
+      drop_shadow = compositor.CreateDropShadow();
+      if (!perf_has_drop_shadow) {
+        perf_has_drop_shadow = true;
+        winui3_perf::AddDropShadow(1);
+      }
+    }
     if (!shadow_visual) shadow_visual = compositor.CreateSpriteVisual();
 
     const float fw = static_cast<float>(w);
@@ -549,27 +794,45 @@ struct XamlView::State {
         mask = path.GetAlphaMask();
       }
     }
+    bool created_mask_surface = false;
     if (!mask && corner_radius > 0.0) {
       const float r = static_cast<float>(
           (std::min)(corner_radius, (std::min)(w, h) * 0.5));
-      auto geom = compositor.CreateRoundedRectangleGeometry();
-      geom.Size({fw, fh});
-      geom.CornerRadius({r, r});
-      auto shape = compositor.CreateSpriteShape();
-      shape.Geometry(geom);
-      shape.FillBrush(compositor.CreateColorBrush(winrt::Windows::UI::Color{255, 255, 255, 255}));
-      auto mask_visual = compositor.CreateShapeVisual();
-      mask_visual.Size({fw, fh});
-      mask_visual.Shapes().Append(shape);
-      auto surface = compositor.CreateVisualSurface();
-      surface.SourceVisual(mask_visual);
-      surface.SourceSize({fw, fh});
-      mask = compositor.CreateSurfaceBrush(surface);
+      if (shadow_mask_is_rounded && shadow_mask_brush && shadow_mask_w == w &&
+          shadow_mask_h == h && shadow_mask_r == r) {
+        mask = shadow_mask_brush;
+      } else {
+        created_mask_surface = true;
+        ClearShadowMask();
+        auto geom = compositor.CreateRoundedRectangleGeometry();
+        geom.Size({fw, fh});
+        geom.CornerRadius({r, r});
+        auto shape = compositor.CreateSpriteShape();
+        shape.Geometry(geom);
+        shape.FillBrush(compositor.CreateColorBrush(winrt::Windows::UI::Color{255, 255, 255, 255}));
+        shadow_mask_visual = compositor.CreateShapeVisual();
+        shadow_mask_visual.Size({fw, fh});
+        shadow_mask_visual.Shapes().Append(shape);
+        shadow_mask_surface = compositor.CreateVisualSurface();
+        shadow_mask_surface.SourceVisual(shadow_mask_visual);
+        shadow_mask_surface.SourceSize({fw, fh});
+        shadow_mask_brush = compositor.CreateSurfaceBrush(shadow_mask_surface);
+        shadow_mask_w = w;
+        shadow_mask_h = h;
+        shadow_mask_r = r;
+        shadow_mask_is_rounded = true;
+        mask = shadow_mask_brush;
+      }
+    } else if (shadow_mask_is_rounded) {
+      ClearShadowMask();
     }
     drop_shadow.Mask(mask);
     shadow_visual.Size({fw, fh});
     shadow_visual.Shadow(drop_shadow);
     H::ElementCompositionPreview::SetElementChildVisual(shadow_host, shadow_visual);
+    if (perf_on) {
+      winui3_perf::RecordSince(perf_t0, "setShadow", created_mask_surface ? 1 : 0);
+    }
 
     if (!element.IsLoaded() && !shadow_when_loaded) {
       State* self = this;
@@ -580,16 +843,22 @@ struct XamlView::State {
     }
   }
 
-  void MarkVisualDirty() {
-    if (element) {
-      element.InvalidateMeasure();
-      element.InvalidateArrange();
+  void MarkVisualDirty(bool affects_measure = false) {
+    if (!element || !element.IsLoaded()) {
+      return;
     }
+    winui3_perf::AddMarkDirty(1);
+    if (affects_measure) {
+      element.InvalidateMeasure();
+    }
+    element.InvalidateArrange();
     if (container_border) {
       container_border.InvalidateArrange();
     }
     if (label_text) {
-      label_text.InvalidateMeasure();
+      if (affects_measure) {
+        label_text.InvalidateMeasure();
+      }
       label_text.InvalidateArrange();
     }
     if (!View::IsUpdating()) {
@@ -639,6 +908,9 @@ void XamlView::FlushRoots() {
     }
     g_flush_pending = true;
     const bool queued = queue.TryEnqueue(D::DispatcherQueueHandler([] {
+      const bool perf_on = winui3_perf::Enabled();
+      const int64_t flush_t0 = perf_on ? winui3_perf::NowTicks() : 0;
+      const int64_t dirty_marks = perf_on ? winui3_perf::ConsumeMarkDirty() : 0;
       g_flush_pending = false;
       auto roots = g_root_views;
       bool any_loaded = false;
@@ -648,12 +920,12 @@ void XamlView::FlushRoots() {
         }
         if (s && s->root_grid && s->canvas && s->canvas.IsLoaded()) {
           any_loaded = true;
-          Guard("FlushRoots.UpdateLayout", [s] {
-            s->root_grid.InvalidateMeasure();
-            s->root_grid.InvalidateArrange();
-            s->canvas.InvalidateMeasure();
-            s->canvas.InvalidateArrange();
+          Guard("FlushRoots.UpdateLayout", [s, perf_on] {
+            const int64_t layout_t0 = perf_on ? winui3_perf::NowTicks() : 0;
             s->root_grid.UpdateLayout();
+            if (perf_on) {
+              winui3_perf::RecordSince(layout_t0, "updateLayout", 1);
+            }
           });
         }
       }
@@ -667,6 +939,9 @@ void XamlView::FlushRoots() {
             }
           });
         });
+      }
+      if (perf_on) {
+        winui3_perf::RecordSince(flush_t0, "flushRoots", dirty_marks);
       }
     }));
     if (!queued) {
@@ -737,6 +1012,7 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
   auto& s = *state_;
   s.impl = &impl;
   s.owned = owned;
+  winui3_perf::AddXamlView(1);
   Guard("creating a view", [&] {
     if (!owned) {
       // A window's root: an island over its client area. Wrap the content
@@ -777,6 +1053,8 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
       s.FitIsland();
       s.source.SiteBridge().Show();
       g_root_views.push_back(state_.get());
+      s.registered_root = true;
+      winui3_perf::AddRootIsland(1);
       // Measuring needs a live tree; lay out again once there is one and force
       // an immediate visual commit so popup windows resized before Loaded paint
       // on frame 1 rather than staying blank until a hover/input mutation.
@@ -784,7 +1062,12 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
       ViewInternal::Impl* root = &impl;
       s.loaded = s.canvas.Loaded(winrt::auto_revoke, [state, root](auto&&, auto&&) {
         Guard("Loaded.FitIsland", [state] {
-          InvalidateSubtree(state->root_grid);
+          const bool perf_on = winui3_perf::Enabled();
+          const int64_t t0 = perf_on ? winui3_perf::NowTicks() : 0;
+          const int64_t visited = InvalidateSubtree(state->root_grid);
+          if (perf_on) {
+            winui3_perf::RecordSince(t0, "invalidateSubtree", visited);
+          }
           state->FitIsland();
         });
         root->OnNativeResized();
@@ -798,14 +1081,11 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
       s.element = inspectable.as<X::FrameworkElement>();
     } else {
       s.canvas = C::Canvas();
-      s.shadow_host = C::Canvas();
-      s.shadow_host.IsHitTestVisible(false);
       s.container_border = C::Border();
       s.container_border.Background(Brush(Color{0, 0, 0, 0}));  // hit-testable, invisible
       s.container_border.Child(s.canvas);
       s.container_host = C::Grid();
       s.container_host.Tag(winrt::box_value(kContainerTag));
-      s.container_host.Children().Append(s.shadow_host);
       s.container_host.Children().Append(s.container_border);
       s.element = s.container_host;
     }
@@ -852,33 +1132,21 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
 
 XamlView::~XamlView() {
   auto& s = *state_;
-  if (!s.owned) {
-    g_root_views.erase(std::remove(g_root_views.begin(), g_root_views.end(), state_.get()),
-                       g_root_views.end());
-    if (g_root_views.empty() && g_render_tick_token.value != 0) {
-      Guard("FlushRoots.RevokeOnDestroy", [] {
-        const auto token = g_render_tick_token;
-        g_render_tick_token = {};
-        M::CompositionTarget::Rendering(token);
-      });
-    }
+  winui3_perf::AddXamlView(-1);
+  if (s.perf_has_image_bitmap) {
+    s.perf_has_image_bitmap = false;
+    winui3_perf::AddWriteableBitmap(-1);
   }
+  s.current_image.reset();
+  s.has_image_source = false;
+  StopListening();
+  ObserveResize(false);
+  s.CloseIsland();
   Guard("destroying a view", [&] {
     s.focus_when_loaded.revoke();
     s.shadow_when_loaded.revoke();
     s.borderless_loaded.revoke();
     s.ClearCompositionShadow();
-    StopListening();
-    ObserveResize(false);
-    s.loaded.revoke();
-    if (s.source) {
-      if (s.using_transparent_backdrop) {
-        s.source.SystemBackdrop(nullptr);
-        s.using_transparent_backdrop = false;
-      }
-      s.source.Close();
-      s.source = nullptr;
-    }
     // Leave the parent's children, so nothing refers to a dead element.
     if (s.owned && s.element) {
       if (auto parent = M::VisualTreeHelper::GetParent(s.element).try_as<C::Panel>()) {
@@ -896,6 +1164,17 @@ XamlView::~XamlView() {
 void XamlView::SetFrame(Rectangle frame) {
   auto& s = *state_;
   if (s.window) return;  // a root follows the window
+  const bool first = !s.has_frame;
+  if (!first && s.frame.x == frame.x && s.frame.y == frame.y &&
+      s.frame.width == frame.width && s.frame.height == frame.height) {
+    return;
+  }
+  const Rectangle prev = s.frame;
+  const bool x_changed = first || prev.x != frame.x;
+  const bool y_changed = first || prev.y != frame.y;
+  const bool w_changed = first || prev.width != frame.width;
+  const bool h_changed = first || prev.height != frame.height;
+  const bool size_changed = w_changed || h_changed;
   s.frame = frame;
   s.has_frame = true;
   Guard("SetFrame", [&] {
@@ -908,10 +1187,10 @@ void XamlView::SetFrame(Rectangle frame) {
       const double actual_w = (std::max)(40.0, frame.width);
       const double actual_h = (std::max)(kToggleTemplateHeight, frame.height);
       const double top_offset = (actual_h - frame.height) * 0.5;
-      C::Canvas::SetLeft(s.element, frame.x);
-      C::Canvas::SetTop(s.element, frame.y - top_offset);
-      s.element.Width(actual_w);
-      s.element.Height(actual_h);
+      if (x_changed) C::Canvas::SetLeft(s.element, frame.x);
+      if (y_changed || h_changed) C::Canvas::SetTop(s.element, frame.y - top_offset);
+      if (w_changed) s.element.Width(actual_w);
+      if (h_changed) s.element.Height(actual_h);
     } else if (s.kind == ViewKind::Slider) {
       // WinUI 3 Slider centers its 20-DIP circular thumb inside a 32-DIP
       // template; keep at least 32 DIPs centered on `frame` so compact rows
@@ -919,23 +1198,25 @@ void XamlView::SetFrame(Rectangle frame) {
       constexpr double kSliderTemplateHeight = 32.0;
       const double actual_h = (std::max)(kSliderTemplateHeight, frame.height);
       const double top_offset = (actual_h - frame.height) * 0.5;
-      C::Canvas::SetLeft(s.element, frame.x);
-      C::Canvas::SetTop(s.element, frame.y - top_offset);
-      s.element.Width((std::max)(0.0, frame.width));
-      s.element.Height(actual_h);
+      if (x_changed) C::Canvas::SetLeft(s.element, frame.x);
+      if (y_changed || h_changed) C::Canvas::SetTop(s.element, frame.y - top_offset);
+      if (w_changed) s.element.Width((std::max)(0.0, frame.width));
+      if (h_changed) s.element.Height(actual_h);
     } else {
-      C::Canvas::SetLeft(s.element, frame.x);
-      C::Canvas::SetTop(s.element, frame.y);
-      s.element.Width((std::max)(0.0, frame.width));
-      s.element.Height((std::max)(0.0, frame.height));
-      if (s.progress_ring) {
+      if (x_changed) C::Canvas::SetLeft(s.element, frame.x);
+      if (y_changed) C::Canvas::SetTop(s.element, frame.y);
+      if (w_changed) s.element.Width((std::max)(0.0, frame.width));
+      if (h_changed) s.element.Height((std::max)(0.0, frame.height));
+      if (size_changed && s.progress_ring) {
         const double ring_d = (std::max)(12.0, (std::min)(frame.width, frame.height));
         s.progress_ring.Width(ring_d);
         s.progress_ring.Height(ring_d);
       }
-      if (s.button) {
-        s.button.MinWidth(0.0);
-        s.button.MinHeight(0.0);
+      if (h_changed && s.button) {
+        if (first) {
+          s.button.MinWidth(0.0);
+          s.button.MinHeight(0.0);
+        }
         if (frame.height > 0.0 && frame.height < 30.0) {
           s.button.Padding(X::Thickness{8.0, 0.0, 8.0, 0.0});
           s.button.VerticalContentAlignment(X::VerticalAlignment::Center);
@@ -944,22 +1225,24 @@ void XamlView::SetFrame(Rectangle frame) {
         }
       }
     }
-    if (s.clip_to_bounds) {
-      M::RectangleGeometry rect;
-      rect.Rect(winrt::Windows::Foundation::Rect{
-          0.0f, 0.0f, static_cast<float>((std::max)(0.0, frame.width)),
-          static_cast<float>((std::max)(0.0, frame.height))});
-      s.element.Clip(rect);
-    }
-    if (s.kind == ViewKind::ScrollView || s.clip_to_bounds) {
-      s.element.InvalidateMeasure();
-      s.element.InvalidateArrange();
-    }
-    if (s.corner_radius > 0.0) {
-      s.ApplyCornerRadius();
-    }
-    if (s.has_shadow) {
-      s.RefreshShadow();
+    if (size_changed) {
+      if (s.clip_to_bounds) {
+        M::RectangleGeometry rect;
+        rect.Rect(winrt::Windows::Foundation::Rect{
+            0.0f, 0.0f, static_cast<float>((std::max)(0.0, frame.width)),
+            static_cast<float>((std::max)(0.0, frame.height))});
+        s.element.Clip(rect);
+      }
+      if ((s.kind == ViewKind::ScrollView || s.clip_to_bounds) && s.element.IsLoaded()) {
+        s.element.InvalidateMeasure();
+        s.element.InvalidateArrange();
+      }
+      if (s.corner_radius > 0.0) {
+        s.ApplyCornerRadius();
+      }
+      if (s.has_shadow) {
+        s.RefreshShadow();
+      }
     }
     if (!View::IsUpdating()) {
       XamlView::FlushRoots();
@@ -1158,14 +1441,15 @@ void XamlView::AddSubview(XamlView* child, size_t index) {
     const auto count = children.Size();
     children.InsertAt(static_cast<uint32_t>((std::min)(index, static_cast<size_t>(count))),
                       child->state_->element);
-    if (child->state_->element) {
+    const bool loaded = s.canvas.IsLoaded();
+    if (loaded && child->state_->element) {
       child->state_->element.InvalidateMeasure();
       child->state_->element.InvalidateArrange();
     }
     if (s.has_shadow) {
       s.RefreshShadow();
     }
-    if (!View::IsUpdating()) {
+    if (loaded && !View::IsUpdating()) {
       XamlView::FlushRoots();
     }
   });
@@ -1187,7 +1471,8 @@ void XamlView::RemoveSubview(XamlView* child) {
 
 void XamlView::SetVisible(bool is_visible) {
   auto& s = *state_;
-  if (s.window) return;
+  if (s.window || s.visible == is_visible) return;
+  s.visible = is_visible;
   Guard("SetVisible", [&] {
     s.element.Visibility(is_visible ? X::Visibility::Visible : X::Visibility::Collapsed);
     s.MarkVisualDirty();
@@ -1196,7 +1481,7 @@ void XamlView::SetVisible(bool is_visible) {
 
 void XamlView::SetEnabled(bool is_enabled) {
   auto& s = *state_;
-  if (s.window) return;
+  if (s.window || s.enabled == is_enabled) return;
   s.enabled = is_enabled;
   Guard("SetEnabled", [&] {
     for (auto& control : s.Controls()) control.IsEnabled(is_enabled);
@@ -1211,6 +1496,12 @@ bool XamlView::IsEnabled() const {
 
 void XamlView::SetBackgroundColor(Color color) {
   auto& s = *state_;
+  const uint32_t rgba = color.a == 0 ? 0u : PackRgba(color);
+  if (!s.window && s.has_bg_cache && s.cached_bg_rgba == rgba) {
+    return;
+  }
+  s.has_bg_cache = true;
+  s.cached_bg_rgba = rgba;
   Guard("SetBackgroundColor", [&] {
     const bool none = color.a == 0;
     if (s.window && s.canvas) {
@@ -1295,8 +1586,16 @@ void XamlView::SetBackgroundColor(Color color) {
 
 void XamlView::SetBorder(Color color, double width) {
   auto& s = *state_;
+  const bool visible_border = width > 0.0 && color.a != 0;
+  const uint32_t rgba = visible_border ? PackRgba(color) : 0u;
+  const double norm_w = visible_border ? width : 0.0;
+  if (s.has_border_cache && s.cached_border_rgba == rgba && s.cached_border_width == norm_w) {
+    return;
+  }
+  s.has_border_cache = true;
+  s.cached_border_rgba = rgba;
+  s.cached_border_width = norm_w;
   Guard("SetBorder", [&] {
-    const bool visible_border = width > 0.0 && color.a != 0;
     const X::Thickness thickness{width, width, width, width};
     auto apply_border = [&](const C::Border& border) {
       if (!border) return;
@@ -1330,7 +1629,11 @@ void XamlView::SetBorder(Color color, double width) {
 
 void XamlView::SetCornerRadius(double radius) {
   auto& s = *state_;
-  s.corner_radius = radius > 0.0 ? radius : 0.0;
+  const double clamped = radius > 0.0 ? radius : 0.0;
+  if (s.corner_radius == clamped && s.applied_corner_radius >= 0.0) {
+    return;
+  }
+  s.corner_radius = clamped;
   Guard("SetCornerRadius", [&] {
     s.ApplyCornerRadius();
     if (s.has_shadow) {
@@ -1342,6 +1645,8 @@ void XamlView::SetCornerRadius(double radius) {
 
 void XamlView::SetOpacity(double opacity) {
   auto& s = *state_;
+  if (s.opacity == opacity) return;
+  s.opacity = opacity;
   Guard("SetOpacity", [&] {
     if (s.element) {
       s.element.Opacity(opacity);
@@ -1352,6 +1657,7 @@ void XamlView::SetOpacity(double opacity) {
 
 void XamlView::SetClipToBounds(bool is_clip_to_bounds) {
   auto& s = *state_;
+  if (s.clip_to_bounds == is_clip_to_bounds) return;
   s.clip_to_bounds = is_clip_to_bounds;
   Guard("SetClipToBounds", [&] {
     if (!s.element) return;
@@ -1372,6 +1678,8 @@ void XamlView::SetClipToBounds(bool is_clip_to_bounds) {
 
 void XamlView::SetHitTestVisible(bool is_hit_test_visible) {
   auto& s = *state_;
+  if (s.hit_test_visible == is_hit_test_visible) return;
+  s.hit_test_visible = is_hit_test_visible;
   Guard("SetHitTestVisible", [&] {
     if (s.element) {
       s.element.IsHitTestVisible(is_hit_test_visible);
@@ -1382,7 +1690,13 @@ void XamlView::SetHitTestVisible(bool is_hit_test_visible) {
 void XamlView::SetShadow(bool has_shadow, Color color, double radius, double offset_x,
                          double offset_y) {
   auto& s = *state_;
-  s.has_shadow = has_shadow && color.a != 0 && radius > 0.0;
+  const bool next_has = has_shadow && color.a != 0 && radius > 0.0;
+  if (!next_has && !s.has_shadow) return;
+  if (next_has && s.has_shadow && PackRgba(s.shadow_color) == PackRgba(color) &&
+      s.shadow_radius == radius && s.shadow_offset_x == offset_x && s.shadow_offset_y == offset_y) {
+    return;
+  }
+  s.has_shadow = next_has;
   s.shadow_color = color;
   s.shadow_radius = radius;
   s.shadow_offset_x = offset_x;
@@ -1398,6 +1712,12 @@ void XamlView::SetShadow(bool has_shadow, Color color, double radius, double off
 
 void XamlView::SetTransform(double scale_x, double scale_y, double rotation_degrees) {
   auto& s = *state_;
+  if (s.scale_x == scale_x && s.scale_y == scale_y && s.rotation_degrees == rotation_degrees) {
+    return;
+  }
+  s.scale_x = scale_x;
+  s.scale_y = scale_y;
+  s.rotation_degrees = rotation_degrees;
   Guard("SetTransform", [&] {
     if (!s.element) return;
     if (scale_x == 1.0 && scale_y == 1.0 && rotation_degrees == 0.0) {
@@ -1545,6 +1865,9 @@ void XamlView::StartListening() {
     }
     if (s.element) {
       auto root_point = [state](const X::Input::PointerRoutedEventArgs& args) {
+        if (state->window && state->root_grid) {
+          return args.GetCurrentPoint(state->root_grid);
+        }
         X::UIElement rel = state->element;
         if (auto xr = state->element.XamlRoot(); xr) {
           if (auto content = xr.Content()) {
@@ -1580,9 +1903,14 @@ void XamlView::StartListening() {
       };
       auto on_moved = [state, root_point, xaml_modifiers](
                           IInspectable const&, const X::Input::PointerRoutedEventArgs& args) {
+        const bool perf_on = winui3_perf::Enabled();
+        const int64_t t0 = perf_on ? winui3_perf::NowTicks() : 0;
         const auto pos = root_point(args).Position();
         state->Emit(ViewPointerEvent(state->impl->id, ViewPointerEventKind::Move, pos.X, pos.Y,
                                      xaml_modifiers(args.KeyModifiers())));
+        if (perf_on) {
+          winui3_perf::RecordSince(t0, "pointerMove", 1);
+        }
       };
       auto on_released = [state, root_point, xaml_modifiers](
                              IInspectable const&, const X::Input::PointerRoutedEventArgs& args) {
@@ -1610,12 +1938,17 @@ void XamlView::StartListening() {
       };
       auto on_wheel = [state, root_point, xaml_modifiers](
                           IInspectable const&, const X::Input::PointerRoutedEventArgs& args) {
+        const bool perf_on = winui3_perf::Enabled();
+        const int64_t t0 = perf_on ? winui3_perf::NowTicks() : 0;
         auto pt = root_point(args);
         const auto pos = pt.Position();
         const double delta = static_cast<double>(pt.Properties().MouseWheelDelta()) / 120.0;
         const bool horiz = pt.Properties().IsHorizontalMouseWheel();
         state->Emit(ViewScrollEvent(state->impl->id, pos.X, pos.Y, horiz ? delta : 0.0,
                                     horiz ? 0.0 : delta, xaml_modifiers(args.KeyModifiers())));
+        if (perf_on) {
+          winui3_perf::RecordSince(t0, "wheel", 1);
+        }
       };
       if (s.window) {
         // Use AddHandler(..., handledEventsToo=true) on root islands so native
@@ -1772,7 +2105,12 @@ void XamlView::ObserveResize(bool observe) {
   if (observe && !s.resize_handler_id) {
     State* state = state_.get();
     s.resize_handler_id = dispatcher.RegisterHandler(
-        s.window, [state](HWND, UINT msg, WPARAM, LPARAM) -> std::optional<LRESULT> {
+        s.window, {WM_SIZE, WM_DPICHANGED, WM_DESTROY},
+        [state](HWND, UINT msg, WPARAM, LPARAM) -> std::optional<LRESULT> {
+          if (msg == WM_DESTROY) {
+            state->CloseIsland();
+            return std::nullopt;
+          }
           if (msg == WM_SIZE || msg == WM_DPICHANGED) {
             Guard("resizing the island", [state] { state->FitIsland(); });
             state->impl->OnNativeResized();
@@ -1796,10 +2134,10 @@ void XamlView::SetText(const std::string& text) {
     if (s.label_text) {
       s.label_text.Inlines().Clear();
       s.label_text.Text(value);
-      s.MarkVisualDirty();
+      s.MarkVisualDirty(/*affects_measure=*/true);
     } else if (s.button) {
       s.button.Content(winrt::box_value(value));
-      s.MarkVisualDirty();
+      s.MarkVisualDirty(/*affects_measure=*/true);
     } else if (s.text_box) {
       const auto current = s.secure ? s.password_box.Password() : s.text_box.Text();
       if (current == value) {
@@ -1848,6 +2186,12 @@ std::string XamlView::GetText() const {
 
 void XamlView::SetTextColor(Color color) {
   auto& s = *state_;
+  const uint32_t rgba = color.a == 0 ? 0u : PackRgba(color);
+  if (s.has_fg_cache && s.cached_fg_rgba == rgba) {
+    return;
+  }
+  s.has_fg_cache = true;
+  s.cached_fg_rgba = rgba;
   Guard("SetTextColor", [&] {
     const bool none = color.a == 0;
     if (s.label_text) {
@@ -1895,7 +2239,7 @@ void XamlView::SetFontSize(double size) {
         control.ClearValue(C::Control::FontSizeProperty());
       }
     }
-    s.MarkVisualDirty();
+    s.MarkVisualDirty(/*affects_measure=*/true);
   });
   s.impl->InvalidateIntrinsicSize();
 }
@@ -1930,7 +2274,7 @@ void XamlView::SetFontFamily(const std::optional<std::string>& family) {
         control.ClearValue(C::Control::FontFamilyProperty());
       }
     }
-    s.MarkVisualDirty();
+    s.MarkVisualDirty(/*affects_measure=*/true);
   });
   s.impl->InvalidateIntrinsicSize();
 }
@@ -1954,7 +2298,7 @@ void XamlView::SetFontWeight(int weight) {
         control.ClearValue(C::Control::FontWeightProperty());
       }
     }
-    s.MarkVisualDirty();
+    s.MarkVisualDirty(/*affects_measure=*/true);
   });
   s.impl->InvalidateIntrinsicSize();
 }
@@ -1971,7 +2315,9 @@ void XamlView::SetTextAlignment(TextAlignment alignment) {
 
 void XamlView::SetLineLimit(int limit) {
   auto& s = *state_;
-  s.line_limit = limit > 0 ? limit : 0;
+  const int next = limit > 0 ? limit : 0;
+  if (s.line_limit == next) return;
+  s.line_limit = next;
   Guard("SetLineLimit", [&] {
     if (s.label_text) {
       s.label_text.MaxLines(s.line_limit);
@@ -1979,13 +2325,14 @@ void XamlView::SetLineLimit(int limit) {
                                                   : X::TextWrapping::Wrap);
       s.label_text.TextTrimming(s.line_limit > 0 ? X::TextTrimming::CharacterEllipsis
                                                  : X::TextTrimming::None);
-      s.MarkVisualDirty();
+      s.MarkVisualDirty(/*affects_measure=*/true);
     }
   });
 }
 
 void XamlView::SetLineSpacing(double spacing) {
   auto& s = *state_;
+  if (s.line_spacing == spacing) return;
   s.line_spacing = spacing;
   Guard("SetLineSpacing", [&] {
     if (!s.label_text) return;
@@ -1995,18 +2342,19 @@ void XamlView::SetLineSpacing(double spacing) {
       const double base_size = s.font_size > 0.0 ? s.font_size : 14.0;
       s.label_text.LineHeight((std::max)(1.0, base_size * 1.25 + spacing));
     }
-    s.MarkVisualDirty();
+    s.MarkVisualDirty(/*affects_measure=*/true);
   });
 }
 
 void XamlView::SetTracking(double tracking) {
   auto& s = *state_;
+  if (s.tracking == tracking) return;
   s.tracking = tracking;
   Guard("SetTracking", [&] {
     if (!s.label_text) return;
     const double base_size = s.font_size > 0.0 ? s.font_size : 14.0;
     s.label_text.CharacterSpacing(static_cast<int32_t>(std::lround(tracking * 1000.0 / base_size)));
-    s.MarkVisualDirty();
+    s.MarkVisualDirty(/*affects_measure=*/true);
   });
 }
 
@@ -2059,7 +2407,7 @@ void XamlView::SetTextRuns(const std::vector<TextRun>& runs) {
       }
       inlines.Append(r);
     }
-    s.MarkVisualDirty();
+    s.MarkVisualDirty(/*affects_measure=*/true);
   });
   s.impl->InvalidateIntrinsicSize();
 }
@@ -2071,7 +2419,7 @@ void XamlView::ClearTextRuns() {
     const auto plain = s.label_text.Text();
     s.label_text.Inlines().Clear();
     s.label_text.Text(plain);
-    s.MarkVisualDirty();
+    s.MarkVisualDirty(/*affects_measure=*/true);
   });
   s.impl->InvalidateIntrinsicSize();
 }
@@ -2246,10 +2594,49 @@ bool XamlView::IsComposing() const {
 void XamlView::SetImage(const std::shared_ptr<Image>& image) {
   auto& s = *state_;
   if (!s.image) return;
+  if (!image && !s.has_image_source) {
+    return;
+  }
+  if (image && s.has_image_source && s.current_image.lock() == image) {
+    return;
+  }
   Guard("SetImage", [&] {
-    auto* bitmap = image ? static_cast<Gdiplus::Bitmap*>(image->GetNativeObject()) : nullptr;
+    if (!image) {
+      s.image.Source(nullptr);
+      s.current_image.reset();
+      s.has_image_source = false;
+      if (s.perf_has_image_bitmap) {
+        s.perf_has_image_bitmap = false;
+        winui3_perf::AddWriteableBitmap(-1);
+      }
+      s.MarkVisualDirty(/*affects_measure=*/true);
+      return;
+    }
+    const bool perf_on = winui3_perf::Enabled();
+    const int64_t t0 = perf_on ? winui3_perf::NowTicks() : 0;
+    if (auto cached = LookupCachedImageBitmap(image)) {
+      s.image.Source(cached);
+      s.current_image = image;
+      s.has_image_source = true;
+      if (!s.perf_has_image_bitmap) {
+        s.perf_has_image_bitmap = true;
+        winui3_perf::AddWriteableBitmap(1);
+      }
+      if (perf_on) {
+        winui3_perf::RecordSince(t0, "setImage", 0);
+      }
+      s.MarkVisualDirty(/*affects_measure=*/true);
+      return;
+    }
+    auto* bitmap = static_cast<Gdiplus::Bitmap*>(image->GetNativeObject());
     if (!bitmap || bitmap->GetWidth() == 0 || bitmap->GetHeight() == 0) {
       s.image.Source(nullptr);
+      s.current_image.reset();
+      s.has_image_source = false;
+      if (s.perf_has_image_bitmap) {
+        s.perf_has_image_bitmap = false;
+        winui3_perf::AddWriteableBitmap(-1);
+      }
       return;
     }
     const UINT width = bitmap->GetWidth();
@@ -2259,6 +2646,12 @@ void XamlView::SetImage(const std::shared_ptr<Image>& image) {
     if (bitmap->LockBits(&rect, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB, &data) !=
         Gdiplus::Ok) {
       s.image.Source(nullptr);
+      s.current_image.reset();
+      s.has_image_source = false;
+      if (s.perf_has_image_bitmap) {
+        s.perf_has_image_bitmap = false;
+        winui3_perf::AddWriteableBitmap(-1);
+      }
       return;
     }
     // WriteableBitmap is premultiplied BGRA, which is what PARGB is in memory.
@@ -2272,8 +2665,18 @@ void XamlView::SetImage(const std::shared_ptr<Image>& image) {
     }
     bitmap->UnlockBits(&data);
     target.Invalidate();
+    StoreCachedImageBitmap(image, target, width, height);
     s.image.Source(target);
-    s.MarkVisualDirty();
+    s.current_image = image;
+    s.has_image_source = true;
+    if (!s.perf_has_image_bitmap) {
+      s.perf_has_image_bitmap = true;
+      winui3_perf::AddWriteableBitmap(1);
+    }
+    if (perf_on) {
+      winui3_perf::RecordSince(t0, "setImage", static_cast<int64_t>(width) * height);
+    }
+    s.MarkVisualDirty(/*affects_measure=*/true);
   });
   s.impl->InvalidateIntrinsicSize();
 }

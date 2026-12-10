@@ -118,6 +118,15 @@ class XamlView {
   std::unique_ptr<State> state_;
 };
 
+#ifdef NATIVEAPI_ENABLE_WINUI3
+/// Flushes any WinUI 3 CanvasView repaints coalesced during a View::BeginUpdates()
+/// transaction. Called from View::Impl::EndNativeUpdates() before FlushRoots().
+void FlushPendingWinUI3Canvases();
+/// Releases cached WinUI 3 CanvasView brushes when the last root XAML Island
+/// closes, before COM/XAML runtime teardown.
+void ClearWinUI3CanvasBrushCache();
+#endif
+
 }  // namespace nativeapi
 
 // Forwards a View::Impl seam call to the view's XamlView when it has one.

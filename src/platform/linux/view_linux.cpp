@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <pango/pangocairo.h>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/keyboard.h"
@@ -14,17 +17,132 @@
 
 namespace nativeapi {
 
-// Shared layout batching; this backend schedules painting itself (or is a stub).
-void View::Impl::BeginNativeUpdates() {}
-void View::Impl::EndNativeUpdates(bool) {}
+namespace {
+
+using PendingCssSet = std::unordered_set<ViewInternal::Impl::Platform*>;
+thread_local PendingCssSet* g_pending_css = nullptr;
+thread_local bool g_flushing_css = false;
+
+struct PendingCssQueue {
+  PendingCssSet entries;
+  PendingCssQueue() { g_pending_css = &entries; }
+  ~PendingCssQueue() { g_pending_css = nullptr; }
+};
+
+PendingCssSet& EnsurePendingCssQueue() {
+  thread_local PendingCssQueue queue;
+  return queue.entries;
+}
+
+struct CssFlushGuard {
+  CssFlushGuard() { g_flushing_css = true; }
+  ~CssFlushGuard() { g_flushing_css = false; }
+};
+
+struct FontDescKey {
+  std::string family;
+  int size_pango = -1;
+  int weight = 400;
+  bool italic = false;
+
+  bool operator==(const FontDescKey& other) const {
+    return size_pango == other.size_pango && weight == other.weight && italic == other.italic &&
+           family == other.family;
+  }
+};
+
+struct FontDescKeyHash {
+  size_t operator()(const FontDescKey& key) const {
+    size_t h = std::hash<std::string>{}(key.family);
+    h ^= std::hash<int>{}(key.size_pango) + 0x9e3779b9u + (h << 6) + (h >> 2);
+    h ^= std::hash<int>{}(key.weight) + 0x9e3779b9u + (h << 6) + (h >> 2);
+    h ^= std::hash<bool>{}(key.italic) + 0x9e3779b9u + (h << 6) + (h >> 2);
+    return h;
+  }
+};
+
+constexpr size_t kMaxFontDescCacheEntries = 128;
+
+struct MeasureTextCache {
+  GtkSettings* settings = nullptr;
+  gulong font_notify_id = 0;
+  bool settings_checked = false;
+  bool base_font_dirty = true;
+  PangoFontDescription* base_desc = nullptr;
+  std::unordered_map<FontDescKey, PangoFontDescription*, FontDescKeyHash> font_cache;
+
+  PangoContext* fallback_context = nullptr;
+  PangoLayout* layout = nullptr;
+  PangoContext* layout_context = nullptr;
+  const PangoFontDescription* last_desc = nullptr;
+  int last_width = -1;
+  int last_height = -1;
+  int last_spacing = 0;
+  bool has_attrs = false;
+  int last_tracking = 0;
+
+  void ClearFontCache() {
+    for (auto& entry : font_cache) {
+      if (entry.second) {
+        pango_font_description_free(entry.second);
+      }
+    }
+    font_cache.clear();
+    last_desc = nullptr;
+  }
+
+  void ResetLayoutTracking() {
+    last_desc = nullptr;
+    last_width = -1;
+    last_height = -1;
+    last_spacing = 0;
+    has_attrs = false;
+    last_tracking = 0;
+  }
+};
+
+void OnGtkFontNameChanged(GObject*, GParamSpec*, gpointer data) {
+  static_cast<MeasureTextCache*>(data)->base_font_dirty = true;
+}
+
+MeasureTextCache& GetMeasureTextCache() {
+  // Intentionally immortal so GLib/Pango objects are never touched after
+  // process-exit teardown, matching probe_label / probe_window.
+  static auto* cache = new MeasureTextCache();
+  return *cache;
+}
+
+}  // namespace
+
+void View::Impl::BeginNativeUpdates() {
+  EnsurePendingCssQueue();
+}
+
+void View::Impl::EndNativeUpdates(bool) {
+  if (!g_pending_css || g_pending_css->empty() || g_flushing_css) {
+    return;
+  }
+  CssFlushGuard guard;
+  while (g_pending_css && !g_pending_css->empty()) {
+    auto it = g_pending_css->begin();
+    Platform* platform = *it;
+    g_pending_css->erase(it);
+    if (!platform) {
+      continue;
+    }
+    platform->css_dirty = false;
+    platform->css_needs_resize = false;
+    platform->ApplyCssNow();
+  }
+}
 
 bool View::Impl::RequestNativeUpdate() {
   return PostUpdate();
 }
 
 Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
+  MeasureTextCache& cache = GetMeasureTextCache();
   PangoContext* context = nullptr;
-  bool owns_context = false;
 #if NATIVEAPI_GTK4
   if (gtk_is_initialized()) {
     // GTK 4.16+ GtkLabel disables glyph position rounding (subpixel metrics),
@@ -39,71 +157,135 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
   }
 #endif
   if (!context) {
-    PangoFontMap* font_map = pango_cairo_font_map_get_default();
-    context = font_map ? pango_font_map_create_context(font_map) : nullptr;
-    owns_context = true;
+    if (!cache.fallback_context) {
+      PangoFontMap* font_map = pango_cairo_font_map_get_default();
+      cache.fallback_context = font_map ? pango_font_map_create_context(font_map) : nullptr;
+    }
+    context = cache.fallback_context;
   }
   if (!context) {
     return MeasureTextFallback(text, options);
   }
-  PangoLayout* layout = pango_layout_new(context);
-  if (!layout) {
-    if (owns_context) {
-      g_object_unref(context);
+  if (!cache.layout || cache.layout_context != context) {
+    if (cache.layout) {
+      g_object_unref(cache.layout);
+      cache.layout = nullptr;
     }
+    cache.layout = pango_layout_new(context);
+    cache.layout_context = cache.layout ? context : nullptr;
+    cache.ResetLayoutTracking();
+    if (cache.layout) {
+      pango_layout_set_wrap(cache.layout, PANGO_WRAP_WORD_CHAR);
+    }
+  }
+  PangoLayout* layout = cache.layout;
+  if (!layout) {
     return MeasureTextFallback(text, options);
   }
 
-  PangoFontDescription* desc = nullptr;
-  if (GtkSettings* settings = gtk_settings_get_default()) {
-    gchar* font_name = nullptr;
-    g_object_get(settings, "gtk-font-name", &font_name, nullptr);
-    if (font_name && *font_name) {
-      desc = pango_font_description_from_string(font_name);
+  GtkSettings* current_settings = gtk_settings_get_default();
+  if (!cache.settings_checked || current_settings != cache.settings) {
+    if (cache.settings && cache.font_notify_id != 0 && G_IS_OBJECT(cache.settings) &&
+        g_signal_handler_is_connected(cache.settings, cache.font_notify_id)) {
+      g_signal_handler_disconnect(cache.settings, cache.font_notify_id);
     }
-    g_free(font_name);
+    cache.font_notify_id = 0;
+    cache.settings = current_settings;
+    cache.settings_checked = true;
+    if (current_settings) {
+      cache.font_notify_id = g_signal_connect(current_settings, "notify::gtk-font-name",
+                                              G_CALLBACK(OnGtkFontNameChanged), &cache);
+    }
+    cache.base_font_dirty = true;
   }
-  if (!desc) {
-    desc = pango_font_description_new();
-    pango_font_description_set_family(desc, "Sans");
-    pango_font_description_set_absolute_size(desc, 13 * PANGO_SCALE);
+  if (cache.base_font_dirty) {
+    cache.ClearFontCache();
+    if (cache.base_desc) {
+      pango_font_description_free(cache.base_desc);
+      cache.base_desc = nullptr;
+    }
+    if (cache.settings) {
+      gchar* font_name = nullptr;
+      g_object_get(cache.settings, "gtk-font-name", &font_name, nullptr);
+      if (font_name && *font_name) {
+        cache.base_desc = pango_font_description_from_string(font_name);
+      }
+      g_free(font_name);
+    }
+    if (!cache.base_desc) {
+      cache.base_desc = pango_font_description_new();
+      pango_font_description_set_family(cache.base_desc, "Sans");
+      pango_font_description_set_absolute_size(cache.base_desc, 13 * PANGO_SCALE);
+    }
+    cache.base_font_dirty = false;
   }
 
-  const std::string normalized_family = NormalizeLinuxFontFamily(options.font_family);
-  if (!normalized_family.empty()) {
-    pango_font_description_set_family(desc, normalized_family.c_str());
-  }
-  if (options.font_size > 0.0) {
-    // NativeAPI font_size is in logical pixels (DIPs), matching CSS `px` and
-    // SwiftUI logical points; Pango `set_size` would inflate by 96/72 (1.333x).
-    pango_font_description_set_absolute_size(
-        desc, static_cast<gint>(std::lround(options.font_size * PANGO_SCALE)));
-  }
-  pango_font_description_set_weight(desc, static_cast<PangoWeight>(options.font_weight));
-  pango_font_description_set_style(desc,
-                                   options.italic ? PANGO_STYLE_ITALIC : PANGO_STYLE_NORMAL);
-  pango_layout_set_font_description(layout, desc);
+  FontDescKey key;
+  key.family = NormalizeLinuxFontFamily(options.font_family);
+  key.size_pango =
+      options.font_size > 0.0 ? static_cast<int>(std::lround(options.font_size * PANGO_SCALE)) : -1;
+  key.weight = options.font_weight;
+  key.italic = options.italic;
 
-  if (options.max_width > 0.0) {
-    pango_layout_set_width(layout, static_cast<int>(std::lround(options.max_width * PANGO_SCALE)));
-    pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
+  PangoFontDescription* desc = nullptr;
+  auto it = cache.font_cache.find(key);
+  if (it != cache.font_cache.end()) {
+    desc = it->second;
   } else {
-    pango_layout_set_width(layout, -1);
+    if (cache.font_cache.size() >= kMaxFontDescCacheEntries) {
+      cache.ClearFontCache();
+    }
+    desc = pango_font_description_copy(cache.base_desc);
+    if (!key.family.empty()) {
+      pango_font_description_set_family(desc, key.family.c_str());
+    }
+    if (key.size_pango >= 0) {
+      // NativeAPI font_size is in logical pixels (DIPs), matching CSS `px` and
+      // SwiftUI logical points; Pango `set_size` would inflate by 96/72 (1.333x).
+      pango_font_description_set_absolute_size(desc, static_cast<gint>(key.size_pango));
+    }
+    pango_font_description_set_weight(desc, static_cast<PangoWeight>(key.weight));
+    pango_font_description_set_style(desc, key.italic ? PANGO_STYLE_ITALIC : PANGO_STYLE_NORMAL);
+    cache.font_cache.emplace(std::move(key), desc);
   }
-  if (options.line_limit > 0) {
-    pango_layout_set_height(layout, -options.line_limit);
+  if (desc != cache.last_desc) {
+    pango_layout_set_font_description(layout, desc);
+    cache.last_desc = desc;
   }
-  if (options.line_spacing != 0.0) {
-    pango_layout_set_spacing(layout,
-                             static_cast<int>(std::lround(options.line_spacing * PANGO_SCALE)));
+
+  const int width_pango =
+      options.max_width > 0.0 ? static_cast<int>(std::lround(options.max_width * PANGO_SCALE)) : -1;
+  if (width_pango != cache.last_width) {
+    pango_layout_set_width(layout, width_pango);
+    cache.last_width = width_pango;
+  }
+  const int height_pango = options.line_limit > 0 ? -options.line_limit : -1;
+  if (height_pango != cache.last_height) {
+    pango_layout_set_height(layout, height_pango);
+    cache.last_height = height_pango;
+  }
+  const int spacing_pango =
+      options.line_spacing != 0.0
+          ? static_cast<int>(std::lround(options.line_spacing * PANGO_SCALE))
+          : 0;
+  if (spacing_pango != cache.last_spacing) {
+    pango_layout_set_spacing(layout, spacing_pango);
+    cache.last_spacing = spacing_pango;
   }
   if (options.tracking != 0.0) {
-    PangoAttrList* attrs = pango_attr_list_new();
-    pango_attr_list_insert(
-        attrs,
-        pango_attr_letter_spacing_new(static_cast<int>(std::lround(options.tracking * PANGO_SCALE))));
-    pango_layout_set_attributes(layout, attrs);
-    pango_attr_list_unref(attrs);
+    const int tracking_pango = static_cast<int>(std::lround(options.tracking * PANGO_SCALE));
+    if (!cache.has_attrs || tracking_pango != cache.last_tracking) {
+      PangoAttrList* attrs = pango_attr_list_new();
+      pango_attr_list_insert(attrs, pango_attr_letter_spacing_new(tracking_pango));
+      pango_layout_set_attributes(layout, attrs);
+      pango_attr_list_unref(attrs);
+      cache.has_attrs = true;
+      cache.last_tracking = tracking_pango;
+    }
+  } else if (cache.has_attrs) {
+    pango_layout_set_attributes(layout, nullptr);
+    cache.has_attrs = false;
+    cache.last_tracking = 0;
   }
 
   pango_layout_set_text(layout, text.c_str(), static_cast<int>(text.size()));
@@ -145,11 +327,6 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
     result.height = std::ceil(result.height);
   }
 
-  pango_font_description_free(desc);
-  g_object_unref(layout);
-  if (owns_context) {
-    g_object_unref(context);
-  }
   return result;
 }
 
@@ -437,28 +614,29 @@ int ToPixels(double value) {
   return static_cast<int>(std::lround(value));
 }
 
-/// "%.2f" independent of the locale: CSS wants a dot.
-std::string FormatDouble(double value) {
+/// Appends "%.2f" independent of the locale: CSS wants a dot.
+void AppendDouble(std::string& out, double value) {
   gchar buffer[G_ASCII_DTOSTR_BUF_SIZE];
   g_ascii_formatd(buffer, sizeof(buffer), "%.2f", value);
-  return buffer;
+  out += buffer;
 }
 
-std::string ToCssRgba(Color color) {
-  return "rgba(" + std::to_string(color.r) + ", " + std::to_string(color.g) + ", " +
-         std::to_string(color.b) + ", " + FormatDouble(color.a / 255.0) + ")";
+void AppendCssRgba(std::string& out, Color color) {
+  char prefix[32];
+  std::snprintf(prefix, sizeof(prefix), "rgba(%u, %u, %u, ", static_cast<unsigned>(color.r),
+                static_cast<unsigned>(color.g), static_cast<unsigned>(color.b));
+  out += prefix;
+  AppendDouble(out, color.a / 255.0);
+  out.push_back(')');
 }
 
-std::string EscapeCssString(const std::string& value) {
-  std::string escaped;
-  escaped.reserve(value.size());
+void AppendEscapedCssString(std::string& out, const std::string& value) {
   for (char ch : value) {
     if (ch == '\\' || ch == '"') {
-      escaped.push_back('\\');
+      out.push_back('\\');
     }
-    escaped.push_back(ch);
+    out.push_back(ch);
   }
-  return escaped;
 }
 
 // ---------------------------------------------------------------------------
@@ -954,6 +1132,13 @@ View::Impl::Platform::Platform(Impl* impl, GtkWidget* widget, bool owned)
 }
 
 View::Impl::Platform::~Platform() {
+  if (css_dirty) {
+    if (g_pending_css) {
+      g_pending_css->erase(this);
+    }
+    css_dirty = false;
+    css_needs_resize = false;
+  }
   if (relayout_source_id) {
     g_source_remove(relayout_source_id);
     relayout_source_id = 0;
@@ -1195,14 +1380,212 @@ void View::Impl::Platform::UnhookControl() {
 #endif
 }
 
-void View::Impl::Platform::ApplyCss() {
+void View::Impl::Platform::ApplyCss(bool affects_layout) {
+  if (View::IsUpdating() && !g_flushing_css) {
+    css_dirty = true;
+    if (affects_layout) {
+      css_needs_resize = true;
+    }
+    EnsurePendingCssQueue().insert(this);
+    return;
+  }
+  if (css_dirty) {
+    if (g_pending_css) {
+      g_pending_css->erase(this);
+    }
+    css_dirty = false;
+    css_needs_resize = false;
+  }
+  ApplyCssNow();
+}
+
+void View::Impl::Platform::FlushCss() {
+  if (!css_dirty) {
+    return;
+  }
+  if (g_pending_css) {
+    g_pending_css->erase(this);
+  }
+  css_dirty = false;
+  css_needs_resize = false;
+  ApplyCssNow();
+}
+
+void View::Impl::Platform::ApplyCssNow() {
+  if (!widget || !GTK_IS_WIDGET(widget)) {
+    return;
+  }
+#if !NATIVEAPI_GTK4
+  if (gtk_widget_in_destruction(widget)) {
+    return;
+  }
+#endif
   GtkWidget* target = StyleWidget();
   if (!target || !GTK_IS_WIDGET(target)) {
     return;
   }
+#if !NATIVEAPI_GTK4
+  if (gtk_widget_in_destruction(target)) {
+    return;
+  }
+#endif
+  GtkWidget* ph_target = placeholder_label ? GTK_WIDGET(placeholder_label) : nullptr;
+  if (ph_target && !GTK_IS_WIDGET(ph_target)) {
+    ph_target = nullptr;
+  }
+
+  std::string font_declarations;
+  if (font_size > 0.0) {
+    font_declarations += "font-size: ";
+    AppendDouble(font_declarations, font_size);
+    font_declarations += "px; ";
+  }
+  if (font_family) {
+    const std::string normalized_family = NormalizeLinuxFontFamily(*font_family);
+    if (!normalized_family.empty()) {
+      if (normalized_family == "monospace" || normalized_family == "sans-serif" ||
+          normalized_family == "serif") {
+        font_declarations += "font-family: ";
+        font_declarations += normalized_family;
+        font_declarations += "; ";
+      } else {
+        font_declarations += "font-family: \"";
+        AppendEscapedCssString(font_declarations, normalized_family);
+        font_declarations += "\"; ";
+      }
+    }
+  }
+  if (font_weight > 0) {
+    font_declarations += "font-weight: ";
+    font_declarations += std::to_string(std::clamp(font_weight, 100, 900));
+    font_declarations += "; ";
+  }
+
+  std::string declarations;
+  declarations.reserve(font_declarations.size() + 128);
+  declarations += font_declarations;
+  if (text_color.a != 0) {
+    declarations += "color: ";
+    AppendCssRgba(declarations, text_color);
+    declarations += "; ";
+  }
+  const bool unbordered_field =
+      !bordered && ((widget && GTK_IS_ENTRY(widget)) || text_view != nullptr);
+  if (unbordered_field) {
+    declarations +=
+        "border: none; box-shadow: none; outline: none; padding: 0; min-height: 0; min-width: 0; ";
+  }
+  // GTK 4 GtkDrawingArea renders CSS box background/border/radius BEFORE
+  // draw_func, which turns filled SF Symbol icons into solid squares and
+  // capsules into sharp rectangles. CanvasView paints its own fills & strokes.
+  const bool is_drawing_area = GTK_IS_DRAWING_AREA(target);
+  const bool is_switch = GTK_IS_SWITCH(target);
+  const bool has_border =
+      !is_drawing_area && impl->border_width > 0.0 && impl->border_color.a != 0;
+  const int64_t border_width_cpx =
+      has_border ? static_cast<int64_t>(std::llround(impl->border_width * 100.0)) : 0;
+  std::string switch_checked_css;
+  if (!is_drawing_area) {
+    if (is_switch) {
+      if (background_color.a != 0) {
+        const gchar* name = gtk_widget_get_name(target);
+        switch_checked_css.reserve(96);
+        switch_checked_css.push_back('#');
+        if (name) {
+          switch_checked_css += name;
+        }
+        switch_checked_css += ":checked { background-color: ";
+        AppendCssRgba(switch_checked_css, background_color);
+        switch_checked_css += "; background-image: none; }";
+      }
+    } else if (background_color.a != 0) {
+      // Themes paint buttons and entries with a gradient image; drop it or the
+      // colour never shows.
+      declarations += "background-color: ";
+      AppendCssRgba(declarations, background_color);
+      declarations += "; background-image: none; ";
+    } else if (unbordered_field) {
+      declarations += "background-color: transparent; background-image: none; ";
+    }
+    if (has_border) {
+      declarations += "border: ";
+      AppendDouble(declarations, impl->border_width);
+      declarations += "px solid ";
+      AppendCssRgba(declarations, impl->border_color);
+      declarations += "; ";
+    }
+    if (impl->corner_radius > 0.0) {
+      declarations += "border-radius: ";
+      AppendDouble(declarations, impl->corner_radius);
+      declarations += "px; ";
+    }
+  }
+  if (impl->has_shadow && impl->shadow_color.a != 0 &&
+      (background_color.a != 0 || impl->corner_radius > 0.0)) {
+    declarations += "box-shadow: ";
+    AppendDouble(declarations, impl->shadow_offset_x);
+    declarations += "px ";
+    AppendDouble(declarations, impl->shadow_offset_y);
+    declarations += "px ";
+    AppendDouble(declarations, impl->shadow_radius);
+    declarations += "px ";
+    AppendCssRgba(declarations, impl->shadow_color);
+    declarations += "; ";
+  }
+#if NATIVEAPI_GTK4
+  if (impl->scale_x != 1.0 || impl->scale_y != 1.0 || impl->rotation_degrees != 0.0) {
+    declarations += "transform: scale(";
+    AppendDouble(declarations, impl->scale_x);
+    declarations += ", ";
+    AppendDouble(declarations, impl->scale_y);
+    declarations += ") rotate(";
+    AppendDouble(declarations, impl->rotation_degrees);
+    declarations += "deg); ";
+  }
+#endif
+  std::string css;
+  if (!declarations.empty()) {
+    const gchar* name = gtk_widget_get_name(target);
+    const char* name_str = name ? name : "";
+    css.reserve(declarations.size() + 64);
+    // "<name> text" reaches the text node a GtkTextView draws its contents in;
+    // it matches nothing on the other controls.
+    css.push_back('#');
+    css += name_str;
+    css += ", #";
+    css += name_str;
+    css += " text { ";
+    css += declarations;
+    css.push_back('}');
+  }
+  if (!switch_checked_css.empty()) {
+    if (!css.empty()) {
+      css.push_back(' ');
+    }
+    css += switch_checked_css;
+  }
+  if (ph_target && !font_declarations.empty()) {
+    if (!css.empty()) {
+      css.push_back(' ');
+    }
+    css += "label.dim-label { ";
+    css += font_declarations;
+    css += "background-color: transparent; background-image: none; }";
+  }
+
+  if (css.empty() && !css_provider) {
+    last_css.clear();
+    last_font_css.clear();
+    last_unbordered_field = false;
+    last_has_border = false;
+    last_border_width_cpx = 0;
+    return;
+  }
+
   if (!css_provider) {
     css_provider = gtk_css_provider_new();
   }
+  bool provider_reattached = false;
   G_GNUC_BEGIN_IGNORE_DEPRECATIONS
   if (css_widget != target) {
     if (css_widget && GTK_IS_WIDGET(css_widget)) {
@@ -1217,130 +1600,70 @@ void View::Impl::Platform::ApplyCss() {
                                    GTK_STYLE_PROVIDER(css_provider),
                                    GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     css_widget = target;
+    provider_reattached = true;
   }
 
-  GtkWidget* ph_target = placeholder_label ? GTK_WIDGET(placeholder_label) : nullptr;
   if (placeholder_css_widget != ph_target) {
     if (placeholder_css_widget && GTK_IS_WIDGET(placeholder_css_widget)) {
       gtk_style_context_remove_provider(gtk_widget_get_style_context(placeholder_css_widget),
                                         GTK_STYLE_PROVIDER(css_provider));
     }
-    if (ph_target && GTK_IS_WIDGET(ph_target)) {
+    if (ph_target) {
       gtk_style_context_add_provider(gtk_widget_get_style_context(ph_target),
                                      GTK_STYLE_PROVIDER(css_provider),
                                      GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     }
     placeholder_css_widget = ph_target;
+    provider_reattached = true;
   }
   G_GNUC_END_IGNORE_DEPRECATIONS
 
-  std::string font_declarations;
-  if (font_size > 0.0) {
-    font_declarations += "font-size: " + FormatDouble(font_size) + "px; ";
-  }
-  if (font_family) {
-    const std::string normalized_family = NormalizeLinuxFontFamily(*font_family);
-    if (!normalized_family.empty()) {
-      if (normalized_family == "monospace" || normalized_family == "sans-serif" ||
-          normalized_family == "serif") {
-        font_declarations += "font-family: " + normalized_family + "; ";
-      } else {
-        font_declarations += "font-family: \"" + EscapeCssString(normalized_family) + "\"; ";
-      }
-    }
-  }
-  if (font_weight > 0) {
-    font_declarations += "font-weight: " + std::to_string(std::clamp(font_weight, 100, 900)) + "; ";
-  }
+  const bool css_changed = (css != last_css);
+  const bool layout_css_changed =
+      (font_declarations != last_font_css) || (unbordered_field != last_unbordered_field) ||
+      (has_border != last_has_border) || (border_width_cpx != last_border_width_cpx);
+  const bool has_layout_css = !font_declarations.empty() || unbordered_field || has_border;
 
-  std::string declarations = font_declarations;
-  if (text_color.a != 0) {
-    declarations += "color: " + ToCssRgba(text_color) + "; ";
-  }
-  const bool unbordered_field = !bordered && ((widget && GTK_IS_ENTRY(widget)) || text_view != nullptr);
-  if (unbordered_field) {
-    declarations +=
-        "border: none; box-shadow: none; outline: none; padding: 0; min-height: 0; min-width: 0; ";
-  }
-  // GTK 4 GtkDrawingArea renders CSS box background/border/radius BEFORE
-  // draw_func, which turns filled SF Symbol icons into solid squares and
-  // capsules into sharp rectangles. CanvasView paints its own fills & strokes.
-  const bool is_drawing_area = GTK_IS_DRAWING_AREA(target);
-  const bool is_switch = GTK_IS_SWITCH(target);
-  std::string switch_checked_css;
-  if (!is_drawing_area) {
-    if (is_switch) {
-      if (background_color.a != 0) {
-        const gchar* name = gtk_widget_get_name(target);
-        const std::string selector = std::string("#") + (name ? name : "");
-        switch_checked_css = selector + ":checked { background-color: " +
-                             ToCssRgba(background_color) + "; background-image: none; }";
-      }
-    } else if (background_color.a != 0) {
-      // Themes paint buttons and entries with a gradient image; drop it or the
-      // colour never shows.
-      declarations +=
-          "background-color: " + ToCssRgba(background_color) + "; background-image: none; ";
-    } else if (unbordered_field) {
-      declarations += "background-color: transparent; background-image: none; ";
-    }
-    if (impl->border_width > 0.0 && impl->border_color.a != 0) {
-      declarations += "border: " + FormatDouble(impl->border_width) + "px solid " +
-                      ToCssRgba(impl->border_color) + "; ";
-    }
-    if (impl->corner_radius > 0.0) {
-      declarations += "border-radius: " + FormatDouble(impl->corner_radius) + "px; ";
-    }
-  }
-  if (impl->has_shadow && impl->shadow_color.a != 0 &&
-      (background_color.a != 0 || impl->corner_radius > 0.0)) {
-    declarations += "box-shadow: " + FormatDouble(impl->shadow_offset_x) + "px " +
-                    FormatDouble(impl->shadow_offset_y) + "px " +
-                    FormatDouble(impl->shadow_radius) + "px " +
-                    ToCssRgba(impl->shadow_color) + "; ";
-  }
+  if (css_changed) {
 #if NATIVEAPI_GTK4
-  if (impl->scale_x != 1.0 || impl->scale_y != 1.0 || impl->rotation_degrees != 0.0) {
-    declarations += "transform: scale(" + FormatDouble(impl->scale_x) + ", " +
-                    FormatDouble(impl->scale_y) + ") rotate(" +
-                    FormatDouble(impl->rotation_degrees) + "deg); ";
-  }
-#endif
-  std::string css;
-  if (!declarations.empty()) {
-    const gchar* name = gtk_widget_get_name(target);
-    const std::string selector = std::string("#") + (name ? name : "");
-    // "<name> text" reaches the text node a GtkTextView draws its contents in;
-    // it matches nothing on the other controls.
-    css = selector + ", " + selector + " text { " + declarations + "}";
-  }
-  if (!switch_checked_css.empty()) {
-    if (!css.empty()) {
-      css += " ";
-    }
-    css += switch_checked_css;
-  }
-  if (ph_target && !font_declarations.empty()) {
-    if (!css.empty()) {
-      css += " ";
-    }
-    css += "label.dim-label { " + font_declarations +
-           "background-color: transparent; background-image: none; }";
-  }
-#if NATIVEAPI_GTK4
-  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
-  gtk_css_provider_load_from_data(css_provider, css.c_str(), -1);
-  G_GNUC_END_IGNORE_DEPRECATIONS
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    gtk_css_provider_load_from_data(css_provider, css.c_str(), -1);
+    G_GNUC_END_IGNORE_DEPRECATIONS
 #else
-  GError* error = nullptr;
-  if (!gtk_css_provider_load_from_data(css_provider, css.c_str(), -1, &error)) {
-    NATIVEAPI_LOG_WARN("View",
-                       "gtk_css_provider_load_from_data failed: "
-                           << (error ? error->message : "unknown"));
-    g_clear_error(&error);
-  }
+    GError* error = nullptr;
+    if (!gtk_css_provider_load_from_data(css_provider, css.c_str(), -1, &error)) {
+      NATIVEAPI_LOG_WARN("View",
+                         "gtk_css_provider_load_from_data failed: "
+                             << (error ? error->message : "unknown"));
+      g_clear_error(&error);
+    }
 #endif
-  gtk_widget_queue_resize(target);
+    last_css = std::move(css);
+    last_font_css = std::move(font_declarations);
+    last_unbordered_field = unbordered_field;
+    last_has_border = has_border;
+    last_border_width_cpx = border_width_cpx;
+  }
+
+  if (!css_changed && !(provider_reattached && !last_css.empty())) {
+    return;
+  }
+
+  const bool should_resize = layout_css_changed || (provider_reattached && has_layout_css);
+  if (should_resize) {
+    gtk_widget_queue_resize(target);
+    if (ph_target) {
+      gtk_widget_queue_resize(ph_target);
+    }
+  } else {
+    gtk_widget_queue_draw(target);
+    if (widget != target) {
+      gtk_widget_queue_draw(widget);
+    }
+    if (ph_target) {
+      gtk_widget_queue_draw(ph_target);
+    }
+  }
 }
 
 void View::Impl::Platform::ScaleImage(int width, int height) {
@@ -1559,8 +1882,9 @@ void View::Impl::Platform::ReplaceWidget(GtkWidget* replacement,
   if (impl->accessibility_label) {
     impl->SetNativeAccessibilityLabel(impl->accessibility_label);
   }
-  if (css_provider || !bordered || font_size > 0.0 || font_weight > 0 || font_family.has_value()) {
-    ApplyCss();
+  if (css_provider || css_dirty || !bordered || font_size > 0.0 || font_weight > 0 ||
+      font_family.has_value()) {
+    ApplyCss(true);
   }
   if (had_size_allocate) {
     impl->ObserveNativeResize(true);
@@ -1630,17 +1954,30 @@ void View::Impl::SetNativeFrame(Rectangle frame) {
   if (!widget || is_root) {
     return;
   }
+  const int x = ToPixels(frame.x);
+  const int y = ToPixels(frame.y);
   const int width = std::max(0, ToPixels(frame.width));
   const int height = std::max(0, ToPixels(frame.height));
   GtkWidget* parent = gtk_widget_get_parent(widget);
   if (parent && GTK_IS_FIXED(parent)) {
-    gtk_fixed_move(GTK_FIXED(parent), widget, ToPixels(frame.x), ToPixels(frame.y));
+    int cur_x = 0;
+    int cur_y = 0;
+    GetFixedPosition(widget, &cur_x, &cur_y);
+    if (cur_x != x || cur_y != y) {
+      gtk_fixed_move(GTK_FIXED(parent), widget, x, y);
+    }
   }
   // GtkFixed allocates each child its minimum size, and the size request is
   // the only public way to raise that minimum. A control cannot go below its
   // own minimum, so a frame smaller than that is widened by GTK.
-  gtk_widget_set_size_request(widget, width, height);
-  if (GTK_IS_IMAGE(widget)) {
+  int req_w = -1;
+  int req_h = -1;
+  gtk_widget_get_size_request(widget, &req_w, &req_h);
+  const bool size_changed = (req_w != width || req_h != height);
+  if (size_changed) {
+    gtk_widget_set_size_request(widget, width, height);
+  }
+  if (size_changed && GTK_IS_IMAGE(widget)) {
     platform->ScaleImage(width, height);
   }
 }
@@ -1771,6 +2108,9 @@ Size View::Impl::GetNativeIntrinsicSize() const {
     return Size{static_cast<double>(gdk_pixbuf_get_width(platform->pixbuf)),
                 static_cast<double>(gdk_pixbuf_get_height(platform->pixbuf))};
   }
+  if (platform->css_dirty && platform->css_needs_resize) {
+    platform->FlushCss();
+  }
   // The size request set by SetNativeFrame() is folded into every preferred
   // size GTK reports; lift it for the measurement so a frame given earlier
   // does not pass for the control's own wish.
@@ -1887,16 +2227,18 @@ void View::Impl::SetNativeBackgroundColor(Color color) {
     return;
   }
   platform->background_color = color;
-  platform->ApplyCss();
-  gtk_widget_queue_draw(platform->widget);
+  platform->ApplyCss(false);
 }
 
-void View::Impl::SetNativeBorder(Color, double) {
+void View::Impl::SetNativeBorder(Color color, double width) {
   if (!platform->widget) {
     return;
   }
-  platform->ApplyCss();
-  gtk_widget_queue_draw(platform->widget);
+  const bool has_border = width > 0.0 && color.a != 0;
+  const int64_t width_cpx = has_border ? static_cast<int64_t>(std::llround(width * 100.0)) : 0;
+  const bool affects_layout =
+      has_border != platform->last_has_border || width_cpx != platform->last_border_width_cpx;
+  platform->ApplyCss(affects_layout);
 }
 
 void View::Impl::SetNativeCornerRadius(double radius) {
@@ -1911,8 +2253,12 @@ void View::Impl::SetNativeCornerRadius(double radius) {
 #else
   (void)radius;
 #endif
-  platform->ApplyCss();
-  gtk_widget_queue_draw(platform->widget);
+  platform->ApplyCss(false);
+#if NATIVEAPI_GTK4
+  if (GTK_IS_DRAWING_AREA(platform->widget)) {
+    gtk_widget_queue_draw(platform->widget);
+  }
+#endif
 }
 
 void View::Impl::SetNativeOpacity(double value) {
@@ -1949,16 +2295,14 @@ void View::Impl::SetNativeShadow(bool, Color, double, double, double) {
   if (!platform->widget) {
     return;
   }
-  platform->ApplyCss();
-  gtk_widget_queue_draw(platform->widget);
+  platform->ApplyCss(false);
 }
 
 void View::Impl::SetNativeTransform(double, double, double) {
   if (!platform->widget) {
     return;
   }
-  platform->ApplyCss();
-  gtk_widget_queue_draw(platform->widget);
+  platform->ApplyCss(false);
 }
 
 void View::Impl::SetNativeTooltip(const std::optional<std::string>& tooltip) {

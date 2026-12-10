@@ -643,6 +643,9 @@ Application::~Application() {
   ReleaseSingleInstanceLock();
   ShutdownEmitter();
   InvalidateQuitRequest();
+  // Release the primary window (and any WinUI 3 XAML Island / view tree it
+  // owns) before CleanupEventMonitoring() calls CoUninitialize().
+  primary_window_.reset();
   // Clean up platform-specific event monitoring
   pimpl_->CleanupEventMonitoring();
 }
