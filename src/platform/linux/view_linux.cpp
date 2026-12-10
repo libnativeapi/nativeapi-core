@@ -2055,6 +2055,28 @@ Rectangle View::Impl::GetNativeFrame() const {
 Rectangle View::Impl::GetNativeBoundsInRoot(const Impl& root) const {
   GtkWidget* widget = platform->widget;
   GtkWidget* root_widget = root.platform ? root.platform->widget : nullptr;
+#if NATIVEAPI_GTK4
+  // Prefer the owning GtkWindow's content child over View::Impl::Root() so
+  // views inside ScrollView/VirtualList (whose content_view has no View parent
+  // pointer) still report exact window-root coordinates including scroll offsets.
+  if (widget) {
+    if (GtkRoot* gtk_root = gtk_widget_get_root(widget);
+        gtk_root && GTK_IS_WINDOW(gtk_root)) {
+      if (GtkWidget* window_child = gtk_window_get_child(GTK_WINDOW(gtk_root))) {
+        root_widget = window_child;
+      }
+    }
+  }
+#else
+  if (widget) {
+    GtkWidget* toplevel = gtk_widget_get_toplevel(widget);
+    if (toplevel && GTK_IS_WINDOW(toplevel)) {
+      if (GtkWidget* window_child = gtk_bin_get_child(GTK_BIN(toplevel))) {
+        root_widget = window_child;
+      }
+    }
+  }
+#endif
   if (!widget || !root_widget) {
     return Rectangle{0.0, 0.0, 0.0, 0.0};
   }
