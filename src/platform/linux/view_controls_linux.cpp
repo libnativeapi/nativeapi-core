@@ -542,7 +542,12 @@ void View::Impl::Platform::SyncLabelDisplay() {
   int req_w = -1;
   int req_h = -1;
   gtk_widget_get_size_request(widget, &req_w, &req_h);
-  const int width_px = req_w > 0 ? req_w : gtk_widget_get_width(widget);
+#if NATIVEAPI_GTK4
+  const int alloc_w = gtk_widget_get_width(widget);
+#else
+  const int alloc_w = gtk_widget_get_allocated_width(widget);
+#endif
+  const int width_px = req_w > 0 ? req_w : alloc_w;
   p.last_label_clamp_width = width_px;
 
   if (!p.text_runs.empty()) {

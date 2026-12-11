@@ -2,7 +2,7 @@
 
 #include_next <memory>
 
-#if defined(_LIBCPP_HAS_THREADS) && _LIBCPP_HAS_THREADS == 0
+#if defined(_LIBCPP_HAS_NO_THREADS) || (defined(_LIBCPP_HAS_THREADS) && _LIBCPP_HAS_THREADS == 0)
 
 #include <utility>
 

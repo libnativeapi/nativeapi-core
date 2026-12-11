@@ -24,6 +24,9 @@ bool ScreenCapturer::IsSourceSelectionSupported() {
   catch (...) { return false; }
 }
 bool ScreenCapturer::IsDirectCaptureSupported(CaptureSourceType type) {
+  if (type != CaptureSourceType::Display && type != CaptureSourceType::Window) {
+    return false;
+  }
   try { return IsSupported() && detail::CaptureDirectSupported(type); }
   catch (...) { return false; }
 }

@@ -19,7 +19,6 @@ using nativeapi::Application;
 using nativeapi::Button;
 using nativeapi::Color;
 using nativeapi::Label;
-using nativeapi::Rectangle;
 using nativeapi::Size;
 using nativeapi::TextField;
 using nativeapi::TextMeasureOptions;
@@ -205,14 +204,14 @@ int main(int argc, char** argv) {
         "MeasureText CJK wrapping within max_width increases height");
 
   auto root_box = std::make_shared<View>();
-  root_box->SetFrame(Rectangle{40, 50, 300, 200});
+  root_box->SetFrame(nativeapi::Rectangle{40, 50, 300, 200});
   auto mid_box = std::make_shared<View>();
-  mid_box->SetFrame(Rectangle{10, 20, 150, 100});
+  mid_box->SetFrame(nativeapi::Rectangle{10, 20, 150, 100});
   auto leaf_box = std::make_shared<View>();
-  leaf_box->SetFrame(Rectangle{5, 15, 60, 30});
+  leaf_box->SetFrame(nativeapi::Rectangle{5, 15, 60, 30});
   mid_box->AddSubview(leaf_box);
   root_box->AddSubview(mid_box);
-  const Rectangle leaf_in_root = leaf_box->GetBoundsInRoot();
+  const nativeapi::Rectangle leaf_in_root = leaf_box->GetBoundsInRoot();
   check(std::fabs(leaf_in_root.x - 15.0) <= 1.0 && std::fabs(leaf_in_root.y - 35.0) <= 1.0 &&
             std::fabs(leaf_in_root.width - 60.0) <= 1.0 &&
             std::fabs(leaf_in_root.height - 30.0) <= 1.0,
@@ -230,13 +229,13 @@ int main(int argc, char** argv) {
   root_box->AddSubview(batch_a);
   root_box->AddSubview(batch_b);
   View::SetFrames({
-      ViewFrameUpdate{batch_a->GetId(), Rectangle{12, 24, 110, 44}},
-      ViewFrameUpdate{99999999u, Rectangle{1, 2, 3, 4}},
-      ViewFrameUpdate{dead_id, Rectangle{5, 6, 7, 8}},
-      ViewFrameUpdate{batch_b->GetId(), Rectangle{30, 80, 90, 36}},
+      ViewFrameUpdate{batch_a->GetId(), nativeapi::Rectangle{12, 24, 110, 44}},
+      ViewFrameUpdate{99999999u, nativeapi::Rectangle{1, 2, 3, 4}},
+      ViewFrameUpdate{dead_id, nativeapi::Rectangle{5, 6, 7, 8}},
+      ViewFrameUpdate{batch_b->GetId(), nativeapi::Rectangle{30, 80, 90, 36}},
   });
-  const Rectangle fa = batch_a->GetFrame();
-  const Rectangle fb = batch_b->GetFrame();
+  const nativeapi::Rectangle fa = batch_a->GetFrame();
+  const nativeapi::Rectangle fb = batch_b->GetFrame();
   check(std::fabs(fa.x - 12.0) <= 1.0 && std::fabs(fa.y - 24.0) <= 1.0 &&
             std::fabs(fa.width - 110.0) <= 1.0 && std::fabs(fa.height - 44.0) <= 1.0,
         "View::SetFrames applies frame to batch_a");
@@ -261,33 +260,33 @@ int main(int argc, char** argv) {
       win_root->AddSubview(outer);
 
       View::SetFrames({
-          ViewFrameUpdate{outer->GetId(), Rectangle{24.0, 32.0, 380.0, 280.0}},
-          ViewFrameUpdate{inner->GetId(), Rectangle{16.0, 20.0, 240.0, 180.0}},
-          ViewFrameUpdate{leaf_a->GetId(), Rectangle{12.0, 18.0, 96.0, 36.0}},
-          ViewFrameUpdate{leaf_b->GetId(), Rectangle{120.0, 64.0, 88.0, 42.0}},
+          ViewFrameUpdate{outer->GetId(), nativeapi::Rectangle{24.0, 32.0, 380.0, 280.0}},
+          ViewFrameUpdate{inner->GetId(), nativeapi::Rectangle{16.0, 20.0, 240.0, 180.0}},
+          ViewFrameUpdate{leaf_a->GetId(), nativeapi::Rectangle{12.0, 18.0, 96.0, 36.0}},
+          ViewFrameUpdate{leaf_b->GetId(), nativeapi::Rectangle{120.0, 64.0, 88.0, 42.0}},
       });
-      auto rect_near = [](const Rectangle& a, const Rectangle& b) {
+      auto rect_near = [](const nativeapi::Rectangle& a, const nativeapi::Rectangle& b) {
         return std::fabs(a.x - b.x) <= 1.0 && std::fabs(a.y - b.y) <= 1.0 &&
                std::fabs(a.width - b.width) <= 1.0 && std::fabs(a.height - b.height) <= 1.0;
       };
-      check(rect_near(outer->GetBoundsInRoot(), Rectangle{24.0, 32.0, 380.0, 280.0}),
+      check(rect_near(outer->GetBoundsInRoot(), nativeapi::Rectangle{24.0, 32.0, 380.0, 280.0}),
             "Window-hosted outer GetBoundsInRoot within 1pt");
-      check(rect_near(inner->GetBoundsInRoot(), Rectangle{40.0, 52.0, 240.0, 180.0}),
+      check(rect_near(inner->GetBoundsInRoot(), nativeapi::Rectangle{40.0, 52.0, 240.0, 180.0}),
             "Window-hosted inner GetBoundsInRoot within 1pt");
-      check(rect_near(leaf_a->GetBoundsInRoot(), Rectangle{52.0, 70.0, 96.0, 36.0}),
+      check(rect_near(leaf_a->GetBoundsInRoot(), nativeapi::Rectangle{52.0, 70.0, 96.0, 36.0}),
             "Window-hosted leaf_a GetBoundsInRoot within 1pt");
-      check(rect_near(leaf_b->GetBoundsInRoot(), Rectangle{160.0, 116.0, 88.0, 42.0}),
+      check(rect_near(leaf_b->GetBoundsInRoot(), nativeapi::Rectangle{160.0, 116.0, 88.0, 42.0}),
             "Window-hosted leaf_b GetBoundsInRoot within 1pt");
 
       View::SetFrames({
-          ViewFrameUpdate{outer->GetId(), Rectangle{30.0, 40.0, 380.0, 280.0}},
-          ViewFrameUpdate{leaf_a->GetId(), Rectangle{8.0, 12.0, 104.0, 40.0}},
+          ViewFrameUpdate{outer->GetId(), nativeapi::Rectangle{30.0, 40.0, 380.0, 280.0}},
+          ViewFrameUpdate{leaf_a->GetId(), nativeapi::Rectangle{8.0, 12.0, 104.0, 40.0}},
       });
-      check(rect_near(outer->GetBoundsInRoot(), Rectangle{30.0, 40.0, 380.0, 280.0}),
+      check(rect_near(outer->GetBoundsInRoot(), nativeapi::Rectangle{30.0, 40.0, 380.0, 280.0}),
             "Window-hosted outer GetBoundsInRoot after second SetFrames batch");
-      check(rect_near(inner->GetBoundsInRoot(), Rectangle{46.0, 60.0, 240.0, 180.0}),
+      check(rect_near(inner->GetBoundsInRoot(), nativeapi::Rectangle{46.0, 60.0, 240.0, 180.0}),
             "Window-hosted inner GetBoundsInRoot after second SetFrames batch");
-      check(rect_near(leaf_a->GetBoundsInRoot(), Rectangle{54.0, 72.0, 104.0, 40.0}),
+      check(rect_near(leaf_a->GetBoundsInRoot(), nativeapi::Rectangle{54.0, 72.0, 104.0, 40.0}),
             "Window-hosted leaf_a GetBoundsInRoot after second SetFrames batch");
       win_root->RemoveSubview(outer);
     }

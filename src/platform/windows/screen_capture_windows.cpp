@@ -46,7 +46,14 @@ using winrt::Windows::Foundation::Metadata::ApiInformation;
 struct Apartment {
   HRESULT result;
   explicit Apartment(RO_INIT_TYPE type = RO_INIT_MULTITHREADED) : result(RoInitialize(type)) {}
-  ~Apartment() { if (SUCCEEDED(result)) RoUninitialize(); }
+  ~Apartment() {
+    if (SUCCEEDED(result)) {
+      // Clear C++/WinRT's static factory cache before RoUninitialize() can
+      // tear down the MTA and leave dangling activation-factory pointers.
+      clear_factory_cache();
+      RoUninitialize();
+    }
+  }
 };
 struct MediaFoundation {
   HRESULT result = MFStartup(MF_VERSION, MFSTARTUP_FULL);

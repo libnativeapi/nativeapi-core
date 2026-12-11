@@ -66,6 +66,9 @@ std::shared_ptr<CaptureSource> Source() { return CaptureAccess::Wrap(std::make_s
 
 namespace nativeapi::detail {
 bool CaptureBackendSupported() { return true; }
+bool CaptureDirectSupported(CaptureSourceType type) {
+  return type == CaptureSourceType::Display || type == CaptureSourceType::Window;
+}
 bool CapturePickerSupported() { return true; }
 bool CaptureEncodingSupported() { return true; }
 std::shared_ptr<CaptureTarget> CaptureDisplayTarget(std::shared_ptr<Display>) { return nullptr; }
