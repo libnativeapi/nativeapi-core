@@ -529,7 +529,12 @@ static void nativeapi_fixed_class_init(NativeApiFixedClass* klass) {
   widget_class->snapshot = nativeapi_fixed_snapshot;
 }
 
-static void nativeapi_fixed_init(NativeApiFixed*) {}
+static void nativeapi_fixed_init(NativeApiFixed* self) {
+  // GtkFixed defaults to GTK_OVERFLOW_HIDDEN in GTK 4, whereas NativeAPI
+  // View starts unclipped (overflow visible) until SetClipToBounds(true) is
+  // explicitly requested.
+  gtk_widget_set_overflow(GTK_WIDGET(self), GTK_OVERFLOW_VISIBLE);
+}
 
 GtkWidget* MakeNativeApiFixed() {
   return GTK_WIDGET(g_object_new(nativeapi_fixed_get_type(), nullptr));
