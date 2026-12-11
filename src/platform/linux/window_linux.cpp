@@ -646,7 +646,43 @@ class Window::Impl {
       ApplyX11SizeHints(widget_, max_size_, aspect_ratio_);
     }
 #endif
+    ApplyFocusPolicy();
     ApplyInputRegion();
+  }
+
+  void ApplyFocusPolicy() {
+    if (!widget_ || !GTK_IS_WIDGET(widget_)) {
+      return;
+    }
+    const bool allow_focus = !non_activating_ && focusable_;
+    gtk_widget_set_can_focus(widget_, allow_focus ? TRUE : FALSE);
+#ifdef GDK_WINDOWING_X11
+    GdkSurface* surface = Surface();
+    if (surface && GDK_IS_X11_SURFACE(surface)) {
+      GdkDisplay* display = gdk_surface_get_display(surface);
+      ::Display* xdisplay = gdk_x11_display_get_xdisplay(display);
+      ::Window xid = gdk_x11_surface_get_xid(surface);
+      if (xdisplay && xid) {
+        XWMHints* hints = XGetWMHints(xdisplay, xid);
+        if (!hints) {
+          hints = XAllocWMHints();
+        }
+        if (hints) {
+          hints->flags |= InputHint;
+          hints->input = allow_focus ? True : False;
+          XSetWMHints(xdisplay, xid, hints);
+          XFree(hints);
+        }
+        if (!allow_focus) {
+          Atom user_time = XInternAtom(xdisplay, "_NET_WM_USER_TIME", False);
+          unsigned long zero = 0;
+          XChangeProperty(xdisplay, xid, user_time, XA_CARDINAL, 32, PropModeReplace,
+                          reinterpret_cast<const unsigned char*>(&zero), 1);
+        }
+        XFlush(xdisplay);
+      }
+    }
+#endif
   }
 
   void ApplyInputRegion() {
@@ -1242,6 +1278,7 @@ std::shared_ptr<Window> Window::GetParentWindow() const {
 
 void Window::SetNonActivating(bool is_non_activating) {
   pimpl_->non_activating_ = is_non_activating;
+  pimpl_->ApplyFocusPolicy();
 }
 bool Window::IsNonActivating() const { return pimpl_->non_activating_; }
 
@@ -1576,7 +1613,10 @@ bool Window::IsIgnoreMouseEvents() const {
 bool Window::IsMouseMoveForwardingEnabled() const { return pimpl_->forward_mouse_events_; }
 bool Window::IsMouseMoveForwardingSupported() { return false; }
 
-void Window::SetFocusable(bool is_focusable) { pimpl_->focusable_ = is_focusable; }
+void Window::SetFocusable(bool is_focusable) {
+  pimpl_->focusable_ = is_focusable;
+  pimpl_->ApplyFocusPolicy();
+}
 bool Window::IsFocusable() const { return pimpl_->focusable_; }
 
 bool Window::ShowSystemMenu(Point position) {

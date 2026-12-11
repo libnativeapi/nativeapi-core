@@ -54,6 +54,10 @@ using std::min;
 
 namespace nativeapi {
 
+namespace detail {
+void RefreshWindowFocusPolicy(HWND hwnd);
+}  // namespace detail
+
 namespace {
 
 namespace X = winrt::Microsoft::UI::Xaml;
@@ -1234,6 +1238,10 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
       }
       s.FitIsland();
       s.source.SiteBridge().Show();
+      // Re-apply non-activating focus subclasses to newly created WinUI 3
+      // DesktopChildSiteBridge / InputSite child HWNDs so clicking inside a
+      // non-activating popup/menu never steals focus from the owner window.
+      detail::RefreshWindowFocusPolicy(s.window);
       g_root_views.push_back(state_.get());
       s.registered_root = true;
       winui3_perf::AddRootIsland(1);

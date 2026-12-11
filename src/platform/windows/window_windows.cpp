@@ -1009,6 +1009,15 @@ static bool RejectBlockedFocus(HWND target, HWND previous) {
 
 static LRESULT CALLBACK FocusPolicyChildProc(HWND child, UINT message, WPARAM wp, LPARAM lp,
                                              UINT_PTR subclass_id, DWORD_PTR) {
+  if (message == WM_MOUSEACTIVATE) {
+    HWND root = GetAncestor(child, GA_ROOT);
+    if (root && (GetWindowLongPtrW(root, GWL_EXSTYLE) & WS_EX_NOACTIVATE)) {
+      HWND foreground = GetForegroundWindow();
+      if (foreground && foreground != root)
+        SetPropW(root, kFocusReturnWindowProperty, foreground);
+      return MA_NOACTIVATE;
+    }
+  }
   if (message == WM_SETFOCUS && RejectBlockedFocus(child, reinterpret_cast<HWND>(wp)))
     return 0;
   if (message == WM_NCDESTROY)
@@ -2558,6 +2567,14 @@ static void ApplyFocusPolicy(HWND hwnd) {
     RemovePropW(hwnd, kFocusReturnWindowProperty);
   }
 }
+
+namespace detail {
+void RefreshWindowFocusPolicy(HWND hwnd) {
+  if (hwnd && (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE)) {
+    ApplyFocusPolicy(hwnd);
+  }
+}
+}  // namespace detail
 
 void Window::SetNonActivating(bool is_non_activating) {
   if (!pimpl_->hwnd_) return;
