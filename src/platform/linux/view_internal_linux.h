@@ -105,6 +105,8 @@ struct View::Impl::Platform {
   int line_limit = 0;
   double line_spacing = 0.0;
   double tracking = 0.0;
+  std::string label_text;
+  int last_label_clamp_width = -1;
   std::vector<TextRun> text_runs;
   Color background_color{0, 0, 0, 0};
 
@@ -149,6 +151,9 @@ struct View::Impl::Platform {
   /// ImageView: replaces the GtkImage's pixbuf with one scaled proportionally
   /// into `width` x `height` (the unscaled one when either is zero).
   void ScaleImage(int width, int height);
+  /// Label: re-synchronizes displayed text and Pango attributes against
+  /// `label_text`, `text_runs`, `line_limit`, and current frame width.
+  void SyncLabelDisplay();
 };
 
 /// Maps cross-platform system UI font aliases (such as "Segoe UI" or "SF Pro")

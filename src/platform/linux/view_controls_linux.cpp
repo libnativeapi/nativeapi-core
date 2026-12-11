@@ -44,6 +44,169 @@ GtkWidget* MakeLabel(const std::string& text) {
   return label;
 }
 
+#if NATIVEAPI_GTK4
+constexpr const char* kEntryFallbackMenuKey = "NativeAPIEntryLongPressMenu";
+
+void OnEntryTargetDestroy(GtkWidget* target, gpointer) {
+  if (auto* menu =
+          static_cast<GtkWidget*>(g_object_get_data(G_OBJECT(target), kEntryFallbackMenuKey))) {
+    g_object_set_data(G_OBJECT(target), kEntryFallbackMenuKey, nullptr);
+    if (GTK_IS_WIDGET(menu) && gtk_widget_get_parent(menu) == target) {
+      gtk_widget_unparent(menu);
+    }
+  }
+}
+
+GtkWidget* EnsureEntryContextMenu(GtkWidget* target) {
+  if (auto* existing =
+          static_cast<GtkWidget*>(g_object_get_data(G_OBJECT(target), kEntryFallbackMenuKey))) {
+    if (GTK_IS_POPOVER_MENU(existing) && gtk_widget_get_parent(existing) == target) {
+      return existing;
+    }
+  }
+  GMenu* root = g_menu_new();
+  GMenu* edit_section = g_menu_new();
+  g_menu_append(edit_section, g_dgettext("gtk40", "Cu_t"), "clipboard.cut");
+  g_menu_append(edit_section, g_dgettext("gtk40", "_Copy"), "clipboard.copy");
+  g_menu_append(edit_section, g_dgettext("gtk40", "_Paste"), "clipboard.paste");
+  g_menu_append(edit_section, g_dgettext("gtk40", "_Delete"), "selection.delete");
+  g_menu_append_section(root, nullptr, G_MENU_MODEL(edit_section));
+  g_object_unref(edit_section);
+
+  GMenu* extra_section = g_menu_new();
+  g_menu_append(extra_section, g_dgettext("gtk40", "Select _All"), "selection.select-all");
+  g_menu_append(extra_section, g_dgettext("gtk40", "Insert _Emoji"), "misc.insert-emoji");
+  g_menu_append_section(root, nullptr, G_MENU_MODEL(extra_section));
+  g_object_unref(extra_section);
+
+  GtkWidget* menu = gtk_popover_menu_new_from_model(G_MENU_MODEL(root));
+  g_object_unref(root);
+  gtk_widget_set_parent(menu, target);
+  gtk_popover_set_has_arrow(GTK_POPOVER(menu), FALSE);
+  gtk_popover_set_position(GTK_POPOVER(menu), GTK_POS_BOTTOM);
+  gtk_widget_set_halign(menu, GTK_ALIGN_START);
+  g_object_set_data(G_OBJECT(target), kEntryFallbackMenuKey, menu);
+  g_signal_connect(target, "destroy", G_CALLBACK(OnEntryTargetDestroy), nullptr);
+  return menu;
+}
+
+void DismissTouchSelectionPopovers(GtkWidget* parent) {
+  if (!parent || !GTK_IS_WIDGET(parent)) {
+    return;
+  }
+  for (GtkWidget* child = gtk_widget_get_first_child(parent); child != nullptr;
+       child = gtk_widget_get_next_sibling(child)) {
+    if (GTK_IS_POPOVER(child) && !GTK_IS_POPOVER_MENU(child) && gtk_widget_get_visible(child)) {
+      gtk_popover_popdown(GTK_POPOVER(child));
+    }
+  }
+}
+
+gboolean OnDismissTouchSelectionTimeout(gpointer data) {
+  auto* widget = static_cast<GtkWidget*>(data);
+  if (widget && GTK_IS_WIDGET(widget)) {
+    DismissTouchSelectionPopovers(widget);
+  }
+  return G_SOURCE_REMOVE;
+}
+
+/// GTK 4's internal GtkText inside GtkEntry claims the touch sequence in its
+/// click gesture when unfocused (cancelling ungrouped long-press gestures) and
+/// otherwise surfaces a `.touch-selection` popover bubble rather than the
+/// vertical context menu. Group a touch-only GtkGestureLongPress with GtkText's
+/// click gesture so long-press survives focus acquisition, dismiss any
+/// `.touch-selection` popover (including GtkText's 50ms deferred bubble), and
+/// present the standard vertical GtkPopoverMenu anchored at the touch point —
+/// matching GtkTextView.
+void OnEntryLongPress(GtkGestureLongPress* gesture,
+                      gdouble x,
+                      gdouble y,
+                      gpointer data) {
+  auto* entry = GTK_ENTRY(data);
+  if (!entry || !GTK_IS_ENTRY(entry)) {
+    return;
+  }
+  const char* current = gtk_editable_get_text(GTK_EDITABLE(entry));
+  const bool has_text = current && current[0] != '\0';
+  if (!gtk_editable_get_editable(GTK_EDITABLE(entry)) && !has_text) {
+    return;
+  }
+  gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+  gtk_widget_grab_focus(GTK_WIDGET(entry));
+  GtkEditable* delegate = gtk_editable_get_delegate(GTK_EDITABLE(entry));
+  GtkWidget* target =
+      (delegate && GTK_IS_WIDGET(delegate)) ? GTK_WIDGET(delegate) : GTK_WIDGET(entry);
+  DismissTouchSelectionPopovers(GTK_WIDGET(entry));
+  DismissTouchSelectionPopovers(target);
+  gtk_widget_activate_action(target, "menu.popup", nullptr);
+  DismissTouchSelectionPopovers(GTK_WIDGET(entry));
+  DismissTouchSelectionPopovers(target);
+  g_timeout_add_full(G_PRIORITY_DEFAULT, 60, OnDismissTouchSelectionTimeout, g_object_ref(target),
+                     g_object_unref);
+
+  GtkWidget* controller_widget = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
+  double px = x;
+  double py = y;
+  if (controller_widget && controller_widget != target) {
+    graphene_point_t in_pt = GRAPHENE_POINT_INIT(static_cast<float>(x), static_cast<float>(y));
+    graphene_point_t out_pt{};
+    if (gtk_widget_compute_point(controller_widget, target, &in_pt, &out_pt)) {
+      px = static_cast<double>(out_pt.x);
+      py = static_cast<double>(out_pt.y);
+    }
+  }
+  const GdkRectangle rect = {static_cast<int>(std::lround(px)),
+                             static_cast<int>(std::lround(py)), 1, 1};
+  GtkWidget* opened_menu = nullptr;
+  for (GtkWidget* child = gtk_widget_get_first_child(target); child != nullptr;
+       child = gtk_widget_get_next_sibling(child)) {
+    if (GTK_IS_POPOVER_MENU(child) && gtk_widget_get_visible(child)) {
+      opened_menu = child;
+      break;
+    }
+  }
+  if (!opened_menu) {
+    opened_menu = EnsureEntryContextMenu(target);
+    gtk_popover_set_pointing_to(GTK_POPOVER(opened_menu), &rect);
+    gtk_popover_popup(GTK_POPOVER(opened_menu));
+  } else {
+    gtk_popover_set_has_arrow(GTK_POPOVER(opened_menu), FALSE);
+    gtk_popover_set_position(GTK_POPOVER(opened_menu), GTK_POS_BOTTOM);
+    gtk_widget_set_halign(opened_menu, GTK_ALIGN_START);
+    gtk_popover_set_pointing_to(GTK_POPOVER(opened_menu), &rect);
+  }
+}
+
+void AttachEntryLongPress(GtkEntry* entry) {
+  GtkEditable* delegate = gtk_editable_get_delegate(GTK_EDITABLE(entry));
+  GtkWidget* target =
+      (delegate && GTK_IS_WIDGET(delegate)) ? GTK_WIDGET(delegate) : GTK_WIDGET(entry);
+  GtkGesture* long_press = gtk_gesture_long_press_new();
+  gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(long_press), TRUE);
+  g_signal_connect(long_press, "pressed", G_CALLBACK(OnEntryLongPress), entry);
+  gtk_widget_add_controller(target, GTK_EVENT_CONTROLLER(long_press));
+
+  if (GListModel* controllers = gtk_widget_observe_controllers(target)) {
+    const guint count = g_list_model_get_n_items(controllers);
+    for (guint i = 0; i < count; ++i) {
+      gpointer item = g_list_model_get_item(controllers, i);
+      if (item) {
+        if (GTK_IS_GESTURE_CLICK(item)) {
+          const char* name = gtk_event_controller_get_name(GTK_EVENT_CONTROLLER(item));
+          if (name && std::strcmp(name, "gtk-text-click-gesture") == 0) {
+            gtk_gesture_group(GTK_GESTURE(item), long_press);
+            g_object_unref(item);
+            break;
+          }
+        }
+        g_object_unref(item);
+      }
+    }
+    g_object_unref(controllers);
+  }
+}
+#endif
+
 /// A single-line field carrying the state a Platform remembers.
 GtkWidget* MakeEntry(const std::string& text, const Platform* platform) {
   GtkWidget* entry = gtk_entry_new();
@@ -55,6 +218,7 @@ GtkWidget* MakeEntry(const std::string& text, const Platform* platform) {
 #if NATIVEAPI_GTK4
   gtk_editable_set_width_chars(GTK_EDITABLE(entry), 1);
   gtk_editable_set_max_width_chars(GTK_EDITABLE(entry), 1);
+  AttachEntryLongPress(GTK_ENTRY(entry));
 #else
   gtk_entry_set_width_chars(GTK_ENTRY(entry), 1);
   gtk_entry_set_max_width_chars(GTK_ENTRY(entry), 1);
@@ -239,20 +403,148 @@ void SetControlFontWeight(Impl& impl, int weight) {
   impl.InvalidateIntrinsicSize();
 }
 
+bool ContainsNewline(const std::string& text) {
+  return text.find('\n') != std::string::npos || text.find('\r') != std::string::npos;
+}
+
+/// Pango's `pango_layout_set_height(-N)` (used by `gtk_label_set_lines(N)`)
+/// caps N lines *per paragraph*, so multi-paragraph text containing `\n`
+/// expands vertically across every paragraph and overflows its frame into
+/// sibling views. Clamp multi-paragraph text to at most `line_limit` total
+/// lines at `width_px` with a trailing ellipsis.
+std::string ClampMultiparagraphText(GtkWidget* widget,
+                                    const Platform& p,
+                                    const std::string& text,
+                                    PangoAttrList* attrs,
+                                    int width_px,
+                                    int line_limit,
+                                    size_t* out_cut) {
+  constexpr const char* kEllipsis = "\xE2\x80\xA6";
+  if (out_cut) {
+    *out_cut = text.size();
+  }
+  if (line_limit <= 0 || text.empty() || !ContainsNewline(text)) {
+    return text;
+  }
+
+  auto trim_trailing = [&](size_t cut) -> size_t {
+    while (cut > 0 && (text[cut - 1] == '\n' || text[cut - 1] == '\r' || text[cut - 1] == ' ' ||
+                       text[cut - 1] == '\t')) {
+      --cut;
+    }
+    return cut;
+  };
+
+  if (width_px <= 0) {
+    int paragraphs = 1;
+    for (size_t i = 0; i < text.size(); ++i) {
+      if (text[i] == '\n' || text[i] == '\r') {
+        if (paragraphs >= line_limit) {
+          const size_t cut = trim_trailing(i);
+          if (out_cut) {
+            *out_cut = cut;
+          }
+          std::string out = text.substr(0, cut);
+          out += kEllipsis;
+          return out;
+        }
+        if (text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n') {
+          ++i;
+        }
+        ++paragraphs;
+      }
+    }
+    return text;
+  }
+
+  PangoLayout* layout = gtk_widget_create_pango_layout(widget, text.c_str());
+  if (!layout) {
+    return text;
+  }
+  PangoFontDescription* desc = nullptr;
+  if (p.font_size > 0.0 || p.font_family || p.font_weight > 0) {
+    PangoContext* ctx = gtk_widget_get_pango_context(widget);
+    const PangoFontDescription* base = ctx ? pango_context_get_font_description(ctx) : nullptr;
+    desc = base ? pango_font_description_copy(base) : pango_font_description_new();
+    if (p.font_family) {
+      const std::string normalized_family = NormalizeLinuxFontFamily(*p.font_family);
+      if (!normalized_family.empty()) {
+        pango_font_description_set_family(desc, normalized_family.c_str());
+      }
+    }
+    if (p.font_size > 0.0) {
+      pango_font_description_set_absolute_size(
+          desc, static_cast<gint>(std::lround(p.font_size * PANGO_SCALE)));
+    }
+    if (p.font_weight > 0) {
+      pango_font_description_set_weight(
+          desc, static_cast<PangoWeight>(std::clamp(p.font_weight, 100, 900)));
+    }
+    pango_layout_set_font_description(layout, desc);
+  }
+
+  pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
+  pango_layout_set_width(layout, width_px * PANGO_SCALE);
+  pango_layout_set_height(layout, -1);
+  if (attrs) {
+    pango_layout_set_attributes(layout, attrs);
+  }
+
+  std::string result = text;
+  if (pango_layout_get_line_count(layout) > line_limit) {
+    PangoLayoutLine* last_line = pango_layout_get_line_readonly(layout, line_limit - 1);
+    size_t cut = last_line
+                     ? std::min<size_t>(text.size(),
+                                        static_cast<size_t>(std::max(0, last_line->start_index +
+                                                                            last_line->length)))
+                     : text.size();
+    cut = trim_trailing(cut);
+    result = text.substr(0, cut);
+    result += kEllipsis;
+    pango_layout_set_text(layout, result.c_str(), static_cast<int>(result.size()));
+    while (cut > 0 && pango_layout_get_line_count(layout) > line_limit) {
+      const char* prev = g_utf8_find_prev_char(text.c_str(), text.c_str() + cut);
+      cut = prev ? static_cast<size_t>(prev - text.c_str()) : 0;
+      cut = trim_trailing(cut);
+      result = text.substr(0, cut);
+      result += kEllipsis;
+      pango_layout_set_text(layout, result.c_str(), static_cast<int>(result.size()));
+    }
+    if (out_cut) {
+      *out_cut = cut;
+    }
+  }
+
+  if (desc) {
+    pango_font_description_free(desc);
+  }
+  g_object_unref(layout);
+  return result;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
 // Label
 // ---------------------------------------------------------------------------
 
-Label::Label(const std::string& text) : View(Adopt(MakeLabel(text))) {}
+Label::Label(const std::string& text) : View(Adopt(MakeLabel(text))) {
+  if (pimpl_ && pimpl_->platform) {
+    pimpl_->platform->label_text = text;
+  }
+}
 
-void ApplyLabelPangoAttributes(Impl& impl) {
-  GtkWidget* widget = impl.platform->widget;
+void View::Impl::Platform::SyncLabelDisplay() {
   if (!widget || !GTK_IS_LABEL(widget)) {
     return;
   }
-  auto& p = *impl.platform;
+  auto& p = *this;
+  int req_w = -1;
+  int req_h = -1;
+  gtk_widget_get_size_request(widget, &req_w, &req_h);
+  const int width_px = req_w > 0 ? req_w : gtk_widget_get_width(widget);
+  p.last_label_clamp_width = width_px;
+
   if (!p.text_runs.empty()) {
     std::string combined;
     PangoAttrList* attrs = pango_attr_list_new();
@@ -300,20 +592,35 @@ void ApplyLabelPangoAttributes(Impl& impl) {
         attach(pango_attr_letter_spacing_new(static_cast<int>(std::lround(track * PANGO_SCALE))));
       }
     }
-    gtk_label_set_text(GTK_LABEL(widget), combined.c_str());
+    size_t cut = combined.size();
+    std::string display = (p.line_limit > 0 && ContainsNewline(combined))
+                              ? ClampMultiparagraphText(widget, p, combined, attrs, width_px,
+                                                        p.line_limit, &cut)
+                              : combined;
+    gtk_label_set_text(GTK_LABEL(widget), display.c_str());
     gtk_label_set_attributes(GTK_LABEL(widget), attrs);
     pango_attr_list_unref(attrs);
     return;
   }
+
+  PangoAttrList* attrs = nullptr;
   if (p.tracking != 0.0) {
-    PangoAttrList* attrs = pango_attr_list_new();
+    attrs = pango_attr_list_new();
     pango_attr_list_insert(
         attrs,
         pango_attr_letter_spacing_new(static_cast<int>(std::lround(p.tracking * PANGO_SCALE))));
-    gtk_label_set_attributes(GTK_LABEL(widget), attrs);
+  }
+  const std::string display = (p.line_limit > 0 && ContainsNewline(p.label_text))
+                                  ? ClampMultiparagraphText(widget, p, p.label_text, attrs,
+                                                            width_px, p.line_limit, nullptr)
+                                  : p.label_text;
+  const gchar* current = gtk_label_get_text(GTK_LABEL(widget));
+  if (!current || display != current) {
+    gtk_label_set_text(GTK_LABEL(widget), display.c_str());
+  }
+  gtk_label_set_attributes(GTK_LABEL(widget), attrs);
+  if (attrs) {
     pango_attr_list_unref(attrs);
-  } else {
-    gtk_label_set_attributes(GTK_LABEL(widget), nullptr);
   }
 }
 
@@ -322,15 +629,12 @@ void Label::SetText(const std::string& text) {
   if (!widget || !GTK_IS_LABEL(widget)) {
     return;
   }
-  if (pimpl_->platform->text_runs.empty()) {
-    const gchar* current = gtk_label_get_text(GTK_LABEL(widget));
-    if (current && text == current) {
-      return;
-    }
+  if (pimpl_->platform->text_runs.empty() && pimpl_->platform->label_text == text) {
+    return;
   }
   pimpl_->platform->text_runs.clear();
-  gtk_label_set_text(GTK_LABEL(widget), text.c_str());
-  ApplyLabelPangoAttributes(*pimpl_);
+  pimpl_->platform->label_text = text;
+  pimpl_->platform->SyncLabelDisplay();
   pimpl_->InvalidateIntrinsicSize();
 }
 
@@ -339,8 +643,14 @@ std::string Label::GetText() const {
   if (!widget || !GTK_IS_LABEL(widget)) {
     return "";
   }
-  const gchar* text = gtk_label_get_text(GTK_LABEL(widget));
-  return text ? text : "";
+  if (!pimpl_->platform->text_runs.empty()) {
+    std::string combined;
+    for (const auto& run : pimpl_->platform->text_runs) {
+      combined += run.text;
+    }
+    return combined;
+  }
+  return pimpl_->platform->label_text;
 }
 
 void Label::SetTextColor(Color color) {
@@ -402,7 +712,14 @@ void Label::SetLineLimit(int limit) {
     gtk_label_set_lines(GTK_LABEL(widget), normalized > 0 ? normalized : -1);
     gtk_label_set_ellipsize(GTK_LABEL(widget),
                             normalized > 0 ? PANGO_ELLIPSIZE_END : PANGO_ELLIPSIZE_NONE);
+    gtk_label_set_yalign(GTK_LABEL(widget), normalized > 1 ? 0.0f : 0.5f);
+#if NATIVEAPI_GTK4
+    gtk_widget_set_overflow(widget, (normalized > 0 || pimpl_->clip_to_bounds)
+                                        ? GTK_OVERFLOW_HIDDEN
+                                        : GTK_OVERFLOW_VISIBLE);
+#endif
   }
+  pimpl_->platform->SyncLabelDisplay();
   pimpl_->InvalidateIntrinsicSize();
 }
 
@@ -427,7 +744,7 @@ void Label::SetTracking(double tracking) {
     return;
   }
   pimpl_->platform->tracking = tracking;
-  ApplyLabelPangoAttributes(*pimpl_);
+  pimpl_->platform->SyncLabelDisplay();
   pimpl_->InvalidateIntrinsicSize();
 }
 
@@ -438,12 +755,9 @@ double Label::GetTracking() const {
 void Label::SetTextRuns(const std::vector<TextRun>& runs) {
   pimpl_->platform->text_runs = runs;
   if (runs.empty()) {
-    GtkWidget* widget = pimpl_->platform->widget;
-    if (widget && GTK_IS_LABEL(widget)) {
-      gtk_label_set_text(GTK_LABEL(widget), "");
-    }
+    pimpl_->platform->label_text.clear();
   }
-  ApplyLabelPangoAttributes(*pimpl_);
+  pimpl_->platform->SyncLabelDisplay();
   pimpl_->InvalidateIntrinsicSize();
 }
 
@@ -452,7 +766,7 @@ void Label::ClearTextRuns() {
     return;
   }
   pimpl_->platform->text_runs.clear();
-  ApplyLabelPangoAttributes(*pimpl_);
+  pimpl_->platform->SyncLabelDisplay();
   pimpl_->InvalidateIntrinsicSize();
 }
 

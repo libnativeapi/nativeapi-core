@@ -1761,6 +1761,9 @@ void View::Impl::Platform::ApplyCssNow() {
 
   const bool should_resize = layout_css_changed || (provider_reattached && has_layout_css);
   if (should_resize) {
+    if (GTK_IS_LABEL(widget) && line_limit > 0) {
+      SyncLabelDisplay();
+    }
     gtk_widget_queue_resize(target);
     if (ph_target) {
       gtk_widget_queue_resize(ph_target);
@@ -2089,6 +2092,9 @@ void View::Impl::SetNativeFrame(Rectangle frame) {
   const bool size_changed = (req_w != width || req_h != height);
   if (size_changed) {
     gtk_widget_set_size_request(widget, width, height);
+  }
+  if (GTK_IS_LABEL(widget) && platform->line_limit > 0 && width != platform->last_label_clamp_width) {
+    platform->SyncLabelDisplay();
   }
 #if NATIVEAPI_GTK4
   if (size_changed && GTK_IS_PICTURE(widget)) {
@@ -2419,8 +2425,10 @@ void View::Impl::SetNativeClipToBounds(bool is_clip_to_bounds) {
     return;
   }
 #if NATIVEAPI_GTK4
+  const bool force_label_clip = GTK_IS_LABEL(platform->widget) && platform->line_limit > 0;
   gtk_widget_set_overflow(platform->widget,
-                          is_clip_to_bounds ? GTK_OVERFLOW_HIDDEN : GTK_OVERFLOW_VISIBLE);
+                          (is_clip_to_bounds || force_label_clip) ? GTK_OVERFLOW_HIDDEN
+                                                                   : GTK_OVERFLOW_VISIBLE);
 #else
   (void)is_clip_to_bounds;
 #endif

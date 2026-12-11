@@ -27,6 +27,7 @@ struct VirtualListLinuxHost {
 #if !NATIVEAPI_GTK4
   gulong size_id = 0;
 #endif
+  guint sync_source_id = 0;
   bool syncing = false;
   bool needs_resync = false;
   std::unordered_map<int64_t, GtkWidget*> slot_containers;
@@ -92,18 +93,85 @@ void SyncUnallocatedAdjustment(GtkWidget* scrolled,
                            std::max(0.0, page_extent));
 }
 
-void OnViewportChanged(gpointer, gpointer user_data) {
+void SyncHostFixedSize(VirtualList* self,
+                       VirtualListLinuxHost* host,
+                       double vp_w,
+                       double vp_h,
+                       bool is_vertical,
+                       double total) {
+  if (!host || !host->fixed || !GTK_IS_WIDGET(host->fixed)) {
+    return;
+  }
+  const int total_px = static_cast<int>(std::ceil(std::max(0.0, total)));
+  const int w_px = static_cast<int>(std::ceil(std::max(0.0, vp_w)));
+  const int h_px = static_cast<int>(std::ceil(std::max(0.0, vp_h)));
+  const int target_w = is_vertical ? std::max(0, w_px) : std::max(total_px, w_px);
+  const int target_h = is_vertical ? std::max(total_px, h_px) : std::max(0, h_px);
+  int cur_w = -1;
+  int cur_h = -1;
+  gtk_widget_get_size_request(host->fixed, &cur_w, &cur_h);
+  if (cur_w != target_w || cur_h != target_h) {
+    gtk_widget_set_size_request(host->fixed, target_w, target_h);
+  }
+  (void)self;
+  if (is_vertical) {
+    SyncUnallocatedAdjustment(host->scrolled, host->vadj, total, vp_h);
+    SyncUnallocatedAdjustment(host->scrolled, host->hadj, vp_w, vp_w);
+  } else {
+    SyncUnallocatedAdjustment(host->scrolled, host->hadj, total, vp_w);
+    SyncUnallocatedAdjustment(host->scrolled, host->vadj, vp_h, vp_h);
+  }
+}
+
+gboolean OnDeferredViewportSync(gpointer user_data) {
   auto* host = static_cast<VirtualListLinuxHost*>(user_data);
-  if (host && host->owner && host->viewport_fn) {
+  if (!host) {
+    return G_SOURCE_REMOVE;
+  }
+  host->sync_source_id = 0;
+  if (host->owner && host->viewport_fn) {
     host->viewport_fn(host->owner);
   }
+  return G_SOURCE_REMOVE;
+}
+
+void ScheduleViewportSync(VirtualListLinuxHost* host) {
+  if (!host || !host->owner || !host->viewport_fn) {
+    return;
+  }
+  if (host->sync_source_id != 0) {
+    return;
+  }
+  host->sync_source_id =
+      g_idle_add_full(G_PRIORITY_HIGH_IDLE, OnDeferredViewportSync, host, nullptr);
+}
+
+void OnViewportChanged(gpointer, gpointer user_data) {
+  auto* host = static_cast<VirtualListLinuxHost*>(user_data);
+  if (!host || !host->owner || !host->viewport_fn) {
+    return;
+  }
+#if NATIVEAPI_GTK4
+  // GtkViewport::size_allocate may adjust scroll values synchronously during
+  // allocation; defer slot creation/repositioning out of GTK 4's allocate pass.
+  ScheduleViewportSync(host);
+#else
+  host->viewport_fn(host->owner);
+#endif
 }
 
 void OnAdjustmentPageSizeChanged(GObject*, GParamSpec*, gpointer user_data) {
   auto* host = static_cast<VirtualListLinuxHost*>(user_data);
-  if (host && host->owner && host->viewport_fn) {
-    host->viewport_fn(host->owner);
+  if (!host || !host->owner || !host->viewport_fn) {
+    return;
   }
+#if NATIVEAPI_GTK4
+  // notify::page-size fires synchronously inside GtkViewport::size_allocate.
+  // Mutating child widgets or size requests mid-allocate corrupts GTK 4 layout.
+  ScheduleViewportSync(host);
+#else
+  host->viewport_fn(host->owner);
+#endif
 }
 
 #if !NATIVEAPI_GTK4
@@ -186,6 +254,7 @@ void VirtualList::AttachNativeList() {
       GtkAdjustment* adj = self->state_->vertical ? h->vadj : h->hadj;
       const double offset = adj ? std::max(0.0, gtk_adjustment_get_value(adj)) : 0.0;
       self->SyncViewportSlots(offset, vp_main, vp_cross);
+      SyncHostFixedSize(self, h, vp_w, vp_h, self->state_->vertical, self->TotalContentExtent());
     } while (h->needs_resync && h->owner != nullptr);
     h->syncing = false;
   };
@@ -214,6 +283,10 @@ void VirtualList::DetachNativeList() {
   if (host) {
     host->owner = nullptr;
     host->needs_resync = false;
+    if (host->sync_source_id != 0) {
+      g_source_remove(host->sync_source_id);
+      host->sync_source_id = 0;
+    }
     if (host->vadj) {
       if (G_IS_OBJECT(host->vadj)) {
         DisconnectSignal(host->vadj, host->vadj_value_id);
@@ -268,24 +341,7 @@ void VirtualList::RefreshNativeList(bool reload_all) {
   double vp_w = 0.0;
   double vp_h = 0.0;
   GetViewportDimensions(this, host->scrolled, &vp_w, &vp_h);
-  const double total = TotalContentExtent();
-  if (host->fixed && GTK_IS_WIDGET(host->fixed)) {
-    const int total_px = static_cast<int>(std::ceil(total));
-    const int w_px = static_cast<int>(std::ceil(vp_w));
-    const int h_px = static_cast<int>(std::ceil(vp_h));
-    if (state_->vertical) {
-      gtk_widget_set_size_request(host->fixed, std::max(0, w_px), std::max(total_px, h_px));
-    } else {
-      gtk_widget_set_size_request(host->fixed, std::max(total_px, w_px), std::max(0, h_px));
-    }
-  }
-  if (state_->vertical) {
-    SyncUnallocatedAdjustment(host->scrolled, host->vadj, total, vp_h);
-    SyncUnallocatedAdjustment(host->scrolled, host->hadj, vp_w, vp_w);
-  } else {
-    SyncUnallocatedAdjustment(host->scrolled, host->hadj, total, vp_w);
-    SyncUnallocatedAdjustment(host->scrolled, host->vadj, vp_h, vp_h);
-  }
+  SyncHostFixedSize(this, host, vp_w, vp_h, state_->vertical, TotalContentExtent());
   if (reload_all) {
     std::vector<int64_t> active_ids;
     for (const auto& [slot_id, rec] : state_->slots) {
@@ -333,6 +389,9 @@ void VirtualList::NativeAttachSlotView(int64_t slot_id,
     slot_box = box_it->second;
   } else {
     slot_box = gtk_fixed_new();
+#if NATIVEAPI_GTK4
+    gtk_widget_set_overflow(slot_box, GTK_OVERFLOW_HIDDEN);
+#endif
     gtk_fixed_put(GTK_FIXED(host->fixed), slot_box, 0, 0);
 #if !NATIVEAPI_GTK4
     gtk_widget_show(slot_box);
