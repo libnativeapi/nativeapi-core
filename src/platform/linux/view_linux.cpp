@@ -374,26 +374,31 @@ static void nativeapi_root_box_size_allocate(GtkWidget* widget,
                                              int height,
                                              int baseline) {
   auto* self = reinterpret_cast<NativeApiRootBox*>(widget);
-  if (!self->child || !gtk_widget_should_layout(self->child)) {
-    return;
+  if (self->child && gtk_widget_should_layout(self->child)) {
+    int min_w = 0;
+    int nat_w = 0;
+    int min_h = 0;
+    int nat_h = 0;
+    gtk_widget_measure(self->child, GTK_ORIENTATION_HORIZONTAL, -1, &min_w, &nat_w, nullptr,
+                       nullptr);
+    gtk_widget_measure(self->child, GTK_ORIENTATION_VERTICAL, -1, &min_h, &nat_h, nullptr, nullptr);
+    gtk_widget_allocate(self->child, std::max(width, min_w), std::max(height, min_h), baseline,
+                        nullptr);
   }
-  int min_w = 0;
-  int nat_w = 0;
-  int min_h = 0;
-  int nat_h = 0;
-  gtk_widget_measure(self->child, GTK_ORIENTATION_HORIZONTAL, -1, &min_w, &nat_w, nullptr,
-                     nullptr);
-  gtk_widget_measure(self->child, GTK_ORIENTATION_VERTICAL, -1, &min_h, &nat_h, nullptr, nullptr);
-  gtk_widget_allocate(self->child, std::max(width, min_w), std::max(height, min_h), baseline,
-                      nullptr);
+  for (GtkWidget* child = gtk_widget_get_first_child(widget); child;
+       child = gtk_widget_get_next_sibling(child)) {
+    if (child != self->child && GTK_IS_POPOVER(child) && gtk_widget_get_visible(child)) {
+      gtk_popover_present(GTK_POPOVER(child));
+    }
+  }
 }
 
 static void nativeapi_root_box_dispose(GObject* object) {
   auto* self = reinterpret_cast<NativeApiRootBox*>(object);
-  if (self->child) {
-    gtk_widget_unparent(self->child);
-    self->child = nullptr;
+  while (GtkWidget* child = gtk_widget_get_first_child(GTK_WIDGET(self))) {
+    gtk_widget_unparent(child);
   }
+  self->child = nullptr;
   G_OBJECT_CLASS(nativeapi_root_box_parent_class)->dispose(object);
 }
 
@@ -2567,6 +2572,13 @@ std::shared_ptr<View> Window::GetContentView() const {
   }
   GtkWidget* window = GTK_WIDGET(native);
 #if NATIVEAPI_GTK4
+  if (gpointer popover_fixed =
+          g_object_get_data(G_OBJECT(window), "NativeAPIGtk4PopoverContentFixed")) {
+    GtkWidget* fixed = GTK_WIDGET(popover_fixed);
+    if (GTK_IS_FIXED(fixed)) {
+      return ContentViewFor(fixed);
+    }
+  }
   GtkWidget* child = gtk_window_get_child(GTK_WINDOW(window));
 #else
   GtkWidget* child = gtk_bin_get_child(GTK_BIN(window));

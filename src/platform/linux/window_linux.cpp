@@ -511,6 +511,263 @@ void RegisterPendingAppWindow(GApplication* app, GtkWidget* widget) {
   }
 }
 
+constexpr const char* kGtk4WaylandPopoverKey = "NativeAPIGtk4WaylandPopover";
+constexpr const char* kGtk4PopoverContentFixedKey = "NativeAPIGtk4PopoverContentFixed";
+constexpr const char* kGtk4RawPopoverCssKey = "NativeAPIGtk4RawPopoverCss";
+
+void EnsureGtk4RawPopoverCss(GdkDisplay* display) {
+  if (!display || !GDK_IS_DISPLAY(display)) {
+    return;
+  }
+  if (g_object_get_data(G_OBJECT(display), kGtk4RawPopoverCssKey)) {
+    return;
+  }
+  GtkCssProvider* provider = gtk_css_provider_new();
+  gtk_css_provider_load_from_string(
+      provider,
+      "popover.nativeapi-raw-popover,\n"
+      "popover.nativeapi-raw-popover > contents,\n"
+      "popover.nativeapi-raw-popover > arrow {\n"
+      "  background: transparent;\n"
+      "  background-color: transparent;\n"
+      "  background-image: none;\n"
+      "  border: none;\n"
+      "  box-shadow: none;\n"
+      "  padding: 0;\n"
+      "  margin: 0;\n"
+      "  min-width: 0;\n"
+      "  min-height: 0;\n"
+      "  outline: none;\n"
+      "}\n");
+  gtk_style_context_add_provider_for_display(display, GTK_STYLE_PROVIDER(provider),
+                                             GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 10);
+  g_object_set_data_full(G_OBJECT(display), kGtk4RawPopoverCssKey, provider, g_object_unref);
+}
+
+struct Gtk4WaylandPopoverState {
+  GtkWidget* window = nullptr;
+  GtkWidget* popover = nullptr;
+  GtkWidget* parent_anchor = nullptr;
+  gulong map_handler_id = 0;
+  gulong closed_handler_id = 0;
+  bool ignore_mouse_events = false;
+  bool light_dismiss = false;
+  bool programmatic_close = false;
+  Point screen_pos{0.0, 0.0};
+  int width = 1;
+  int height = 1;
+
+  explicit Gtk4WaylandPopoverState(GtkWidget* owner) : window(owner) {
+    if (window) {
+      g_object_add_weak_pointer(G_OBJECT(window), reinterpret_cast<gpointer*>(&window));
+    }
+  }
+
+  ~Gtk4WaylandPopoverState() {
+    Dismiss(/*restore_child_to_window=*/false);
+    if (window) {
+      g_object_remove_weak_pointer(G_OBJECT(window), reinterpret_cast<gpointer*>(&window));
+      window = nullptr;
+    }
+  }
+
+  void ApplyInputRegion() {
+    if (!popover || !gtk_widget_get_realized(popover)) {
+      return;
+    }
+    GdkSurface* surface = gtk_native_get_surface(GTK_NATIVE(popover));
+    if (!surface) {
+      return;
+    }
+    if (ignore_mouse_events) {
+      cairo_region_t* empty = cairo_region_create();
+      gdk_surface_set_input_region(surface, empty);
+      cairo_region_destroy(empty);
+    } else {
+      gdk_surface_set_input_region(surface, nullptr);
+    }
+  }
+
+  void UpdateGeometry(GtkWindow* parent_window) {
+    if (!popover || !parent_window || !GTK_IS_WINDOW(parent_window)) {
+      return;
+    }
+    const int w = std::max(1, width);
+    const int h = std::max(1, height);
+    if (GtkWidget* child = gtk_popover_get_child(GTK_POPOVER(popover))) {
+      gtk_widget_set_size_request(child, w, h);
+    }
+    gtk_widget_set_size_request(popover, w, h);
+    const EdgeInsets csd = GetGtk4ClientInsets(GTK_WIDGET(parent_window));
+    const int rel_x = static_cast<int>(std::lround(screen_pos.x - csd.left));
+    const int rel_y = static_cast<int>(std::lround(screen_pos.y - csd.top));
+    // Anchor at (0, 0, 1, 1) inside the parent's content box and place via
+    // set_offset so negative coordinates (overflowing left/top of the parent
+    // window) are forwarded verbatim to Wayland xdg_positioner without GTK 4
+    // clamping pointing_to to the parent widget's bounds.
+    GdkRectangle anchor_rect = {0, 0, 1, 1};
+    gtk_popover_set_pointing_to(GTK_POPOVER(popover), &anchor_rect);
+    gtk_popover_set_offset(GTK_POPOVER(popover), rel_x, rel_y - 1);
+  }
+
+  bool Present(GtkWindow* owner_window,
+               GtkWindow* parent_window,
+               bool allow_focus,
+               bool ignore_mouse,
+               bool autohide,
+               Point pos,
+               int w,
+               int h) {
+    if (!owner_window || !parent_window || !GTK_IS_WINDOW(parent_window)) {
+      return false;
+    }
+    GtkWidget* anchor = gtk_window_get_child(parent_window);
+    if (!anchor) {
+      return false;
+    }
+    EnsureGtk4RawPopoverCss(gtk_widget_get_display(GTK_WIDGET(parent_window)));
+    screen_pos = pos;
+    width = std::max(1, w);
+    height = std::max(1, h);
+    ignore_mouse_events = ignore_mouse;
+    light_dismiss = autohide;
+
+    if (!popover) {
+      popover = gtk_popover_new();
+      g_object_add_weak_pointer(G_OBJECT(popover), reinterpret_cast<gpointer*>(&popover));
+      gtk_widget_add_css_class(popover, "nativeapi-raw-popover");
+      gtk_popover_set_has_arrow(GTK_POPOVER(popover), FALSE);
+      gtk_popover_set_position(GTK_POPOVER(popover), GTK_POS_BOTTOM);
+      gtk_widget_set_halign(popover, GTK_ALIGN_START);
+      gtk_popover_set_cascade_popdown(GTK_POPOVER(popover), FALSE);
+      map_handler_id = g_signal_connect(popover, "map", G_CALLBACK(OnMap), this);
+      closed_handler_id = g_signal_connect(popover, "closed", G_CALLBACK(OnClosed), this);
+    }
+    gtk_popover_set_autohide(GTK_POPOVER(popover), light_dismiss ? TRUE : FALSE);
+    gtk_widget_set_can_focus(popover, allow_focus ? TRUE : FALSE);
+    gtk_widget_set_can_target(popover, ignore_mouse_events ? FALSE : TRUE);
+
+    if (gtk_popover_get_child(GTK_POPOVER(popover)) == nullptr) {
+      if (GtkWidget* child = gtk_window_get_child(owner_window)) {
+        GtkWidget* fixed = GTK_IS_FIXED(child)
+                               ? child
+                               : static_cast<GtkWidget*>(
+                                     g_object_get_data(G_OBJECT(child), "nativeapi-content-fixed"));
+        if (fixed && GTK_IS_FIXED(fixed)) {
+          g_object_set_data(G_OBJECT(owner_window), kGtk4PopoverContentFixedKey, fixed);
+        }
+        g_object_ref(child);
+        gtk_window_set_child(owner_window, nullptr);
+        gtk_popover_set_child(GTK_POPOVER(popover), child);
+        g_object_unref(child);
+      }
+    }
+
+    if (parent_anchor != anchor) {
+      if (parent_anchor) {
+        g_object_remove_weak_pointer(G_OBJECT(parent_anchor),
+                                     reinterpret_cast<gpointer*>(&parent_anchor));
+        parent_anchor = nullptr;
+      }
+      if (gtk_widget_get_parent(popover)) {
+        gtk_widget_unparent(popover);
+      }
+      parent_anchor = anchor;
+      g_object_add_weak_pointer(G_OBJECT(parent_anchor),
+                                reinterpret_cast<gpointer*>(&parent_anchor));
+      gtk_widget_set_parent(popover, anchor);
+    }
+
+    UpdateGeometry(parent_window);
+    if (!gtk_widget_get_visible(popover)) {
+      gtk_popover_popup(GTK_POPOVER(popover));
+    } else {
+      gtk_popover_present(GTK_POPOVER(popover));
+    }
+    ApplyInputRegion();
+    return true;
+  }
+
+  void Dismiss(bool restore_child_to_window) {
+    programmatic_close = true;
+    if (popover) {
+      if (map_handler_id && g_signal_handler_is_connected(popover, map_handler_id)) {
+        g_signal_handler_disconnect(popover, map_handler_id);
+      }
+      map_handler_id = 0;
+      if (closed_handler_id && g_signal_handler_is_connected(popover, closed_handler_id)) {
+        g_signal_handler_disconnect(popover, closed_handler_id);
+      }
+      closed_handler_id = 0;
+
+      if (gtk_widget_get_visible(popover)) {
+        gtk_popover_popdown(GTK_POPOVER(popover));
+      }
+      if (restore_child_to_window && window && GTK_IS_WINDOW(window) &&
+          !gtk_widget_in_destruction(window)) {
+        if (GtkWidget* child = gtk_popover_get_child(GTK_POPOVER(popover))) {
+          g_object_ref(child);
+          gtk_popover_set_child(GTK_POPOVER(popover), nullptr);
+          gtk_window_set_child(GTK_WINDOW(window), child);
+          g_object_unref(child);
+        }
+        g_object_set_data(G_OBJECT(window), kGtk4PopoverContentFixedKey, nullptr);
+      } else {
+        gtk_popover_set_child(GTK_POPOVER(popover), nullptr);
+        if (window && GTK_IS_WINDOW(window) && !gtk_widget_in_destruction(window)) {
+          g_object_set_data(G_OBJECT(window), kGtk4PopoverContentFixedKey, nullptr);
+        }
+      }
+      GtkWidget* to_unparent = popover;
+      g_object_remove_weak_pointer(G_OBJECT(popover), reinterpret_cast<gpointer*>(&popover));
+      popover = nullptr;
+      if (gtk_widget_get_parent(to_unparent)) {
+        gtk_widget_unparent(to_unparent);
+      }
+    }
+    if (parent_anchor) {
+      g_object_remove_weak_pointer(G_OBJECT(parent_anchor),
+                                   reinterpret_cast<gpointer*>(&parent_anchor));
+      parent_anchor = nullptr;
+    }
+    programmatic_close = false;
+  }
+
+  static void OnMap(GtkWidget*, gpointer data) {
+    if (auto* self = static_cast<Gtk4WaylandPopoverState*>(data)) {
+      self->ApplyInputRegion();
+    }
+  }
+
+  static void OnClosed(GtkPopover*, gpointer data) {
+    auto* self = static_cast<Gtk4WaylandPopoverState*>(data);
+    if (!self || self->programmatic_close || !self->light_dismiss || !self->window ||
+        gtk_widget_in_destruction(self->window)) {
+      return;
+    }
+    gpointer id_data = g_object_get_data(G_OBJECT(self->window), kWindowIdKey);
+    if (!id_data) {
+      return;
+    }
+    const WindowId id = static_cast<WindowId>(reinterpret_cast<uintptr_t>(id_data));
+    if (id != IdAllocator::kInvalidId) {
+      detail::EmitObservedWindowEvent(WindowDismissRequestedEvent(id));
+    }
+  }
+};
+
+void DestroyGtk4WaylandPopoverState(gpointer data) {
+  delete static_cast<Gtk4WaylandPopoverState*>(data);
+}
+
+Gtk4WaylandPopoverState* GetGtk4WaylandPopoverState(GtkWidget* widget) {
+  if (!widget || !GTK_IS_WINDOW(widget)) {
+    return nullptr;
+  }
+  return static_cast<Gtk4WaylandPopoverState*>(
+      g_object_get_data(G_OBJECT(widget), kGtk4WaylandPopoverKey));
+}
+
 }  // namespace
 
 class Window::Impl {
@@ -720,8 +977,70 @@ class Window::Impl {
   Size min_size_{0, 0};
   Size max_size_{0, 0};
   double aspect_ratio_ = 0.0;
+  bool ShouldUseWaylandPopover() const {
+    if (!widget_ || !GTK_IS_WINDOW(widget_) || !non_activating_) {
+      return false;
+    }
+    if (gtk_window_get_decorated(GTK_WINDOW(widget_)) != FALSE) {
+      return false;
+    }
+    GtkWindow* parent = gtk_window_get_transient_for(GTK_WINDOW(widget_));
+    if (!parent || !GTK_IS_WINDOW(parent) || !gtk_widget_get_visible(GTK_WIDGET(parent)) ||
+        gtk_window_get_child(parent) == nullptr) {
+      return false;
+    }
+#ifdef GDK_WINDOWING_WAYLAND
+    GdkDisplay* display = gtk_widget_get_display(GTK_WIDGET(parent));
+    return display && GDK_IS_WAYLAND_DISPLAY(display);
+#else
+    return false;
+#endif
+  }
+
+  bool PresentAsWaylandPopover() {
+    if (!ShouldUseWaylandPopover()) {
+      return false;
+    }
+    GtkWindow* owner_window = GTK_WINDOW(widget_);
+    GtkWindow* parent_window = gtk_window_get_transient_for(owner_window);
+    auto* state = GetGtk4WaylandPopoverState(widget_);
+    if (!state) {
+      state = new Gtk4WaylandPopoverState(widget_);
+      g_object_set_data_full(G_OBJECT(widget_), kGtk4WaylandPopoverKey, state,
+                             DestroyGtk4WaylandPopoverState);
+    }
+    const auto* ld = static_cast<Gtk4LightDismissState*>(
+        g_object_get_data(G_OBJECT(widget_), kGtk4LightDismissKey));
+    const bool light_dismiss = ld && ld->enabled;
+    int w = requested_width_;
+    int h = requested_height_;
+    if (w <= 0 || h <= 0) {
+      gtk_window_get_default_size(owner_window, &w, &h);
+    }
+    return state->Present(owner_window, parent_window, /*allow_focus=*/!non_activating_ && focusable_,
+                          ignore_mouse_events_, light_dismiss, pending_position_,
+                          std::max(1, w), std::max(1, h));
+  }
+
+  void SyncWaylandPopoverGeometry() {
+    auto* state = GetGtk4WaylandPopoverState(widget_);
+    if (!state || !state->popover) {
+      return;
+    }
+    GtkWindow* parent_window = gtk_window_get_transient_for(GTK_WINDOW(widget_));
+    state->screen_pos = pending_position_;
+    if (requested_width_ > 0) state->width = requested_width_;
+    if (requested_height_ > 0) state->height = requested_height_;
+    state->UpdateGeometry(parent_window);
+    if (gtk_widget_get_visible(state->popover)) {
+      gtk_popover_present(GTK_POPOVER(state->popover));
+    }
+  }
+
   Point pending_position_{0, 0};
   bool has_pending_position_ = false;
+  int requested_width_ = 0;
+  int requested_height_ = 0;
 
   bool movable_ = true;
   bool minimizable_ = true;
@@ -983,6 +1302,9 @@ bool Window::IsFocused() const {
 
 void Window::Show() {
   if (!pimpl_->widget_) return;
+  if (pimpl_->PresentAsWaylandPopover()) {
+    return;
+  }
   if (pimpl_->non_activating_ || !pimpl_->focusable_) {
     gtk_widget_set_visible(pimpl_->widget_, TRUE);
   } else {
@@ -991,21 +1313,30 @@ void Window::Show() {
 }
 
 void Window::ShowInactive() {
-  if (pimpl_->widget_) {
-    gtk_widget_set_visible(pimpl_->widget_, TRUE);
-    gtk_widget_queue_resize(pimpl_->widget_);
-    gtk_widget_queue_draw(pimpl_->widget_);
+  if (!pimpl_->widget_) return;
+  if (pimpl_->PresentAsWaylandPopover()) {
+    return;
   }
+  gtk_widget_set_visible(pimpl_->widget_, TRUE);
+  gtk_widget_queue_resize(pimpl_->widget_);
+  gtk_widget_queue_draw(pimpl_->widget_);
 }
 
 void Window::Hide() {
-  if (pimpl_->widget_) {
-    gtk_widget_set_visible(pimpl_->widget_, FALSE);
+  if (!pimpl_->widget_) return;
+  if (auto* state = GetGtk4WaylandPopoverState(pimpl_->widget_); state && state->popover) {
+    state->Dismiss(/*restore_child_to_window=*/true);
+    return;
   }
+  gtk_widget_set_visible(pimpl_->widget_, FALSE);
 }
 
 bool Window::IsVisible() const {
-  return pimpl_->widget_ && gtk_widget_get_visible(pimpl_->widget_) != FALSE;
+  if (!pimpl_->widget_) return false;
+  if (auto* state = GetGtk4WaylandPopoverState(pimpl_->widget_); state && state->popover) {
+    return gtk_widget_get_visible(state->popover) != FALSE;
+  }
+  return gtk_widget_get_visible(pimpl_->widget_) != FALSE;
 }
 
 WindowOcclusionState Window::GetOcclusionState() const {
@@ -1090,8 +1421,11 @@ void Window::SetSize(Size size, bool /*animate*/) {
   if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) return;
   const int w = std::max(1, static_cast<int>(std::lround(size.width)));
   const int h = std::max(1, static_cast<int>(std::lround(size.height)));
+  pimpl_->requested_width_ = w;
+  pimpl_->requested_height_ = h;
   linux_shadow::NoteRequestedSize(pimpl_->widget_, w, h);
   gtk_window_set_default_size(GTK_WINDOW(pimpl_->widget_), w, h);
+  pimpl_->SyncWaylandPopoverGeometry();
 }
 
 Size Window::GetSize() const {
@@ -1452,6 +1786,7 @@ bool Window::IsLightDismiss() const {
 void Window::SetPosition(Point point) {
   pimpl_->pending_position_ = point;
   pimpl_->has_pending_position_ = true;
+  pimpl_->SyncWaylandPopoverGeometry();
 #ifdef GDK_WINDOWING_X11
   if (GdkSurface* surface = pimpl_->Surface(); surface && GDK_IS_X11_SURFACE(surface)) {
     GdkDisplay* display = gdk_surface_get_display(surface);
@@ -1716,6 +2051,11 @@ bool Window::SetIgnoreMouseEvents(bool is_ignore_mouse_events, bool forward) {
   pimpl_->ignore_mouse_events_ = is_ignore_mouse_events;
   pimpl_->forward_mouse_events_ = false;
   pimpl_->ApplyInputRegion();
+  if (auto* state = GetGtk4WaylandPopoverState(pimpl_->widget_); state && state->popover) {
+    state->ignore_mouse_events = is_ignore_mouse_events;
+    gtk_widget_set_can_target(state->popover, is_ignore_mouse_events ? FALSE : TRUE);
+    state->ApplyInputRegion();
+  }
   return true;
 }
 
