@@ -928,14 +928,17 @@ static void UpdateFrameRendering(HWND hwnd, bool keep_content) {
   const bool hidden = GetPropW(hwnd, kTitleBarHiddenProperty) != nullptr;
   const bool shadow = GetPropW(hwnd, kNoShadowProperty) == nullptr;
 #ifdef NATIVEAPI_ENABLE_WINUI3
-  // Keep DWM non-client rendering enabled for both TitleBarStyle::Hidden and
-  // explicit frameless WinUI 3 windows whenever shadow or translucency is
-  // wanted, so Windows 11 draws hardware rounded corners, 1px DWM border, and
-  // Fluent shadow cleanly instead of disabling DWM or falling back to a classic
-  // square frame with shape_shadow.
+  // Keep DWM non-client rendering enabled for TitleBarStyle::Hidden and
+  // explicit frameless WinUI 3 windows when system shadow is wanted, so
+  // Windows 11 draws hardware rounded corners, 1px DWM border, and Fluent
+  // shadow cleanly. When shadow is explicitly disabled (e.g. transparent
+  // floating tooltips/popovers that draw their own border and Composition
+  // shadow), disable DWM non-client rendering, border, and corner rounding so
+  // DWM never wraps the popup in a second outer window frame.
   const bool translucent = GetPropW(hwnd, kTranslucentBackgroundProperty) != nullptr;
+  const bool no_redirection = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) != 0;
   const bool compositor =
-      !hidden || translucent ||
+      !hidden || (translucent && !no_redirection) ||
       (shadow && !GetPropW(hwnd, kShapedProperty) && !GetPropW(hwnd, shape_shadow::kConfig));
 #else
   const bool compositor = !hidden || (shadow && !(GetPropW(hwnd, kExplicitFramelessProperty) ||
@@ -944,12 +947,20 @@ static void UpdateFrameRendering(HWND hwnd, bool keep_content) {
 #endif
   DWMNCRENDERINGPOLICY policy = compositor ? DWMNCRP_USEWINDOWSTYLE : DWMNCRP_DISABLED;
   DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, &policy, sizeof(policy));
+  constexpr DWORD kDwmwaWindowCornerPreference = 33;
   constexpr DWORD kDwmwaBorderColor = 34;
   const COLORREF border_color =
       (hidden && (!compositor || GetPropW(hwnd, kTranslucentBackgroundProperty) != nullptr))
           ? 0xFFFFFFFEu
           : 0xFFFFFFFFu;
   DwmSetWindowAttribute(hwnd, kDwmwaBorderColor, &border_color, sizeof(border_color));
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  if (hidden && !shadow && !GetPropW(hwnd, kCornerPreferenceProperty)) {
+    constexpr DWORD kDwmCornerDoNotRound = 1;
+    DwmSetWindowAttribute(hwnd, kDwmwaWindowCornerPreference, &kDwmCornerDoNotRound,
+                          sizeof(kDwmCornerDoNotRound));
+  }
+#endif
   // Before the shadow below reads the region for its contour.
   DropThemeRegion(hwnd);
   if (hidden && shadow && !compositor)
@@ -3187,6 +3198,7 @@ bool Window::SetIgnoreMouseEvents(bool is_ignore_mouse_events, bool forward) {
   }
   const LONG_PTR previous = GetWindowLongPtrW(window, GWL_EXSTYLE);
   LONG_PTR style = previous;
+  const bool no_redirection = (previous & WS_EX_NOREDIRECTIONBITMAP) != 0;
   const bool add_layered = is_ignore_mouse_events && !(previous & WS_EX_LAYERED);
   if (is_ignore_mouse_events) style |= WS_EX_TRANSPARENT | WS_EX_LAYERED;
   else {
@@ -3201,7 +3213,8 @@ bool Window::SetIgnoreMouseEvents(bool is_ignore_mouse_events, bool forward) {
   SetLastError(0);
   const LONG_PTR result = SetWindowLongPtrW(window, GWL_EXSTYLE, style);
   if ((!result && GetLastError()) ||
-      (add_layered && !SetLayeredWindowAttributes(window, 0, 255, LWA_ALPHA))) {
+      (add_layered && !no_redirection &&
+       !SetLayeredWindowAttributes(window, 0, 255, LWA_ALPHA))) {
     SetWindowLongPtrW(window, GWL_EXSTYLE, previous);
     if (timer && timer != policy->timer) KillTimer(window, timer);
     return false;
