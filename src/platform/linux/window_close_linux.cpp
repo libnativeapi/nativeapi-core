@@ -283,8 +283,17 @@ bool IsNativeWindowCloseSupported() {
 
 namespace nativeapi {
 bool Window::DispatchWindowTask(std::function<void()> task) {
-  // The default GTK context owns every native widget. Do not infer its owner
-  // from whichever FFI thread first initialized the common dispatcher.
+  // The default GTK context owns every native widget. Execute inline when
+  // already on the default GLib main loop thread (matching macOS/Windows) so
+  // Close() takes effect before the caller drops the Window handle.
+  if (g_main_context_is_owner(g_main_context_default())) {
+    try {
+      task();
+      return true;
+    } catch (...) {
+      return false;
+    }
+  }
   auto* work = new std::function<void()>(std::move(task));
   return g_idle_add_full(
              G_PRIORITY_DEFAULT,

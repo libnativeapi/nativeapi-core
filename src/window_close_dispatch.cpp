@@ -282,10 +282,13 @@ bool Window::IsCloseSupported() {
 bool Window::Close() try {
   if (!IsCloseSupported())
     return false;
+  void* native = GetNativeObject();
+  const WindowId id = GetId();
   auto result = std::make_shared<std::atomic<bool>>(true);
-  auto close = CreateGuardedCallback<>(std::function<void()>(
-      [this, result] { *result = detail::RequestNativeWindowClose(GetNativeObject(), GetId()); }));
-  return DispatchWindowTask(std::move(close)) && result->load();
+  return DispatchWindowTask([native, id, result] {
+           *result = detail::RequestNativeWindowClose(native, id);
+         }) &&
+         result->load();
 } catch (...) {
   return false;
 }
