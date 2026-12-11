@@ -267,9 +267,15 @@ bool RequestNativeWindowClose(void* window, WindowId id) {
     gtk_window_close(GTK_WINDOW(policy->widget));
   } else {
     // gtk_window_close() is a no-op on already-hidden/unmapped GTK 4 windows;
-    // destroy directly so dismissed popup windows release their native surface.
-    policy->bypass = true;
-    gtk_window_destroy(GTK_WINDOW(policy->widget));
+    // emit close-request so close observers and host handlers still run, then
+    // destroy directly when nothing vetoes or defers the close.
+    auto keep = std::shared_ptr<GtkWidget>(GTK_WIDGET(g_object_ref(policy->widget)),
+                                           [](GtkWidget* target) { g_object_unref(target); });
+    gboolean handled = FALSE;
+    g_signal_emit_by_name(keep.get(), "close-request", &handled);
+    if (!handled && policy->Valid()) {
+      gtk_window_destroy(GTK_WINDOW(keep.get()));
+    }
   }
 #else
   gtk_window_close(GTK_WINDOW(policy->widget));

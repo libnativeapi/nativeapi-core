@@ -30,6 +30,73 @@ class recursive_mutex {
   void unlock() noexcept {}
 };
 
+#if defined(_LIBCPP_HAS_NO_THREADS)
+template <class Mutex>
+class unique_lock {
+ public:
+  using mutex_type = Mutex;
+
+  unique_lock() noexcept = default;
+  explicit unique_lock(mutex_type& m) : mutex_(&m), owns_(true) { mutex_->lock(); }
+  ~unique_lock() {
+    if (owns_ && mutex_) {
+      mutex_->unlock();
+    }
+  }
+  unique_lock(const unique_lock&) = delete;
+  unique_lock& operator=(const unique_lock&) = delete;
+  unique_lock(unique_lock&& other) noexcept : mutex_(other.mutex_), owns_(other.owns_) {
+    other.mutex_ = nullptr;
+    other.owns_ = false;
+  }
+  unique_lock& operator=(unique_lock&& other) noexcept {
+    if (this != &other) {
+      if (owns_ && mutex_) {
+        mutex_->unlock();
+      }
+      mutex_ = other.mutex_;
+      owns_ = other.owns_;
+      other.mutex_ = nullptr;
+      other.owns_ = false;
+    }
+    return *this;
+  }
+
+  void lock() {
+    if (mutex_ && !owns_) {
+      mutex_->lock();
+      owns_ = true;
+    }
+  }
+  bool try_lock() {
+    if (mutex_ && !owns_ && mutex_->try_lock()) {
+      owns_ = true;
+      return true;
+    }
+    return false;
+  }
+  void unlock() {
+    if (mutex_ && owns_) {
+      mutex_->unlock();
+      owns_ = false;
+    }
+  }
+  bool owns_lock() const noexcept { return owns_; }
+  explicit operator bool() const noexcept { return owns_; }
+  mutex_type* mutex() const noexcept { return mutex_; }
+  mutex_type* release() noexcept {
+    mutex_type* m = mutex_;
+    mutex_ = nullptr;
+    owns_ = false;
+    return m;
+  }
+
+ private:
+  mutex_type* mutex_ = nullptr;
+  bool owns_ = false;
+};
+#endif
+
 _LIBCPP_END_NAMESPACE_STD
 
 #endif

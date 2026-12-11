@@ -759,8 +759,9 @@ double Label::GetTracking() const {
 
 void Label::SetTextRuns(const std::vector<TextRun>& runs) {
   pimpl_->platform->text_runs = runs;
-  if (runs.empty()) {
-    pimpl_->platform->label_text.clear();
+  pimpl_->platform->label_text.clear();
+  for (const auto& run : runs) {
+    pimpl_->platform->label_text += run.text;
   }
   pimpl_->platform->SyncLabelDisplay();
   pimpl_->InvalidateIntrinsicSize();
