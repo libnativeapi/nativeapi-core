@@ -998,10 +998,16 @@ static bool RejectBlockedFocus(HWND target, HWND previous) {
                              GetAncestor(previous, GA_ROOT) != root &&
                              GetWindowThreadProcessId(previous, nullptr) == GetCurrentThreadId();
     SetFocus(can_restore ? previous : nullptr);
-    const auto foreground = static_cast<HWND>(GetPropW(root, kFocusReturnWindowProperty));
+    HWND foreground = static_cast<HWND>(GetPropW(root, kFocusReturnWindowProperty));
+    if (!foreground || !IsWindow(foreground) || foreground == root) {
+      HWND prev_root = can_restore ? GetAncestor(previous, GA_ROOT) : nullptr;
+      foreground = (prev_root && prev_root != root) ? prev_root : GetWindow(root, GW_OWNER);
+    }
     if (foreground && IsWindow(foreground) && foreground != root &&
-        GetForegroundWindow() == root)
+        !(GetWindowLongPtrW(foreground, GWL_EXSTYLE) & WS_EX_NOACTIVATE) &&
+        GetForegroundWindow() == root) {
       SetForegroundWindow(foreground);
+    }
     restoring = false;
   }
   return true;
@@ -1096,16 +1102,43 @@ static LRESULT WindowLifetimeMessage(HWND hwnd, UINT message, WPARAM wp, LPARAM 
   }
   if (message == WM_SETFOCUS && RejectBlockedFocus(hwnd, reinterpret_cast<HWND>(wp)))
     return 0;
+  if (message == WM_ACTIVATE && LOWORD(wp) != WA_INACTIVE &&
+      (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE)) {
+    static thread_local bool restoring_activation = false;
+    if (!restoring_activation) {
+      restoring_activation = true;
+      HWND restore = reinterpret_cast<HWND>(lp);
+      if (!restore || !IsWindow(restore) || restore == hwnd ||
+          (GetWindowLongPtrW(restore, GWL_EXSTYLE) & WS_EX_NOACTIVATE)) {
+        restore = static_cast<HWND>(GetPropW(hwnd, kFocusReturnWindowProperty));
+      }
+      if (!restore || !IsWindow(restore) || restore == hwnd ||
+          (GetWindowLongPtrW(restore, GWL_EXSTYLE) & WS_EX_NOACTIVATE)) {
+        restore = GetWindow(hwnd, GW_OWNER);
+      }
+      if (restore && IsWindow(restore) && IsWindowVisible(restore) && restore != hwnd &&
+          !(GetWindowLongPtrW(restore, GWL_EXSTYLE) & WS_EX_NOACTIVATE)) {
+        SetForegroundWindow(restore);
+      }
+      restoring_activation = false;
+    }
+    return 0;
+  }
   if (message == WM_PARENTNOTIFY && LOWORD(wp) == WM_CREATE &&
       (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE))
     EnumChildWindows(hwnd, InstallFocusPolicyChild, 0);
-  if (message == WM_WINDOWPOSCHANGING && GetPropW(hwnd, kShowMaximizedProperty)) {
+  if (message == WM_WINDOWPOSCHANGING) {
     auto* pos = reinterpret_cast<WINDOWPOS*>(lp);
-    if (pos && (pos->flags & SWP_SHOWWINDOW)) {
-      // Whatever shows it would show it restored (SW_SHOWNORMAL restores even a
-      // maximized window): keep it hidden and show it maximized right after.
-      pos->flags &= ~SWP_SHOWWINDOW;
-      PostMessageW(hwnd, ShowMaximizedMessage(), 0, 0);
+    if (pos) {
+      if (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE) {
+        pos->flags |= SWP_NOACTIVATE;
+      }
+      if (GetPropW(hwnd, kShowMaximizedProperty) && (pos->flags & SWP_SHOWWINDOW)) {
+        // Whatever shows it would show it restored (SW_SHOWNORMAL restores even a
+        // maximized window): keep it hidden and show it maximized right after.
+        pos->flags &= ~SWP_SHOWWINDOW;
+        PostMessageW(hwnd, ShowMaximizedMessage(), 0, 0);
+      }
     }
   }
   if (message == ShowMaximizedMessage()) {
@@ -1868,10 +1901,16 @@ void Window::SetSize(Size size, bool animate) {
     double scale = GetScaleFactorForWindow(hwnd);
     if (scale <= 0.0)
       scale = 1.0;
+    UINT flags = SWP_NOMOVE | SWP_NOZORDER;
+    if (!IsWindowVisible(hwnd) || GetPropW(hwnd, kLightDismissProperty) != nullptr ||
+        GetPropW(hwnd, kNonActivatingProperty) != nullptr ||
+        (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE)) {
+      flags |= SWP_NOACTIVATE;
+    }
     SetWindowPos(hwnd, nullptr, 0, 0,
                  static_cast<int>(std::lround(size.width * scale)),
                  static_cast<int>(std::lround(size.height * scale)),
-                 SWP_NOMOVE | SWP_NOZORDER);
+                 flags);
     if (sync_client)
       SyncFullScreenClientArea(hwnd);
   }
@@ -1906,10 +1945,16 @@ void Window::SetContentSize(Size size) {
     double scale = GetScaleFactorForWindow(hwnd);
     if (scale <= 0.0)
       scale = 1.0;
+    UINT flags = SWP_NOMOVE | SWP_NOZORDER;
+    if (!IsWindowVisible(hwnd) || GetPropW(hwnd, kLightDismissProperty) != nullptr ||
+        GetPropW(hwnd, kNonActivatingProperty) != nullptr ||
+        (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE)) {
+      flags |= SWP_NOACTIVATE;
+    }
     SetWindowPos(hwnd, nullptr, 0, 0,
                  static_cast<int>(std::lround(size.width * scale)) + borderWidth,
                  static_cast<int>(std::lround(size.height * scale)) + borderHeight,
-                 SWP_NOMOVE | SWP_NOZORDER);
+                 flags);
     if (sync_client)
       SyncFullScreenClientArea(hwnd);
   }
@@ -2237,7 +2282,7 @@ void Window::SetMinimumSize(Size size) {
 
     // Trigger the window to re-evaluate its size constraints
     SetWindowPos(pimpl_->hwnd_, nullptr, 0, 0, 0, 0,
-                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
   }
 }
 
@@ -2254,7 +2299,7 @@ void Window::SetMaximumSize(Size size) {
 
     // Trigger the window to re-evaluate its size constraints
     SetWindowPos(pimpl_->hwnd_, nullptr, 0, 0, 0, 0,
-                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
   }
 }
 
@@ -2286,7 +2331,7 @@ void Window::SetResizable(bool is_resizable) {
     }
     SetWindowLong(pimpl_->hwnd_, GWL_STYLE, style);
     SetWindowPos(pimpl_->hwnd_, nullptr, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
   }
 }
 
@@ -2794,7 +2839,8 @@ void Window::SetTitleBarStyle(TitleBarStyle style) {
 
   // Trigger frame change to apply the new style
   SetWindowPos(pimpl_->hwnd_, nullptr, rect.left, rect.top, 0, 0,
-               SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
+               SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE |
+               SWP_FRAMECHANGED);
 }
 
 TitleBarStyle Window::GetTitleBarStyle() const {

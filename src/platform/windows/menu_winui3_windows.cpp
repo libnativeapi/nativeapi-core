@@ -29,6 +29,15 @@ using std::min;
 #include "../../foundation/log.h"
 
 namespace nativeapi {
+
+#if !defined(NATIVEAPI_EXCLUDE_VIEW)
+namespace detail {
+bool TryGetWinUI3RootCanvas(HWND window,
+                            winrt::Microsoft::UI::Xaml::Controls::Canvas& out_canvas,
+                            double& out_scale);
+}  // namespace detail
+#endif
+
 namespace {
 namespace X = winrt::Microsoft::UI::Xaml;
 namespace C = X::Controls;
@@ -207,65 +216,125 @@ bool WinUI3MenuSession::Open(Menu& menu, HWND owner, POINT anchor, Placement pla
   struct ActiveScope { ~ActiveScope() { Impl::active = nullptr; } } active_scope;
   const HWND previous_foreground = GetForegroundWindow();
   bool success = false;
+  C::Canvas owner_canvas{nullptr};
+  C::Border anchor_el{nullptr};
+  bool hosted_in_owner = false;
   try {
     InitializeWinUI3();
     // The native dispatcher uses HWND_MESSAGE. A message-only window cannot
-    // own a visible XAML popup; use a real active window or an unowned host.
-    if (!IsWindowVisible(owner)) owner = GetActiveWindow();
+    // own a visible XAML popup; resolve a visible window belonging to our
+    // process when the anchor lies inside it so in-window menus attach to the
+    // owner's live XamlRoot without activating a separate host HWND.
+    if (!IsWindowVisible(owner)) {
+      HWND candidate = previous_foreground;
+      if (!candidate || !IsWindowVisible(candidate)) candidate = GetActiveWindow();
+      DWORD candidate_pid = 0;
+      if (candidate && IsWindowVisible(candidate) &&
+          GetWindowThreadProcessId(candidate, &candidate_pid) &&
+          candidate_pid == GetCurrentProcessId()) {
+        RECT r{};
+        if (GetWindowRect(candidate, &r)) {
+          InflateRect(&r, 8, 8);
+          if (PtInRect(&r, anchor)) {
+            owner = candidate;
+          }
+        }
+      }
+    }
     if (owner && !IsWindowVisible(owner)) owner = nullptr;
-    impl.host = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP, L"STATIC", L"nativeapi WinUI menu",
-        WS_POPUP, anchor.x, anchor.y, 1, 1, owner, nullptr, GetModuleHandleW(nullptr), nullptr);
-    if (!impl.host) winrt::throw_last_error();
-    impl.source = H::DesktopWindowXamlSource();
-    impl.source.Initialize(winrt::Microsoft::UI::GetWindowIdFromWindow(impl.host));
-    impl.source.SiteBridge().ResizePolicy(winrt::Microsoft::UI::Content::ContentSizePolicy::ResizeContentToParentWindow);
-    impl.source.SiteBridge().MoveAndResize({0, 0, 1, 1});
-    impl.source.SiteBridge().Show();
-    impl.root = C::Grid();
+
+    X::ElementTheme requested_theme = X::ElementTheme::Default;
     switch (application_brightness.load()) {
       case Brightness::Light:
-        impl.root.RequestedTheme(X::ElementTheme::Light);
+        requested_theme = X::ElementTheme::Light;
         break;
       case Brightness::Dark:
-        impl.root.RequestedTheme(X::ElementTheme::Dark);
+        requested_theme = X::ElementTheme::Dark;
         break;
       case Brightness::System:
-        impl.root.RequestedTheme(X::ElementTheme::Default);
+        requested_theme = X::ElementTheme::Default;
         break;
     }
-    impl.root.Width(1);
-    impl.root.Height(1);
-    impl.source.Content(impl.root);
-    // The tray overflow panel can remain topmost while dispatching a click to
-    // our process. HWND_TOP/foreground activation alone cannot put a normal
-    // island above it. Elevate only this short-lived popup host (and its owned
-    // XAML popups), never the application's window. DestroyWindow below ends
-    // the topmost lifetime when the menu closes.
-    SetWindowPos(impl.host, HWND_TOPMOST, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    SetForegroundWindow(impl.host);
+
+#if !defined(NATIVEAPI_EXCLUDE_VIEW)
+    double owner_scale = 1.0;
+    if (owner && detail::TryGetWinUI3RootCanvas(owner, owner_canvas, owner_scale)) {
+      POINT client_pt = anchor;
+      if (ScreenToClient(owner, &client_pt)) {
+        anchor_el = C::Border();
+        anchor_el.Width(1);
+        anchor_el.Height(1);
+        anchor_el.IsHitTestVisible(false);
+        anchor_el.RequestedTheme(requested_theme);
+        C::Canvas::SetLeft(anchor_el, static_cast<double>(client_pt.x) / owner_scale);
+        C::Canvas::SetTop(anchor_el, static_cast<double>(client_pt.y) / owner_scale);
+        owner_canvas.Children().Append(anchor_el);
+        owner_canvas.UpdateLayout();
+        hosted_in_owner = true;
+      }
+    }
+#endif
+
+    X::FrameworkElement target{nullptr};
+    HWND wake_hwnd = owner;
+    if (hosted_in_owner) {
+      target = anchor_el;
+    } else {
+      impl.host = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP, L"STATIC", L"nativeapi WinUI menu",
+          WS_POPUP, anchor.x, anchor.y, 1, 1, owner, nullptr, GetModuleHandleW(nullptr), nullptr);
+      if (!impl.host) winrt::throw_last_error();
+      impl.source = H::DesktopWindowXamlSource();
+      impl.source.Initialize(winrt::Microsoft::UI::GetWindowIdFromWindow(impl.host));
+      impl.source.SiteBridge().ResizePolicy(winrt::Microsoft::UI::Content::ContentSizePolicy::ResizeContentToParentWindow);
+      impl.source.SiteBridge().MoveAndResize({0, 0, 1, 1});
+      impl.source.SiteBridge().Show();
+      impl.root = C::Grid();
+      impl.root.RequestedTheme(requested_theme);
+      impl.root.Width(1);
+      impl.root.Height(1);
+      impl.source.Content(impl.root);
+      // The tray overflow panel can remain topmost while dispatching a click to
+      // our process. HWND_TOP/foreground activation alone cannot put a normal
+      // island above it. Elevate only this short-lived popup host (and its owned
+      // XAML popups), never the application's window. DestroyWindow below ends
+      // the topmost lifetime when the menu closes.
+      SetWindowPos(impl.host, HWND_TOPMOST, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+      SetForegroundWindow(impl.host);
+      target = impl.root;
+      wake_hwnd = impl.host;
+    }
+
     impl.flyout = C::MenuFlyout();
     impl.flyout.ShouldConstrainToRootBounds(false);
-    impl.flyout.XamlRoot(impl.root.XamlRoot());
-    impl.closed_event = impl.flyout.Closed(winrt::auto_revoke, [&impl](auto&&, auto&&) { impl.done = true; });
+    impl.flyout.XamlRoot(hosted_in_owner ? owner_canvas.XamlRoot() : impl.root.XamlRoot());
+    impl.closed_event = impl.flyout.Closed(winrt::auto_revoke, [&impl, wake_hwnd](auto&&, auto&&) {
+      impl.done = true;
+      if (wake_hwnd && IsWindow(wake_hwnd)) PostMessageW(wake_hwnd, WM_NULL, 0, 0);
+    });
     impl.opened_event = impl.flyout.Opened(winrt::auto_revoke, [&impl](auto&&, auto&&) { impl.presented = true; });
     impl.opened = true;
     menu.Emit<MenuOpenedEvent>(menu.GetId());
     if (!impl.done) {
       impl.Build(menu, impl.flyout.Items());
       if (!impl.flyout.Items().Size()) winrt::throw_hresult(E_INVALIDARG);
-      // Place against the 1x1 root at the anchor, not a Position point: with a point the
+      // Place against the 1x1 target at the anchor, not a Position point: with a point the
       // flyout ignores the edge alignment (TopEdgeAlignedRight opened left-aligned).
       P::FlyoutShowOptions options;
       options.Placement(ConvertPlacement(placement));
-      // ShowAt before the island's first layout can silently fail to present.
-      impl.loaded_event = impl.root.Loaded(winrt::auto_revoke, [&impl, options](auto&&, auto&&) {
-        try { if (!impl.done) impl.flyout.ShowAt(impl.root, options); }
-        catch (...) { impl.failure = std::current_exception(); impl.done = true; }
-      });
-      if (impl.root.IsLoaded()) impl.flyout.ShowAt(impl.root, options);
+      options.ShowMode(P::FlyoutShowMode::Standard);
+      // ShowAt before the element's first layout can silently fail to present.
+      if (target.IsLoaded()) {
+        impl.flyout.ShowAt(target, options);
+      } else {
+        impl.loaded_event = target.Loaded(winrt::auto_revoke, [&impl, target, options](auto&&, auto&&) {
+          try { if (!impl.done) impl.flyout.ShowAt(target, options); }
+          catch (...) { impl.failure = std::current_exception(); impl.done = true; }
+        });
+      }
       success = true;
       while (!impl.done) {
+        if (hosted_in_owner && !IsWindow(owner)) break;
         MSG msg{};
         const int result = GetMessageW(&msg, nullptr, 0, 0);
         if (result <= 0) {
@@ -294,6 +363,12 @@ bool WinUI3MenuSession::Open(Menu& menu, HWND owner, POINT anchor, Placement pla
   }
   try {
     if (impl.flyout) impl.flyout.Hide();
+    if (hosted_in_owner && owner_canvas && anchor_el) {
+      uint32_t idx = 0;
+      if (owner_canvas.Children().IndexOf(anchor_el, idx)) {
+        owner_canvas.Children().RemoveAt(idx);
+      }
+    }
     if (impl.source) impl.source.Close();
     impl.source = nullptr;
   } catch (...) { success = false; }

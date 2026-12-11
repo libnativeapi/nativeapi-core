@@ -948,25 +948,28 @@ bool Menu::Open(const PositioningStrategy& strategy, Placement placement) {
     return false;
   }
 
+  // A window-relative popup belongs to that window. Making the message-only
+  // dispatcher foreground would deactivate the app throughout menu tracking.
+  HWND owner = host_window;
+  const bool has_relative_window = static_cast<bool>(strategy.GetRelativeWindow());
+  if (const auto& window = strategy.GetRelativeWindow()) {
+    owner = GetAncestor(static_cast<HWND>(window->GetNativeObject()), GA_ROOT);
+    if (!owner || !IsWindowVisible(owner)) return false;
+  }
+
 #ifdef NATIVEAPI_ENABLE_WINUI3
   if (pimpl_->backend_ == MenuBackend::WinUI3) {
     auto session = std::make_shared<WinUI3MenuSession>();
     pimpl_->modern_session_ = session;
     pimpl_->opening_ = true;
-    const bool result = session->Open(*this, host_window, pt, placement);
+    const bool result = session->Open(*this, owner, pt, placement);
     pimpl_->opening_ = false;
     pimpl_->modern_session_.reset();
     return result;
   }
 #endif
 
-  // A window-relative popup belongs to that window. Making the message-only
-  // dispatcher foreground would deactivate the app throughout menu tracking.
-  HWND owner = host_window;
-  if (const auto& window = strategy.GetRelativeWindow()) {
-    owner = GetAncestor(static_cast<HWND>(window->GetNativeObject()), GA_ROOT);
-    if (!owner || GetForegroundWindow() != owner) return false;
-  }
+  if (has_relative_window && GetForegroundWindow() != owner) return false;
 
   // Determine alignment flags based on placement (both axes)
   // Horizontal:  TPM_LEFTALIGN | TPM_CENTERALIGN | TPM_RIGHTALIGN

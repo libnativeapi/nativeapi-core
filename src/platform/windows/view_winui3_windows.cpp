@@ -1351,6 +1351,8 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
       s.root_grid.Children().Append(s.shadow_receiver);
       s.root_grid.Children().Append(s.canvas);
       s.element = s.canvas;
+      const bool no_activate = (GetWindowLongPtrW(s.window, GWL_EXSTYLE) & WS_EX_NOACTIVATE) != 0;
+      const HWND prev_fg = no_activate ? GetForegroundWindow() : nullptr;
       s.source = H::DesktopWindowXamlSource();
       s.source.Initialize(winrt::Microsoft::UI::GetWindowIdFromWindow(s.window));
       s.source.SiteBridge().ResizePolicy(
@@ -1365,6 +1367,10 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
       // DesktopChildSiteBridge / InputSite child HWNDs so clicking inside a
       // non-activating popup/menu never steals focus from the owner window.
       detail::RefreshWindowFocusPolicy(s.window);
+      if (no_activate && prev_fg && prev_fg != s.window && IsWindow(prev_fg) &&
+          GetForegroundWindow() == s.window) {
+        SetForegroundWindow(prev_fg);
+      }
       g_root_views.push_back(state_.get());
       s.registered_root = true;
       winui3_perf::AddRootIsland(1);
@@ -2994,5 +3000,26 @@ void XamlView::SetImage(const std::shared_ptr<Image>& image) {
   });
   s.impl->InvalidateIntrinsicSize();
 }
+
+namespace detail {
+
+bool TryGetWinUI3RootCanvas(HWND window,
+                            winrt::Microsoft::UI::Xaml::Controls::Canvas& out_canvas,
+                            double& out_scale) {
+  if (!window || !IsWindow(window) || !IsWindowVisible(window)) return false;
+  for (XamlView::State* s : g_root_views) {
+    if (s && s->window == window && s->canvas && s->canvas.IsLoaded()) {
+      auto xr = s->canvas.XamlRoot();
+      if (!xr) continue;
+      const double scale = xr.RasterizationScale();
+      out_canvas = s->canvas;
+      out_scale = scale > 0.0 ? scale : 1.0;
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace detail
 
 }  // namespace nativeapi
