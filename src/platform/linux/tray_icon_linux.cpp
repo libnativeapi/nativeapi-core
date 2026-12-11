@@ -13,6 +13,8 @@
 #include <atomic>
 #include <cstdint>
 #include <iostream>
+#include <limits>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <sstream>
@@ -293,7 +295,25 @@ class TrayIcon::Impl {
 #if NATIVEAPI_GTK4
   std::unordered_map<int, std::weak_ptr<MenuItem>> dbusmenu_items_;
 #else
-  std::unordered_map<int, GtkWidget*> dbusmenu_items_;
+  struct DbusMenuWidgetRef {
+    GtkWidget* widget = nullptr;
+    explicit DbusMenuWidgetRef(GtkWidget* w) : widget(w) {
+      if (widget) {
+        g_object_add_weak_pointer(G_OBJECT(widget), reinterpret_cast<gpointer*>(&widget));
+      }
+    }
+    ~DbusMenuWidgetRef() {
+      if (widget) {
+        g_object_remove_weak_pointer(G_OBJECT(widget), reinterpret_cast<gpointer*>(&widget));
+        widget = nullptr;
+      }
+    }
+    DbusMenuWidgetRef(const DbusMenuWidgetRef&) = delete;
+    DbusMenuWidgetRef& operator=(const DbusMenuWidgetRef&) = delete;
+  };
+  std::unordered_map<int, std::unique_ptr<DbusMenuWidgetRef>> dbusmenu_items_;
+  std::unordered_map<GtkWidget*, int> dbusmenu_item_ids_;
+  int next_dbusmenu_item_id_ = 0;
 #endif
   // dbusmenu ids the host reported open (0 is the root menu), so that a repeated
   // "opened" or a missing "closed" still yields one event of each.
@@ -574,9 +594,18 @@ class TrayIcon::Impl {
     return true;
   }
 
+  void ClearDbusMenuItems() {
+    dbusmenu_items_.clear();
+#if !NATIVEAPI_GTK4
+    dbusmenu_item_ids_.clear();
+#endif
+  }
+
   void Cleanup() {
     lifetime_.reset();
     owner_ = nullptr;
+    ClearDbusMenuItems();
+    open_dbusmenus_.clear();
     auto popup = local_popup_.lock();
     local_popup_.reset();
     if (popup) {
@@ -1042,18 +1071,78 @@ class TrayIcon::Impl {
     return "";
   }
 
-  int RegisterDbusMenuItem(GtkWidget* item) {
-    int id = static_cast<int>(reinterpret_cast<uintptr_t>(item) & 0x7fffffff);
-    if (id == 0) {
-      id = 1;
+  int AllocateDbusMenuItemId(
+      const std::unordered_map<int, std::unique_ptr<DbusMenuWidgetRef>>& extra_items) {
+    do {
+      if (next_dbusmenu_item_id_ == std::numeric_limits<int>::max() ||
+          next_dbusmenu_item_id_ <= 0) {
+        next_dbusmenu_item_id_ = 1;
+      } else {
+        ++next_dbusmenu_item_id_;
+      }
+    } while (dbusmenu_items_.count(next_dbusmenu_item_id_) != 0 ||
+             extra_items.count(next_dbusmenu_item_id_) != 0);
+    return next_dbusmenu_item_id_;
+  }
+
+  GtkWidget* LookupDbusMenuWidget(int id) {
+    auto it = dbusmenu_items_.find(id);
+    if (it == dbusmenu_items_.end()) {
+      return nullptr;
     }
-    dbusmenu_items_[id] = item;
+    GtkWidget* widget = it->second ? it->second->widget : nullptr;
+    if (!widget || !GTK_IS_WIDGET(widget)) {
+      dbusmenu_items_.erase(it);
+      return nullptr;
+    }
+    return widget;
+  }
+
+  int RegisterDbusMenuItem(
+      GtkWidget* item,
+      std::unordered_map<int, std::unique_ptr<DbusMenuWidgetRef>>& target_items,
+      std::unordered_map<GtkWidget*, int>& target_ids) {
+    if (!item || !GTK_IS_WIDGET(item)) {
+      return 0;
+    }
+    if (auto target_it = target_ids.find(item); target_it != target_ids.end()) {
+      auto entry_it = target_items.find(target_it->second);
+      if (entry_it != target_items.end() && entry_it->second &&
+          entry_it->second->widget == item) {
+        return target_it->second;
+      }
+      if (entry_it != target_items.end()) {
+        target_items.erase(entry_it);
+      }
+      target_ids.erase(target_it);
+    }
+    if (&target_items != &dbusmenu_items_) {
+      if (auto old_id_it = dbusmenu_item_ids_.find(item);
+          old_id_it != dbusmenu_item_ids_.end()) {
+        const int existing_id = old_id_it->second;
+        auto old_entry_it = dbusmenu_items_.find(existing_id);
+        if (old_entry_it != dbusmenu_items_.end() && old_entry_it->second &&
+            old_entry_it->second->widget == item) {
+          target_items[existing_id] = std::move(old_entry_it->second);
+          dbusmenu_items_.erase(old_entry_it);
+          dbusmenu_item_ids_.erase(old_id_it);
+          target_ids[item] = existing_id;
+          return existing_id;
+        }
+      }
+    }
+    const int id = AllocateDbusMenuItemId(target_items);
+    target_items[id] = std::make_unique<DbusMenuWidgetRef>(item);
+    target_ids[item] = id;
     return id;
   }
 
   void AppendMenuItemProperties(GVariantBuilder* props, GtkWidget* item) {
-    const bool is_separator = item && GTK_IS_SEPARATOR_MENU_ITEM(item);
-    const bool enabled = item ? gtk_widget_get_sensitive(item) == TRUE : true;
+    if (!item || !GTK_IS_WIDGET(item)) {
+      return;
+    }
+    const bool is_separator = GTK_IS_SEPARATOR_MENU_ITEM(item);
+    const bool enabled = gtk_widget_get_sensitive(item) == TRUE;
     const bool visible = true;
 
     g_variant_builder_add(props, "{sv}", "enabled", g_variant_new_boolean(enabled));
@@ -1069,7 +1158,7 @@ class TrayIcon::Impl {
       g_variant_builder_add(props, "{sv}", "label", g_variant_new_string(label.c_str()));
     }
 
-    if (item && GTK_IS_CHECK_MENU_ITEM(item)) {
+    if (GTK_IS_CHECK_MENU_ITEM(item)) {
       const bool is_radio = GTK_IS_RADIO_MENU_ITEM(item);
       g_variant_builder_add(props, "{sv}", "toggle-type",
                             g_variant_new_string(is_radio ? "radio" : "checkmark"));
@@ -1078,60 +1167,91 @@ class TrayIcon::Impl {
           g_variant_new_int32(gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(item)) ? 1 : 0));
     }
 
-    if (item && GTK_IS_MENU_ITEM(item) && gtk_menu_item_get_submenu(GTK_MENU_ITEM(item))) {
+    if (GTK_IS_MENU_ITEM(item) && gtk_menu_item_get_submenu(GTK_MENU_ITEM(item))) {
       g_variant_builder_add(props, "{sv}", "children-display", g_variant_new_string("submenu"));
     }
   }
 
-  GVariant* BuildDbusMenuLayout(GtkWidget* menu, int item_id = 0) {
+  GVariant* BuildDbusMenuLayoutItem(
+      GtkWidget* item,
+      int item_id,
+      std::unordered_map<int, std::unique_ptr<DbusMenuWidgetRef>>& target_items,
+      std::unordered_map<GtkWidget*, int>& target_ids) {
     GVariantBuilder props;
     GVariantBuilder children;
     g_variant_builder_init(&props, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_init(&children, G_VARIANT_TYPE("av"));
 
-    if (item_id != 0 && menu && GTK_IS_MENU_ITEM(menu)) {
-      AppendMenuItemProperties(&props, menu);
-      GtkWidget* submenu = gtk_menu_item_get_submenu(GTK_MENU_ITEM(menu));
+    if (item && GTK_IS_MENU_ITEM(item)) {
+      AppendMenuItemProperties(&props, item);
+      GtkWidget* submenu = gtk_menu_item_get_submenu(GTK_MENU_ITEM(item));
       if (submenu && GTK_IS_MENU_SHELL(submenu)) {
         GList* items = gtk_container_get_children(GTK_CONTAINER(submenu));
         for (GList* iter = items; iter; iter = iter->next) {
           GtkWidget* child = GTK_WIDGET(iter->data);
-          int child_id = RegisterDbusMenuItem(child);
-          g_variant_builder_add(&children, "v", BuildDbusMenuLayout(child, child_id));
+          int child_id = RegisterDbusMenuItem(child, target_items, target_ids);
+          if (child_id == 0) {
+            continue;
+          }
+          g_variant_builder_add(
+              &children, "v", BuildDbusMenuLayoutItem(child, child_id, target_items, target_ids));
         }
         g_list_free(items);
       }
-    } else if (menu && GTK_IS_MENU_SHELL(menu)) {
-      dbusmenu_items_.clear();
-      GList* items = gtk_container_get_children(GTK_CONTAINER(menu));
-      for (GList* iter = items; iter; iter = iter->next) {
-        GtkWidget* child = GTK_WIDGET(iter->data);
-        int child_id = RegisterDbusMenuItem(child);
-        g_variant_builder_add(&children, "v", BuildDbusMenuLayout(child, child_id));
-      }
-      g_list_free(items);
     }
 
     return g_variant_new("(i@a{sv}@av)", item_id, g_variant_builder_end(&props),
                          g_variant_builder_end(&children));
   }
 
+  GVariant* BuildDbusMenuLayoutRoot(GtkWidget* menu) {
+    GVariantBuilder props;
+    GVariantBuilder children;
+    g_variant_builder_init(&props, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_init(&children, G_VARIANT_TYPE("av"));
+
+    std::unordered_map<int, std::unique_ptr<DbusMenuWidgetRef>> next_items;
+    std::unordered_map<GtkWidget*, int> next_ids;
+
+    if (menu && GTK_IS_MENU_SHELL(menu)) {
+      GList* items = gtk_container_get_children(GTK_CONTAINER(menu));
+      for (GList* iter = items; iter; iter = iter->next) {
+        GtkWidget* child = GTK_WIDGET(iter->data);
+        int child_id = RegisterDbusMenuItem(child, next_items, next_ids);
+        if (child_id == 0) {
+          continue;
+        }
+        g_variant_builder_add(
+            &children, "v", BuildDbusMenuLayoutItem(child, child_id, next_items, next_ids));
+      }
+      g_list_free(items);
+    }
+
+    dbusmenu_items_ = std::move(next_items);
+    dbusmenu_item_ids_ = std::move(next_ids);
+
+    return g_variant_new("(i@a{sv}@av)", 0, g_variant_builder_end(&props),
+                         g_variant_builder_end(&children));
+  }
+
   GVariant* BuildDbusMenuProperties(int id) {
     GVariantBuilder props;
     g_variant_builder_init(&props, G_VARIANT_TYPE("a{sv}"));
-    auto it = dbusmenu_items_.find(id);
-    if (it != dbusmenu_items_.end()) {
-      AppendMenuItemProperties(&props, it->second);
+    if (GtkWidget* item = LookupDbusMenuWidget(id)) {
+      AppendMenuItemProperties(&props, item);
     }
     return g_variant_new("(i@a{sv})", id, g_variant_builder_end(&props));
   }
 
   void ActivateDbusMenuItem(int id) {
-    auto it = dbusmenu_items_.find(id);
-    if (it == dbusmenu_items_.end() || !it->second || !GTK_IS_MENU_ITEM(it->second)) {
+    GtkWidget* item = LookupDbusMenuWidget(id);
+    if (!item || !GTK_IS_MENU_ITEM(item) || GTK_IS_SEPARATOR_MENU_ITEM(item) ||
+        !gtk_widget_get_sensitive(item)) {
       return;
     }
-    gtk_menu_item_activate(GTK_MENU_ITEM(it->second));
+    g_object_ref(item);
+    gtk_menu_item_activate(GTK_MENU_ITEM(item));
+    g_object_unref(item);
   }
 
   // The MenuItem whose GtkMenuItem is widget, anywhere in menu's tree.
@@ -1171,12 +1291,14 @@ class TrayIcon::Impl {
       menu->Emit(MenuClosedEvent(menu->GetId()));
       return;
     }
+#if NATIVEAPI_GTK4
     auto it = dbusmenu_items_.find(id);
     if (it == dbusmenu_items_.end()) return;
-#if NATIVEAPI_GTK4
     std::shared_ptr<MenuItem> item = it->second.lock();
 #else
-    std::shared_ptr<MenuItem> item = FindMenuItem(context_menu_, it->second);
+    GtkWidget* widget = LookupDbusMenuWidget(id);
+    if (!widget) return;
+    std::shared_ptr<MenuItem> item = FindMenuItem(context_menu_, widget);
 #endif
     if (!item) return;
     if (opened) {
@@ -1220,17 +1342,19 @@ class TrayIcon::Impl {
       g_dbus_method_invocation_return_value(
           invocation, g_variant_new("(u@(ia{sv}av))", self->menu_revision_, layout));
 #else
-      GtkWidget* menu = self->context_menu_
-                            ? static_cast<GtkWidget*>(self->context_menu_->GetNativeObject())
-                            : nullptr;
-      if (parent_id != 0) {
-        auto it = self->dbusmenu_items_.find(parent_id);
-        menu = it != self->dbusmenu_items_.end() ? it->second : nullptr;
+      GVariant* layout = nullptr;
+      if (parent_id == 0) {
+        GtkWidget* menu = self->context_menu_
+                              ? static_cast<GtkWidget*>(self->context_menu_->GetNativeObject())
+                              : nullptr;
+        layout = self->BuildDbusMenuLayoutRoot(menu);
+      } else {
+        GtkWidget* item = self->LookupDbusMenuWidget(parent_id);
+        layout = self->BuildDbusMenuLayoutItem(
+            item, parent_id, self->dbusmenu_items_, self->dbusmenu_item_ids_);
       }
       g_dbus_method_invocation_return_value(
-          invocation,
-          g_variant_new("(u@(ia{sv}av))", self->menu_revision_,
-                        self->BuildDbusMenuLayout(menu, parent_id)));
+          invocation, g_variant_new("(u@(ia{sv}av))", self->menu_revision_, layout));
 #endif
       return;
     }
@@ -1269,16 +1393,18 @@ class TrayIcon::Impl {
 
       GVariantBuilder props;
       g_variant_builder_init(&props, G_VARIANT_TYPE("a{sv}"));
+#if NATIVEAPI_GTK4
       auto it = self->dbusmenu_items_.find(item_id);
       if (it != self->dbusmenu_items_.end()) {
-#if NATIVEAPI_GTK4
         if (auto item = it->second.lock()) {
           self->AppendMenuItemProperties(&props, item);
         }
-#else
-        self->AppendMenuItemProperties(&props, it->second);
-#endif
       }
+#else
+      if (GtkWidget* item = self->LookupDbusMenuWidget(item_id)) {
+        self->AppendMenuItemProperties(&props, item);
+      }
+#endif
       GVariant* props_variant = g_variant_builder_end(&props);
       GVariant* value = g_variant_lookup_value(props_variant, name ? name : "", nullptr);
       g_variant_unref(props_variant);
@@ -1481,6 +1607,7 @@ void TrayIcon::SetContextMenu(std::shared_ptr<Menu> menu) {
   pimpl_->local_popup_.reset();
   pimpl_->context_menu_ = menu;
   ++pimpl_->menu_revision_;
+  pimpl_->ClearDbusMenuItems();
   pimpl_->open_dbusmenus_.clear();
   pimpl_->EmitSignal("NewStatus",
                      g_variant_new("(s)", pimpl_->visible_ ? "Active" : "Passive"));
