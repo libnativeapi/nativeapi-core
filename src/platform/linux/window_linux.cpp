@@ -514,6 +514,26 @@ void RegisterPendingAppWindow(GApplication* app, GtkWidget* widget) {
 constexpr const char* kGtk4WaylandPopoverKey = "NativeAPIGtk4WaylandPopover";
 constexpr const char* kGtk4PopoverContentFixedKey = "NativeAPIGtk4PopoverContentFixed";
 constexpr const char* kGtk4RawPopoverCssKey = "NativeAPIGtk4RawPopoverCss";
+constexpr const char* kGtk4PendingPositionKey = "NativeAPIGtk4PendingPosition";
+
+Point GetGtk4StoredPosition(GtkWidget* widget) {
+  if (!widget || !GTK_IS_WINDOW(widget)) {
+    return {0.0, 0.0};
+  }
+  if (auto* pt = static_cast<Point*>(g_object_get_data(G_OBJECT(widget), kGtk4PendingPositionKey))) {
+    return *pt;
+  }
+  return {0.0, 0.0};
+}
+
+void SetGtk4StoredPosition(GtkWidget* widget, Point pt) {
+  if (!widget || !GTK_IS_WINDOW(widget)) {
+    return;
+  }
+  auto* copy = new Point(pt);
+  g_object_set_data_full(G_OBJECT(widget), kGtk4PendingPositionKey, copy,
+                         [](gpointer p) { delete static_cast<Point*>(p); });
+}
 
 void EnsureGtk4RawPopoverCss(GdkDisplay* display) {
   if (!display || !GDK_IS_DISPLAY(display)) {
@@ -548,6 +568,7 @@ struct Gtk4WaylandPopoverState {
   GtkWidget* window = nullptr;
   GtkWidget* popover = nullptr;
   GtkWidget* parent_anchor = nullptr;
+  gulong owner_destroy_handler_id = 0;
   gulong map_handler_id = 0;
   gulong closed_handler_id = 0;
   bool ignore_mouse_events = false;
@@ -560,12 +581,19 @@ struct Gtk4WaylandPopoverState {
   explicit Gtk4WaylandPopoverState(GtkWidget* owner) : window(owner) {
     if (window) {
       g_object_add_weak_pointer(G_OBJECT(window), reinterpret_cast<gpointer*>(&window));
+      owner_destroy_handler_id =
+          g_signal_connect(window, "destroy", G_CALLBACK(OnOwnerDestroy), this);
     }
   }
 
   ~Gtk4WaylandPopoverState() {
     Dismiss(/*restore_child_to_window=*/false);
     if (window) {
+      if (owner_destroy_handler_id &&
+          g_signal_handler_is_connected(window, owner_destroy_handler_id)) {
+        g_signal_handler_disconnect(window, owner_destroy_handler_id);
+      }
+      owner_destroy_handler_id = 0;
       g_object_remove_weak_pointer(G_OBJECT(window), reinterpret_cast<gpointer*>(&window));
       window = nullptr;
     }
@@ -598,9 +626,10 @@ struct Gtk4WaylandPopoverState {
       gtk_widget_set_size_request(child, w, h);
     }
     gtk_widget_set_size_request(popover, w, h);
+    const Point parent_origin = GetGtk4StoredPosition(GTK_WIDGET(parent_window));
     const EdgeInsets csd = GetGtk4ClientInsets(GTK_WIDGET(parent_window));
-    const int rel_x = static_cast<int>(std::lround(screen_pos.x - csd.left));
-    const int rel_y = static_cast<int>(std::lround(screen_pos.y - csd.top));
+    const int rel_x = static_cast<int>(std::lround(screen_pos.x - parent_origin.x - csd.left));
+    const int rel_y = static_cast<int>(std::lround(screen_pos.y - parent_origin.y - csd.top));
     // Anchor at (0, 0, 1, 1) inside the parent's content box and place via
     // set_offset so negative coordinates (overflowing left/top of the parent
     // window) are forwarded verbatim to Wayland xdg_positioner without GTK 4
@@ -731,6 +760,12 @@ struct Gtk4WaylandPopoverState {
       parent_anchor = nullptr;
     }
     programmatic_close = false;
+  }
+
+  static void OnOwnerDestroy(GtkWidget*, gpointer data) {
+    if (auto* self = static_cast<Gtk4WaylandPopoverState*>(data)) {
+      self->Dismiss(/*restore_child_to_window=*/false);
+    }
   }
 
   static void OnMap(GtkWidget*, gpointer data) {
@@ -958,6 +993,12 @@ class Window::Impl {
       }
     } else {
       gdk_surface_set_input_region(surface, nullptr);
+    }
+  }
+
+  static void OnOwnerDestroy(GtkWidget*, gpointer data) {
+    if (auto* self = static_cast<Gtk4WaylandPopoverState*>(data)) {
+      self->Dismiss(/*restore_child_to_window=*/false);
     }
   }
 
@@ -1786,6 +1827,7 @@ bool Window::IsLightDismiss() const {
 void Window::SetPosition(Point point) {
   pimpl_->pending_position_ = point;
   pimpl_->has_pending_position_ = true;
+  SetGtk4StoredPosition(pimpl_->widget_, point);
   pimpl_->SyncWaylandPopoverGeometry();
 #ifdef GDK_WINDOWING_X11
   if (GdkSurface* surface = pimpl_->Surface(); surface && GDK_IS_X11_SURFACE(surface)) {
@@ -1821,7 +1863,8 @@ Point Window::GetPosition() const {
     }
   }
 #endif
-  return pimpl_->has_pending_position_ ? pimpl_->pending_position_ : Point{0.0, 0.0};
+  return pimpl_->has_pending_position_ ? pimpl_->pending_position_
+                                       : GetGtk4StoredPosition(pimpl_->widget_);
 }
 
 void Window::Center() {
