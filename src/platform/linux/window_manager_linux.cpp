@@ -74,6 +74,7 @@ struct TrackedWindow {
   int width = 0;
   int height = 0;
   int scale = 1;
+  guint resize_idle_id = 0;
   GdkSurface* surface = nullptr;
   std::vector<gulong> window_handlers;
   std::vector<gulong> surface_handlers;
@@ -99,6 +100,10 @@ static void OnTrackedWindowDestroyed(gpointer, GObject* where_the_object_was) {
   bool was_shown = false;
   auto it = g_tracked_windows.find(win);
   if (it != g_tracked_windows.end()) {
+    if (it->second.resize_idle_id) {
+      g_source_remove(it->second.resize_idle_id);
+      it->second.resize_idle_id = 0;
+    }
     closed_id = it->second.id;
     was_shown = it->second.shown;
     g_tracked_windows.erase(it);
@@ -194,19 +199,39 @@ static void EmitGtk4WindowResizedIfChanged(GtkWindow* win) {
   }
 }
 
-static void OnGtk4WindowSizeChanged(GtkWindow* win, GParamSpec*, gpointer) {
+static gboolean OnGtk4WindowResizeIdle(gpointer data) {
+  auto* win = static_cast<GtkWindow*>(data);
+  auto it = g_tracked_windows.find(win);
+  if (it == g_tracked_windows.end()) return G_SOURCE_REMOVE;
+  it->second.resize_idle_id = 0;
   EmitGtk4WindowResizedIfChanged(win);
+  return G_SOURCE_REMOVE;
+}
+
+static void ScheduleGtk4WindowResizeCheck(GtkWindow* win) {
+  EmitGtk4WindowResizedIfChanged(win);
+  auto it = g_tracked_windows.find(win);
+  if (it == g_tracked_windows.end()) return;
+  if (it->second.resize_idle_id == 0) {
+    // GdkSurface notify::width/height fires before GTK 4 runs size_allocate,
+    // so check again once layout has updated gtk_widget_get_width/height.
+    it->second.resize_idle_id =
+        g_idle_add_full(G_PRIORITY_HIGH_IDLE, OnGtk4WindowResizeIdle, win, nullptr);
+  }
+}
+
+static void OnGtk4WindowSizeChanged(GtkWindow* win, GParamSpec*, gpointer) {
+  ScheduleGtk4WindowResizeCheck(win);
 }
 
 static void OnGtk4SurfaceSizeChanged(GdkSurface*, GParamSpec*, gpointer data) {
-  EmitGtk4WindowResizedIfChanged(static_cast<GtkWindow*>(data));
+  ScheduleGtk4WindowResizeCheck(static_cast<GtkWindow*>(data));
 }
 
 static void AttachSurfaceHandlers(GtkWindow* win, TrackedWindow& info) {
   GdkSurface* surface = gtk_native_get_surface(GTK_NATIVE(win));
   if (!surface || surface == info.surface) return;
   info.surface = surface;
-  GetGtk4WindowSize(win, info.width, info.height);
   if (GDK_IS_TOPLEVEL(surface)) {
     info.minimized = (gdk_toplevel_get_state(GDK_TOPLEVEL(surface)) & GDK_TOPLEVEL_STATE_MINIMIZED) != 0;
     info.surface_handlers.push_back(
@@ -223,6 +248,7 @@ static void OnGtk4WindowMap(GtkWidget* widget, gpointer) {
   auto it = g_tracked_windows.find(win);
   if (it == g_tracked_windows.end()) return;
   AttachSurfaceHandlers(win, it->second);
+  ScheduleGtk4WindowResizeCheck(win);
   if (!it->second.shown) {
     it->second.shown = true;
     if (g_window_signal_fn && g_window_signal_context) {
@@ -372,6 +398,10 @@ class WindowManager::Impl {
     g_window_signal_fn = nullptr;
     g_window_signal_context = nullptr;
     for (auto& entry : g_tracked_windows) {
+      if (entry.second.resize_idle_id) {
+        g_source_remove(entry.second.resize_idle_id);
+        entry.second.resize_idle_id = 0;
+      }
       GtkWindow* win = entry.first;
       if (G_IS_OBJECT(win)) {
         for (gulong h : entry.second.window_handlers) {

@@ -345,6 +345,8 @@ const char* kContentFixedKey = "nativeapi-content-fixed";
 struct _NativeApiRootBox {
   GtkWidget parent_instance;
   GtkWidget* child;
+  void (*on_allocated)(int width, int height, gpointer user_data);
+  gpointer user_data;
 };
 
 struct _NativeApiRootBoxClass {
@@ -391,10 +393,15 @@ static void nativeapi_root_box_size_allocate(GtkWidget* widget,
       gtk_popover_present(GTK_POPOVER(child));
     }
   }
+  if (self->on_allocated) {
+    self->on_allocated(width, height, self->user_data);
+  }
 }
 
 static void nativeapi_root_box_dispose(GObject* object) {
   auto* self = reinterpret_cast<NativeApiRootBox*>(object);
+  self->on_allocated = nullptr;
+  self->user_data = nullptr;
   while (GtkWidget* child = gtk_widget_get_first_child(GTK_WIDGET(self))) {
     gtk_widget_unparent(child);
   }
@@ -413,7 +420,13 @@ static void nativeapi_root_box_class_init(NativeApiRootBoxClass* klass) {
 
 static void nativeapi_root_box_init(NativeApiRootBox* self) {
   self->child = nullptr;
+  self->on_allocated = nullptr;
+  self->user_data = nullptr;
   gtk_widget_set_overflow(GTK_WIDGET(self), GTK_OVERFLOW_HIDDEN);
+}
+
+static bool IsNativeApiRootBox(GtkWidget* widget) {
+  return widget != nullptr && G_TYPE_CHECK_INSTANCE_TYPE(widget, nativeapi_root_box_get_type());
 }
 
 GtkWidget* MakeNativeApiRootBox(GtkWidget* child) {
@@ -1106,12 +1119,11 @@ gboolean RelayoutRootWhenIdle(gpointer data) {
 }
 
 #if NATIVEAPI_GTK4
-gboolean OnRootResizeTick(GtkWidget* widget, GdkFrameClock*, gpointer data) {
-  auto* impl = static_cast<Impl*>(data);
+void NotifyRootSizeObserved(Impl* impl, int width, int height) {
+  if (!impl || !impl->platform) {
+    return;
+  }
   auto& platform = *impl->platform;
-  GtkWidget* size_widget = RootSizeWidget(widget);
-  const int width = gtk_widget_get_width(size_widget);
-  const int height = gtk_widget_get_height(size_widget);
   if ((width > 0 || height > 0) && (width != platform.last_width || height != platform.last_height)) {
     platform.last_width = width;
     platform.last_height = height;
@@ -1120,6 +1132,17 @@ gboolean OnRootResizeTick(GtkWidget* widget, GdkFrameClock*, gpointer data) {
           g_idle_add_full(G_PRIORITY_HIGH_IDLE, RelayoutRootWhenIdle, impl, nullptr);
     }
   }
+}
+
+void OnRootBoxAllocated(int width, int height, gpointer data) {
+  NotifyRootSizeObserved(static_cast<Impl*>(data), width, height);
+}
+
+gboolean OnRootResizeTick(GtkWidget* widget, GdkFrameClock*, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  GtkWidget* size_widget = RootSizeWidget(widget);
+  NotifyRootSizeObserved(impl, gtk_widget_get_width(size_widget),
+                         gtk_widget_get_height(size_widget));
   return G_SOURCE_CONTINUE;
 }
 #else
@@ -1217,6 +1240,14 @@ View::Impl::Platform::~Platform() {
   UnhookControl();
   if (widget && GTK_IS_WIDGET(widget)) {
 #if NATIVEAPI_GTK4
+    GtkWidget* size_widget = RootSizeWidget(widget);
+    if (IsNativeApiRootBox(size_widget)) {
+      auto* box = reinterpret_cast<NativeApiRootBox*>(size_widget);
+      if (box->user_data == impl) {
+        box->on_allocated = nullptr;
+        box->user_data = nullptr;
+      }
+    }
     if (resize_tick_id) {
       gtk_widget_remove_tick_callback(widget, resize_tick_id);
       resize_tick_id = 0;
@@ -2502,12 +2533,27 @@ void View::Impl::ObserveNativeResize(bool observe) {
     return;
   }
 #if NATIVEAPI_GTK4
-  if (observe && platform->resize_tick_id == 0) {
-    platform->last_width = -1;
-    platform->last_height = -1;
-    platform->resize_tick_id =
-        gtk_widget_add_tick_callback(widget, OnRootResizeTick, this, nullptr);
-  } else if (!observe) {
+  GtkWidget* size_widget = RootSizeWidget(widget);
+  if (observe) {
+    if (IsNativeApiRootBox(size_widget)) {
+      auto* box = reinterpret_cast<NativeApiRootBox*>(size_widget);
+      box->on_allocated = OnRootBoxAllocated;
+      box->user_data = this;
+    }
+    if (platform->resize_tick_id == 0) {
+      platform->last_width = -1;
+      platform->last_height = -1;
+      platform->resize_tick_id =
+          gtk_widget_add_tick_callback(widget, OnRootResizeTick, this, nullptr);
+    }
+  } else {
+    if (IsNativeApiRootBox(size_widget)) {
+      auto* box = reinterpret_cast<NativeApiRootBox*>(size_widget);
+      if (box->user_data == this) {
+        box->on_allocated = nullptr;
+        box->user_data = nullptr;
+      }
+    }
     if (platform->resize_tick_id) {
       gtk_widget_remove_tick_callback(widget, platform->resize_tick_id);
       platform->resize_tick_id = 0;
