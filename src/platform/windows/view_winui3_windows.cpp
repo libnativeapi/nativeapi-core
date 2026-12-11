@@ -15,6 +15,7 @@ using std::min;
 
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <unordered_map>
@@ -557,6 +558,8 @@ struct XamlView::State {
   C::Button::Click_revoker click;
   C::TextBox::TextChanged_revoker text_changed;
   C::PasswordBox::PasswordChanged_revoker password_changed;
+  X::UIElement::ContextRequested_revoker text_context_requested;
+  X::UIElement::ContextRequested_revoker password_context_requested;
   X::UIElement::PreviewKeyDown_revoker text_key;
   X::UIElement::PreviewKeyDown_revoker password_key;
   X::UIElement::GotFocus_revoker got_focus;
@@ -661,6 +664,126 @@ struct XamlView::State {
     } else if (!transparent && using_transparent_backdrop) {
       source.SystemBackdrop(nullptr);
       using_transparent_backdrop = false;
+    }
+  }
+
+  void InstallTextFieldContextMenus() {
+    auto add_standard_item = [](const C::MenuFlyout& flyout,
+                                X::Input::StandardUICommandKind kind,
+                                const wchar_t* fallback_label,
+                                const wchar_t* shortcut_text,
+                                bool enabled,
+                                std::function<void()> action) {
+      C::MenuFlyoutItem item;
+      winrt::hstring label{fallback_label};
+      C::IconElement icon{nullptr};
+      try {
+        X::Input::StandardUICommand cmd(kind);
+        if (!cmd.Label().empty()) label = cmd.Label();
+        if (auto src = cmd.IconSource()) icon = src.CreateIconElement();
+      } catch (...) {
+      }
+      item.Text(label);
+      if (icon) item.Icon(icon);
+      if (shortcut_text && *shortcut_text) {
+        item.KeyboardAcceleratorTextOverride(shortcut_text);
+      }
+      item.IsEnabled(enabled);
+      item.Click([action = std::move(action)](auto&&, auto&&) {
+        Guard("TextField.ContextMenu.Click", action);
+      });
+      flyout.Items().Append(item);
+    };
+
+    auto has_clipboard_text = []() -> bool {
+      return IsClipboardFormatAvailable(CF_UNICODETEXT) != FALSE ||
+             IsClipboardFormatAvailable(CF_TEXT) != FALSE;
+    };
+
+    if (text_box) {
+      // WinUI 3's default TextCommandBarFlyout fails to open inside unpackaged
+      // DesktopWindowXamlSource islands. Present an unconstrained MenuFlyout
+      // with OS-localized StandardUICommand labels and icons on ContextRequested
+      // so right-click, Shift+F10, and touch hold work without interfering with
+      // TextBox's built-in Ctrl+C/V/X/A/Z keyboard accelerators.
+      text_context_requested = text_box.ContextRequested(
+          winrt::auto_revoke,
+          [add_standard_item, has_clipboard_text](
+              const X::UIElement& sender, const X::Input::ContextRequestedEventArgs& args) {
+            auto box = sender.try_as<C::TextBox>();
+            if (!box || !box.XamlRoot()) return;
+            args.Handled(true);
+            Guard("TextBox.ContextRequested", [&] {
+              if (box.FocusState() == X::FocusState::Unfocused) {
+                box.Focus(X::FocusState::Pointer);
+              }
+              const bool read_only = box.IsReadOnly();
+              const bool has_selection = box.SelectionLength() > 0;
+              const bool has_text = !box.Text().empty();
+              const bool can_paste = !read_only && has_clipboard_text();
+
+              C::MenuFlyout flyout;
+              flyout.ShouldConstrainToRootBounds(false);
+              flyout.XamlRoot(box.XamlRoot());
+
+              add_standard_item(flyout, X::Input::StandardUICommandKind::Undo, L"Undo", L"Ctrl+Z",
+                                !read_only && box.CanUndo(), [box]() { box.Undo(); });
+              flyout.Items().Append(C::MenuFlyoutSeparator());
+              add_standard_item(flyout, X::Input::StandardUICommandKind::Cut, L"Cut", L"Ctrl+X",
+                                !read_only && has_selection,
+                                [box]() { box.CutSelectionToClipboard(); });
+              add_standard_item(flyout, X::Input::StandardUICommandKind::Copy, L"Copy", L"Ctrl+C",
+                                has_selection, [box]() { box.CopySelectionToClipboard(); });
+              add_standard_item(flyout, X::Input::StandardUICommandKind::Paste, L"Paste", L"Ctrl+V",
+                                can_paste, [box]() { box.PasteFromClipboard(); });
+              flyout.Items().Append(C::MenuFlyoutSeparator());
+              add_standard_item(flyout, X::Input::StandardUICommandKind::SelectAll, L"Select All",
+                                L"Ctrl+A", has_text, [box]() { box.SelectAll(); });
+
+              C::Primitives::FlyoutShowOptions options;
+              winrt::Windows::Foundation::Point pt{};
+              if (args.TryGetPosition(box, pt)) {
+                options.Position(pt);
+              }
+              options.ShowMode(C::Primitives::FlyoutShowMode::Standard);
+              flyout.ShowAt(box, options);
+            });
+          });
+    }
+
+    if (password_box) {
+      password_context_requested = password_box.ContextRequested(
+          winrt::auto_revoke,
+          [add_standard_item, has_clipboard_text](
+              const X::UIElement& sender, const X::Input::ContextRequestedEventArgs& args) {
+            auto box = sender.try_as<C::PasswordBox>();
+            if (!box || !box.XamlRoot()) return;
+            args.Handled(true);
+            Guard("PasswordBox.ContextRequested", [&] {
+              if (box.FocusState() == X::FocusState::Unfocused) {
+                box.Focus(X::FocusState::Pointer);
+              }
+              const bool can_paste = box.IsEnabled() && has_clipboard_text();
+              const bool has_text = !box.Password().empty();
+
+              C::MenuFlyout flyout;
+              flyout.ShouldConstrainToRootBounds(false);
+              flyout.XamlRoot(box.XamlRoot());
+
+              add_standard_item(flyout, X::Input::StandardUICommandKind::Paste, L"Paste", L"Ctrl+V",
+                                can_paste, [box]() { box.PasteFromClipboard(); });
+              add_standard_item(flyout, X::Input::StandardUICommandKind::SelectAll, L"Select All",
+                                L"Ctrl+A", has_text, [box]() { box.SelectAll(); });
+
+              C::Primitives::FlyoutShowOptions options;
+              winrt::Windows::Foundation::Point pt{};
+              if (args.TryGetPosition(box, pt)) {
+                options.Position(pt);
+              }
+              options.ShowMode(C::Primitives::FlyoutShowMode::Standard);
+              flyout.ShowAt(box, options);
+            });
+          });
     }
   }
 
@@ -1292,6 +1415,7 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
         s.field_host = s.element.as<C::Grid>();
         s.text_box = s.field_host.Children().GetAt(0).as<C::TextBox>();
         s.password_box = s.field_host.Children().GetAt(1).as<C::PasswordBox>();
+        s.InstallTextFieldContextMenus();
         break;
       case ViewKind::ImageView:
         s.image = s.element.as<C::Image>();
@@ -1333,6 +1457,8 @@ XamlView::~XamlView() {
   ObserveResize(false);
   s.CloseIsland();
   Guard("destroying a view", [&] {
+    s.text_context_requested.revoke();
+    s.password_context_requested.revoke();
     s.focus_when_loaded.revoke();
     s.shadow_when_loaded.revoke();
     s.borderless_loaded.revoke();

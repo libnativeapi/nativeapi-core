@@ -744,6 +744,112 @@ class Window::Impl {
   std::shared_ptr<WindowShape> input_shape_;
 };
 
+constexpr const char* kGtk4LastInputKey = "NativeAPIGtk4LastInput";
+
+struct Gtk4LastInputState {
+  GdkDevice* device = nullptr;
+  int button = 1;
+  double surface_x = 0.0;
+  double surface_y = 0.0;
+  guint32 timestamp = GDK_CURRENT_TIME;
+
+  ~Gtk4LastInputState() { SetDevice(nullptr); }
+
+  void SetDevice(GdkDevice* next) {
+    if (device == next) return;
+    if (device) {
+      g_object_remove_weak_pointer(G_OBJECT(device), reinterpret_cast<gpointer*>(&device));
+    }
+    device = next;
+    if (device) {
+      g_object_add_weak_pointer(G_OBJECT(device), reinterpret_cast<gpointer*>(&device));
+    }
+  }
+
+  static void OnPressed(GtkGestureClick* gesture, gint, gdouble x, gdouble y, gpointer data) {
+    auto* self = static_cast<Gtk4LastInputState*>(data);
+    if (!self) return;
+    GdkEvent* event = gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(gesture));
+    GdkDevice* dev = gtk_gesture_get_device(GTK_GESTURE(gesture));
+    if (!dev && event) {
+      dev = gdk_event_get_device(event);
+    }
+    self->SetDevice(dev);
+    self->button = static_cast<int>(gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture)));
+    self->timestamp =
+        event ? gdk_event_get_time(event)
+              : gtk_event_controller_get_current_event_time(GTK_EVENT_CONTROLLER(gesture));
+    double sx = x;
+    double sy = y;
+    if (!event || !gdk_event_get_position(event, &sx, &sy)) {
+      GtkWidget* widget = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
+      GtkNative* native = widget ? gtk_widget_get_native(widget) : nullptr;
+      double nx = 0.0;
+      double ny = 0.0;
+      if (native) {
+        gtk_native_get_surface_transform(native, &nx, &ny);
+      }
+      sx = x + nx;
+      sy = y + ny;
+    }
+    self->surface_x = sx;
+    self->surface_y = sy;
+  }
+};
+
+static void DestroyGtk4LastInputState(gpointer data) {
+  delete static_cast<Gtk4LastInputState*>(data);
+}
+
+static bool ResolveGtk4DragInput(GtkWidget* widget,
+                                 GdkSurface* surface,
+                                 GdkDevice** out_device,
+                                 int* out_button,
+                                 double* out_x,
+                                 double* out_y,
+                                 guint32* out_timestamp) {
+  auto* state = widget ? static_cast<Gtk4LastInputState*>(
+                             g_object_get_data(G_OBJECT(widget), kGtk4LastInputKey))
+                       : nullptr;
+  if (state && state->device) {
+    *out_device = state->device;
+    *out_button = state->button;
+    *out_x = state->surface_x;
+    *out_y = state->surface_y;
+    *out_timestamp = state->timestamp;
+    if (gdk_device_get_source(state->device) != GDK_SOURCE_TOUCHSCREEN) {
+      double px = 0.0;
+      double py = 0.0;
+      if (gdk_surface_get_device_position(surface, state->device, &px, &py, nullptr)) {
+        *out_x = px;
+        *out_y = py;
+      }
+    }
+    return true;
+  }
+
+  GdkDisplay* display = gdk_surface_get_display(surface);
+  GdkSeat* seat = display ? gdk_display_get_default_seat(display) : nullptr;
+  GdkDevice* dev = seat ? gdk_seat_get_pointer(seat) : nullptr;
+  if (!dev && seat) {
+    GList* touches = gdk_seat_get_devices(seat, GDK_SEAT_CAPABILITY_TOUCH);
+    if (touches) {
+      dev = GDK_DEVICE(touches->data);
+      g_list_free(touches);
+    }
+  }
+  if (!dev) return false;
+  double x = 0.0;
+  double y = 0.0;
+  gdk_surface_get_device_position(surface, dev, &x, &y, nullptr);
+  *out_device = dev;
+  *out_button = 1;
+  *out_x = x;
+  *out_y = y;
+  *out_timestamp = GDK_CURRENT_TIME;
+  return true;
+}
+
 static void RefreshGtk4Properties(GtkWidget* widget, GParamSpec*, gpointer) {
   if (!widget || !GTK_IS_WINDOW(widget) || gtk_widget_in_destruction(widget)) {
     return;
@@ -764,6 +870,16 @@ static void ObserveGtk4WindowProperties(GtkWidget* widget) {
                            "notify::fullscreened", "notify::transient-for", "notify::opacity"}) {
     g_signal_connect(widget, prop, G_CALLBACK(RefreshGtk4Properties), nullptr);
   }
+  auto* input_state = new Gtk4LastInputState();
+  g_object_set_data_full(G_OBJECT(widget), kGtk4LastInputKey, input_state,
+                         DestroyGtk4LastInputState);
+  GtkGesture* press_tracker = gtk_gesture_click_new();
+  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(press_tracker), 0);
+  gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(press_tracker),
+                                             GTK_PHASE_CAPTURE);
+  g_signal_connect(press_tracker, "pressed", G_CALLBACK(Gtk4LastInputState::OnPressed),
+                   input_state);
+  gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(press_tracker));
 }
 
 Window::Window() : Window(nullptr) {}
@@ -1674,23 +1790,28 @@ bool Window::PerformTitleBarDoubleClick() {
 void Window::StartDragging() {
   GdkSurface* surface = pimpl_->Surface();
   if (!surface || !GDK_IS_TOPLEVEL(surface) || !pimpl_->movable_) return;
-  GdkDisplay* display = gdk_surface_get_display(surface);
-  GdkSeat* seat = display ? gdk_display_get_default_seat(display) : nullptr;
-  GdkDevice* pointer = seat ? gdk_seat_get_pointer(seat) : nullptr;
-  if (!pointer) return;
+  GdkDevice* device = nullptr;
+  int button = 1;
   double x = 0.0;
   double y = 0.0;
-  gdk_surface_get_device_position(surface, pointer, &x, &y, nullptr);
-  gdk_toplevel_begin_move(GDK_TOPLEVEL(surface), pointer, 1, x, y, GDK_CURRENT_TIME);
+  guint32 timestamp = GDK_CURRENT_TIME;
+  if (!ResolveGtk4DragInput(pimpl_->widget_, surface, &device, &button, &x, &y, &timestamp)) {
+    return;
+  }
+  gdk_toplevel_begin_move(GDK_TOPLEVEL(surface), device, button, x, y, timestamp);
 }
 
 void Window::StartResizing(ResizeEdge edge) {
   GdkSurface* surface = pimpl_->Surface();
   if (!surface || !GDK_IS_TOPLEVEL(surface) || !IsResizable()) return;
-  GdkDisplay* display = gdk_surface_get_display(surface);
-  GdkSeat* seat = display ? gdk_display_get_default_seat(display) : nullptr;
-  GdkDevice* pointer = seat ? gdk_seat_get_pointer(seat) : nullptr;
-  if (!pointer) return;
+  GdkDevice* device = nullptr;
+  int button = 1;
+  double x = 0.0;
+  double y = 0.0;
+  guint32 timestamp = GDK_CURRENT_TIME;
+  if (!ResolveGtk4DragInput(pimpl_->widget_, surface, &device, &button, &x, &y, &timestamp)) {
+    return;
+  }
   GdkSurfaceEdge gdk_edge = GDK_SURFACE_EDGE_SOUTH_EAST;
   switch (edge) {
     case ResizeEdge::Top: gdk_edge = GDK_SURFACE_EDGE_NORTH; break;
@@ -1702,10 +1823,7 @@ void Window::StartResizing(ResizeEdge edge) {
     case ResizeEdge::BottomLeft: gdk_edge = GDK_SURFACE_EDGE_SOUTH_WEST; break;
     case ResizeEdge::BottomRight: gdk_edge = GDK_SURFACE_EDGE_SOUTH_EAST; break;
   }
-  double x = 0.0;
-  double y = 0.0;
-  gdk_surface_get_device_position(surface, pointer, &x, &y, nullptr);
-  gdk_toplevel_begin_resize(GDK_TOPLEVEL(surface), gdk_edge, pointer, 1, x, y, GDK_CURRENT_TIME);
+  gdk_toplevel_begin_resize(GDK_TOPLEVEL(surface), gdk_edge, device, button, x, y, timestamp);
 }
 
 void* Window::GetNativeObjectInternal() const { return pimpl_->widget_; }

@@ -55,6 +55,7 @@ struct View::Impl::Platform {
   GtkEventController* focus_controller = nullptr;
   GtkWidget* focus_controller_widget = nullptr;
   GtkGesture* click_gesture = nullptr;
+  GtkGesture* touch_drag_gesture = nullptr;
   GtkEventController* motion_controller = nullptr;
   GtkEventController* scroll_controller = nullptr;
   GtkEventController* key_controller = nullptr;

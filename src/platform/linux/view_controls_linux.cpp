@@ -77,6 +77,53 @@ GtkWidget* MakeEntry(const std::string& text, const Platform* platform) {
   return entry;
 }
 
+#if NATIVEAPI_GTK4
+/// GTK 4's GtkText (used by GtkEntry) attaches a touch-only GtkGestureLongPress
+/// to surface clipboard actions, whereas GtkTextView does not — leaving empty
+/// multiline inputs with no touch gesture to open the paste menu. Bridge that
+/// gap by triggering GtkTextView's built-in `menu.popup` action at the
+/// long-press point.
+void OnTextViewLongPress(GtkGestureLongPress* gesture,
+                         gdouble x,
+                         gdouble y,
+                         gpointer data) {
+  auto* text_view = GTK_TEXT_VIEW(data);
+  if (!text_view || !GTK_IS_TEXT_VIEW(text_view)) {
+    return;
+  }
+  GtkTextBuffer* buffer = gtk_text_view_get_buffer(text_view);
+  if (!gtk_text_view_get_editable(text_view) &&
+      (!buffer || gtk_text_buffer_get_char_count(buffer) == 0)) {
+    return;
+  }
+  gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+  gtk_widget_grab_focus(GTK_WIDGET(text_view));
+  if (buffer && !gtk_text_buffer_get_has_selection(buffer)) {
+    gint bx = 0;
+    gint by = 0;
+    gtk_text_view_window_to_buffer_coords(text_view, GTK_TEXT_WINDOW_WIDGET,
+                                          static_cast<gint>(std::lround(x)),
+                                          static_cast<gint>(std::lround(y)), &bx, &by);
+    GtkTextIter iter;
+    gtk_text_view_get_iter_at_location(text_view, &iter, bx, by);
+    gtk_text_buffer_place_cursor(buffer, &iter);
+  }
+  gtk_widget_activate_action(GTK_WIDGET(text_view), "menu.popup", nullptr);
+  // When the buffer is empty, GtkTextView's iter_location has width 0 so its
+  // default `menu.popup` visibility check skips `pointing_to`. Anchor the
+  // opened popover menu directly at the long-press point.
+  for (GtkWidget* child = gtk_widget_get_first_child(GTK_WIDGET(text_view)); child != nullptr;
+       child = gtk_widget_get_next_sibling(child)) {
+    if (GTK_IS_POPOVER_MENU(child) && gtk_widget_get_visible(child)) {
+      const GdkRectangle rect = {static_cast<int>(std::lround(x)),
+                                 static_cast<int>(std::lround(y)), 1, 1};
+      gtk_popover_set_pointing_to(GTK_POPOVER(child), &rect);
+      break;
+    }
+  }
+}
+#endif
+
 /// A multi-line field: a GtkTextView in a GtkScrolledWindow wrapped by a
 /// GtkOverlay so a pass-through label can render its placeholder text.
 GtkWidget* MakeTextView(const std::string& text,
@@ -119,6 +166,10 @@ GtkWidget* MakeTextView(const std::string& text,
     gtk_text_buffer_set_text(buffer, text.c_str(), -1);
   }
 #if NATIVEAPI_GTK4
+  GtkGesture* long_press = gtk_gesture_long_press_new();
+  gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(long_press), TRUE);
+  g_signal_connect(long_press, "pressed", G_CALLBACK(OnTextViewLongPress), view);
+  gtk_widget_add_controller(view, GTK_EVENT_CONTROLLER(long_press));
   gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled), view);
 #else
   gtk_container_add(GTK_CONTAINER(scrolled), view);

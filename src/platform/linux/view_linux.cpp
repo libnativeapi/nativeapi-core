@@ -821,6 +821,29 @@ void OnClickCancel(GtkGesture* gesture, GdkEventSequence*, gpointer data) {
                               impl->platform->last_root_y, mods));
 }
 
+void OnTouchDragUpdate(GtkGestureDrag* gesture,
+                       gdouble offset_x,
+                       gdouble offset_y,
+                       gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl->hit_test_visible) {
+    return;
+  }
+  double sx = 0.0;
+  double sy = 0.0;
+  if (!gtk_gesture_drag_get_start_point(gesture, &sx, &sy)) {
+    return;
+  }
+  double rx = 0.0, ry = 0.0;
+  ToRootCoordinates(impl, sx + offset_x, sy + offset_y, &rx, &ry);
+  impl->platform->last_root_x = rx;
+  impl->platform->last_root_y = ry;
+  const int mods = FromGdkModifiers(
+      gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(gesture)));
+  auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+  impl->Emit(ViewPointerEvent(impl->id, ViewPointerEventKind::Move, rx, ry, mods));
+}
+
 void OnMotionEnter(GtkEventControllerMotion* controller, gdouble x, gdouble y, gpointer data) {
   auto* impl = static_cast<Impl*>(data);
   if (!impl->hit_test_visible) {
@@ -1287,6 +1310,18 @@ void View::Impl::Platform::HookControl() {
   g_signal_connect(click_gesture, "cancel", G_CALLBACK(OnClickCancel), impl);
   gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(click_gesture));
 
+  // GtkEventControllerMotion only receives pointer motion, not GDK_TOUCH_UPDATE.
+  // Observe touch drags passively so DragGesture (e.g. window header dragging
+  // and splitters) receives Move events on touchscreens.
+  touch_drag_gesture = gtk_gesture_drag_new();
+  gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(touch_drag_gesture), TRUE);
+  if (impl->is_root) {
+    gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(touch_drag_gesture),
+                                               GTK_PHASE_CAPTURE);
+  }
+  g_signal_connect(touch_drag_gesture, "drag-update", G_CALLBACK(OnTouchDragUpdate), impl);
+  gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(touch_drag_gesture));
+
   motion_controller = gtk_event_controller_motion_new();
   g_signal_connect(motion_controller, "enter", G_CALLBACK(OnMotionEnter), impl);
   g_signal_connect(motion_controller, "motion", G_CALLBACK(OnMotionMove), impl);
@@ -1354,6 +1389,10 @@ void View::Impl::Platform::UnhookControl() {
     if (click_gesture && GTK_IS_EVENT_CONTROLLER(click_gesture)) {
       gtk_widget_remove_controller(input_controller_widget, GTK_EVENT_CONTROLLER(click_gesture));
     }
+    if (touch_drag_gesture && GTK_IS_EVENT_CONTROLLER(touch_drag_gesture)) {
+      gtk_widget_remove_controller(input_controller_widget,
+                                   GTK_EVENT_CONTROLLER(touch_drag_gesture));
+    }
     if (motion_controller && GTK_IS_EVENT_CONTROLLER(motion_controller)) {
       gtk_widget_remove_controller(input_controller_widget, motion_controller);
     }
@@ -1365,6 +1404,7 @@ void View::Impl::Platform::UnhookControl() {
     }
   }
   click_gesture = nullptr;
+  touch_drag_gesture = nullptr;
   motion_controller = nullptr;
   scroll_controller = nullptr;
   key_controller = nullptr;
