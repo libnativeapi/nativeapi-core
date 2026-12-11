@@ -211,6 +211,7 @@ class Application::Impl {
   }
 
   bool SetBrightness(Brightness brightness) {
+    brightness_override_ = brightness;
 #if NATIVEAPI_GTK4
     linux_gtk::TryInitLibadwaita();
     if (linux_gtk::HasLibadwaita()) {
@@ -319,6 +320,7 @@ class Application::Impl {
   }
 
   Brightness GetSystemBrightness() const {
+    bool portal_answered_no_preference = false;
     if (GDBusConnection* bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr)) {
       GVariant* reply = g_dbus_connection_call_sync(
           bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
@@ -344,6 +346,10 @@ class Application::Impl {
             if (scheme == 2) {
               return Brightness::Light;
             }
+            // GNOME/Ubuntu reports 0 ("no preference") for its standard light
+            // mode; only fall back to the desktop GTK theme name below and
+            // never to app-applied gtk-application-prefer-dark-theme.
+            portal_answered_no_preference = true;
           } else {
             if (inner) {
               g_variant_unref(inner);
@@ -359,12 +365,14 @@ class Application::Impl {
 
     GtkSettings* settings = gtk_settings_get_default();
     if (!settings) {
-      return Brightness::System;
+      return portal_answered_no_preference ? Brightness::Light : Brightness::System;
     }
-    gboolean prefer_dark = FALSE;
-    g_object_get(settings, "gtk-application-prefer-dark-theme", &prefer_dark, nullptr);
-    if (prefer_dark) {
-      return Brightness::Dark;
+    if (!portal_answered_no_preference && brightness_override_ == Brightness::System) {
+      gboolean prefer_dark = FALSE;
+      g_object_get(settings, "gtk-application-prefer-dark-theme", &prefer_dark, nullptr);
+      if (prefer_dark) {
+        return Brightness::Dark;
+      }
     }
     const std::string& effective_theme = original_theme_name_;
     if (!effective_theme.empty()) {
@@ -507,6 +515,7 @@ class Application::Impl {
   long long launcher_count_ = 0;
   bool launcher_count_visible_ = false;
   std::string original_theme_name_;
+  Brightness brightness_override_ = Brightness::System;
   GDBusConnection* portal_bus_ = nullptr;
   guint portal_signal_id_ = 0;
   Brightness last_system_brightness_ = Brightness::System;
