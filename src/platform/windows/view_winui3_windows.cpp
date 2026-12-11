@@ -9,9 +9,13 @@
 using std::max;
 using std::min;
 #include <gdiplus.h>
+#include <d3d11.h>
+#include <dxgi.h>
 #include <dwmapi.h>
 // clang-format on
 #undef GetCurrentTime
+
+#pragma comment(lib, "d3d11.lib")
 
 #include <cmath>
 #include <cstring>
@@ -21,6 +25,7 @@ using std::min;
 #include <unordered_map>
 #include <vector>
 
+#include <winrt/Microsoft.Graphics.DirectX.h>
 #include <winrt/Microsoft.UI.Composition.h>
 #include <winrt/Microsoft.UI.Content.h>
 #include <winrt/Microsoft.UI.Dispatching.h>
@@ -409,6 +414,196 @@ struct MeasureTextBlockCache {
   }
 };
 
+struct __declspec(uuid("FAB19398-6D19-4D8A-B752-8F096C396069"))
+    INativeCompositorInterop : IUnknown {
+  virtual HRESULT __stdcall CreateGraphicsDevice(IUnknown* renderingDevice, void** result) = 0;
+};
+
+struct __declspec(uuid("2D6355C2-AD57-4EAE-92E4-4C3EFF65D578"))
+    INativeCompositionDrawingSurfaceInterop : IUnknown {
+  virtual HRESULT __stdcall BeginDraw(const RECT* updateRect,
+                                      REFIID iid,
+                                      void** updateObject,
+                                      POINT* updateOffset) = 0;
+  virtual HRESULT __stdcall EndDraw() = 0;
+  virtual HRESULT __stdcall Resize(SIZE sizePixels) = 0;
+  virtual HRESULT __stdcall Scroll(const RECT* scrollRect,
+                                   const RECT* clipRect,
+                                   int offsetX,
+                                   int offsetY) = 0;
+  virtual HRESULT __stdcall ResumeDraw() = 0;
+  virtual HRESULT __stdcall SuspendDraw() = 0;
+};
+
+struct RoundedShadowMaskCache;
+thread_local RoundedShadowMaskCache* g_rounded_shadow_mask_cache = nullptr;
+
+// Microsoft.UI.Composition.DropShadow.Mask ignores CompositionVisualSurface;
+// it requires a Shape/TextBlock/Image alpha mask or a CompositionDrawingSurface
+// (optionally wrapped in CompositionNineGridBrush). We draw one 66x66 white
+// rounded-rect alpha mask (corner radius 32, 2px stretchable center) into a
+// shared CompositionDrawingSurface per Compositor and 9-grid scale its corners
+// to each view's exact corner radius.
+struct RoundedShadowMaskCache {
+  static constexpr int kMaskSize = 66;
+  static constexpr float kMaskRadius = 32.0f;
+
+  winrt::Microsoft::UI::Composition::Compositor compositor{nullptr};
+  winrt::com_ptr<ID3D11Device> d3d_device;
+  winrt::com_ptr<ID3D11DeviceContext> d3d_context;
+  winrt::Microsoft::UI::Composition::CompositionGraphicsDevice graphics_device{nullptr};
+  winrt::Microsoft::UI::Composition::CompositionDrawingSurface surface{nullptr};
+  winrt::Microsoft::UI::Composition::CompositionSurfaceBrush brush{nullptr};
+
+  RoundedShadowMaskCache() { g_rounded_shadow_mask_cache = this; }
+  ~RoundedShadowMaskCache() {
+    g_rounded_shadow_mask_cache = nullptr;
+    APTTYPE apt{};
+    APTTYPEQUALIFIER qual{};
+    if (FAILED(CoGetApartmentType(&apt, &qual))) {
+      if (brush) (void)winrt::detach_abi(brush);
+      if (surface) (void)winrt::detach_abi(surface);
+      if (graphics_device) (void)winrt::detach_abi(graphics_device);
+      if (compositor) (void)winrt::detach_abi(compositor);
+      (void)d3d_context.detach();
+      (void)d3d_device.detach();
+      return;
+    }
+    Clear();
+  }
+
+  void Clear() {
+    if (brush) {
+      brush.Surface(nullptr);
+      brush.Close();
+      brush = nullptr;
+    }
+    surface = nullptr;
+    if (graphics_device) {
+      graphics_device.Close();
+      graphics_device = nullptr;
+    }
+    compositor = nullptr;
+    d3d_context = nullptr;
+    d3d_device = nullptr;
+  }
+
+  winrt::Microsoft::UI::Composition::CompositionSurfaceBrush GetBrush(
+      const winrt::Microsoft::UI::Composition::Compositor& target) {
+    if (!target) return nullptr;
+    if (brush && compositor == target) {
+      return brush;
+    }
+    Clear();
+
+    winrt::com_ptr<ID3D11Device> dev;
+    winrt::com_ptr<ID3D11DeviceContext> ctx;
+    const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0,
+                                   D3D11_SDK_VERSION, dev.put(), nullptr, ctx.put());
+    if (FAILED(hr)) {
+      hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, nullptr, 0,
+                             D3D11_SDK_VERSION, dev.put(), nullptr, ctx.put());
+    }
+    if (FAILED(hr) || !dev || !ctx) {
+      NATIVEAPI_LOG_WARN("View", "WinUI3 rounded shadow mask D3D11CreateDevice failed: hr=0x"
+                                     << std::hex << static_cast<uint32_t>(hr) << std::dec);
+      return nullptr;
+    }
+
+    auto dxgi = dev.try_as<IDXGIDevice>();
+    auto comp_interop = target.try_as<INativeCompositorInterop>();
+    if (!dxgi || !comp_interop) {
+      NATIVEAPI_LOG_WARN("View", "WinUI3 rounded shadow mask missing DXGI/Compositor interop");
+      return nullptr;
+    }
+
+    void* raw_gfx = nullptr;
+    hr = comp_interop->CreateGraphicsDevice(dxgi.get(), &raw_gfx);
+    if (FAILED(hr) || !raw_gfx) {
+      NATIVEAPI_LOG_WARN("View", "WinUI3 CreateGraphicsDevice failed: hr=0x"
+                                     << std::hex << static_cast<uint32_t>(hr) << std::dec);
+      return nullptr;
+    }
+    winrt::Microsoft::UI::Composition::CompositionGraphicsDevice gfx{nullptr};
+    winrt::attach_abi(gfx, raw_gfx);
+
+    auto draw_surface = gfx.CreateDrawingSurface(
+        winrt::Windows::Foundation::Size{static_cast<float>(kMaskSize),
+                                         static_cast<float>(kMaskSize)},
+        winrt::Microsoft::Graphics::DirectX::DirectXPixelFormat::B8G8R8A8UIntNormalized,
+        winrt::Microsoft::Graphics::DirectX::DirectXAlphaMode::Premultiplied);
+    auto surf_interop = draw_surface.try_as<INativeCompositionDrawingSurfaceInterop>();
+    if (!surf_interop) {
+      NATIVEAPI_LOG_WARN("View", "WinUI3 rounded shadow mask missing DrawingSurface interop");
+      return nullptr;
+    }
+
+    std::vector<uint8_t> pixels(static_cast<size_t>(kMaskSize) * kMaskSize * 4, 0);
+    const float lo = kMaskRadius;
+    const float hi = static_cast<float>(kMaskSize) - kMaskRadius;
+    for (int y = 0; y < kMaskSize; ++y) {
+      const float py = static_cast<float>(y) + 0.5f;
+      const float dy = (std::max)(0.0f, (std::max)(lo - py, py - hi));
+      for (int x = 0; x < kMaskSize; ++x) {
+        const float px = static_cast<float>(x) + 0.5f;
+        const float dx = (std::max)(0.0f, (std::max)(lo - px, px - hi));
+        const float dist = std::sqrt(dx * dx + dy * dy);
+        const float coverage = (std::clamp)(kMaskRadius - dist + 0.5f, 0.0f, 1.0f);
+        const uint8_t a = static_cast<uint8_t>(std::lround(coverage * 255.0f));
+        const size_t idx = (static_cast<size_t>(y) * kMaskSize + static_cast<size_t>(x)) * 4;
+        pixels[idx + 0] = a;
+        pixels[idx + 1] = a;
+        pixels[idx + 2] = a;
+        pixels[idx + 3] = a;
+      }
+    }
+
+    winrt::com_ptr<IDXGISurface> dxgi_surface;
+    POINT offset{};
+    hr = surf_interop->BeginDraw(nullptr, __uuidof(IDXGISurface), dxgi_surface.put_void(), &offset);
+    if (FAILED(hr) || !dxgi_surface) {
+      NATIVEAPI_LOG_WARN("View", "WinUI3 rounded shadow mask BeginDraw failed: hr=0x"
+                                     << std::hex << static_cast<uint32_t>(hr) << std::dec);
+      return nullptr;
+    }
+    auto tex = dxgi_surface.try_as<ID3D11Texture2D>();
+    if (tex) {
+      D3D11_BOX box{static_cast<UINT>(offset.x),
+                    static_cast<UINT>(offset.y),
+                    0,
+                    static_cast<UINT>(offset.x + kMaskSize),
+                    static_cast<UINT>(offset.y + kMaskSize),
+                    1};
+      ctx->UpdateSubresource(tex.get(), 0, &box, pixels.data(), kMaskSize * 4, 0);
+      ctx->Flush();
+    }
+    const HRESULT end_hr = surf_interop->EndDraw();
+    if (!tex || FAILED(end_hr)) {
+      NATIVEAPI_LOG_WARN("View", "WinUI3 rounded shadow mask EndDraw failed: hr=0x"
+                                     << std::hex << static_cast<uint32_t>(end_hr) << std::dec);
+      return nullptr;
+    }
+
+    auto surface_brush = target.CreateSurfaceBrush(draw_surface);
+    surface_brush.Stretch(winrt::Microsoft::UI::Composition::CompositionStretch::Fill);
+
+    compositor = target;
+    d3d_device = std::move(dev);
+    d3d_context = std::move(ctx);
+    graphics_device = std::move(gfx);
+    surface = std::move(draw_surface);
+    brush = surface_brush;
+    return brush;
+  }
+};
+
+winrt::Microsoft::UI::Composition::CompositionSurfaceBrush GetRoundedShadowMaskBrush(
+    const winrt::Microsoft::UI::Composition::Compositor& compositor) {
+  thread_local RoundedShadowMaskCache cache;
+  return cache.GetBrush(compositor);
+}
+
 void ClearWinUI3Caches() {
   if (g_brush_cache) {
     g_brush_cache->entries.clear();
@@ -418,6 +613,9 @@ void ClearWinUI3Caches() {
   }
   if (g_measure_text_cache) {
     g_measure_text_cache->Clear();
+  }
+  if (g_rounded_shadow_mask_cache) {
+    g_rounded_shadow_mask_cache->Clear();
   }
 #ifndef NATIVEAPI_EXCLUDE_CANVAS_VIEW
   ClearWinUI3CanvasBrushCache();
@@ -519,11 +717,8 @@ struct XamlView::State {
   uint8_t container_bg_alpha = 0;
   winrt::Microsoft::UI::Composition::DropShadow drop_shadow{nullptr};
   winrt::Microsoft::UI::Composition::SpriteVisual shadow_visual{nullptr};
-  winrt::Microsoft::UI::Composition::ShapeVisual shadow_mask_visual{nullptr};
-  winrt::Microsoft::UI::Composition::CompositionVisualSurface shadow_mask_surface{nullptr};
-  winrt::Microsoft::UI::Composition::CompositionSurfaceBrush shadow_mask_brush{nullptr};
-  double shadow_mask_w = -1.0;
-  double shadow_mask_h = -1.0;
+  winrt::Microsoft::UI::Composition::CompositionNineGridBrush shadow_mask_nine_grid{nullptr};
+  winrt::Microsoft::UI::Composition::CompositionSurfaceBrush shadow_mask_source{nullptr};
   double shadow_mask_r = -1.0;
   bool shadow_mask_is_rounded = false;
   bool perf_has_drop_shadow = false;
@@ -867,23 +1062,12 @@ struct XamlView::State {
     if (drop_shadow) {
       drop_shadow.Mask(nullptr);
     }
-    if (shadow_mask_brush) {
-      shadow_mask_brush.Surface(nullptr);
-      shadow_mask_brush.Close();
-      shadow_mask_brush = nullptr;
+    if (shadow_mask_nine_grid) {
+      shadow_mask_nine_grid.Source(nullptr);
+      shadow_mask_nine_grid.Close();
+      shadow_mask_nine_grid = nullptr;
     }
-    if (shadow_mask_surface) {
-      shadow_mask_surface.SourceVisual(nullptr);
-      shadow_mask_surface.Close();
-      shadow_mask_surface = nullptr;
-    }
-    if (shadow_mask_visual) {
-      shadow_mask_visual.Shapes().Clear();
-      shadow_mask_visual.Close();
-      shadow_mask_visual = nullptr;
-    }
-    shadow_mask_w = -1.0;
-    shadow_mask_h = -1.0;
+    shadow_mask_source = nullptr;
     shadow_mask_r = -1.0;
     shadow_mask_is_rounded = false;
   }
@@ -1002,30 +1186,27 @@ struct XamlView::State {
     if (!mask && corner_radius > 0.0) {
       const float r = static_cast<float>(
           (std::min)(corner_radius, (std::min)(w, h) * 0.5));
-      if (shadow_mask_is_rounded && shadow_mask_brush && shadow_mask_w == w &&
-          shadow_mask_h == h && shadow_mask_r == r) {
-        mask = shadow_mask_brush;
-      } else {
-        created_mask_surface = true;
+      auto shared_brush = GetRoundedShadowMaskBrush(compositor);
+      if (shared_brush) {
+        if (!shadow_mask_nine_grid || shadow_mask_source != shared_brush) {
+          created_mask_surface = true;
+          ClearShadowMask();
+          shadow_mask_nine_grid = compositor.CreateNineGridBrush();
+          shadow_mask_nine_grid.Source(shared_brush);
+          shadow_mask_nine_grid.SetInsets(RoundedShadowMaskCache::kMaskRadius);
+          shadow_mask_nine_grid.IsCenterHollow(false);
+          shadow_mask_source = shared_brush;
+          shadow_mask_is_rounded = true;
+        }
+        if (shadow_mask_r != r) {
+          const float inset_scale =
+              (std::max)(0.001f, r / RoundedShadowMaskCache::kMaskRadius);
+          shadow_mask_nine_grid.SetInsetScales(inset_scale);
+          shadow_mask_r = r;
+        }
+        mask = shadow_mask_nine_grid;
+      } else if (shadow_mask_is_rounded) {
         ClearShadowMask();
-        auto geom = compositor.CreateRoundedRectangleGeometry();
-        geom.Size({fw, fh});
-        geom.CornerRadius({r, r});
-        auto shape = compositor.CreateSpriteShape();
-        shape.Geometry(geom);
-        shape.FillBrush(compositor.CreateColorBrush(winrt::Windows::UI::Color{255, 255, 255, 255}));
-        shadow_mask_visual = compositor.CreateShapeVisual();
-        shadow_mask_visual.Size({fw, fh});
-        shadow_mask_visual.Shapes().Append(shape);
-        shadow_mask_surface = compositor.CreateVisualSurface();
-        shadow_mask_surface.SourceVisual(shadow_mask_visual);
-        shadow_mask_surface.SourceSize({fw, fh});
-        shadow_mask_brush = compositor.CreateSurfaceBrush(shadow_mask_surface);
-        shadow_mask_w = w;
-        shadow_mask_h = h;
-        shadow_mask_r = r;
-        shadow_mask_is_rounded = true;
-        mask = shadow_mask_brush;
       }
     } else if (shadow_mask_is_rounded) {
       ClearShadowMask();
