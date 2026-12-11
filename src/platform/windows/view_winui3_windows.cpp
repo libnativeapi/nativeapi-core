@@ -191,21 +191,26 @@ int64_t InvalidateSubtree(X::DependencyObject const& root, int depth = 0) {
   return visited;
 }
 
-X::Shapes::Path FindChildShapePath(X::DependencyObject const& root, int depth = 0) {
+X::Shapes::Path FindChildShapePath(X::DependencyObject const& root,
+                                   bool require_fill = false,
+                                   int depth = 0) {
   if (!root || depth > 4) return nullptr;
   if (auto path = root.try_as<X::Shapes::Path>()) {
-    return path;
+    if (!require_fill || path.Fill() != nullptr) {
+      return path;
+    }
+    return nullptr;
   }
   if (auto panel = root.try_as<C::Panel>()) {
     for (auto const& child : panel.Children()) {
-      if (auto found = FindChildShapePath(child, depth + 1)) {
+      if (auto found = FindChildShapePath(child, require_fill, depth + 1)) {
         return found;
       }
     }
     return nullptr;
   }
   if (auto border = root.try_as<C::Border>()) {
-    return FindChildShapePath(border.Child(), depth + 1);
+    return FindChildShapePath(border.Child(), require_fill, depth + 1);
   }
   return nullptr;
 }
@@ -958,6 +963,10 @@ struct XamlView::State {
 
     auto host_visual = H::ElementCompositionPreview::GetElementVisual(shadow_host);
     auto compositor = host_visual.Compositor();
+    if ((shadow_visual && shadow_visual.Compositor() != compositor) ||
+        (drop_shadow && drop_shadow.Compositor() != compositor)) {
+      ClearCompositionShadow();
+    }
     if (!drop_shadow) {
       drop_shadow = compositor.CreateDropShadow();
       if (!perf_has_drop_shadow) {
@@ -981,8 +990,11 @@ struct XamlView::State {
       if (auto path = FindChildShapePath(element)) {
         mask = path.GetAlphaMask();
       }
-    } else if (container_bg_alpha == 0 && canvas) {
-      if (auto path = FindChildShapePath(canvas)) {
+    } else if (container_bg_alpha == 0 && corner_radius <= 0.0 && canvas) {
+      // Only borrow a child shape's alpha mask when this container has no
+      // rounded silhouette of its own and the path is filled; a hollow
+      // strokeBorder overlay path must never replace a rounded box shadow.
+      if (auto path = FindChildShapePath(canvas, /*require_fill=*/true)) {
         mask = path.GetAlphaMask();
       }
     }
@@ -1030,7 +1042,12 @@ struct XamlView::State {
       State* self = this;
       shadow_when_loaded = element.Loaded(winrt::auto_revoke, [self](auto&&, auto&&) {
         self->shadow_when_loaded.revoke();
-        Guard("RefreshShadow.Loaded", [self] { self->RefreshShadow(); });
+        Guard("RefreshShadow.Loaded", [self] {
+          // Rebuild any CompositionVisualSurface mask created while detached so
+          // the live DesktopWindowXamlSource compositor renders it reliably.
+          self->ClearShadowMask();
+          self->RefreshShadow();
+        });
       });
     }
   }
