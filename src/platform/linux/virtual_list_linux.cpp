@@ -86,11 +86,22 @@ void SyncUnallocatedAdjustment(GtkWidget* scrolled,
   if (!adj || IsWidgetAllocated(scrolled)) {
     return;
   }
-  const double upper = std::max(std::max(0.0, content_extent), std::max(0.0, page_extent));
-  const double max_v = std::max(0.0, upper - std::max(0.0, page_extent));
+  const double page = std::max(0.0, page_extent);
+  const double upper = std::max(std::max(0.0, content_extent), page);
+  const double max_v = std::max(0.0, upper - page);
   const double value = std::clamp(gtk_adjustment_get_value(adj), 0.0, max_v);
-  gtk_adjustment_configure(adj, value, 0.0, upper, 16.0, std::max(16.0, page_extent * 0.9),
-                           std::max(0.0, page_extent));
+  const double step_inc = 16.0;
+  const double page_inc = std::max(16.0, page * 0.9);
+  auto same = [](double a, double b) { return std::fabs(a - b) <= 1e-6; };
+  if (same(gtk_adjustment_get_value(adj), value) &&
+      same(gtk_adjustment_get_lower(adj), 0.0) &&
+      same(gtk_adjustment_get_upper(adj), upper) &&
+      same(gtk_adjustment_get_step_increment(adj), step_inc) &&
+      same(gtk_adjustment_get_page_increment(adj), page_inc) &&
+      same(gtk_adjustment_get_page_size(adj), page)) {
+    return;
+  }
+  gtk_adjustment_configure(adj, value, 0.0, upper, step_inc, page_inc, page);
 }
 
 void SyncHostFixedSize(VirtualList* self,
