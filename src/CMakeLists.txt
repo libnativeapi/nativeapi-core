@@ -139,7 +139,8 @@ elseif(APPLE)
     target_link_libraries(nativeapi PUBLIC "-framework QuartzCore")
     target_link_libraries(nativeapi PUBLIC "-framework Carbon")
     target_link_libraries(nativeapi PUBLIC "-framework IOKit")
-    target_link_libraries(nativeapi PUBLIC "-weak_framework ServiceManagement")
+    target_link_libraries(nativeapi PUBLIC "-weak_framework ServiceManagement"
+      "-weak_framework UniformTypeIdentifiers")
     target_compile_options(nativeapi PRIVATE "-x" "objective-c++")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     # Full Preferences enumeration/flush requires API 23; display queries use

@@ -100,6 +100,102 @@ bool native_file_dialog_set_suggested_file_name(native_file_dialog_t file_dialog
   }
 }
 
+bool native_file_dialog_set_prompt(native_file_dialog_t file_dialog, const char* prompt) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::FileDialog>(file_dialog);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->SetPrompt(std::string(prompt ? prompt : ""));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_set_prompt: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_set_prompt: unexpected exception");
+    return false;
+  }
+}
+
+char* native_file_dialog_get_prompt(native_file_dialog_t file_dialog) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::FileDialog>(file_dialog);
+  if (!self) {
+    return nullptr;
+  }
+  try {
+    return to_c_str(self->GetPrompt());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_get_prompt: unexpected exception: " << e.what());
+    return nullptr;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_get_prompt: unexpected exception");
+    return nullptr;
+  }
+}
+
+bool native_file_dialog_set_message(native_file_dialog_t file_dialog, const char* message) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::FileDialog>(file_dialog);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->SetMessage(std::string(message ? message : ""));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_set_message: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_set_message: unexpected exception");
+    return false;
+  }
+}
+
+char* native_file_dialog_get_message(native_file_dialog_t file_dialog) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::FileDialog>(file_dialog);
+  if (!self) {
+    return nullptr;
+  }
+  try {
+    return to_c_str(self->GetMessage());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_get_message: unexpected exception: " << e.what());
+    return nullptr;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_get_message: unexpected exception");
+    return nullptr;
+  }
+}
+
+bool native_file_dialog_set_can_create_directories(native_file_dialog_t file_dialog, bool can_create_directories) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::FileDialog>(file_dialog);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->SetCanCreateDirectories(can_create_directories);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_set_can_create_directories: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_set_can_create_directories: unexpected exception");
+    return false;
+  }
+}
+
+bool native_file_dialog_get_can_create_directories(native_file_dialog_t file_dialog) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::FileDialog>(file_dialog);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->GetCanCreateDirectories();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_get_can_create_directories: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_get_can_create_directories: unexpected exception");
+    return false;
+  }
+}
+
 native_dialog_modality_t native_file_dialog_get_modality(native_file_dialog_t file_dialog) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::FileDialog>(file_dialog);
   if (!self) {

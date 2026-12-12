@@ -88,6 +88,7 @@ bool FileDialog::Impl::Open() {
     if (mode == FileDialogMode::SelectFolder) {
       P::FolderPicker picker;
       prepare(picker);
+      if (!prompt.empty()) picker.CommitButtonText(winrt::to_hstring(prompt));
       picker.FileTypeFilter().Append(L"*");
       auto operation = picker.PickSingleFolderAsync();
       wait(operation);
@@ -95,6 +96,7 @@ bool FileDialog::Impl::Open() {
     } else if (mode == FileDialogMode::SaveFile) {
       P::FileSavePicker picker;
       prepare(picker);
+      if (!prompt.empty()) picker.CommitButtonText(winrt::to_hstring(prompt));
       auto types = winrt::single_threaded_vector<winrt::hstring>();
       if (extensions.empty()) types.Append(L".txt");
       for (const auto& ext : extensions) types.Append(winrt::to_hstring(ext));
@@ -106,6 +108,7 @@ bool FileDialog::Impl::Open() {
     } else {
       P::FileOpenPicker picker;
       prepare(picker);
+      if (!prompt.empty()) picker.CommitButtonText(winrt::to_hstring(prompt));
       if (extensions.empty()) picker.FileTypeFilter().Append(L"*");
       for (const auto& ext : extensions) picker.FileTypeFilter().Append(winrt::to_hstring(ext));
       if (mode == FileDialogMode::OpenFiles) {
@@ -149,6 +152,7 @@ bool FileDialog::Impl::Open() {
         Check(dialog->SetDefaultExtension(StringToWString(extensions.front().substr(1)).c_str()));
     }
     if (!suggested_name.empty()) Check(dialog->SetFileName(StringToWString(suggested_name).c_str()));
+    if (!prompt.empty()) Check(dialog->SetOkButtonLabel(StringToWString(prompt).c_str()));
     cancel = [dialog, thread] {
       if (GetCurrentThreadId() != thread) return false;
       // Show can dispatch callbacks before its native dialog is ready. Wait

@@ -755,6 +755,12 @@ if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   target_link_libraries(message_dialog_macos_sheet_test PRIVATE nativeapi "-framework Cocoa")
   add_test(NAME message_dialog_macos_sheet_test COMMAND message_dialog_macos_sheet_test)
   set_tests_properties(message_dialog_macos_sheet_test PROPERTIES TIMEOUT 15)
+  add_executable(file_dialog_macos_test file_dialog_macos_test.mm)
+  target_compile_options(file_dialog_macos_test PRIVATE -fobjc-arc)
+  target_link_libraries(file_dialog_macos_test PRIVATE nativeapi "-framework Cocoa"
+    "-weak_framework UniformTypeIdentifiers")
+  add_test(NAME file_dialog_macos_test COMMAND file_dialog_macos_test)
+  set_tests_properties(file_dialog_macos_test PROPERTIES TIMEOUT 20)
 endif()
 
 if(WIN32)

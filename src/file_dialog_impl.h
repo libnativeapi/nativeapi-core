@@ -6,7 +6,10 @@
 namespace nativeapi {
 class FileDialog::Impl {
  public:
-  explicit Impl(FileDialogMode value) : mode(value) {
+  explicit Impl(FileDialogMode value)
+      : mode(value),
+        can_create_directories(value == FileDialogMode::SaveFile ||
+                               value == FileDialogMode::SelectFolder) {
     if (mode == FileDialogMode::SaveFile)
       extensions = {".txt"};
   }
@@ -19,6 +22,9 @@ class FileDialog::Impl {
   std::shared_ptr<Window> parent;
   std::vector<std::string> extensions;
   std::string suggested_name;
+  std::string prompt;
+  std::string message;
+  bool can_create_directories = false;
   std::vector<std::string> paths;
   std::string error;
   // Public callers use this gate; platform implementations own `open` while

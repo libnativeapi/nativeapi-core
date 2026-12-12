@@ -33,6 +33,40 @@ bool FileDialog::SetSuggestedFileName(const std::string& name) {
   pimpl_->suggested_name = name;
   return true;
 }
+bool FileDialog::SetPrompt(const std::string& prompt) {
+  std::lock_guard<std::mutex> lock(pimpl_->state_mutex);
+  if (pimpl_->opening || prompt.find_first_of("\r\n") != std::string::npos ||
+      prompt.find('\0') != std::string::npos)
+    return false;
+  pimpl_->prompt = prompt;
+  return true;
+}
+std::string FileDialog::GetPrompt() const {
+  std::lock_guard<std::mutex> lock(pimpl_->state_mutex);
+  return pimpl_->prompt;
+}
+bool FileDialog::SetMessage(const std::string& message) {
+  std::lock_guard<std::mutex> lock(pimpl_->state_mutex);
+  if (pimpl_->opening || message.find('\0') != std::string::npos)
+    return false;
+  pimpl_->message = message;
+  return true;
+}
+std::string FileDialog::GetMessage() const {
+  std::lock_guard<std::mutex> lock(pimpl_->state_mutex);
+  return pimpl_->message;
+}
+bool FileDialog::SetCanCreateDirectories(bool can_create_directories) {
+  std::lock_guard<std::mutex> lock(pimpl_->state_mutex);
+  if (pimpl_->opening)
+    return false;
+  pimpl_->can_create_directories = can_create_directories;
+  return true;
+}
+bool FileDialog::GetCanCreateDirectories() const {
+  std::lock_guard<std::mutex> lock(pimpl_->state_mutex);
+  return pimpl_->can_create_directories;
+}
 DialogModality FileDialog::GetModality() const {
   std::lock_guard<std::mutex> lock(pimpl_->state_mutex);
   return pimpl_->modality;

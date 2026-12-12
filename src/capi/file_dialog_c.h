@@ -67,6 +67,26 @@ FFI_PLUGIN_EXPORT
 bool native_file_dialog_set_suggested_file_name(native_file_dialog_t file_dialog, const char* name);
 
 FFI_PLUGIN_EXPORT
+bool native_file_dialog_set_prompt(native_file_dialog_t file_dialog, const char* prompt);
+
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_file_dialog_get_prompt(native_file_dialog_t file_dialog);
+
+FFI_PLUGIN_EXPORT
+bool native_file_dialog_set_message(native_file_dialog_t file_dialog, const char* message);
+
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_file_dialog_get_message(native_file_dialog_t file_dialog);
+
+FFI_PLUGIN_EXPORT
+bool native_file_dialog_set_can_create_directories(native_file_dialog_t file_dialog, bool can_create_directories);
+
+FFI_PLUGIN_EXPORT
+bool native_file_dialog_get_can_create_directories(native_file_dialog_t file_dialog);
+
+FFI_PLUGIN_EXPORT
 native_dialog_modality_t native_file_dialog_get_modality(native_file_dialog_t file_dialog);
 
 FFI_PLUGIN_EXPORT

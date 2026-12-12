@@ -78,6 +78,7 @@ bool FileDialog::Impl::Open() {
     title = "Select Folder";
   }
   gtk_file_dialog_set_title(dialog, title);
+  if (!prompt.empty()) gtk_file_dialog_set_accept_label(dialog, prompt.c_str());
 
   if (mode == FileDialogMode::SaveFile) {
     std::string name = suggested_name;
@@ -222,11 +223,15 @@ bool FileDialog::Impl::Open() {
     title = "Select Folder";
   }
   GtkWindow* owner = ParentToplevel(parent);
-  GtkFileChooserNative* dialog = gtk_file_chooser_native_new(title, owner, action, accept, "_Cancel");
+  const char* accept_label = prompt.empty() ? accept : prompt.c_str();
+  GtkFileChooserNative* dialog = gtk_file_chooser_native_new(title, owner, action, accept_label, "_Cancel");
   auto* chooser = GTK_FILE_CHOOSER(dialog);
   gtk_native_dialog_set_modal(GTK_NATIVE_DIALOG(dialog), TRUE);
   gtk_file_chooser_set_local_only(chooser, TRUE);
   gtk_file_chooser_set_select_multiple(chooser, mode == FileDialogMode::OpenFiles);
+  if (mode == FileDialogMode::SaveFile || mode == FileDialogMode::SelectFolder) {
+    gtk_file_chooser_set_create_folders(chooser, can_create_directories ? TRUE : FALSE);
+  }
   if (mode == FileDialogMode::SaveFile) {
     gtk_file_chooser_set_do_overwrite_confirmation(chooser, TRUE);
     std::string name = suggested_name;
