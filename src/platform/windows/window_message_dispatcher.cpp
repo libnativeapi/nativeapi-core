@@ -1,8 +1,11 @@
 #include "window_message_dispatcher.h"
 #include <commctrl.h>
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <iterator>
+#include <mutex>
 #include <vector>
 #include "../../foundation/log.h"
 #include "dpi_utils_windows.h"
@@ -345,48 +348,60 @@ void WindowMessageDispatcher::ScheduleHookUninstall(HWND hwnd,
 HWND WindowMessageDispatcher::GetHostWindow() {
   EnsureProcessDpiAwareness();
 
-  // Check if host window already exists (without holding lock to avoid deadlock)
-  if (host_window_ && IsWindow(host_window_)) {
-    return host_window_;
-  }
-
-  // Create a hidden window class for hosting
-  static const wchar_t* class_name = L"NativeApiHostWindow";
-
-  WNDCLASSW wc = {};
-  wc.lpfnWndProc = DefWindowProcW;
-  wc.hInstance = GetModuleHandle(nullptr);
-  wc.lpszClassName = class_name;
-
-  // Register the window class (only once)
-  static bool class_registered = false;
-  if (!class_registered) {
-    if (RegisterClassW(&wc)) {
-      class_registered = true;
-    } else {
-      NATIVEAPI_LOG_ERROR("WindowMessageDispatcher",
-                          "RegisterClassW failed, error=" << GetLastError());
-      return nullptr;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (host_window_ && IsWindow(host_window_)) {
+      return host_window_;
     }
   }
 
-  // Create the hidden host window (outside of lock to avoid deadlock)
-  HWND new_host_window = CreateWindowExW(WS_EX_TOOLWINDOW,   // Extended style: tool window
-                                         class_name,         // Window class
-                                         L"NativeApi Host",  // Window title
-                                         WS_OVERLAPPED,      // Window style: overlapped window
-                                         0, 0,               // Position
-                                         1, 1,               // Size (minimal)
-                                         HWND_MESSAGE,       // Parent: message-only window
-                                         nullptr,            // Menu
-                                         GetModuleHandle(nullptr),  // Instance
-                                         nullptr                    // Additional data
-  );
+  auto create_on_current_thread = [this]() -> HWND {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (host_window_ && IsWindow(host_window_)) {
+        return host_window_;
+      }
+    }
 
-  if (!new_host_window) {
-    NATIVEAPI_LOG_ERROR("WindowMessageDispatcher",
-                        "CreateWindowExW for host window failed, error=" << GetLastError());
-  } else {
+    // Create a hidden window class for hosting
+    static const wchar_t* class_name = L"NativeApiHostWindow";
+    static std::once_flag class_once;
+    static bool class_ok = false;
+    std::call_once(class_once, [] {
+      WNDCLASSW wc = {};
+      wc.lpfnWndProc = DefWindowProcW;
+      wc.hInstance = GetModuleHandleW(nullptr);
+      wc.lpszClassName = class_name;
+      if (RegisterClassW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+        class_ok = true;
+      } else {
+        NATIVEAPI_LOG_ERROR("WindowMessageDispatcher",
+                            "RegisterClassW failed, error=" << GetLastError());
+      }
+    });
+    if (!class_ok) {
+      return nullptr;
+    }
+
+    // Create the hidden host window (outside of lock to avoid deadlock)
+    HWND new_host_window = CreateWindowExW(WS_EX_TOOLWINDOW,   // Extended style: tool window
+                                           class_name,         // Window class
+                                           L"NativeApi Host",  // Window title
+                                           WS_OVERLAPPED,      // Window style: overlapped window
+                                           0, 0,               // Position
+                                           1, 1,               // Size (minimal)
+                                           HWND_MESSAGE,       // Parent: message-only window
+                                           nullptr,            // Menu
+                                           GetModuleHandleW(nullptr),  // Instance
+                                           nullptr                     // Additional data
+    );
+
+    if (!new_host_window) {
+      NATIVEAPI_LOG_ERROR("WindowMessageDispatcher",
+                          "CreateWindowExW for host window failed, error=" << GetLastError());
+      return nullptr;
+    }
+
     // Ensure the window is hidden
     ShowWindow(new_host_window, SW_HIDE);
 
@@ -401,9 +416,39 @@ HWND WindowMessageDispatcher::GetHostWindow() {
     }
 
     host_window_ = new_host_window;
+    return host_window_;
+  };
+
+  // The host window receives tray callbacks and menu messages, so create it on
+  // the pumping UI thread when the caller is on another thread (e.g. a Flutter
+  // UI isolate under RunOnSeparateThread).
+  const DWORD ui_thread = detail::FindUiThreadId();
+  if (ui_thread != 0 && ui_thread != GetCurrentThreadId()) {
+    struct SyncState {
+      std::mutex mutex;
+      std::condition_variable ready;
+      bool done = false;
+      HWND hwnd = nullptr;
+    };
+    auto sync = std::make_shared<SyncState>();
+    if (detail::PostToThread(ui_thread, [sync, create_on_current_thread]() {
+          HWND created = create_on_current_thread();
+          {
+            std::lock_guard<std::mutex> lock(sync->mutex);
+            sync->hwnd = created;
+            sync->done = true;
+          }
+          sync->ready.notify_one();
+        })) {
+      std::unique_lock<std::mutex> lock(sync->mutex);
+      if (sync->ready.wait_for(lock, std::chrono::seconds(2), [&] { return sync->done; }) &&
+          sync->hwnd) {
+        return sync->hwnd;
+      }
+    }
   }
 
-  return host_window_;
+  return create_on_current_thread();
 }
 
 }  // namespace nativeapi
