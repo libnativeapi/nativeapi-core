@@ -1,6 +1,7 @@
 .idea/
 .vs/
 .vscode/
+.dazzbuild/*.local.*
 build/
 build-android/
 build-ios/
