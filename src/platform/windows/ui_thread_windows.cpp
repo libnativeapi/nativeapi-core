@@ -151,7 +151,9 @@ int UiWindowRank(HWND hwnd) {
         std::wcscmp(class_name, L"CicMarshalWndClass") == 0 ||
         std::wcscmp(class_name, L"OleMainThreadWndClass") == 0 ||
         std::wcscmp(class_name, L"MediaContextNotificationWindow") == 0 ||
-        std::wcscmp(class_name, L"DummyDWMListenerWindow") == 0) {
+        std::wcscmp(class_name, L"DummyDWMListenerWindow") == 0 ||
+        std::wcscmp(class_name, L"NativeAPITaskbarRestartWatcher") == 0 ||
+        std::wcscmp(class_name, L"NativeApiApplicationThemeWindow") == 0) {
       return 0;
     }
   }

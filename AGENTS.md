@@ -107,6 +107,11 @@ When this repo is the `core/` submodule of the libnativeapi workspace, a change 
 public header ripples into the generated bindings — run `./codegen sync` from the
 workspace root rather than hand-editing generated files.
 
+For remote cross-platform builds and tests (Windows, Linux, macOS), always use `dazzbuild`
+(`dazzbuild host sync <host>` / `dazzbuild host exec <host> --sync` and
+`dazzbuild -H <host> test ...`) rather than ad-hoc `scp` or raw `ssh`; per-host sync
+targets live in the gitignored `.dazzbuild/hosts.local.yaml`.
+
 ## Commits
 
 - Do not add Co-Authored-By trailers to commits.
