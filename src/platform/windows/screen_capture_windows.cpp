@@ -7,6 +7,7 @@
 #define _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
 #endif
 #include <windows.h>
+#include <combaseapi.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <mfapi.h>
@@ -25,6 +26,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 #include <thread>
 #include <utility>
 
@@ -45,12 +47,18 @@ using winrt::Windows::Foundation::Metadata::ApiInformation;
 
 struct Apartment {
   HRESULT result;
-  explicit Apartment(RO_INIT_TYPE type = RO_INIT_MULTITHREADED) : result(RoInitialize(type)) {}
+  explicit Apartment(RO_INIT_TYPE type = RO_INIT_MULTITHREADED) : result(S_OK) {
+    // Keep the process MTA alive across RoUninitialize() calls so C++/WinRT's
+    // static activation-factory cache is never left with dangling pointers,
+    // without calling clear_factory_cache() (which emits 16-byte atomic libcalls
+    // under Clang/SwiftPM on Windows).
+    static std::once_flag mta_once;
+    static CO_MTA_USAGE_COOKIE mta_cookie = nullptr;
+    std::call_once(mta_once, [] { (void)CoIncrementMTAUsage(&mta_cookie); });
+    result = RoInitialize(type);
+  }
   ~Apartment() {
     if (SUCCEEDED(result)) {
-      // Clear C++/WinRT's static factory cache before RoUninitialize() can
-      // tear down the MTA and leave dangling activation-factory pointers.
-      clear_factory_cache();
       RoUninitialize();
     }
   }
