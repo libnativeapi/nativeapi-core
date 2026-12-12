@@ -62,7 +62,9 @@ struct View::Impl::Platform {
   GtkWidget* input_controller_widget = nullptr;
   double last_root_x = 0.0;
   double last_root_y = 0.0;
-  guint resize_tick_id = 0;
+  gulong resize_map_id = 0;
+  gulong resize_unmap_id = 0;
+  GdkFrameClock* resize_clock = nullptr;  // Held only while mapped.
 #else
   gulong button_press_id = 0;
   gulong button_release_id = 0;

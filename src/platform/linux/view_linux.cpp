@@ -1138,12 +1138,45 @@ void OnRootBoxAllocated(int width, int height, gpointer data) {
   NotifyRootSizeObserved(static_cast<Impl*>(data), width, height);
 }
 
-gboolean OnRootResizeTick(GtkWidget* widget, GdkFrameClock*, gpointer data) {
+// Ordinary widgets have no size-allocate signal in GTK 4. Observe GTK's
+// existing layout passes without keeping the frame clock running when idle.
+void OnResizeLayout(GdkFrameClock*, gpointer data) {
   auto* impl = static_cast<Impl*>(data);
-  GtkWidget* size_widget = RootSizeWidget(widget);
+  GtkWidget* size_widget = RootSizeWidget(impl->platform->widget);
   NotifyRootSizeObserved(impl, gtk_widget_get_width(size_widget),
                          gtk_widget_get_height(size_widget));
-  return G_SOURCE_CONTINUE;
+}
+
+void OnResizeUnmap(GtkWidget*, gpointer data) {
+  auto& platform = *static_cast<Impl*>(data)->platform;
+  DisconnectSignal(platform.resize_clock, platform.size_allocate_id);
+  g_clear_object(&platform.resize_clock);
+}
+
+void OnResizeMap(GtkWidget* widget, gpointer data) {
+  auto& platform = *static_cast<Impl*>(data)->platform;
+  auto* clock = gtk_widget_get_frame_clock(widget);
+  if (clock && !platform.resize_clock) {
+    platform.resize_clock = GDK_FRAME_CLOCK(g_object_ref(clock));
+    platform.size_allocate_id =
+        g_signal_connect_after(clock, "layout", G_CALLBACK(OnResizeLayout), data);
+    OnResizeLayout(clock, data);
+  }
+}
+
+void DisconnectResize(Impl::Platform& platform) {
+  DisconnectSignal(platform.widget, platform.resize_map_id);
+  DisconnectSignal(platform.widget, platform.resize_unmap_id);
+  DisconnectSignal(platform.resize_clock, platform.size_allocate_id);
+  g_clear_object(&platform.resize_clock);
+  GtkWidget* size_widget = RootSizeWidget(platform.widget);
+  if (IsNativeApiRootBox(size_widget)) {
+    auto* box = reinterpret_cast<NativeApiRootBox*>(size_widget);
+    if (box->user_data == platform.impl) {
+      box->on_allocated = nullptr;
+      box->user_data = nullptr;
+    }
+  }
 }
 #else
 /// A root's "size-allocate": lays the tree out again when the size changed.
@@ -1240,25 +1273,15 @@ View::Impl::Platform::~Platform() {
   UnhookControl();
   if (widget && GTK_IS_WIDGET(widget)) {
 #if NATIVEAPI_GTK4
-    GtkWidget* size_widget = RootSizeWidget(widget);
-    if (IsNativeApiRootBox(size_widget)) {
-      auto* box = reinterpret_cast<NativeApiRootBox*>(size_widget);
-      if (box->user_data == impl) {
-        box->on_allocated = nullptr;
-        box->user_data = nullptr;
-      }
-    }
-    if (resize_tick_id) {
-      gtk_widget_remove_tick_callback(widget, resize_tick_id);
-      resize_tick_id = 0;
-    }
+    DisconnectResize(*this);
 #else
     DisconnectSignal(widget, size_allocate_id);
     DisconnectSignal(widget, draw_id);
 #endif
   } else {
 #if NATIVEAPI_GTK4
-    resize_tick_id = 0;
+    DisconnectSignal(resize_clock, size_allocate_id);
+    g_clear_object(&resize_clock);
 #else
     size_allocate_id = 0;
     draw_id = 0;
@@ -1870,11 +1893,8 @@ void View::Impl::Platform::ReplaceWidget(GtkWidget* replacement,
   GtkWidget* old = widget;
   const bool had_focus = old && FocusWidget() && gtk_widget_is_focus(FocusWidget());
 #if NATIVEAPI_GTK4
-  const bool had_size_allocate = resize_tick_id != 0;
-  if (old && resize_tick_id) {
-    gtk_widget_remove_tick_callback(old, resize_tick_id);
-    resize_tick_id = 0;
-  }
+  const bool had_size_allocate = resize_map_id != 0 || impl->is_root;
+  DisconnectResize(*this);
 #else
   const bool had_size_allocate = size_allocate_id != 0;
   if (old) {
@@ -2541,31 +2561,26 @@ void View::Impl::ObserveNativeResize(bool observe) {
     return;
   }
 #if NATIVEAPI_GTK4
-  GtkWidget* size_widget = RootSizeWidget(widget);
   if (observe) {
+    GtkWidget* size_widget = RootSizeWidget(widget);
+    platform->last_width = -1;
+    platform->last_height = -1;
     if (IsNativeApiRootBox(size_widget)) {
       auto* box = reinterpret_cast<NativeApiRootBox*>(size_widget);
       box->on_allocated = OnRootBoxAllocated;
       box->user_data = this;
-    }
-    if (platform->resize_tick_id == 0) {
-      platform->last_width = -1;
-      platform->last_height = -1;
-      platform->resize_tick_id =
-          gtk_widget_add_tick_callback(widget, OnRootResizeTick, this, nullptr);
-    }
-  } else {
-    if (IsNativeApiRootBox(size_widget)) {
-      auto* box = reinterpret_cast<NativeApiRootBox*>(size_widget);
-      if (box->user_data == this) {
-        box->on_allocated = nullptr;
-        box->user_data = nullptr;
+      // The window may have been allocated before its content view was wrapped.
+      NotifyRootSizeObserved(this, gtk_widget_get_width(size_widget),
+                             gtk_widget_get_height(size_widget));
+    } else if (!platform->resize_map_id) {
+      platform->resize_map_id = g_signal_connect(widget, "map", G_CALLBACK(OnResizeMap), this);
+      platform->resize_unmap_id = g_signal_connect(widget, "unmap", G_CALLBACK(OnResizeUnmap), this);
+      if (gtk_widget_get_mapped(widget)) {
+        OnResizeMap(widget, this);
       }
     }
-    if (platform->resize_tick_id) {
-      gtk_widget_remove_tick_callback(widget, platform->resize_tick_id);
-      platform->resize_tick_id = 0;
-    }
+  } else {
+    DisconnectResize(*platform);
     if (platform->relayout_source_id) {
       g_source_remove(platform->relayout_source_id);
       platform->relayout_source_id = 0;
