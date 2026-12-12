@@ -1287,6 +1287,10 @@ bool XamlView::IsActive() {
   return g_runtime_state == 1;
 }
 
+bool XamlView::HasStartupFailed() {
+  return g_runtime_state < 0;
+}
+
 bool XamlView::MeasureText(const std::string& text,
                            const TextMeasureOptions& options,
                            Size* out_size) {

@@ -41,6 +41,10 @@ class XamlView {
   /// remembered for the thread, which then creates Native views.
   static bool IsActive();
 
+  /// True only after this thread has fallen back to Win32 controls.
+  /// Querying text metrics alone must not initialize the XAML runtime.
+  static bool HasStartupFailed();
+
   /// Coalesced visual/layout flush for every loaded root XAML Island on this
   /// thread. Called at the end of a view update transaction so mutations made
   /// outside WinUI 3's DispatcherQueue (e.g. Win32 WM_TIMER / libdispatch

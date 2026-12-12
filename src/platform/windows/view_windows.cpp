@@ -1214,6 +1214,16 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
     }
   }
 
+  // Most subclass messages are unrelated to input (e.g. WM_SETTEXT,
+  // WM_PAINT and WM_WINDOWPOSCHANGED). Do not walk the HWND ancestry,
+  // retain owners or query keyboard state for those messages.
+  const bool input_message = (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) ||
+                             (msg >= WM_KEYFIRST && msg <= WM_KEYLAST) ||
+                             msg == WM_MOUSELEAVE || msg == WM_CAPTURECHANGED;
+  if (!input_message) {
+    return DefSubclassProc(hwnd, msg, wparam, lparam);
+  }
+
   const bool forward_pointer =
       impl->platform->listening || !IsInteractiveNativeControl(impl->platform->kind);
   ViewInternal::Impl* target = forward_pointer ? FindListeningRoot(hwnd, impl) : nullptr;
@@ -1729,7 +1739,11 @@ void View::Impl::Platform::UpdateCornerRegion() {
 }
 
 HBRUSH View::Impl::Platform::OnControlColor(HDC hdc) {
-  const COLORREF parent_bg = EffectiveBackgroundBehind(hwnd);
+  // A transparent label leaves the background untouched. A system
+  // or opaque foreground is independent of the pixels behind it.
+  const bool transparent_label = kind == ViewKind::Label && impl->background_color.a == 0;
+  const bool needs_background = !transparent_label || (text_color.a != 0 && text_color.a != 255);
+  const COLORREF parent_bg = needs_background ? EffectiveBackgroundBehind(hwnd) : 0;
   COLORREF background = parent_bg;
   if (impl->background_color.a != 0) {
     background = BlendColorOver(impl->background_color, parent_bg);
@@ -1745,7 +1759,7 @@ HBRUSH View::Impl::Platform::OnControlColor(HDC hdc) {
     text = GetSysColor(IsWindowEnabled(hwnd) ? COLOR_WINDOWTEXT : COLOR_GRAYTEXT);
   }
   SetTextColor(hdc, text);
-  if (kind == ViewKind::Label && impl->background_color.a == 0) {
+  if (transparent_label) {
     SetBkMode(hdc, TRANSPARENT);
     return static_cast<HBRUSH>(GetStockObject(HOLLOW_BRUSH));
   }
@@ -2599,19 +2613,21 @@ bool MeasureTextWithGdi(const std::string& text,
 
 Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
   Size size{0.0, 0.0};
+  bool use_gdi = View::GetDefaultBackend() == ViewBackend::Native;
 #ifdef NATIVEAPI_ENABLE_WINUI3
   // Same-source measurement: WinUI 3 TextBlock uses XamlAutoFontFamily and
   // synthetic bold advances at intermediate weights (500/600) that can exceed
   // bare DirectWrite CreateTextFormat widths on CJK text.
-  if (View::GetDefaultBackend() == ViewBackend::WinUI3 &&
-      XamlView::MeasureText(text, options, &size)) {
+  // The requested backend survives a failed startup, but labels on
+  // this thread are then regular Win32 controls.
+  use_gdi = use_gdi || XamlView::HasStartupFailed();
+  if (!use_gdi && XamlView::MeasureText(text, options, &size)) {
     return size;
   }
 #endif
   // Same-source measurement: Win32 STATIC renders with GDI HFONT (ApplyFont),
   // whose hinted bold/semibold advances are wider than DirectWrite natural layout.
-  if (View::GetDefaultBackend() == ViewBackend::Native &&
-      MeasureTextWithGdi(text, options, &size)) {
+  if (use_gdi && MeasureTextWithGdi(text, options, &size)) {
     return size;
   }
   if (MeasureTextWithDirectWrite(text, options, &size)) {
