@@ -21,11 +21,11 @@
 const void* kWindowIdKey = &kWindowIdKey;
 
 // Window::SetFocusable() and Window::SetNonActivating() state lives on the NSWindow itself
-// (associated objects + the object's runtime class) rather than in Window::Impl: the registry
-// may hand out a fresh Window wrapper for the same NSWindow, and the class overrides below
-// need to read the focusable flag without access to the Impl.
+// (associated objects) rather than in Window::Impl: the registry may hand out a fresh
+// Window wrapper for the same NSWindow, and the focus overrides below need to read these
+// flags without access to the Impl.
 static const void* kWindowFocusableKey = &kWindowFocusableKey;
-static const void* kWindowOriginalClassKey = &kWindowOriginalClassKey;
+static const void* kWindowNonActivatingKey = &kWindowNonActivatingKey;
 // Window::SetTitleBarStyle() / SetMovable() state, kept on the NSWindow for the same reason.
 static const void* kWindowTitleBarHiddenKey = &kWindowTitleBarHiddenKey;
 static const void* kWindowMaximizableKey = &kWindowMaximizableKey;
@@ -746,42 +746,53 @@ static BOOL NativeApiWindowIsFocusable(NSWindow* window) {
   return value ? [value boolValue] : YES;
 }
 
-// NSPanel subclass that an existing NSWindow is switched to by Window::SetNonActivating(true).
-// NSWindow and NSPanel share the same instance layout, so object_setClass() is safe here.
-// The panel can become key (receive keyboard input) but never main, and paired with
-// NSWindowStyleMaskNonactivatingPanel it does not activate the application when shown.
-@interface NativeApiNonActivatingPanel : NSPanel
-@end
-
-@implementation NativeApiNonActivatingPanel
-- (BOOL)canBecomeKeyWindow {
-  return NativeApiWindowIsFocusable(self);
-}
-- (BOOL)canBecomeMainWindow {
-  return NO;
-}
-@end
-
 static BOOL NativeApiWindowIsNonActivating(NSWindow* window) {
-  return object_getClass(window) == [NativeApiNonActivatingPanel class];
+  NSNumber* value = objc_getAssociatedObject(window, kWindowNonActivatingKey);
+  return value ? [value boolValue] : NO;
 }
 
-// The class the NSWindow had before nativeapi first swapped it. Recorded lazily so windows
-// that are never touched keep their class untouched.
-static Class NativeApiWindowOriginalClass(NSWindow* window) {
-  Class original = objc_getAssociatedObject(window, kWindowOriginalClassKey);
-  if (!original) {
-    original = object_getClass(window);
-    objc_setAssociatedObject(window, kWindowOriginalClassKey, original,
-                             OBJC_ASSOCIATION_ASSIGN);
+// NSPanel subclass allocated for windows created by Window::Window(nullptr).
+// Behaves like a normal NSWindow by default while supporting
+// NSWindowStyleMaskNonactivatingPanel in place whenever SetNonActivating(true)
+// is called — avoiding object_setClass(), which breaks AppKit/Foundation KVO
+// observation bookkeeping (such as NSHostingView and NSWindow dealloc).
+@interface NativeApiPanel : NSPanel
+@end
+
+@implementation NativeApiPanel
+- (BOOL)canBecomeKeyWindow {
+  if (objc_getAssociatedObject(self, kWindowFocusableKey) ||
+      NativeApiWindowIsNonActivating(self) ||
+      [objc_getAssociatedObject(self, kWindowFramelessKey) boolValue] ||
+      (NativeApiWindowIsTitleBarHidden(self) &&
+       objc_getAssociatedObject(self, kWindowShapeFrameKey))) {
+    return NativeApiWindowIsFocusable(self);
   }
-  return original;
+  using Impl = BOOL (*)(id, SEL);
+  static Impl nsWindowCanBecomeKey = reinterpret_cast<Impl>(
+      class_getMethodImplementation([NSWindow class], @selector(canBecomeKeyWindow)));
+  return nsWindowCanBecomeKey(self, _cmd);
 }
+
+- (BOOL)canBecomeMainWindow {
+  if (NativeApiWindowIsNonActivating(self)) {
+    return NO;
+  }
+  if ([objc_getAssociatedObject(self, kWindowFramelessKey) boolValue]) {
+    return NativeApiWindowIsFocusable(self);
+  }
+  using Impl = BOOL (*)(id, SEL);
+  static Impl nsWindowCanBecomeMain = reinterpret_cast<Impl>(
+      class_getMethodImplementation([NSWindow class], @selector(canBecomeMainWindow)));
+  return nsWindowCanBecomeMain(self, _cmd);
+}
+@end
 
 // Add a per-window focus override without changing isa: AppKit uses KVO runtime
 // classes for its frame, and replacing/subclassing those classes loses its
 // observation bookkeeping. Other instances continue through the original method.
 static void NativeApiInstallFocusOverride(NSWindow* window) {
+  if (!window || [window isKindOfClass:[NativeApiPanel class]]) return;
   static const void* installed_key = &installed_key;
   Class cls = object_getClass(window);
   if (objc_getAssociatedObject(cls, installed_key)) return;
@@ -790,6 +801,7 @@ static void NativeApiInstallFocusOverride(NSWindow* window) {
   auto original = reinterpret_cast<BOOL (*)(id, SEL)>(method_getImplementation(method));
   IMP replacement = imp_implementationWithBlock(^BOOL(NSWindow* instance) {
     if (objc_getAssociatedObject(instance, kWindowFocusableKey) ||
+        NativeApiWindowIsNonActivating(instance) ||
         [objc_getAssociatedObject(instance, kWindowFramelessKey) boolValue] ||
         (NativeApiWindowIsTitleBarHidden(instance) &&
          objc_getAssociatedObject(instance, kWindowShapeFrameKey))) {
@@ -806,6 +818,9 @@ static void NativeApiInstallFocusOverride(NSWindow* window) {
     auto original_main =
         reinterpret_cast<BOOL (*)(id, SEL)>(method_getImplementation(main_method));
     IMP main_replacement = imp_implementationWithBlock(^BOOL(NSWindow* instance) {
+      if (NativeApiWindowIsNonActivating(instance)) {
+        return NO;
+      }
       if ([objc_getAssociatedObject(instance, kWindowFramelessKey) boolValue] &&
           ![instance isKindOfClass:[NSPanel class]]) {
         return NativeApiWindowIsFocusable(instance);
@@ -821,26 +836,28 @@ static void NativeApiInstallFocusOverride(NSWindow* window) {
   objc_setAssociatedObject(cls, installed_key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-// Non-activating windows use a panel; focus overrides preserve the live class.
+// Applies non-activating and focus policies without changing isa so AppKit and
+// host KVO observers (such as NSHostingView) keep intact observation tables.
 static void NativeApiUpdateWindowClass(NSWindow* window, bool non_activating) {
+  if (!window) return;
+  objc_setAssociatedObject(window, kWindowNonActivatingKey, @(non_activating),
+                           OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   if (non_activating) {
-    NativeApiWindowOriginalClass(window);
-    if (object_getClass(window) != [NativeApiNonActivatingPanel class]) {
-      object_setClass(window, [NativeApiNonActivatingPanel class]);
+    if ([window isKindOfClass:[NSPanel class]]) {
+      window.styleMask |= NSWindowStyleMaskNonactivatingPanel;
+      NSPanel* panel = (NSPanel*)window;
+      // NSPanel defaults to hiding when the app deactivates, which would pull a pinned
+      // helper window away as soon as the user clicks into another app.
+      panel.hidesOnDeactivate = NO;
+      panel.becomesKeyOnlyIfNeeded = NO;
     }
-    window.styleMask |= NSWindowStyleMaskNonactivatingPanel;
-    NSPanel* panel = (NSPanel*)window;
-    // NSPanel defaults to hiding when the app deactivates, which would pull a pinned
-    // helper window away as soon as the user clicks into another app.
-    panel.hidesOnDeactivate = NO;
-    panel.becomesKeyOnlyIfNeeded = NO;
+    NativeApiInstallFocusOverride(window);
     nativeapi::detail::RefreshNativeWindowCloseHooks((__bridge void*)window);
     if (objc_getAssociatedObject(window, kWindowMaximizableKey)) NativeApiInstallZoomPolicy(window);
     if (NativeApiWindowIsTitleBarHidden(window)) NativeApiInstallTitleBarDoubleClick(window);
     return;
   }
-  if (NativeApiWindowIsNonActivating(window)) {
-    object_setClass(window, NativeApiWindowOriginalClass(window));
+  if ([window isKindOfClass:[NSPanel class]]) {
     window.styleMask &= ~NSWindowStyleMaskNonactivatingPanel;
   }
   if (objc_getAssociatedObject(window, kWindowFocusableKey) ||
@@ -923,9 +940,13 @@ Window::Window(void* native_window) {
   if (native_window == nullptr) {
     // Create new platform object
     id = IdAllocator::Allocate<Window>();
-    ns_window = [[NSWindow alloc] init];
-    ns_window.styleMask = NSWindowStyleMaskResizable | NSWindowStyleMaskTitled |
-                          NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable;
+    NativeApiPanel* panel = [[NativeApiPanel alloc] init];
+    panel.styleMask = NSWindowStyleMaskResizable | NSWindowStyleMaskTitled |
+                      NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable;
+    panel.hidesOnDeactivate = NO;
+    panel.excludedFromWindowsMenu = NO;
+    panel.becomesKeyOnlyIfNeeded = NO;
+    ns_window = panel;
     // Store the ID as associated object
     objc_setAssociatedObject(ns_window, kWindowIdKey, [NSNumber numberWithUnsignedLongLong:id],
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -981,8 +1002,13 @@ void Window::Show() {
   const NSWindowAnimationBehavior saved_anim = window.animationBehavior;
   window.animationBehavior = NSWindowAnimationBehaviorNone;
   [window setIsVisible:YES];
-  // Panels receive key focus when shown but should not activate the app.
-  if (![window isKindOfClass:[NSPanel class]]) {
+  // Non-activating windows and caller-supplied panels receive key focus when
+  // shown without activating the application.
+  const BOOL is_non_activating = NativeApiWindowIsNonActivating(window);
+  const BOOL is_external_panel =
+      [window isKindOfClass:[NSPanel class]] &&
+      ![window isKindOfClass:[NativeApiPanel class]];
+  if (!is_non_activating && !is_external_panel) {
     [[NSApplication sharedApplication] activateIgnoringOtherApps:YES];
   }
   [window makeKeyAndOrderFront:nil];
