@@ -111,6 +111,7 @@ class XamlView {
   void SetFontWeight(int weight);
   void SetTextAlignment(TextAlignment alignment);
   void SetLineLimit(int limit);
+  void SetLineHeight(double height);
   void SetLineSpacing(double spacing);
   void SetTracking(double tracking);
   void SetTextRuns(const std::vector<TextRun>& runs);

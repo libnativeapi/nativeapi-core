@@ -312,6 +312,19 @@ int Label::GetLineLimit() const {
   return pimpl_->platform->line_limit;
 }
 
+void Label::SetLineHeight(double height) {
+  if (!std::isfinite(height) || height < 0.0 || pimpl_->platform->line_height == height) {
+    return;
+  }
+  pimpl_->platform->line_height = height;
+  NATIVEAPI_VIEW_XAML(*pimpl_, SetLineHeight(height))
+  pimpl_->InvalidateIntrinsicSize();
+}
+
+double Label::GetLineHeight() const {
+  return pimpl_->platform->line_height;
+}
+
 void Label::SetLineSpacing(double spacing) {
   if (!std::isfinite(spacing) || pimpl_->platform->line_spacing == spacing) {
     return;

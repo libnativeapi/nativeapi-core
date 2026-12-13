@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <string>
 
 #include "view_internal_linux.h"
@@ -15,6 +16,38 @@ namespace {
 
 using Impl = ViewInternal::Impl;
 using Platform = ViewInternal::Impl::Platform;
+
+// GtkLabel replaces its PangoLayout when text or attributes change. Apply
+// spacing to the final layout, just as MeasureText does on its own layout.
+int LabelSpacingUnits(double spacing) {
+  return static_cast<int>(std::lround(std::clamp(
+      spacing * PANGO_SCALE, static_cast<double>(std::numeric_limits<int>::min()),
+      static_cast<double>(std::numeric_limits<int>::max()))));
+}
+
+void AddLabelLineHeight(PangoAttrList*& attrs, double height) {
+#if PANGO_VERSION_CHECK(1, 50, 0)
+  if (height <= 0.0) return;
+  if (!attrs) attrs = pango_attr_list_new();
+  pango_attr_list_insert(attrs, pango_attr_line_height_new_absolute(
+                                   std::max(1, LabelSpacingUnits(height))));
+#else
+  (void)attrs;
+  (void)height;
+#endif
+}
+
+void ApplyLabelSpacing(GtkWidget* widget, int units) {
+  auto* layout = gtk_label_get_layout(GTK_LABEL(widget));
+  if (pango_layout_get_spacing(layout) != units) {
+    pango_layout_set_spacing(layout, units);
+    gtk_widget_queue_resize(widget);
+  }
+}
+
+void OnLabelMapped(GtkWidget* widget, gpointer data) {
+  ApplyLabelSpacing(widget, GPOINTER_TO_INT(data));
+}
 
 /// A control the view will own: the floating reference is sunk here and
 /// handed to View(NativeControl), whose Platform releases it. Shown at once so
@@ -597,6 +630,7 @@ void View::Impl::Platform::SyncLabelDisplay() {
         attach(pango_attr_letter_spacing_new(static_cast<int>(std::lround(track * PANGO_SCALE))));
       }
     }
+    AddLabelLineHeight(attrs, p.line_height);
     size_t cut = combined.size();
     std::string display = (p.line_limit > 0 && ContainsNewline(combined))
                               ? ClampMultiparagraphText(widget, p, combined, attrs, width_px,
@@ -605,6 +639,7 @@ void View::Impl::Platform::SyncLabelDisplay() {
     gtk_label_set_text(GTK_LABEL(widget), display.c_str());
     gtk_label_set_attributes(GTK_LABEL(widget), attrs);
     pango_attr_list_unref(attrs);
+    if (p.line_spacing != 0) ApplyLabelSpacing(widget, LabelSpacingUnits(p.line_spacing));
     return;
   }
 
@@ -615,6 +650,7 @@ void View::Impl::Platform::SyncLabelDisplay() {
         attrs,
         pango_attr_letter_spacing_new(static_cast<int>(std::lround(p.tracking * PANGO_SCALE))));
   }
+  AddLabelLineHeight(attrs, p.line_height);
   const std::string display = (p.line_limit > 0 && ContainsNewline(p.label_text))
                                   ? ClampMultiparagraphText(widget, p, p.label_text, attrs,
                                                             width_px, p.line_limit, nullptr)
@@ -624,6 +660,7 @@ void View::Impl::Platform::SyncLabelDisplay() {
     gtk_label_set_text(GTK_LABEL(widget), display.c_str());
   }
   gtk_label_set_attributes(GTK_LABEL(widget), attrs);
+  if (p.line_spacing != 0) ApplyLabelSpacing(widget, LabelSpacingUnits(p.line_spacing));
   if (attrs) {
     pango_attr_list_unref(attrs);
   }
@@ -732,11 +769,39 @@ int Label::GetLineLimit() const {
   return pimpl_->platform->line_limit;
 }
 
+void Label::SetLineHeight(double height) {
+  if (!std::isfinite(height) || height < 0.0 || pimpl_->platform->line_height == height) {
+    return;
+  }
+  pimpl_->platform->line_height = height;
+  pimpl_->platform->SyncLabelDisplay();
+  pimpl_->InvalidateIntrinsicSize();
+}
+
+double Label::GetLineHeight() const {
+  return pimpl_->platform->line_height;
+}
+
 void Label::SetLineSpacing(double spacing) {
   if (!std::isfinite(spacing) || pimpl_->platform->line_spacing == spacing) {
     return;
   }
-  pimpl_->platform->line_spacing = spacing;
+  auto& p = *pimpl_->platform;
+  if (p.widget && GTK_IS_LABEL(p.widget)) {
+    // Inheriting a parent's style on attachment can discard the unrooted
+    // layout. Keep only the numeric spacing in the widget-owned callback.
+    const int previous = LabelSpacingUnits(p.line_spacing);
+    const int units = LabelSpacingUnits(spacing);
+    if (previous != 0) {
+      g_signal_handlers_disconnect_by_func(p.widget, reinterpret_cast<gpointer>(OnLabelMapped),
+                                           GINT_TO_POINTER(previous));
+    }
+    if (units != 0) {
+      g_signal_connect_after(p.widget, "map", G_CALLBACK(OnLabelMapped), GINT_TO_POINTER(units));
+    }
+    ApplyLabelSpacing(p.widget, units);
+  }
+  p.line_spacing = spacing;
   pimpl_->InvalidateIntrinsicSize();
 }
 

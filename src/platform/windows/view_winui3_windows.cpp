@@ -371,6 +371,18 @@ winrt::hstring ResolveCustomWinUI3FontName(const std::string& family) {
   return ToHString(family);
 }
 
+// MaxHeight silently expands explicit line heights that are shorter than
+// the font's natural line. Keep the measuring and mounted blocks in sync.
+void ApplyLineHeight(const C::TextBlock& block, double height) {
+  if (height == 0.0) {
+    block.ClearValue(C::TextBlock::LineHeightProperty());
+    block.ClearValue(C::TextBlock::LineStackingStrategyProperty());
+    return;
+  }
+  block.LineHeight(height);
+  block.LineStackingStrategy(X::LineStackingStrategy::BaselineToBaseline);
+}
+
 struct MeasureTextBlockCache;
 thread_local MeasureTextBlockCache* g_measure_text_cache = nullptr;
 
@@ -682,6 +694,7 @@ struct XamlView::State {
   C::Grid container_host{nullptr};      // owned container root: [shadow_host?, container_border]
   C::Canvas shadow_host{nullptr};       // lazily created behind container_border; hosts DropShadow
   C::Border container_border{nullptr};  // owned container wrapper for border/cornerRadius
+  C::UserControl accessible_container{nullptr};
   C::Canvas canvas{nullptr};            // container and root
 
   C::Border label_border{nullptr};
@@ -749,6 +762,12 @@ struct XamlView::State {
   bool listening = false;
   bool clip_to_bounds = false;
   double font_size = 0.0;
+  double line_height = 0.0;
+  double EffectiveLineHeight() const {
+    if (line_height == 0.0 && line_spacing == 0.0) return 0.0;
+    const double natural = (font_size > 0.0 ? font_size : 14.0) * 1.25;
+    return (std::max)(1.0, (line_height > 0.0 ? line_height : natural) + line_spacing);
+  }
   double line_spacing = 0.0;
   double tracking = 0.0;
   int line_limit = 0;
@@ -796,6 +815,40 @@ struct XamlView::State {
       return secure ? C::Control(password_box) : C::Control(text_box);
     }
     return nullptr;
+  }
+
+  // Grid's NamedContainerAutomationPeer always reports enabled. Only a named
+  // container that needs a disabled state requires a Control. Keep the same
+  // outer grid, layout canvas, border and shadow, and leave focus routing to
+  // the actual controls in the content.
+  void SyncContainerAccessibility(const std::optional<std::string>& label) {
+    if (!container_host) return;
+    if (!accessible_container && !enabled && label && !label->empty()) {
+      C::UserControl wrapper;
+      wrapper.IsTabStop(false);
+      wrapper.HorizontalContentAlignment(X::HorizontalAlignment::Stretch);
+      wrapper.VerticalContentAlignment(X::VerticalAlignment::Stretch);
+      wrapper.IsEnabled(false);
+      auto children = container_host.Children();
+      uint32_t index = 0;
+      if (!children.IndexOf(container_border, index)) return;
+      children.SetAt(index, wrapper);
+      try {
+        wrapper.Content(container_border);
+      } catch (...) {
+        children.SetAt(index, container_border);
+        throw;
+      }
+      accessible_container = wrapper;
+      container_host.ClearValue(X::Automation::AutomationProperties::NameProperty());
+    }
+    if (!accessible_container) return;
+    accessible_container.IsEnabled(enabled);
+    if (label) {
+      X::Automation::AutomationProperties::SetName(accessible_container, ToHString(*label));
+    } else {
+      accessible_container.ClearValue(X::Automation::AutomationProperties::NameProperty());
+    }
   }
 
   /// Every Control the view is made of (for IsEnabled / Foreground / FontSize).
@@ -1363,13 +1416,8 @@ bool XamlView::MeasureText(const std::string& text,
         want_line_height ? (std::max)(1.0, base_size * 1.25 + options.line_spacing) : 0.0;
     if (want_line_height != cache.has_line_height ||
         (want_line_height && line_height != cache.last_line_height)) {
-      if (want_line_height) {
-        tb.LineHeight(line_height);
-        cache.last_line_height = line_height;
-      } else {
-        tb.ClearValue(C::TextBlock::LineHeightProperty());
-        cache.last_line_height = 0.0;
-      }
+      ApplyLineHeight(tb, line_height);
+      cache.last_line_height = line_height;
       cache.has_line_height = want_line_height;
     }
 
@@ -2009,6 +2057,7 @@ void XamlView::SetEnabled(bool is_enabled) {
   s.enabled = is_enabled;
   Guard("SetEnabled", [&] {
     for (auto& control : s.Controls()) control.IsEnabled(is_enabled);
+    if (s.container_host) s.SyncContainerAccessibility(s.impl->accessibility_label);
     if (s.label_text) s.label_text.Opacity(is_enabled ? 1.0 : 0.5);
     s.MarkVisualDirty();
   });
@@ -2270,6 +2319,10 @@ void XamlView::SetTooltip(const std::optional<std::string>& tooltip) {
 void XamlView::SetAccessibilityLabel(const std::optional<std::string>& label) {
   auto& s = *state_;
   Guard("SetAccessibilityLabel", [&] {
+    if (s.container_host) {
+      s.SyncContainerAccessibility(label);
+      if (s.accessible_container) return;
+    }
     X::DependencyObject target = s.FocusTarget() ? X::DependencyObject(s.FocusTarget())
                                                  : X::DependencyObject(s.element);
     if (!target) return;
@@ -2749,9 +2802,8 @@ void XamlView::SetFontSize(double size) {
       } else {
         s.label_text.ClearValue(C::TextBlock::FontSizeProperty());
       }
-      if (s.line_spacing != 0.0) {
-        const double base_size = s.font_size > 0.0 ? s.font_size : 14.0;
-        s.label_text.LineHeight((std::max)(1.0, base_size * 1.25 + s.line_spacing));
+      if (s.line_spacing != 0.0 || s.line_height != 0.0) {
+        ApplyLineHeight(s.label_text, s.EffectiveLineHeight());
       }
       if (s.tracking != 0.0) {
         const double base_size = s.font_size > 0.0 ? s.font_size : 14.0;
@@ -2852,18 +2904,24 @@ void XamlView::SetLineLimit(int limit) {
   });
 }
 
+void XamlView::SetLineHeight(double height) {
+  auto& s = *state_;
+  if (s.line_height == height) return;
+  s.line_height = height;
+  Guard("SetLineHeight", [&] {
+    if (!s.label_text) return;
+    ApplyLineHeight(s.label_text, s.EffectiveLineHeight());
+    s.MarkVisualDirty(/*affects_measure=*/true);
+  });
+}
+
 void XamlView::SetLineSpacing(double spacing) {
   auto& s = *state_;
   if (s.line_spacing == spacing) return;
   s.line_spacing = spacing;
   Guard("SetLineSpacing", [&] {
     if (!s.label_text) return;
-    if (spacing == 0.0) {
-      s.label_text.ClearValue(C::TextBlock::LineHeightProperty());
-    } else {
-      const double base_size = s.font_size > 0.0 ? s.font_size : 14.0;
-      s.label_text.LineHeight((std::max)(1.0, base_size * 1.25 + spacing));
-    }
+    ApplyLineHeight(s.label_text, s.EffectiveLineHeight());
     s.MarkVisualDirty(/*affects_measure=*/true);
   });
 }

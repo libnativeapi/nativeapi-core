@@ -53,17 +53,14 @@ class LayoutPass {
 struct LiveViewRegistry {
   std::mutex mutex;
   std::unordered_map<ViewId, View*> by_id;
-  bool alive = true;
-  ~LiveViewRegistry() {
-    std::lock_guard<std::mutex> lock(mutex);
-    alive = false;
-    by_id.clear();
-  }
 };
 
 LiveViewRegistry& GetLiveViewRegistry() {
-  static LiveViewRegistry registry;
-  return registry;
+  // HandleTable can be constructed before the first view, so unregistering
+  // its final views must remain safe during static teardown. Like the window
+  // registry, this non-owning index outlives the process's static objects.
+  static auto* registry = new LiveViewRegistry;
+  return *registry;
 }
 
 void RegisterLiveView(ViewId id, View* view) {
@@ -72,9 +69,7 @@ void RegisterLiveView(ViewId id, View* view) {
   }
   auto& registry = GetLiveViewRegistry();
   std::lock_guard<std::mutex> lock(registry.mutex);
-  if (registry.alive) {
-    registry.by_id[id] = view;
-  }
+  registry.by_id[id] = view;
 }
 
 void UnregisterLiveView(ViewId id, View* view) {
@@ -83,9 +78,6 @@ void UnregisterLiveView(ViewId id, View* view) {
   }
   auto& registry = GetLiveViewRegistry();
   std::lock_guard<std::mutex> lock(registry.mutex);
-  if (!registry.alive) {
-    return;
-  }
   auto it = registry.by_id.find(id);
   if (it != registry.by_id.end() && it->second == view) {
     registry.by_id.erase(it);
@@ -98,9 +90,6 @@ View* LookupLiveView(ViewId id) {
   }
   auto& registry = GetLiveViewRegistry();
   std::lock_guard<std::mutex> lock(registry.mutex);
-  if (!registry.alive) {
-    return nullptr;
-  }
   auto it = registry.by_id.find(id);
   return it != registry.by_id.end() ? it->second : nullptr;
 }

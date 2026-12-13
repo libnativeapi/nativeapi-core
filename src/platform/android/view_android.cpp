@@ -134,6 +134,10 @@ void Label::SetLineLimit(int) {}
 int Label::GetLineLimit() const {
   return 0;
 }
+void Label::SetLineHeight(double) {}
+double Label::GetLineHeight() const {
+  return 0.0;
+}
 void Label::SetLineSpacing(double) {}
 double Label::GetLineSpacing() const {
   return 0.0;

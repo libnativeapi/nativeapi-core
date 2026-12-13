@@ -84,6 +84,7 @@ struct View::Impl::Platform {
   std::optional<std::string> font_family;
   int font_weight = 0;
   int line_limit = 0;
+  double line_height = 0.0;
   double line_spacing = 0.0;
   double tracking = 0.0;
   ArkUI_NodeAttributeType TextAttribute() const {
@@ -813,6 +814,18 @@ void Label::SetLineLimit(int limit) {
 int Label::GetLineLimit() const {
   return pimpl_->platform->line_limit;
 }
+void Label::SetLineHeight(double height) {
+  if (!std::isfinite(height) || height < 0.0 || pimpl_->platform->line_height == height) {
+    return;
+  }
+  pimpl_->platform->line_height = height;
+  pimpl_->InvalidateIntrinsicSize();
+}
+
+double Label::GetLineHeight() const {
+  return pimpl_->platform->line_height;
+}
+
 void Label::SetLineSpacing(double spacing) {
   if (!std::isfinite(spacing))
     return;

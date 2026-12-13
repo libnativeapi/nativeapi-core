@@ -105,6 +105,7 @@ struct View::Impl::Platform {
   std::optional<std::string> font_family;
   int font_weight = 0;
   int line_limit = 0;
+  double line_height = 0.0;
   double line_spacing = 0.0;
   double tracking = 0.0;
   std::string label_text;

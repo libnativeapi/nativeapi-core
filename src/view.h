@@ -1319,6 +1319,31 @@ class Label : public View {
   int GetLineLimit() const;
 
   /**
+   * @brief Sets a fixed line height before additional line spacing.
+   *
+   * @param height Height in logical points. Zero restores natural line height.
+   * Negative or non-finite values are ignored. The default is zero.
+   *
+   * A small height may cause glyphs to overlap or be clipped. This setting
+   * affects the label, not independent calls to View::MeasureText.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fixed minimum and maximum paragraph line heights
+   * - Windows: ⚠️ WinUI 3 baseline distance after the first line. Stored only on Win32
+   * - Linux: ⚠️ Requires Pango 1.50 or newer. Stored only on older versions
+   * - Android: ⚠️ No-op - Views are unsupported
+   * - iOS: ⚠️ No-op - Views are unsupported
+   * - OpenHarmony: ⚠️ Stored only
+   */
+  void SetLineHeight(double height);
+
+  /**
+   * @brief Gets the requested line height, or zero for automatic sizing.
+   * @see SetLineHeight() for platform availability.
+   */
+  double GetLineHeight() const;
+
+  /**
    * @brief Sets additional vertical spacing between lines in logical points.
    *
    * @param spacing Extra line spacing in logical points (0.0 by default).

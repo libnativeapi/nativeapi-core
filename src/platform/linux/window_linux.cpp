@@ -183,6 +183,19 @@ bool GetX11NetFrameExtents(GdkSurface* surface, GtkWidget* widget, EdgeInsets* o
 }
 #endif
 
+// A non-composited X11 window draws its resize border inside the requested
+// surface. GTK reports the widget's allocation *inside* that border. Do not
+// count the transparent shadow around composited windows as part of the frame.
+GdkSurface* GetGtk4SolidFrame(GtkWidget* widget) {
+#ifdef GDK_WINDOWING_X11
+  if (widget && gtk_widget_get_mapped(widget) && gtk_widget_has_css_class(widget, "solid-csd")) {
+    auto* surface = gtk_native_get_surface(GTK_NATIVE(widget));
+    if (surface && GDK_IS_X11_SURFACE(surface)) return surface;
+  }
+#endif
+  return nullptr;
+}
+
 EdgeInsets GetGtk4ClientInsets(GtkWidget* widget) {
   if (!widget || !GTK_IS_WINDOW(widget) || gtk_widget_in_destruction(widget)) {
     return {0.0, 0.0, 0.0, 0.0};
@@ -191,30 +204,29 @@ EdgeInsets GetGtk4ClientInsets(GtkWidget* widget) {
   const int win_h = gtk_widget_get_height(widget);
   GtkWidget* child = gtk_window_get_child(GTK_WINDOW(widget));
   if (child && gtk_widget_get_mapped(child) && win_w > 0 && win_h > 0) {
+    auto insets = [&](double x, double y, double width, double height) -> EdgeInsets {
+      double outer_w = win_w, outer_h = win_h;
+      if (auto* surface = GetGtk4SolidFrame(widget)) {
+        double dx = 0, dy = 0;
+        gtk_native_get_surface_transform(GTK_NATIVE(widget), &dx, &dy);
+        x += dx;
+        y += dy;
+        outer_w = gdk_surface_get_width(surface);
+        outer_h = gdk_surface_get_height(surface);
+      }
+      return {std::max(0.0, y), std::max(0.0, outer_w - x - width),
+              std::max(0.0, outer_h - y - height), std::max(0.0, x)};
+    };
 #if GTK_CHECK_VERSION(4, 12, 0)
     graphene_rect_t bounds{};
     if (gtk_widget_compute_bounds(child, widget, &bounds)) {
-      const double left = std::max(0.0, static_cast<double>(bounds.origin.x));
-      const double top = std::max(0.0, static_cast<double>(bounds.origin.y));
-      const double right = std::max(
-          0.0, static_cast<double>(win_w) -
-                   (static_cast<double>(bounds.origin.x) + static_cast<double>(bounds.size.width)));
-      const double bottom =
-          std::max(0.0, static_cast<double>(win_h) - (static_cast<double>(bounds.origin.y) +
-                                                      static_cast<double>(bounds.size.height)));
-      return {top, right, bottom, left};
+      return insets(bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);
     }
 #else
     double cx = 0.0;
     double cy = 0.0;
     if (gtk_widget_translate_coordinates(child, widget, 0.0, 0.0, &cx, &cy)) {
-      const double cw = static_cast<double>(gtk_widget_get_width(child));
-      const double ch = static_cast<double>(gtk_widget_get_height(child));
-      const double left = std::max(0.0, cx);
-      const double top = std::max(0.0, cy);
-      const double right = std::max(0.0, static_cast<double>(win_w) - (cx + cw));
-      const double bottom = std::max(0.0, static_cast<double>(win_h) - (cy + ch));
-      return {top, right, bottom, left};
+      return insets(cx, cy, gtk_widget_get_width(child), gtk_widget_get_height(child));
     }
 #endif
   }
@@ -1473,6 +1485,10 @@ Size Window::GetSize() const {
   if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
     return {0, 0};
   }
+  if (auto* surface = GetGtk4SolidFrame(pimpl_->widget_)) {
+    return {static_cast<double>(gdk_surface_get_width(surface)),
+            static_cast<double>(gdk_surface_get_height(surface))};
+  }
   int w = gtk_widget_get_width(pimpl_->widget_);
   int h = gtk_widget_get_height(pimpl_->widget_);
   if (w <= 0 || h <= 0) {
@@ -1910,9 +1926,13 @@ bool Window::SetTitleBarColors(const Color& background, const Color& foreground)
       pimpl_->window_css_class_.empty() ? "window" : ("window." + pimpl_->window_css_class_);
   const std::string bg = FormatCssRgba(background);
   const std::string fg = FormatCssRgba(foreground);
+  // An explicit solid title bar must not cast the theme's transient shadow
+  // over the content. GTK can otherwise drop it on the first resize. Scope
+  // this to the per-window provider removed by ResetTitleBarColors().
   const std::string css =
       selector + " headerbar, " + selector + " headerbar.titlebar { background-color: " + bg +
-      "; background-image: none; color: " + fg + "; } " + selector + " headerbar .title, " +
+      "; background-image: none; box-shadow: none; color: " + fg + "; } " + selector +
+      " headerbar .title, " +
       selector + " headerbar label, " + selector + " headerbar windowcontrols button { color: " +
       fg + "; }";
   G_GNUC_BEGIN_IGNORE_DEPRECATIONS

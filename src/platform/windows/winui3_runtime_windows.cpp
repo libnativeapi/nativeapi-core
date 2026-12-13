@@ -1,5 +1,6 @@
 #include "winui3_runtime_windows.h"
 #include <windows.h>
+#include <memory>
 #undef GetCurrentTime
 #include <MddBootstrap.h>
 #include <WindowsAppSDK-VersionInfo.h>
@@ -138,9 +139,16 @@ struct XamlThread {
   }
 };
 
+// A standalone owner can release XAML while its STA is still able to pump
+// messages, before process teardown. Other callers retain the TLS fallback.
+thread_local std::unique_ptr<XamlThread> runtime;
 }
 void InitializeWinUI3() {
-  thread_local XamlThread runtime;
-  runtime.Initialize();
+  if (!runtime) runtime = std::make_unique<XamlThread>();
+  runtime->Initialize();
+}
+
+void ShutdownWinUI3() {
+  runtime.reset();
 }
 }

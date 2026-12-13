@@ -542,6 +542,12 @@ FFI_PLUGIN_EXPORT
 int native_label_get_line_limit(native_label_t label);
 
 FFI_PLUGIN_EXPORT
+void native_label_set_line_height(native_label_t label, double height);
+
+FFI_PLUGIN_EXPORT
+double native_label_get_line_height(native_label_t label);
+
+FFI_PLUGIN_EXPORT
 void native_label_set_line_spacing(native_label_t label, double spacing);
 
 FFI_PLUGIN_EXPORT

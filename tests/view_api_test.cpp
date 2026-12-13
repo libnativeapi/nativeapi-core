@@ -1,6 +1,9 @@
 #include "../src/application.h"
 #include "../src/view.h"
 #include "../src/window.h"
+#ifdef NATIVEAPI_TEST_WINUI3
+#include "../src/platform/windows/winui3_runtime_windows.h"
+#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -35,7 +38,7 @@ using nativeapi::ViewScrollEvent;
 using nativeapi::Window;
 using nativeapi::WindowScaleFactorChangedEvent;
 
-int main(int argc, char** argv) {
+static int CheckViews(int argc, char** argv) {
   int failures = 0;
   auto check = [&](bool ok, const char* what) {
     if (!ok) {
@@ -188,6 +191,26 @@ int main(int argc, char** argv) {
   const Size spaced_size = View::MeasureText(measure_sample, spaced_opts);
   check(spaced_size.height > wrapped_size.height,
         "MeasureText line_spacing increases wrapped height");
+#ifdef NATIVEAPI_TEST_WINUI3
+  if (container->GetBackend() == ViewBackend::WinUI3) {
+    TextMeasureOptions compact;
+    compact.font_size = 13;
+    compact.max_width = 65;
+    const std::string words = "Morning Morning Morning";
+    const auto natural = View::MeasureText(words, compact);
+    compact.line_spacing = -0.25;
+    // BaselineToBaseline keeps the first line's natural ink box. Each
+    // subsequent line advances by 13 * 1.25 - 0.25 = 16 logical points.
+    const auto reduced = View::MeasureText(words, compact);
+    const auto first = View::MeasureText("Morning", compact);
+    check(reduced.height - first.height == 32,
+          "WinUI honors both baseline intervals below the natural line height");
+    compact.line_spacing = 0;
+    check(View::MeasureText(words, compact).height == natural.height &&
+              natural.height > reduced.height,
+          "WinUI restores default line stacking on a reused measurement block");
+  }
+#endif
   TextMeasureOptions tracked_opts = measure_opts;
   tracked_opts.tracking = 3.0;
   const Size tracked_size = View::MeasureText("Tracking sample", tracked_opts);
@@ -313,6 +336,23 @@ int main(int argc, char** argv) {
   container->AddSubview(child);
   check(child_sizes.size() == 1 && child_sizes[0].width == 200 && child_sizes[0].height == 120,
         "ViewResizedEvent on child laid out by Row");
+#if defined(_WIN32)
+  // A composed container can acquire its label before or after SetEnabled.
+  // Changing or clearing it must preserve its child and native identity.
+  auto* native_container = container->GetNativeObject();
+  for (bool name_first : {true, false}) {
+    if (name_first) container->SetAccessibilityLabel("Group");
+    container->SetEnabled(false);
+    if (!name_first) container->SetAccessibilityLabel("Group");
+    check(!container->IsEnabled() && container->GetAccessibilityLabel() == "Group",
+          "Named container retains its disabled state");
+    container->SetEnabled(true);
+    container->SetAccessibilityLabel(std::nullopt);
+    check(container->IsEnabled() && !container->GetAccessibilityLabel() &&
+              container->GetNativeObject() == native_container,
+          "Reusing the enabled container clears its label without replacing its host");
+  }
+#endif
   container->SetFrame(nativeapi::Rectangle{50, 60, 300, 140});
   check(child_sizes.size() == 2 && child_sizes[1].width == 300 && child_sizes[1].height == 140,
         "ViewResizedEvent on child after parent resize");
@@ -335,8 +375,16 @@ int main(int argc, char** argv) {
   check(label->GetLineLimit() == 0 && label->GetLineSpacing() == 0.0 &&
             label->GetTracking() == 0.0,
         "Label typography defaults");
+  check(label->GetLineHeight() == 0.0, "Label line height defaults to automatic");
+  label->SetLineHeight(16.5);
+  label->SetLineHeight(-1);
+  label->SetLineHeight(std::numeric_limits<double>::quiet_NaN());
+  check(label->GetLineHeight() == 16.5, "Label ignores invalid line heights");
   label->SetLineLimit(2);
   label->SetLineSpacing(4.0);
+  check(label->GetLineHeight() == 16.5, "Label keeps height separate from spacing");
+  label->SetLineHeight(0.0);
+  check(label->GetLineHeight() == 0.0, "Label restores automatic height");
   label->SetTracking(1.5);
   check(label->GetLineLimit() == 2 && label->GetLineSpacing() == 4.0 &&
             label->GetTracking() == 1.5,
@@ -347,6 +395,47 @@ int main(int argc, char** argv) {
   check(label->GetLineLimit() == 0 && label->GetLineSpacing() == 0.0 &&
             label->GetTracking() == 0.0,
         "Label typography reset & clamp");
+
+#if defined(__linux__) && !defined(__ANDROID__)
+  {
+    Label lines("Morning\nMorning");
+    auto* native = GTK_LABEL(lines.GetNativeObject());
+    auto distance = [&]() {
+      auto* iter = pango_layout_get_iter(gtk_label_get_layout(native));
+      int first = pango_layout_iter_get_baseline(iter);
+      check(pango_layout_iter_next_line(iter), "GTK label has two lines");
+      int second = pango_layout_iter_get_baseline(iter);
+      pango_layout_iter_free(iter);
+      return (second - first) / static_cast<double>(PANGO_SCALE);
+    };
+    const double natural = distance();
+    lines.SetLineSpacing(5);
+    check(distance() == natural + 5, "GTK increases the distance between baselines");
+    lines.SetText("Evening\nEvening");
+    check(distance() == natural + 5, "GTK retains spacing after replacing text");
+    lines.SetLineSpacing(-2);
+    lines.SetTracking(1);
+    check(distance() == natural - 2, "GTK retains tighter spacing after changing tracking");
+    lines.SetLineSpacing(0);
+    check(distance() == natural, "GTK restores default line spacing");
+#if PANGO_VERSION_CHECK(1, 50, 0)
+    lines.SetLineHeight(16);
+    check(distance() == 16, "GTK applies fixed height");
+    lines.SetLineSpacing(2);
+    lines.SetText("Winter\nRain");
+    check(distance() == 18, "GTK keeps fixed height plus spacing after text changes");
+    TextRun piece;
+    piece.text = "Morning\nEvening";
+    piece.font_weight = 600;
+    lines.SetTextRuns({piece});
+    check(distance() == 18, "GTK retains height and spacing in rich labels");
+    lines.ClearTextRuns();
+    lines.SetText("Winter\nRain");
+    lines.SetLineHeight(0);
+    check(distance() == natural + 2, "GTK restores natural height plus spacing");
+#endif
+  }
+#endif
 
   // Label rich TextRun segments.
   TextRun run1;
@@ -436,4 +525,14 @@ int main(int argc, char** argv) {
     std::cout << "view_api_test: all passed" << std::endl;
   }
   return failures == 0 ? 0 : 1;
+}
+
+int main(int argc, char** argv) {
+  const int result = CheckViews(argc, argv);
+#ifdef NATIVEAPI_TEST_WINUI3
+  // This standalone test owns the STA. Let every view leave scope before
+  // draining the XAML dispatcher, while its message pump can still run.
+  nativeapi::ShutdownWinUI3();
+#endif
+  return result;
 }

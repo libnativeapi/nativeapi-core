@@ -146,6 +146,9 @@ void ApplyLabelTypography(ViewInternal::Impl& impl) {
     paragraph.alignment = field.alignment;
     paragraph.lineBreakMode = field.lineBreakMode;
     paragraph.lineSpacing = static_cast<CGFloat>(p.line_spacing);
+    if (p.line_height > 0.0) {
+      paragraph.minimumLineHeight = paragraph.maximumLineHeight = static_cast<CGFloat>(p.line_height);
+    }
     NSMutableAttributedString* full = [[NSMutableAttributedString alloc] init];
     for (const auto& run : p.text_runs) {
       NSString* seg = ToNSString(run.text);
@@ -188,12 +191,15 @@ void ApplyLabelTypography(ViewInternal::Impl& impl) {
 #endif
     return;
   }
-  if (p.line_spacing != 0.0 || p.tracking != 0.0) {
+  if (p.line_height > 0.0 || p.line_spacing != 0.0 || p.tracking != 0.0) {
     NSString* text = field.stringValue ?: @"";
     NSMutableParagraphStyle* paragraph = [[NSMutableParagraphStyle alloc] init];
     paragraph.alignment = field.alignment;
     paragraph.lineBreakMode = field.lineBreakMode;
     paragraph.lineSpacing = static_cast<CGFloat>(p.line_spacing);
+    if (p.line_height > 0.0) {
+      paragraph.minimumLineHeight = paragraph.maximumLineHeight = static_cast<CGFloat>(p.line_height);
+    }
     NSMutableDictionary* attrs = [NSMutableDictionary dictionary];
     if (field.font) {
       attrs[NSFontAttributeName] = field.font;
@@ -352,6 +358,23 @@ void Label::SetLineLimit(int limit) {
 
 int Label::GetLineLimit() const {
   return pimpl_->platform->line_limit;
+}
+
+void Label::SetLineHeight(double height) {
+  if (!std::isfinite(height) || height < 0.0 || pimpl_->platform->line_height == height) {
+    return;
+  }
+  pimpl_->platform->line_height = height;
+  if (height == 0.0 && pimpl_->platform->line_spacing == 0.0 && pimpl_->platform->tracking == 0.0) {
+    NSTextField* field = (NSTextField*)pimpl_->platform->view;
+    field.stringValue = field.stringValue ?: @"";
+  }
+  ApplyLabelTypography(*pimpl_);
+  pimpl_->InvalidateIntrinsicSize();
+}
+
+double Label::GetLineHeight() const {
+  return pimpl_->platform->line_height;
 }
 
 void Label::SetLineSpacing(double spacing) {

@@ -1644,6 +1644,39 @@ int native_label_get_line_limit(native_label_t label) {
   }
 }
 
+void native_label_set_line_height(native_label_t label, double height) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
+  if (!self) {
+    return;
+  }
+  try {
+    self->SetLineHeight(height);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_line_height: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_line_height: unexpected exception");
+    return;
+  }
+}
+
+double native_label_get_line_height(native_label_t label) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
+  if (!self) {
+    return 0;
+  }
+  try {
+    return self->GetLineHeight();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_line_height: unexpected exception: " << e.what());
+    return 0;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_line_height: unexpected exception");
+    return 0;
+  }
+}
+
 void native_label_set_line_spacing(native_label_t label, double spacing) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
   if (!self) {

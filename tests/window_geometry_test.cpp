@@ -3,6 +3,9 @@
 
 #if defined(__linux__) && !defined(__ANDROID__)
 #include "gtk_test_compat.h"
+#if GTK_MAJOR_VERSION >= 4 && defined(GDK_WINDOWING_X11)
+#include <gdk/x11/gdkx.h>
+#endif
 #endif
 
 #include <cmath>
@@ -13,7 +16,6 @@ using nativeapi::Application;
 using nativeapi::EdgeInsets;
 using nativeapi::Point;
 using nativeapi::Size;
-using nativeapi::Window;
 using nativeapi::WindowDismissRequestedEvent;
 
 namespace {
@@ -49,7 +51,7 @@ int main(int argc, char** argv) {
 
   Application::GetInstance();
 
-  auto window = std::make_shared<Window>();
+  auto window = std::make_shared<nativeapi::Window>();
   window->SetContentSize(Size{480.0, 360.0});
   window->SetPosition(Point{120.0, 140.0});
 
@@ -77,6 +79,44 @@ int main(int argc, char** argv) {
         "Window GetFrameInsets returns finite non-negative insets");
 
   check(!window->IsLightDismiss(), "Window light-dismiss default false");
+#if defined(__linux__) && !defined(__ANDROID__) && GTK_MAJOR_VERSION >= 4 && defined(GDK_WINDOWING_X11)
+  // In a non-composited X11 session a custom title bar gives GTK a solid
+  // resize border. Round trips alone cannot detect an omitted border.
+  if (GDK_IS_X11_DISPLAY(gdk_display_get_default())) {
+    window->SetTitleBarColors({255, 255, 255, 255}, {0, 0, 0, 255});
+    (void)window->GetContentView();
+    window->Show();
+    GtkWidget* widget = GTK_WIDGET(window->GetNativeObject());
+    GtkWidget* child = gtk_window_get_child(GTK_WINDOW(widget));
+    for (int i = 0; i < 100 && child && gtk_widget_get_width(child) <= 0; ++i) {
+      GtkTestPump();
+      g_usleep(5000);
+    }
+    GtkTestPump();
+    GdkSurface* surface = gtk_native_get_surface(GTK_NATIVE(widget));
+    check(surface && child && gtk_widget_get_width(child) > 0, "GTK window mapped with content");
+    if (surface && child && gtk_widget_has_css_class(widget, "solid-csd")) {
+      const auto frame = window->GetFrameInsets();
+      const auto client = window->GetContentSize();
+      const auto outer = window->GetSize();
+      const auto position = window->GetPosition();
+      const auto screen = window->ClientToScreen(origin_client);
+      double dx = 0, dy = 0;
+      graphene_point_t origin{}, point{};
+      gtk_native_get_surface_transform(GTK_NATIVE(widget), &dx, &dy);
+      check(gtk_widget_compute_point(child, widget, &origin, &point) &&
+                ApproxEqual(screen.x - position.x, dx + point.x) &&
+                ApproxEqual(screen.y - position.y, dy + point.y),
+            "X11 client origin includes the GTK surface transform");
+      check(ApproxEqual(frame.left + client.width + frame.right, gdk_surface_get_width(surface)) &&
+                ApproxEqual(frame.top + client.height + frame.bottom, gdk_surface_get_height(surface)),
+            "X11 content and frame insets span the surface");
+      check(ApproxEqual(outer.width, gdk_surface_get_width(surface)) &&
+                ApproxEqual(outer.height, gdk_surface_get_height(surface)),
+            "X11 solid resize border is part of the outer size");
+    }
+  }
+#endif
   const bool set_ok = window->SetLightDismiss(true);
   check(set_ok && window->IsLightDismiss(), "Window SetLightDismiss(true)");
   const bool clear_ok = window->SetLightDismiss(false);
