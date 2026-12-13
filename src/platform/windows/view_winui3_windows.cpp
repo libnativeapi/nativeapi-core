@@ -1286,6 +1286,12 @@ struct XamlView::State {
     }
   }
 
+  void SyncLabelTextWidth() {
+    if (!label_text || !has_frame) return;
+    const double inner_w = (std::max)(0.0, frame.width - 2.0 * cached_border_width);
+    label_text.Width(inner_w);
+  }
+
   void MarkVisualDirty(bool affects_measure = false) {
     if (!element || !element.IsLoaded()) {
       return;
@@ -1517,10 +1523,16 @@ void* XamlView::CreateControl(ViewKind kind, const std::string& text) {
         C::TextBlock block;
         block.Text(ToHString(text));
         block.TextWrapping(X::TextWrapping::Wrap);
+        // Host TextBlock inside a Canvas so Border's finite Height never
+        // constrains TextBlock's vertical measure pass: WinUI 3 otherwise drops
+        // the last wrapped line with CharacterEllipsis whenever frame.height is
+        // shorter than MaxLines * LineHeight (e.g. BaselineToBaseline spacing).
+        C::Canvas host;
+        host.Children().Append(block);
         C::Border border;
         border.Padding(X::Thickness{0, 0, 0, 0});
         border.Background(Brush(Color{0, 0, 0, 0}));
-        border.Child(block);
+        border.Child(host);
         border.Tag(winrt::box_value(kLabelTag));
         element = border;
         break;
@@ -1662,7 +1674,13 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
     switch (s.kind) {
       case ViewKind::Label:
         s.label_border = s.element.as<C::Border>();
-        s.label_text = s.label_border.Child().as<C::TextBlock>();
+        if (auto host = s.label_border.Child().try_as<C::Canvas>()) {
+          if (host.Children().Size() > 0) {
+            s.label_text = host.Children().GetAt(0).try_as<C::TextBlock>();
+          }
+        } else {
+          s.label_text = s.label_border.Child().try_as<C::TextBlock>();
+        }
         break;
       case ViewKind::Button:
         s.button = s.element.as<C::Button>();
@@ -1779,6 +1797,9 @@ void XamlView::SetFrame(Rectangle frame) {
       if (y_changed) C::Canvas::SetTop(s.element, frame.y);
       if (w_changed) s.element.Width((std::max)(0.0, frame.width));
       if (h_changed) s.element.Height((std::max)(0.0, frame.height));
+      if (w_changed && s.label_text) {
+        s.SyncLabelTextWidth();
+      }
       if (size_changed && s.progress_ring) {
         const double ring_d = (std::max)(12.0, (std::min)(frame.width, frame.height));
         s.progress_ring.Width(ring_d);
@@ -1903,6 +1924,7 @@ Size XamlView::GetIntrinsicSize() const {
     // Measure what the element wants, not the size the layout gave it.
     X::FrameworkElement target = s.element;
     if (s.kind == ViewKind::TextField) target = s.FocusTarget();
+    else if (s.kind == ViewKind::Label && s.label_text) target = s.label_text;
     const double width = target.Width();
     const double height = target.Height();
     target.ClearValue(X::FrameworkElement::WidthProperty());
@@ -2182,6 +2204,7 @@ void XamlView::SetBorder(Color color, double width) {
     };
     apply_border(s.container_border);
     apply_border(s.label_border);
+    if (s.label_text) s.SyncLabelTextWidth();
     for (auto& control : s.Controls()) {
       if (!visible_border) {
         if (s.kind == ViewKind::TextField && !s.bordered) {
