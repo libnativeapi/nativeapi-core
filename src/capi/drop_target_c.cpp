@@ -100,6 +100,39 @@ native_drag_operation_t native_drop_target_get_drop_operation(native_drop_target
   }
 }
 
+void native_drop_target_set_enabled(native_drop_target_t drop_target, bool is_enabled) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::DropTarget>(drop_target);
+  if (!self) {
+    return;
+  }
+  try {
+    self->SetEnabled(is_enabled);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_set_enabled: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_set_enabled: unexpected exception");
+    return;
+  }
+}
+
+bool native_drop_target_is_enabled(native_drop_target_t drop_target) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::DropTarget>(drop_target);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->IsEnabled();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_is_enabled: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_is_enabled: unexpected exception");
+    return false;
+  }
+}
+
 bool native_drop_target_is_active(native_drop_target_t drop_target) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::DropTarget>(drop_target);
   if (!self) {
@@ -219,6 +252,21 @@ bool to_c_drop_target_event(const nativeapi::DropTargetEvent& event, native_drop
     out->data.dropped.text = to_c_str(typed->GetText());
     return true;
   }
+  if (const auto* typed = dynamic_cast<const nativeapi::DropTargetValidatingEvent*>(&event)) {
+    out->type = NATIVE_DROP_TARGET_EVENT_TYPE_VALIDATING;
+    (void)typed;
+    return true;
+  }
+  if (const auto* typed = dynamic_cast<const nativeapi::DropTargetReceivingEvent*>(&event)) {
+    out->type = NATIVE_DROP_TARGET_EVENT_TYPE_RECEIVING;
+    (void)typed;
+    return true;
+  }
+  if (const auto* typed = dynamic_cast<const nativeapi::DropTargetFailedEvent*>(&event)) {
+    out->type = NATIVE_DROP_TARGET_EVENT_TYPE_FAILED;
+    out->data.failed.message = to_c_str(typed->GetMessage());
+    return true;
+  }
   return false;
 }
 
@@ -230,6 +278,10 @@ void free_c_drop_target_event(native_drop_target_event_t* value) {
     native_string_list_free(&value->data.dropped.file_paths);
     free_c_str(value->data.dropped.text);
     value->data.dropped.text = nullptr;
+  }
+  if (value->type == NATIVE_DROP_TARGET_EVENT_TYPE_FAILED) {
+    free_c_str(value->data.failed.message);
+    value->data.failed.message = nullptr;
   }
 }
 

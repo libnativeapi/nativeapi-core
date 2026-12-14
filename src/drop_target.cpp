@@ -27,6 +27,14 @@ DragOperation DropTarget::GetDropOperation() const {
   return pimpl_->operation;
 }
 
+void DropTarget::SetEnabled(bool is_enabled) {
+  pimpl_->gate->enabled = is_enabled;
+}
+
+bool DropTarget::IsEnabled() const {
+  return pimpl_->gate->enabled;
+}
+
 bool DropTarget::IsActive() const {
   return pimpl_->registered;
 }
@@ -52,10 +60,17 @@ unsigned DropTarget::Impl::OperationBit(DragOperation operation) {
 }
 
 DragOperation DropTarget::Impl::Entered(Point position, unsigned source_operations, bool has_data) {
-  accepted = has_data && (source_operations & OperationBit(operation)) != 0;
-  if (!accepted) {
+  accepted = false;
+  if (!has_data || !(source_operations & OperationBit(operation))) {
     return DragOperation::None;
   }
+  std::weak_ptr<Gate> alive = gate;
+  owner->Emit(DropTargetValidatingEvent(window_id, position));
+  if (alive.expired() || !registered || !gate->enabled ||
+      !(source_operations & OperationBit(operation))) {
+    return DragOperation::None;
+  }
+  accepted = true;
   last_position = position;
   const auto result = operation;
   owner->Emit(DropTargetEnteredEvent(window_id, position));

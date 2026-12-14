@@ -42,6 +42,9 @@ typedef enum {
   NATIVE_DROP_TARGET_EVENT_TYPE_MOVED = 1,
   NATIVE_DROP_TARGET_EVENT_TYPE_EXITED = 2,
   NATIVE_DROP_TARGET_EVENT_TYPE_DROPPED = 3,
+  NATIVE_DROP_TARGET_EVENT_TYPE_VALIDATING = 4,
+  NATIVE_DROP_TARGET_EVENT_TYPE_RECEIVING = 5,
+  NATIVE_DROP_TARGET_EVENT_TYPE_FAILED = 6,
 } native_drop_target_event_type_t;
 
 /// One DropTargetEvent, tagged by its concrete type.
@@ -57,6 +60,9 @@ typedef struct {
       native_string_list_t file_paths;
       char* text;
     } dropped;
+    struct {
+      char* message;
+    } failed;
   } data;
 } native_drop_target_event_t;
 
@@ -78,6 +84,12 @@ void native_drop_target_set_drop_operation(native_drop_target_t drop_target, nat
 
 FFI_PLUGIN_EXPORT
 native_drag_operation_t native_drop_target_get_drop_operation(native_drop_target_t drop_target);
+
+FFI_PLUGIN_EXPORT
+void native_drop_target_set_enabled(native_drop_target_t drop_target, bool is_enabled);
+
+FFI_PLUGIN_EXPORT
+bool native_drop_target_is_enabled(native_drop_target_t drop_target);
 
 FFI_PLUGIN_EXPORT
 bool native_drop_target_is_active(native_drop_target_t drop_target);
