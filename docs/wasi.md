@@ -6,8 +6,8 @@ threads). Shared logic (geometry, layout, handle management,
 events, positioning and validation) remains available, while native desktop
 services explicitly report unsupported.
 
-Because the output is a standard single-threaded WASI Preview 1 binary with no
-SharedArrayBuffer or Emscripten glue, the same `.wasm` runs both in WASI
+By default the output is a standard single-threaded WASI Preview 1 binary with no
+SharedArrayBuffer or Emscripten glue. The same `.wasm` runs both in WASI
 runtimes (`wasmkit`, `wasmtime`, Node.js `node:wasi`) and in browsers via a
 lightweight `wasi_snapshot_preview1` shim (no COOP/COEP headers required).
 
@@ -57,7 +57,49 @@ swiftly run +6.4.2 swift build --swift-sdk swift-6.4.2-RELEASE_wasm
 (`.when(platforms: [.wasi])`), so cross-compiling from macOS or Linux selects
 `CNativeAPIPlatformWASI` automatically without host-OS overrides.
 
-## Runtime behavior
+## Browser windows (opt-in)
+
+For an interactive application, build a WASI reactor with
+`-DNATIVEAPI_WASI_WEB` on the C++ sources and `-mexec-model=reactor` at link
+time. Export `nativeapi_window_attach` explicitly to retain the adapter when
+linking a static library. Export your application entry point too. The Swift
+example uses `__main_argc_argv`. This build requires two additional imports
+from `nativeapi_window` and stays alive after the entry point returns.
+
+Load [window-host.css](../web/window-host.css) and give the desktop element a
+nonzero width and height. The following uses the example's browser WASI shim.
+
+```js
+import { createWindowHost } from './window-host.js';
+
+const host = createWindowHost(document.querySelector('#desktop'));
+const instance = await WebAssembly.instantiate(module, {
+  wasi_snapshot_preview1: wasi.wasiImport,
+  nativeapi_window: host.imports,
+});
+wasi.initialize(instance);
+host.attach(instance);
+instance.exports.__main_argc_argv(0, 0);
+```
+
+- Use the regular `Window` and `WindowManager` APIs. The first window becomes
+  the primary window. To fill the desktop behind floating panels, mark it
+  frameless and always-on-bottom, then maximize and show it.
+- Coordinates are CSS pixels relative to the desktop. The host renders title
+  bars, drag and resize handles, and a restore button for minimized windows.
+  NativeAPI tracks bounds, focus, stacking, visibility and close requests.
+  Closing from a title bar uses the same cancellable request as `Close()`.
+- Mount application content in `host.content(windowId)` using the window ID,
+  distinct from the C ABI handle. The element survives hide/show and resize.
+  A window's native object is an opaque, borrowed token within the module.
+  Only live tokens may be wrapped. No DOM pointer crosses the ABI.
+- Call `host.dispose()` before discarding the reactor. This tears down all
+  remaining frames and invalidates their wrappers and pending decisions.
+  One host manages one reactor at a time.
+- These windows stay inside the desktop element. Native views, independent
+  browser popups and OS display enumeration remain unavailable.
+
+## Default runtime behavior
 
 - `DeviceInfo::GetOsName()` reports `"WASI"`, and `GetArchitecture()` reports
   `"wasm32"` (or `"wasm64"`). App metadata is empty.

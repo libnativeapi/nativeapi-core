@@ -1,19 +1,26 @@
-// Single-threaded WASI backend: native desktop operations are unavailable.
-#include "../../window_close_dispatch.h"
+#include "window_wasi.h"
+
 namespace nativeapi::detail {
-std::shared_ptr<WindowCloseState> GetNativeWindowCloseState(void*, WindowId) {
-  return nullptr;
+std::shared_ptr<WindowCloseState> GetNativeWindowCloseState(void* token, WindowId id) {
+  if (reinterpret_cast<uintptr_t>(token) != id)
+    return nullptr;
+  auto state = wasi::Find(id);
+  return state ? state->close : nullptr;
 }
-bool RequestNativeWindowClose(void*, WindowId) {
-  return false;
+bool RequestNativeWindowClose(void* token, WindowId id) {
+  auto close = GetNativeWindowCloseState(token, id);
+  return close && close->Request([id] { wasi::Destroy(id); });
 }
 bool IsNativeWindowCloseSupported() {
-  return false;
+  return wasi::Host().present != nullptr;
 }
 }  // namespace nativeapi::detail
 
 namespace nativeapi {
-bool Window::DispatchWindowTask(std::function<void()>) {
-  return false;
+bool Window::DispatchWindowTask(std::function<void()> task) {
+  if (!task || !GetId())
+    return false;
+  task();
+  return true;
 }
 }  // namespace nativeapi

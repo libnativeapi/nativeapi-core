@@ -6,6 +6,10 @@ if(WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
     -Wl,--whole-archive nativeapi -Wl,--no-whole-archive -Wl,--no-gc-sections)
   add_test(NAME wasi_smoke_test COMMAND wasi_smoke_test)
 
+  add_executable(wasi_window_test wasi_window_test.cpp)
+  target_link_libraries(wasi_window_test PRIVATE nativeapi)
+  add_test(NAME wasi_window_test COMMAND wasi_window_test)
+
   # These tests exercise shared arithmetic without desktop APIs or threads.
   foreach(test window_shape view_layout screen_layout positioning_strategy ohos_window_mask window_shadow_blur)
     add_executable(${test}_test ${test}_test.cpp)

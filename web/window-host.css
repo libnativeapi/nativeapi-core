@@ -1,0 +1,63 @@
+.nativeapi-desktop {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+.nativeapi-frame {
+  position: absolute;
+  overflow: hidden;
+  outline: none;
+  color: CanvasText;
+  background: Canvas;
+  box-shadow: 0 0 0 1px #0002, 0 6px 18px #0002;
+}
+.nativeapi-frame[data-focused="true"] {
+  box-shadow: 0 0 0 1px #0003, 0 14px 44px #0003;
+}
+.nativeapi-bar:not([hidden]) {
+  display: flex;
+  align-items: center;
+  font: 500 13px system-ui, sans-serif;
+  background: color-mix(in srgb, CanvasText 6%, Canvas);
+  user-select: none;
+  touch-action: none;
+}
+.nativeapi-title {
+  flex: 1;
+  margin-inline: 12px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.nativeapi-bar > button, .nativeapi-shelf > button {
+  height: 100%;
+  padding: 0 12px;
+  font: 16px system-ui, sans-serif;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.nativeapi-bar > button:hover { background: #8883; }
+.nativeapi-bar > .nativeapi-close:hover { color: white; background: #c42b1c; }
+.nativeapi-content { position: absolute; inset: 0; overflow: hidden; }
+.nativeapi-grip {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  width: 16px;
+  height: 16px;
+  touch-action: none;
+  cursor: nwse-resize;
+  background: linear-gradient(135deg, transparent 50%, #8888 50% 58%, transparent 58% 65%, #8888 65% 73%, transparent 73%);
+}
+.nativeapi-shelf { position: absolute; bottom: 8px; left: 8px; z-index: 2147483647; }
+.nativeapi-shelf > button {
+  margin-right: 4px;
+  padding: 6px 12px;
+  font-size: 13px;
+  border-radius: 6px;
+  color: CanvasText;
+  background: Canvas;
+  box-shadow: 0 1px 8px #0004;
+}

@@ -1,4 +1,6 @@
 #include "../../application.h"
+#include "../../window_manager.h"
+#include "window_wasi.h"
 namespace nativeapi {
 class Application::Impl {};
 Application::Application() : pimpl_(std::make_unique<Impl>()) {}
@@ -21,8 +23,7 @@ bool Application::IsRunning() const {
 bool Application::IsSingleInstance() const {
   return false;
 }
-bool Application::RequestSingleInstanceLock(const std::string&,
-                                            const std::vector<std::string>&) {
+bool Application::RequestSingleInstanceLock(const std::string&, const std::vector<std::string>&) {
   return false;
 }
 bool Application::HasSingleInstanceLock() const {
@@ -60,11 +61,14 @@ bool Application::SetMenuBar(std::shared_ptr<Menu>) {
   return false;
 }
 std::shared_ptr<Window> Application::GetPrimaryWindow() const {
-  return nullptr;
+  return WindowManager::GetInstance().Get(wasi::Host().primary);
 }
-void Application::SetPrimaryWindow(std::shared_ptr<Window>) {}
+void Application::SetPrimaryWindow(std::shared_ptr<Window> window) {
+  if (!window || window->GetId())
+    wasi::Host().primary = window ? window->GetId() : 0;
+}
 std::vector<std::shared_ptr<Window>> Application::GetAllWindows() const {
-  return {};
+  return WindowManager::GetInstance().GetAll();
 }
 void Application::StartEventListening() {}
 void Application::StopEventListening() {}
