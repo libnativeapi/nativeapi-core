@@ -26,7 +26,6 @@ inline int ReservedMargin() {
 
 #if NATIVEAPI_GTK4
 struct State {
-  GtkWidget* target = nullptr;
   int margin = 0;
   std::shared_ptr<WindowShadow> custom;
   bool enabled = true;
@@ -41,16 +40,9 @@ struct State {
   WindowShape polygon;
   GtkCssProvider* css_provider = nullptr;
   ~State() {
-    if (css_provider) {
-      if (target && GTK_IS_WIDGET(target)) {
-        G_GNUC_BEGIN_IGNORE_DEPRECATIONS
-        gtk_style_context_remove_provider(gtk_widget_get_style_context(target),
-                                          GTK_STYLE_PROVIDER(css_provider));
-        G_GNUC_END_IGNORE_DEPRECATIONS
-      }
-      g_object_unref(css_provider);
-      css_provider = nullptr;
-    }
+    // Window finalization can release this data after GTK has destroyed the CSS node.
+    // The style context owns its own provider reference, so only drop ours here.
+    g_clear_object(&css_provider);
   }
 };
 
@@ -114,10 +106,17 @@ inline void ApplyCss(GtkWidget* widget, State* state) {
   G_GNUC_END_IGNORE_DEPRECATIONS
 }
 inline void Remove(GtkWidget* widget) {
-  if (!Get(widget)) {
+  auto* state = Get(widget);
+  if (!state) {
     return;
   }
   ClearShadowInput(widget);
+  if (state->css_provider) {
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    gtk_style_context_remove_provider(gtk_widget_get_style_context(widget),
+                                      GTK_STYLE_PROVIDER(state->css_provider));
+    G_GNUC_END_IGNORE_DEPRECATIONS
+  }
   g_object_set_data(G_OBJECT(widget), kState, nullptr);
   gtk_widget_queue_draw(widget);
 }
@@ -129,7 +128,6 @@ inline State* Ensure(GtkWidget* widget) {
     return nullptr;
   }
   auto* state = new State;
-  state->target = widget;
   if (auto* config = static_cast<WindowShadow*>(g_object_get_data(G_OBJECT(widget), kConfig))) {
     state->custom = std::make_shared<WindowShadow>(*config);
   }
