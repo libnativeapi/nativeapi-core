@@ -98,6 +98,8 @@ class ScrollView;
 class VirtualList;
 class CanvasView;
 class TextView;
+class AudioCapturer;
+class RunningApplication;
 namespace capi { class EventDelivery; }
 
 // ---------------------------------------------------------------------------
@@ -282,6 +284,14 @@ template <>
 struct IdTypeTag<TextView> {
   static constexpr uint32_t value = 40;
   using Base = View;
+};
+template <>
+struct IdTypeTag<AudioCapturer> {
+  static constexpr uint32_t value = 41;
+};
+template <>
+struct IdTypeTag<RunningApplication> {
+  static constexpr uint32_t value = 42;
 };
 
 /**

@@ -1,4 +1,5 @@
 #include "../../screen_capture_backend.h"
+#include "../../screen_capturer.h"
 
 #include "gtk_compat_linux.h"
 
@@ -372,3 +373,9 @@ std::unique_ptr<CaptureEncoder> CreateCaptureEncoder(const std::string&,
 #endif
 
 }  // namespace nativeapi::detail
+
+namespace nativeapi {
+bool ScreenCapturer::HasPermission() { return false; }
+bool ScreenCapturer::RequestPermission() { return false; }
+bool ScreenCapturer::OpenPermissionSettings() { return false; }
+}  // namespace nativeapi

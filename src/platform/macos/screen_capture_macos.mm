@@ -22,72 +22,12 @@ asm(".linker_option \"-framework\", \"ScreenCaptureKit\"");
 #include "../../foundation/log.h"
 #include "../../image.h"
 #include "../../screen_capture_backend.h"
+#include "../../screen_capturer.h"
 #include "../../window.h"
-#include "string_utils_macos.h"
+#include "capture_utils_macos.h"
 
 namespace nativeapi::detail {
 namespace {
-// Works in both ARC consumers and the core's ordinary Objective-C++ build.
-template <typename T> class Obj {
- public:
-  Obj(T value = nil) : value_(value) {
-#if !__has_feature(objc_arc)
-    [value_ retain];
-#endif
-  }
-  Obj(const Obj& other) : Obj(other.get()) {}
-  Obj& operator=(const Obj& other) {
-    if (this != &other) {
-#if !__has_feature(objc_arc)
-      [other.value_ retain];
-      [value_ release];
-#endif
-      value_ = other.value_;
-    }
-    return *this;
-  }
-  ~Obj() {
-#if !__has_feature(objc_arc)
-    [value_ release];
-#endif
-  }
-  T get() const { return value_; }
- private:
-  T value_;
-};
-template <typename T> T Autorelease(T value) {
-#if !__has_feature(objc_arc)
-  return [value autorelease];
-#else
-  return value;
-#endif
-}
-
-struct Completion {
-  std::mutex mutex;
-  std::condition_variable changed;
-  bool done = false;
-  std::string error;
-  Obj<SCShareableContent*> content;
-  void Complete(NSError* failure) {
-    std::lock_guard<std::mutex> lock(mutex);
-    error = ToStdString(failure.localizedDescription);
-    done = true;
-    changed.notify_all();
-  }
-  bool Wait(const std::atomic<bool>& cancel, std::string& failure) {
-    std::unique_lock<std::mutex> lock(mutex);
-    auto deadline = CaptureClock::now() + std::chrono::seconds(15);
-    while (!done && !cancel && CaptureClock::now() < deadline)
-      changed.wait_for(lock, std::chrono::milliseconds(50));
-    if (done && !error.empty()) { failure = error; return false; }
-    if (cancel) { failure.clear(); return false; }
-    if (!done) { failure = "ScreenCaptureKit operation timed out"; return false; }
-    failure = error;
-    return error.empty();
-  }
-};
-
 struct FrameMailbox {
   std::mutex mutex;
   std::condition_variable changed;
@@ -576,3 +516,18 @@ std::unique_ptr<CaptureEncoder> CreateCaptureEncoder(const std::string& path, in
   }
 }
 }  // namespace nativeapi::detail
+
+namespace nativeapi {
+bool ScreenCapturer::HasPermission() {
+  if (@available(macOS 10.15, *)) return CGPreflightScreenCaptureAccess();
+  return true;
+}
+bool ScreenCapturer::RequestPermission() {
+  if (@available(macOS 10.15, *)) return CGRequestScreenCaptureAccess();
+  return true;
+}
+bool ScreenCapturer::OpenPermissionSettings() {
+  return [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:
+      @"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"]];
+}
+}  // namespace nativeapi

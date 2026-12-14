@@ -61,6 +61,32 @@ class ScreenCapturer {
  public:
   /** @brief Checks for a usable capture backend, not permission or target validity. */
   static bool IsSupported();
+
+  /**
+   * @brief Checks screen and system audio capture access without prompting.
+   * @return false for denied, undetermined or unavailable permission.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Screen Recording preflight, independent of Accessibility.
+   * - Windows: ⚠️ No shared grant. Returns false, check backend support separately.
+   * - Linux: ⚠️ No shared grant. Returns false, portal grants are per session.
+   * - Android: ❌ Unsupported.
+   * - iOS: ❌ Unsupported.
+   * - OpenHarmony: ❌ Unsupported.
+   */
+  static bool HasPermission();
+  /**
+   * @brief Requests system capture permission from the UI thread.
+   * @return false when not granted or no shared permission exists.
+   * @see HasPermission() for platform availability.
+   */
+  static bool RequestPermission();
+  /**
+   * @brief Opens the system recording privacy settings.
+   * @return false when no corresponding page exists or opening it failed.
+   * @see HasPermission() for platform availability.
+   */
+  static bool OpenPermissionSettings();
   /** @brief Checks for an available interactive source selection backend. */
   static bool IsSourceSelectionSupported();
   /** @brief Checks whether a target kind can be specified without the picker.

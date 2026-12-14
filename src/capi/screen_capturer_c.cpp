@@ -53,6 +53,42 @@ bool native_screen_capturer_is_supported(void) {
   }
 }
 
+bool native_screen_capturer_has_permission(void) {
+  try {
+    return nativeapi::ScreenCapturer::HasPermission();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_has_permission: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_has_permission: unexpected exception");
+    return false;
+  }
+}
+
+bool native_screen_capturer_request_permission(void) {
+  try {
+    return nativeapi::ScreenCapturer::RequestPermission();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_request_permission: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_request_permission: unexpected exception");
+    return false;
+  }
+}
+
+bool native_screen_capturer_open_permission_settings(void) {
+  try {
+    return nativeapi::ScreenCapturer::OpenPermissionSettings();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_open_permission_settings: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_open_permission_settings: unexpected exception");
+    return false;
+  }
+}
+
 bool native_screen_capturer_is_source_selection_supported(void) {
   try {
     return nativeapi::ScreenCapturer::IsSourceSelectionSupported();

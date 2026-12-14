@@ -59,6 +59,15 @@ FFI_PLUGIN_EXPORT
 bool native_screen_capturer_is_supported(void);
 
 FFI_PLUGIN_EXPORT
+bool native_screen_capturer_has_permission(void);
+
+FFI_PLUGIN_EXPORT
+bool native_screen_capturer_request_permission(void);
+
+FFI_PLUGIN_EXPORT
+bool native_screen_capturer_open_permission_settings(void);
+
+FFI_PLUGIN_EXPORT
 bool native_screen_capturer_is_source_selection_supported(void);
 
 FFI_PLUGIN_EXPORT
