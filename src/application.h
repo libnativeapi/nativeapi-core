@@ -187,6 +187,22 @@ class ApplicationSecondInstanceEvent : public ApplicationEvent {
 };
 
 /**
+ * @brief AppKit received a reopen request, for example a click on the Dock icon.
+ * The host delegate keeps its normal handling. Only macOS emits this event.
+ */
+class ApplicationReopenedEvent : public ApplicationEvent {
+ public:
+  explicit ApplicationReopenedEvent(bool has_visible_windows)
+      : has_visible_windows_(has_visible_windows) {}
+  /** @brief Returns false if no windows were visible when the app reopened. */
+  bool GetHasVisibleWindows() const { return has_visible_windows_; }
+  std::string GetTypeName() const override { return "ApplicationReopenedEvent"; }
+
+ private:
+  bool has_visible_windows_;
+};
+
+/**
  * @brief Application is a singleton class that manages the application lifecycle
  *
  * The Application class provides centralized management of application-wide state,
@@ -508,9 +524,60 @@ class Application : public EventEmitter<ApplicationEvent> {
   bool SetIcon(const std::string& icon_path);
 
   /**
+   * @brief Sets whether closing the last window ends the application. Call on the UI thread.
+   * @param is_enabled Set false to stay resident until explicit quit.
+   * @return false if the policy could not be applied.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Overrides the delegate policy. Standalone default is false.
+   * - Windows: ⚠️ Controls primary-window destruction in Run(window), default true.
+   * - Linux: ✅ Controls the GTK application hold for Run(window), default true.
+   * - Android: ❌ Host controlled.
+   * - iOS: ❌ Host controlled.
+   * - OpenHarmony: ❌ Host controlled.
+   */
+  bool SetTerminateAfterLastWindowClosed(bool is_enabled);
+  /**
+   * @brief Checks whether closing the last window terminates the application.
+   * @return false for resident applications and unsupported platforms.
+   * @see SetTerminateAfterLastWindowClosed() for platform availability.
+   */
+  bool ShouldTerminateAfterLastWindowClosed() const;
+
+  /**
+   * @brief Checks current foreground activity on the UI thread, even before any events.
+   * @return false when inactive or unavailable.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ AppKit activation state.
+   * - Windows: ✅ Foreground window belongs to this process.
+   * - Linux: ✅ At least one active GTK top-level window.
+   * - Android: ❌ Returns false.
+   * - iOS: ❌ Returns false.
+   * - OpenHarmony: ❌ Returns false.
+   */
+  bool IsActive() const;
+
+  /**
+   * @brief Relinquishes application activation without hiding windows on the UI thread.
+   * @return false when unsupported or called off the macOS main thread.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Deactivates the application.
+   * - Windows: ❌ Foreground activation is managed by the system.
+   * - Linux: ❌ Activation is managed by the compositor.
+   * - Android: ❌ Not available.
+   * - iOS: ❌ Not available.
+   * - OpenHarmony: ❌ Not available.
+   */
+  bool Deactivate();
+
+  /**
    * @brief Show or hide the dock icon (macOS only)
    *
-   * Controls whether the application appears in the macOS dock.
+   * On macOS, switching to regular policy activates the app to restore its
+   * menu bar. Switching to accessory policy relinquishes activation when
+   * no visible, non-minimized window can become key.
    * This method has no effect on other platforms.
    *
    * @param visible true to show the dock icon, false to hide it

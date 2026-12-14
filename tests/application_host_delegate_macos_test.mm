@@ -22,6 +22,9 @@ static void Check(bool ok, const char* label) {
   ++requests;
   return reply;
 }
+- (BOOL)applicationShouldHandleReopen:(NSApplication*)app hasVisibleWindows:(BOOL)visible {
+  return !visible;
+}
 - (void)applicationDidBecomeActive:(NSNotification*)note { ++activations; }
 - (void)applicationWillTerminate:(NSNotification*)note { ++exits; }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)sender { return YES; }
@@ -69,6 +72,25 @@ int main(int argc, char** argv) {
         "no native listeners preserves host cancellation");
   Check([NSApp.delegate respondsToSelector:@selector(applicationShouldTerminateAfterLastWindowClosed:)] &&
         [NSApp.delegate applicationShouldTerminateAfterLastWindowClosed:NSApp], "other host delegate methods remain available");
+  Check(app.IsActive() == NSApp.active, "active state before subscribing");
+  Check(app.ShouldTerminateAfterLastWindowClosed(), "host policy is inherited");
+  Check(app.SetTerminateAfterLastWindowClosed(false) && !app.ShouldTerminateAfterLastWindowClosed(),
+        "stay resident without listeners");
+  int reopen_events = 0;
+  bool visible = false;
+  auto reopen = app.AddListener<nativeapi::ApplicationReopenedEvent>([&](const auto& event) {
+    visible = event.GetHasVisibleWindows();
+    ++reopen_events;
+  });
+  Check(![host applicationShouldHandleReopen:NSApp hasVisibleWindows:YES] && visible &&
+        reopen_events == 1, "host can decline reopen after the event");
+  Check([host applicationShouldHandleReopen:NSApp hasVisibleWindows:NO] && !visible &&
+        reopen_events == 2, "reopen with no visible windows");
+  app.RemoveListener(reopen);
+  Check(![host applicationShouldTerminateAfterLastWindowClosed:NSApp],
+        "resident policy survives listener teardown");
+  Check(app.SetTerminateAfterLastWindowClosed(true) && app.ShouldTerminateAfterLastWindowClosed(),
+        "termination can be restored");
   int quit_events = 0, active_events = 0, exit_events = 0;
   auto listener = app.AddListener<nativeapi::ApplicationEvent>([&](const auto& event) {
     if (dynamic_cast<const nativeapi::ApplicationQuitRequestedEvent*>(&event)) ++quit_events;

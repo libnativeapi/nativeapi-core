@@ -26,10 +26,21 @@
 @property(nonatomic, assign) BOOL quitRequested;
 @property(nonatomic, assign) int exitCode;
 @property(nonatomic, assign) BOOL usesNotifications;
+// Zero inherits the host's decision. Positive terminates, negative stays resident.
+@property(nonatomic, assign) NSInteger lastWindowPolicy;
 @property(nonatomic, copy) void (^delegateChanged)(void);
 @end
 
 @implementation NativeApplicationDelegate
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication*)sender hasVisibleWindows:(BOOL)visible {
+  if (self.app) self.app->Emit(nativeapi::ApplicationReopenedEvent(visible));
+  return YES;
+}
+
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)sender {
+  return self.lastWindowPolicy > 0;
+}
 
 - (void)applicationDidFinishLaunching:(NSNotification*)notification {
   // Emit application started event
@@ -89,11 +100,50 @@ static bool NativeApiInheritedQuitHook(Class candidate) {
       return true;
   return false;
 }
+// Add the optional methods only once per delegate class and preserve host
+// behavior on unobserved instances (including a delegate that was replaced).
+static void ObserveResidentPolicy(Class cls) {
+  SEL last = @selector(applicationShouldTerminateAfterLastWindowClosed:);
+  Method method = class_getInstanceMethod(cls, last);
+  auto original = method ? reinterpret_cast<BOOL (*)(id, SEL, NSApplication*)>(
+                               method_getImplementation(method)) : nullptr;
+  IMP decision = imp_implementationWithBlock(^BOOL(id host, NSApplication* app) {
+    NativeApplicationDelegate* observer = objc_getAssociatedObject(host, kApplicationQuitObserverKey);
+    if (app.delegate == host && observer.lastWindowPolicy)
+      return observer.lastWindowPolicy > 0;
+    return original ? original(host, last, app) : NO;
+  });
+  class_replaceMethod(cls, last, decision,
+      method_getTypeEncoding(class_getInstanceMethod(NativeApplicationDelegate.class, last)));
+
+  SEL reopen = @selector(applicationShouldHandleReopen:hasVisibleWindows:);
+  Method existing = class_getInstanceMethod(cls, reopen);
+  auto forward = existing ? reinterpret_cast<BOOL (*)(id, SEL, NSApplication*, BOOL)>(
+                                method_getImplementation(existing)) : nullptr;
+  IMP handler = imp_implementationWithBlock(^BOOL(id host, NSApplication* app, BOOL visible) {
+    static thread_local bool forwarding = false;
+    NativeApplicationDelegate* observer = objc_getAssociatedObject(host, kApplicationQuitObserverKey);
+    if (!forwarding && app.delegate == host && observer.app)
+      observer.app->Emit(nativeapi::ApplicationReopenedEvent(visible));
+    if (!forward) return YES;
+    bool previous = forwarding;
+    forwarding = true;
+    @try {
+      return forward(host, reopen, app, visible);
+    } @finally {
+      forwarding = previous;
+    }
+  });
+  class_replaceMethod(cls, reopen, handler,
+      method_getTypeEncoding(class_getInstanceMethod(NativeApplicationDelegate.class, reopen)));
+}
+
 static void NativeApiObserveHostQuit(id<NSApplicationDelegate> host,
                                      NativeApplicationDelegate* observer) {
   static const void* installed_key = &installed_key;
   Class cls = object_getClass(host);
   if (!objc_getAssociatedObject(cls, installed_key)) {
+    ObserveResidentPolicy(cls);
     SEL selector = @selector(applicationShouldTerminate:);
     Method method = class_getInstanceMethod(cls, selector);
     auto original =
@@ -278,11 +328,31 @@ class Application::Impl {
     return true;
   }
 
+  bool SetTerminateAfterLastWindowClosed(bool enabled) {
+    if (![NSThread isMainThread] || !Initialize()) return false;
+    delegate_.lastWindowPolicy = enabled ? 1 : -1;
+    ObserveDelegate();
+    return true;
+  }
+
   bool SetDockIconVisible(bool visible) {
+    if (![NSThread isMainThread] || !Initialize()) return false;
+    auto previous = NSApp.activationPolicy;
+    auto policy = visible ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory;
+    if (policy == previous) return true;
+    if (![NSApp setActivationPolicy:policy]) return false;
     if (visible) {
-      [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+      if (@available(macOS 14.0, *)) {
+        [NSApp activate];
+      } else {
+        [NSApp activateIgnoringOtherApps:YES];
+      }
     } else {
-      [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+      for (NSWindow* window in NSApp.windows) {
+        if (window.visible && !window.miniaturized && window.canBecomeKeyWindow &&
+            !(window.styleMask & NSWindowStyleMaskNonactivatingPanel)) return true;
+      }
+      [NSApp deactivate];
     }
     return true;
   }
@@ -384,6 +454,11 @@ class Application::Impl {
     if (event_monitoring_ || (!delegate_ && !Initialize()))
       return;
     event_monitoring_ = true;
+    ObserveDelegate();
+    MonitorTheme();
+  }
+
+  void ObserveDelegate() {
     if (!delegate_hosts_)
       delegate_hosts_ = [[NSHashTable alloc] initWithOptions:NSPointerFunctionsWeakMemory
                                                     capacity:1];
@@ -394,6 +469,9 @@ class Application::Impl {
     delegate_->quitPolicy->ObserveHost(NSApp.delegate);
     NativeApiObserveDelegateChanges(NSApp, delegate_);
     MonitorCurrentHost();
+  }
+
+  void MonitorTheme() {
     if (!theme_observer_) {
       last_system_brightness_ = GetSystemBrightness();
       auto* app = app_;
@@ -660,6 +738,27 @@ bool Application::IsVisible() const {
 
 bool Application::SetIcon(const std::string& icon_path) {
   return pimpl_->SetIcon(icon_path);
+}
+
+bool Application::SetTerminateAfterLastWindowClosed(bool is_enabled) {
+  return pimpl_->SetTerminateAfterLastWindowClosed(is_enabled);
+}
+
+bool Application::ShouldTerminateAfterLastWindowClosed() const {
+  if (![NSThread isMainThread]) return false;
+  id<NSApplicationDelegate> host = NSApp.delegate;
+  return [host respondsToSelector:@selector(applicationShouldTerminateAfterLastWindowClosed:)] &&
+         [host applicationShouldTerminateAfterLastWindowClosed:NSApp];
+}
+
+bool Application::IsActive() const {
+  return [NSThread isMainThread] && NSApp.active;
+}
+
+bool Application::Deactivate() {
+  if (![NSThread isMainThread] || !NSApp) return false;
+  [NSApp deactivate];
+  return true;
 }
 
 bool Application::SetDockIconVisible(bool visible) {

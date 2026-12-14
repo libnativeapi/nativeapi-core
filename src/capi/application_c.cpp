@@ -176,6 +176,54 @@ bool native_application_set_icon(const char* icon_path) {
   }
 }
 
+bool native_application_set_terminate_after_last_window_closed(bool is_enabled) {
+  try {
+    return nativeapi::Application::GetInstance().SetTerminateAfterLastWindowClosed(is_enabled);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_set_terminate_after_last_window_closed: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_set_terminate_after_last_window_closed: unexpected exception");
+    return false;
+  }
+}
+
+bool native_application_should_terminate_after_last_window_closed(void) {
+  try {
+    return nativeapi::Application::GetInstance().ShouldTerminateAfterLastWindowClosed();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_should_terminate_after_last_window_closed: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_should_terminate_after_last_window_closed: unexpected exception");
+    return false;
+  }
+}
+
+bool native_application_is_active(void) {
+  try {
+    return nativeapi::Application::GetInstance().IsActive();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_is_active: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_is_active: unexpected exception");
+    return false;
+  }
+}
+
+bool native_application_deactivate(void) {
+  try {
+    return nativeapi::Application::GetInstance().Deactivate();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_deactivate: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_application_deactivate: unexpected exception");
+    return false;
+  }
+}
+
 bool native_application_set_dock_icon_visible(bool visible) {
   try {
     return nativeapi::Application::GetInstance().SetDockIconVisible(visible);
@@ -448,6 +496,11 @@ bool to_c_application_event(const nativeapi::ApplicationEvent& event, native_app
     out->type = NATIVE_APPLICATION_EVENT_TYPE_SECOND_INSTANCE;
     out->data.second_instance.arguments = to_c_string_list(typed->GetArguments());
     out->data.second_instance.working_directory = to_c_str(typed->GetWorkingDirectory());
+    return true;
+  }
+  if (const auto* typed = dynamic_cast<const nativeapi::ApplicationReopenedEvent*>(&event)) {
+    out->type = NATIVE_APPLICATION_EVENT_TYPE_REOPENED;
+    out->data.reopened.has_visible_windows = typed->GetHasVisibleWindows();
     return true;
   }
   return false;

@@ -52,6 +52,7 @@ typedef enum {
   NATIVE_APPLICATION_EVENT_TYPE_QUIT_REQUESTED = 4,
   NATIVE_APPLICATION_EVENT_TYPE_SYSTEM_BRIGHTNESS_CHANGED = 5,
   NATIVE_APPLICATION_EVENT_TYPE_SECOND_INSTANCE = 6,
+  NATIVE_APPLICATION_EVENT_TYPE_REOPENED = 7,
 } native_application_event_type_t;
 
 /// One ApplicationEvent, tagged by its concrete type.
@@ -74,6 +75,9 @@ typedef struct {
       native_string_list_t arguments;
       char* working_directory;
     } second_instance;
+    struct {
+      bool has_visible_windows;
+    } reopened;
   } data;
 } native_application_event_t;
 
@@ -115,6 +119,18 @@ bool native_application_is_visible(void);
 
 FFI_PLUGIN_EXPORT
 bool native_application_set_icon(const char* icon_path);
+
+FFI_PLUGIN_EXPORT
+bool native_application_set_terminate_after_last_window_closed(bool is_enabled);
+
+FFI_PLUGIN_EXPORT
+bool native_application_should_terminate_after_last_window_closed(void);
+
+FFI_PLUGIN_EXPORT
+bool native_application_is_active(void);
+
+FFI_PLUGIN_EXPORT
+bool native_application_deactivate(void);
 
 FFI_PLUGIN_EXPORT
 bool native_application_set_dock_icon_visible(bool visible);

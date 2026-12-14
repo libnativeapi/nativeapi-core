@@ -42,6 +42,11 @@ bool Application::IsVisible() const {
 bool Application::SetIcon(const std::string&) {
   return false;
 }
+bool Application::SetTerminateAfterLastWindowClosed(bool) { return false; }
+bool Application::ShouldTerminateAfterLastWindowClosed() const { return false; }
+bool Application::IsActive() const { return false; }
+bool Application::Deactivate() { return false; }
+
 bool Application::SetDockIconVisible(bool) {
   return false;
 }

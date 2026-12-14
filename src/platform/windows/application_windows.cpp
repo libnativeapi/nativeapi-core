@@ -228,11 +228,13 @@ class Application::Impl {
     return exit_code;
   }
 
+  bool terminate_after_close = true;
+
   static LRESULT CALLBACK PrimaryWindowQuitProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                                                 UINT_PTR subclass_id, DWORD_PTR) {
     if (msg == WM_NCDESTROY) {
       RemoveWindowSubclass(hwnd, PrimaryWindowQuitProc, subclass_id);
-      PostQuitMessage(0);
+      if (Application::GetInstance().ShouldTerminateAfterLastWindowClosed()) PostQuitMessage(0);
     }
     return DefSubclassProc(hwnd, msg, wp, lp);
   }
@@ -732,6 +734,23 @@ bool Application::IsVisible() const {
 bool Application::SetIcon(const std::string& icon_path) {
   return pimpl_->SetIcon(icon_path);
 }
+
+bool Application::SetTerminateAfterLastWindowClosed(bool is_enabled) {
+  pimpl_->terminate_after_close = is_enabled;
+  return true;
+}
+
+bool Application::ShouldTerminateAfterLastWindowClosed() const {
+  return pimpl_->terminate_after_close;
+}
+
+bool Application::IsActive() const {
+  DWORD process = 0;
+  HWND window = GetForegroundWindow();
+  return window && GetWindowThreadProcessId(window, &process) && process == GetCurrentProcessId();
+}
+
+bool Application::Deactivate() { return false; }
 
 bool Application::SetDockIconVisible(bool visible) {
   return pimpl_->SetDockIconVisible(visible);
