@@ -13,10 +13,15 @@ struct WindowState {
   std::string title;
   Rectangle bounds;
   Rectangle restored{};
+  Size minimum{};
+  TitleBarStyle title_bar_style = TitleBarStyle::Normal;
+  double TitleInset() const {
+    return frameless || title_bar_style == TitleBarStyle::Hidden ? 0 : kTitleHeight;
+  }
   bool visible = false, shown = false, minimized = false, maximized = false;
   bool resizable = true, movable = true, closable = true, frameless = false;
   bool controls = true, focusable = true;
-  bool minimizable = true, maximizable = true, bottom = false;
+  bool minimizable = true, maximizable = true, bottom = false, top = false;
 };
 
 struct WindowHost {

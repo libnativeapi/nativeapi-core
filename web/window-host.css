@@ -14,6 +14,16 @@
 .nativeapi-frame[data-focused="true"] {
   box-shadow: 0 0 0 1px #0003, 0 14px 44px #0003;
 }
+.nativeapi-bar[popover] {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  color: CanvasText;
+  box-shadow: 0 2px 14px #0003;
+}
+.nativeapi-bar[popover] > .nativeapi-title { display: none; }
+.nativeapi-bar[popover]:not(:popover-open) { display: none; }
 .nativeapi-bar:not([hidden]) {
   display: flex;
   align-items: center;
@@ -61,3 +71,8 @@
   background: Canvas;
   box-shadow: 0 1px 8px #0004;
 }
+
+/* Only windows and their restore buttons receive events on a shared page. */
+.nativeapi-desktop.nativeapi-floating { pointer-events: none; }
+.nativeapi-floating > .nativeapi-frame,
+.nativeapi-floating > .nativeapi-shelf > button { pointer-events: auto; }

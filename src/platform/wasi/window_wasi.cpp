@@ -38,7 +38,9 @@ void Present(const WindowState& state) {
 void Restack() {
   auto& host = Host();
   auto& stack = host.stack;
-  std::stable_partition(stack.begin(), stack.end(), [](const auto& s) { return s->bottom; });
+  auto normal =
+      std::stable_partition(stack.begin(), stack.end(), [](const auto& s) { return s->bottom; });
+  std::stable_partition(normal, stack.end(), [](const auto& s) { return !s->top; });
   for (size_t i = 0; i < stack.size(); ++i)
     host.present(*stack[i], i, stack[i]->id == host.focused);
 }
@@ -99,6 +101,14 @@ void Destroy(WindowId id) {
     Notify(WindowClosedEvent(id));
 }
 
+// Fit the minimum to the available desktop. The host can scale content when
+// the entire viewport is smaller than a window's minimum.
+static Rectangle Constrain(Rectangle frame, Size minimum, Size viewport) {
+  frame.width = std::min(std::max(frame.width, minimum.width), viewport.width);
+  frame.height = std::min(std::max(frame.height, minimum.height), viewport.height);
+  return frame;
+}
+
 void SetFrame(const std::shared_ptr<WindowState>& state, Rectangle next) {
   auto old = state->bounds;
   state->bounds = next;
@@ -117,8 +127,20 @@ void ResizeHost(Size size) {
   Host().size = size;
   auto snapshot = Host().stack;
   for (auto& state : snapshot) {
-    if (state->close->IsAlive() && state->maximized)
+    if (!state->close->IsAlive())
+      continue;
+    auto fit = [size, minimum = state->minimum](Rectangle frame) {
+      frame = Constrain(frame, minimum, size);
+      frame.x = std::clamp(frame.x, 0.0, size.width - frame.width);
+      frame.y = std::clamp(frame.y, 0.0, size.height - frame.height);
+      return frame;
+    };
+    if (state->maximized) {
+      state->restored = fit(state->restored);
       SetFrame(state, {0, 0, size.width, size.height});
+    } else {
+      SetFrame(state, fit(state->bounds));
+    }
   }
 }
 
@@ -286,6 +308,7 @@ void Window::SetBounds(Rectangle bounds) {
   if (!s || !std::isfinite(bounds.x) || !std::isfinite(bounds.y) || !std::isfinite(bounds.width) ||
       !std::isfinite(bounds.height) || bounds.width <= 0 || bounds.height <= 0)
     return;
+  bounds = wasi::Constrain(bounds, s->minimum, wasi::Host().size);
   if (s->maximized)
     s->restored = bounds;
   else
@@ -338,11 +361,23 @@ Point Window::ScreenToClient(Point p) const {
   return {p.x - b.x, p.y - b.y};
 }
 EdgeInsets Window::GetFrameInsets() const {
-  return {GetId() && !IsFrameless() ? wasi::kTitleHeight : 0, 0, 0, 0};
+  auto s = pimpl_->State();
+  return {s ? s->TitleInset() : 0, 0, 0, 0};
 }
-void Window::SetMinimumSize(Size size) {}
+void Window::SetMinimumSize(Size size) {
+  auto s = pimpl_->State();
+  if (!s || !std::isfinite(size.width) || !std::isfinite(size.height) || size.width < 0 ||
+      size.height < 0)
+    return;
+  s->minimum = size;
+  SetBounds(s->maximized ? s->restored : s->bounds);
+  if (s->maximized)
+    wasi::Present(*s);
+  detail::WindowPropertyDispatch::Refresh(*this);
+}
 Size Window::GetMinimumSize() const {
-  return {};
+  auto s = pimpl_->State();
+  return s ? s->minimum : Size{};
 }
 void Window::SetMaximumSize(Size size) {}
 Size Window::GetMaximumSize() const {
@@ -394,9 +429,19 @@ bool Window::IsWindowControlButtonsVisible() const {
   auto s = pimpl_->State();
   return s && s->controls && !s->frameless;
 }
-void Window::SetAlwaysOnTop(bool is_always_on_top) {}
+void Window::SetAlwaysOnTop(bool value) {
+  auto s = pimpl_->State();
+  if (!s || s->top == value)
+    return;
+  s->top = value;
+  if (value)
+    s->bottom = false;
+  wasi::Restack();
+  detail::WindowPropertyDispatch::Refresh(*this);
+}
 bool Window::IsAlwaysOnTop() const {
-  return false;
+  auto s = pimpl_->State();
+  return s && s->top;
 }
 bool Window::SetLevel(WindowLevel /*level*/) {
   return false;
@@ -409,6 +454,8 @@ void Window::SetAlwaysOnBottom(bool value) {
   if (!s || s->bottom == value)
     return;
   s->bottom = value;
+  if (value)
+    s->top = false;
   wasi::Restack();
   detail::WindowPropertyDispatch::Refresh(*this);
 }
@@ -475,9 +522,18 @@ bool Window::IsFrameless() const {
   auto s = pimpl_->State();
   return s && s->frameless;
 }
-void Window::SetTitleBarStyle(TitleBarStyle style) {}
+void Window::SetTitleBarStyle(TitleBarStyle style) {
+  auto s = pimpl_->State();
+  if (!s || s->title_bar_style == style)
+    return;
+  s->title_bar_style = style;
+  s->controls = style == TitleBarStyle::Normal;
+  wasi::Present(*s);
+  detail::WindowPropertyDispatch::Refresh(*this);
+}
 TitleBarStyle Window::GetTitleBarStyle() const {
-  return TitleBarStyle::Normal;
+  auto s = pimpl_->State();
+  return s ? s->title_bar_style : TitleBarStyle::Normal;
 }
 bool Window::SetContentUnderTitleBar(bool is_content_under_title_bar) {
   return false;

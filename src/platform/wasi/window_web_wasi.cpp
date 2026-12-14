@@ -26,7 +26,10 @@ __attribute__((import_module("nativeapi_window"), import_name("present"))) void 
     bool minimizable,
     bool maximizable,
     bool controls,
-    bool focusable);
+    bool focusable,
+    double min_width,
+    double min_height,
+    bool custom_title_bar);
 __attribute__((import_module("nativeapi_window"), import_name("remove"))) void RemoveDOM(
     WindowId id);
 
@@ -41,10 +44,10 @@ __attribute__((export_name("nativeapi_window_attach"))) bool nativeapi_window_at
     return false;
   host.present = [](const WindowState& s, size_t layer, bool focused) {
     auto b = s.bounds;
-    PresentDOM(s.id, s.title.data(), s.title.size(), b.x, b.y, b.width, b.height,
-               s.frameless ? 0 : kTitleHeight, layer, s.visible, focused, s.minimized, s.maximized,
-               s.movable, s.resizable, s.closable, s.minimizable, s.maximizable, s.controls,
-               s.focusable);
+    PresentDOM(s.id, s.title.data(), s.title.size(), b.x, b.y, b.width, b.height, s.TitleInset(),
+               layer, s.visible, focused, s.minimized, s.maximized, s.movable, s.resizable,
+               s.closable, s.minimizable, s.maximizable, s.controls, s.focusable, s.minimum.width,
+               s.minimum.height, !s.frameless && s.title_bar_style == TitleBarStyle::Hidden);
   };
   host.remove = RemoveDOM;
   return true;
