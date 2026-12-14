@@ -273,6 +273,38 @@ bool native_menu_item_is_enabled(native_menu_item_t menu_item) {
   }
 }
 
+bool native_menu_item_set_role(native_menu_item_t menu_item, native_menu_item_role_t role) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->SetRole(to_cpp_menu_item_role(role));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_set_role: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_set_role: unexpected exception");
+    return false;
+  }
+}
+
+native_menu_item_role_t native_menu_item_get_role(native_menu_item_t menu_item) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
+  if (!self) {
+    return (native_menu_item_role_t)NATIVE_MENU_ITEM_ROLE_NONE;
+  }
+  try {
+    return to_c_menu_item_role(self->GetRole());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_role: unexpected exception: " << e.what());
+    return (native_menu_item_role_t)NATIVE_MENU_ITEM_ROLE_NONE;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_role: unexpected exception");
+    return (native_menu_item_role_t)NATIVE_MENU_ITEM_ROLE_NONE;
+  }
+}
+
 void native_menu_item_set_state(native_menu_item_t menu_item, native_menu_item_state_t state) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
   if (!self) {
@@ -926,6 +958,11 @@ bool to_c_menu_event(const nativeapi::MenuEvent& event, native_menu_event_t* out
   if (const auto* typed = dynamic_cast<const nativeapi::MenuItemSubmenuClosedEvent*>(&event)) {
     out->type = NATIVE_MENU_EVENT_TYPE_ITEM_SUBMENU_CLOSED;
     out->data.item_submenu_closed.item_id = typed->GetItemId();
+    return true;
+  }
+  if (const auto* typed = dynamic_cast<const nativeapi::MenuItemValidatingEvent*>(&event)) {
+    out->type = NATIVE_MENU_EVENT_TYPE_ITEM_VALIDATING;
+    out->data.item_validating.item_id = typed->GetItemId();
     return true;
   }
   return false;

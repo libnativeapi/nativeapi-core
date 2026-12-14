@@ -24,7 +24,8 @@ typedef void (^MenuItemClickedBlock)(nativeapi::MenuItemId item_id);
 typedef void (^MenuOpenedBlock)(nativeapi::MenuId menu_id);
 typedef void (^MenuClosedBlock)(nativeapi::MenuId menu_id);
 
-@interface NSMenuItemTarget : NSObject
+@interface NSMenuItemTarget : NSObject <NSMenuItemValidation>
+@property(nonatomic, copy) BOOL (^validateBlock)(void);
 @property(nonatomic, copy) MenuItemClickedBlock clickedBlock;
 - (void)menuItemClicked:(id)sender;
 @end
@@ -120,6 +121,9 @@ std::pair<NSString*, NSUInteger> ConvertAccelerator(const KeyboardAccelerator& a
 
 // Implementation of NSMenuItemTarget - moved to global scope
 @implementation NSMenuItemTarget
+- (BOOL)validateMenuItem:(NSMenuItem*)item {
+  return self.validateBlock ? self.validateBlock() : item.enabled;
+}
 - (void)menuItemClicked:(id)sender {
   @try {
     NSMenuItem* menu_item = (NSMenuItem*)sender;
@@ -127,7 +131,7 @@ std::pair<NSString*, NSUInteger> ConvertAccelerator(const KeyboardAccelerator& a
       return;
 
     // Ignore clicks on disabled items as an extra safety net.
-    if (![menu_item isEnabled])
+    if (![self validateMenuItem:menu_item] || !menu_item.enabled)
       return;
 
     // Call the block if it exists
@@ -168,14 +172,6 @@ std::pair<NSString*, NSUInteger> ConvertAccelerator(const KeyboardAccelerator& a
   }
 }
 
-- (BOOL)menu:(NSMenu*)menu validateMenuItem:(NSMenuItem*)item {
-  // Respect the programmatically set enabled state on NSMenuItem.
-  // Without this override, NSMenu's default autoenablesItems (YES)
-  // would re-enable all items whose target responds to the action,
-  // overriding explicit setEnabled:NO calls.
-  return [item isEnabled];
-}
-
 - (void)menuDidClose:(NSMenu*)menu {
   @try {
     if (!menu)
@@ -211,6 +207,142 @@ std::pair<NSString*, NSUInteger> ConvertAccelerator(const KeyboardAccelerator& a
 
 namespace nativeapi {
 
+namespace {
+struct RoleAction {
+  SEL selector;
+  NSString* key;
+  NSEventModifierFlags modifiers;
+  NSInteger tag;
+};
+
+RoleAction ActionForRole(MenuItemRole role) {
+  switch (role) {
+    case MenuItemRole::About:
+      return {
+        @selector(orderFrontStandardAboutPanel:), @"", NSEventModifierFlagCommand, 0
+      };
+    case MenuItemRole::Hide:
+      return {
+        @selector(hide:), @"h", NSEventModifierFlagCommand, 0
+      };
+    case MenuItemRole::HideOthers:
+      return {
+        @selector(hideOtherApplications:), @"h",
+            NSEventModifierFlagCommand | NSEventModifierFlagOption, 0
+      };
+    case MenuItemRole::ShowAll:
+      return {
+        @selector(unhideAllApplications:), @"", NSEventModifierFlagCommand, 0
+      };
+    case MenuItemRole::Quit:
+      return {
+        @selector(terminate:), @"q", NSEventModifierFlagCommand, 0
+      };
+    case MenuItemRole::Undo:
+      return {
+        @selector(undo:), @"z", NSEventModifierFlagCommand, 0
+      };
+    case MenuItemRole::Redo:
+      return {
+        @selector(redo:), @"z", NSEventModifierFlagCommand | NSEventModifierFlagShift, 0
+      };
+    case MenuItemRole::Cut:
+      return {
+        @selector(cut:), @"x", NSEventModifierFlagCommand, 0
+      };
+    case MenuItemRole::Copy:
+      return {
+        @selector(copy:), @"c", NSEventModifierFlagCommand, 0
+      };
+    case MenuItemRole::Paste:
+      return {
+        @selector(paste:), @"v", NSEventModifierFlagCommand, 0
+      };
+    case MenuItemRole::PasteAndMatchStyle:
+      return {
+        @selector(pasteAsPlainText:), @"v",
+            NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagOption, 0
+      };
+    case MenuItemRole::Delete:
+      return {
+        @selector(delete:), @"", NSEventModifierFlagCommand, 0
+      };
+    case MenuItemRole::SelectAll:
+      return {
+        @selector(selectAll:), @"a", NSEventModifierFlagCommand, 0
+      };
+    case MenuItemRole::Find:
+      return {
+        @selector(performTextFinderAction:), @"f", NSEventModifierFlagCommand,
+            NSTextFinderActionShowFindInterface
+      };
+    case MenuItemRole::FindNext:
+      return {
+        @selector(performTextFinderAction:), @"g", NSEventModifierFlagCommand,
+            NSTextFinderActionNextMatch
+      };
+    case MenuItemRole::FindPrevious:
+      return {
+        @selector(performTextFinderAction:), @"g",
+            NSEventModifierFlagCommand | NSEventModifierFlagShift, NSTextFinderActionPreviousMatch
+      };
+    case MenuItemRole::UseSelectionForFind:
+      return {
+        @selector(performTextFinderAction:), @"e", NSEventModifierFlagCommand,
+            NSTextFinderActionSetSearchString
+      };
+    case MenuItemRole::Spelling:
+      return {
+        @selector(showGuessPanel:), @":", NSEventModifierFlagCommand | NSEventModifierFlagShift, 0
+      };
+    case MenuItemRole::CheckSpelling:
+      return {
+        @selector(checkSpelling:), @";", NSEventModifierFlagCommand, 0
+      };
+    case MenuItemRole::CheckSpellingWhileTyping:
+      return {
+        @selector(toggleContinuousSpellChecking:), @"", NSEventModifierFlagCommand, 0
+      };
+    case MenuItemRole::CloseWindow:
+      return {
+        @selector(performClose:), @"w", NSEventModifierFlagCommand, 0
+      };
+    case MenuItemRole::Minimize:
+      return {
+        @selector(performMiniaturize:), @"m", NSEventModifierFlagCommand, 0
+      };
+    case MenuItemRole::Zoom:
+      return {
+        @selector(performZoom:), @"", NSEventModifierFlagCommand, 0
+      };
+    case MenuItemRole::ToggleFullScreen:
+      return {
+        @selector(toggleFullScreen:), @"f", NSEventModifierFlagCommand | NSEventModifierFlagControl,
+            0
+      };
+    case MenuItemRole::BringAllToFront:
+      return {
+        @selector(arrangeInFront:), @"", NSEventModifierFlagCommand, 0
+      };
+    default:
+      return {nullptr, @"", 0, 0};
+  }
+}
+
+void SetSystemMenu(MenuItemRole role, NSMenu* menu, bool attach) {
+  if (!menu)
+    return;
+  if (role == MenuItemRole::Services && (attach || NSApp.servicesMenu == menu)) {
+    NSApp.servicesMenu = attach ? menu : nil;
+  }
+  if (role == MenuItemRole::Windows && (attach || NSApp.windowsMenu == menu)) {
+    NSApp.windowsMenu = attach ? menu : nil;
+  }
+  if (role == MenuItemRole::Help && (attach || NSApp.helpMenu == menu))
+    NSApp.helpMenu = attach ? menu : nil;
+}
+}  // namespace
+
 // MenuItem::Impl implementation
 class MenuItem::Impl {
  public:
@@ -218,6 +350,8 @@ class MenuItem::Impl {
   NSMenuItem* ns_menu_item_;
   NSMenuItemTarget* ns_menu_item_target_;
   MenuItemType type_;
+  MenuItemRole role_ = MenuItemRole::None;
+  std::shared_ptr<bool> enabled_ = std::make_shared<bool>(true);
   std::optional<std::string> label_;
   std::shared_ptr<Image> image_;
   std::optional<std::string> tooltip_;
@@ -240,6 +374,7 @@ class MenuItem::Impl {
         radio_group_(-1),
         submenu_opened_listener_id_(0),
         submenu_closed_listener_id_(0) {
+    *enabled_ = menu_item.enabled;
     [ns_menu_item_ setTarget:ns_menu_item_target_];
     [ns_menu_item_ setAction:@selector(menuItemClicked:)];
   }
@@ -262,6 +397,7 @@ class MenuItem::Impl {
 
     if (ns_menu_item_target_) {
       // Clean up blocks first
+      ns_menu_item_target_.validateBlock = nil;
       ns_menu_item_target_.clickedBlock = nil;
 
       // Remove target and action to prevent callbacks after destruction
@@ -298,6 +434,12 @@ MenuItem::MenuItem(const std::string& label, MenuItemType type) {
   pimpl_->label_ = label.empty() ? std::nullopt : std::optional<std::string>(label);
 
   // 设置默认的 Block 处理器，直接发送事件
+  std::weak_ptr<bool> enabled = pimpl_->enabled_;
+  pimpl_->ns_menu_item_target_.validateBlock = ^BOOL {
+    Emit<MenuItemValidatingEvent>(GetId());
+    auto state = enabled.lock();
+    return state && *state;
+  };
   pimpl_->ns_menu_item_target_.clickedBlock = ^(MenuItemId item_id) {
     Emit<MenuItemClickedEvent>(item_id);
   };
@@ -311,12 +453,18 @@ MenuItem::MenuItem(void* native_item) {
                            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
   // 设置默认的 Block 处理器，直接发送事件
+  std::weak_ptr<bool> enabled = pimpl_->enabled_;
+  pimpl_->ns_menu_item_target_.validateBlock = ^BOOL {
+    Emit<MenuItemValidatingEvent>(GetId());
+    auto state = enabled.lock();
+    return state && *state;
+  };
   pimpl_->ns_menu_item_target_.clickedBlock = ^(MenuItemId item_id) {
     Emit<MenuItemClickedEvent>(item_id);
   };
 }
 
-MenuItem::~MenuItem() {}
+MenuItem::~MenuItem() { SetSystemMenu(pimpl_->role_, pimpl_->ns_menu_item_.submenu, false); }
 
 MenuItemId MenuItem::GetId() const {
   return pimpl_->id_;
@@ -399,7 +547,33 @@ KeyboardAccelerator MenuItem::GetAccelerator() const {
   return KeyboardAccelerator("", ModifierKey::None);
 }
 
+bool MenuItem::SetRole(MenuItemRole role) {
+  if (GetType() == MenuItemType::Separator || role < MenuItemRole::None || role > MenuItemRole::Help)
+    return false;
+  NSMenuItem* item = pimpl_->ns_menu_item_;
+  SetSystemMenu(pimpl_->role_, item.submenu, false);
+  // AppKit can keep tracking an installed Windows submenu even after
+  // setWindowsMenu:nil. Never claim it was repurposed as another system menu.
+  if (pimpl_->role_ == MenuItemRole::Windows && role != MenuItemRole::Windows &&
+      item.submenu && NSApp.windowsMenu == item.submenu) return false;
+  pimpl_->role_ = role;
+  RoleAction action = ActionForRole(role);
+  item.target = role == MenuItemRole::None ? pimpl_->ns_menu_item_target_ : nil;
+  item.action = role == MenuItemRole::None ? @selector(menuItemClicked:) : action.selector;
+  item.tag = action.tag;
+  item.enabled = *pimpl_->enabled_;
+  if (!pimpl_->has_accelerator_) {
+    item.keyEquivalent = action.key;
+    item.keyEquivalentModifierMask = action.modifiers;
+  }
+  SetSystemMenu(role, item.submenu, true);
+  return true;
+}
+
+MenuItemRole MenuItem::GetRole() const { return pimpl_->role_; }
+
 void MenuItem::SetEnabled(bool enabled) {
+  *pimpl_->enabled_ = enabled;
   [pimpl_->ns_menu_item_ setEnabled:enabled];
 }
 
@@ -470,46 +644,21 @@ int MenuItem::GetRadioGroup() const {
 
 void MenuItem::SetSubmenu(std::shared_ptr<Menu> submenu) {
   try {
+    NSMenu* oldMenu = pimpl_->ns_menu_item_.submenu;
+    auto previous = pimpl_->submenu_;
+    if (previous) {
+      previous->RemoveListener(pimpl_->submenu_opened_listener_id_);
+      previous->RemoveListener(pimpl_->submenu_closed_listener_id_);
+    }
     pimpl_->submenu_ = submenu;
+    pimpl_->ns_menu_item_.submenu = submenu ? (__bridge NSMenu*)submenu->GetNativeObject() : nil;
+    SetSystemMenu(pimpl_->role_, oldMenu, false);
     if (submenu) {
-      NSMenu* ns_submenu = (__bridge NSMenu*)submenu->GetNativeObject();
-      if (ns_submenu) {
-        [pimpl_->ns_menu_item_ setSubmenu:ns_submenu];
-
-        // Remove previous submenu listeners if they exist
-        if (pimpl_->submenu_opened_listener_id_ != 0) {
-          submenu->RemoveListener(pimpl_->submenu_opened_listener_id_);
-          pimpl_->submenu_opened_listener_id_ = 0;
-        }
-        if (pimpl_->submenu_closed_listener_id_ != 0) {
-          submenu->RemoveListener(pimpl_->submenu_closed_listener_id_);
-          pimpl_->submenu_closed_listener_id_ = 0;
-        }
-
-        // Add event listeners to forward submenu events
-        MenuItemId menu_item_id = pimpl_->id_;
-        MenuItem* self = this;
-        pimpl_->submenu_opened_listener_id_ = submenu->AddListener<MenuOpenedEvent>(
-            [self, menu_item_id](const MenuOpenedEvent& event) {
-              self->Emit<MenuItemSubmenuOpenedEvent>(menu_item_id);
-            });
-
-        pimpl_->submenu_closed_listener_id_ = submenu->AddListener<MenuClosedEvent>(
-            [self, menu_item_id](const MenuClosedEvent& event) {
-              self->Emit<MenuItemSubmenuClosedEvent>(menu_item_id);
-            });
-      }
-    } else {
-      // Remove listeners when submenu is cleared
-      if (pimpl_->submenu_ && pimpl_->submenu_opened_listener_id_ != 0) {
-        pimpl_->submenu_->RemoveListener(pimpl_->submenu_opened_listener_id_);
-        pimpl_->submenu_opened_listener_id_ = 0;
-      }
-      if (pimpl_->submenu_ && pimpl_->submenu_closed_listener_id_ != 0) {
-        pimpl_->submenu_->RemoveListener(pimpl_->submenu_closed_listener_id_);
-        pimpl_->submenu_closed_listener_id_ = 0;
-      }
-      [pimpl_->ns_menu_item_ setSubmenu:nil];
+      SetSystemMenu(pimpl_->role_, pimpl_->ns_menu_item_.submenu, true);
+      pimpl_->submenu_opened_listener_id_ = submenu->AddListener<MenuOpenedEvent>(
+          [this](const MenuOpenedEvent&) { Emit<MenuItemSubmenuOpenedEvent>(GetId()); });
+      pimpl_->submenu_closed_listener_id_ = submenu->AddListener<MenuClosedEvent>(
+          [this](const MenuClosedEvent&) { Emit<MenuItemSubmenuClosedEvent>(GetId()); });
     }
   } catch (...) {
     // Handle C++ exceptions
@@ -537,8 +686,8 @@ class Menu::Impl {
   Impl(MenuId id, NSMenu* menu)
       : id_(id), ns_menu_(menu), delegate_([[NSMenuDelegateImpl alloc] init]) {
     [ns_menu_ setDelegate:delegate_];
-    // Disable auto-enabling so explicit setEnabled: calls are respected.
-    [ns_menu_ setAutoenablesItems:NO];
+    // Custom targets implement validation. System actions use the responder chain.
+    [ns_menu_ setAutoenablesItems:YES];
   }
 
   ~Impl() {

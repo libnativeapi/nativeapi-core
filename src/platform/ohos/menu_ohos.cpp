@@ -662,6 +662,9 @@ void MenuItem::SetAccelerator(const std::optional<KeyboardAccelerator>& value) {
 KeyboardAccelerator MenuItem::GetAccelerator() const {
   return pimpl_->model ? pimpl_->model->accelerator : KeyboardAccelerator{};
 }
+bool MenuItem::SetRole(MenuItemRole role) { return role == MenuItemRole::None; }
+MenuItemRole MenuItem::GetRole() const { return MenuItemRole::None; }
+
 void MenuItem::SetEnabled(bool value) {
   if (Main() && pimpl_->model) {
     pimpl_->model->enabled = value;

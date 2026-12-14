@@ -1,4 +1,5 @@
 #include "menu_winui3_windows.h"
+#include "../../menu_validation.h"
 #include "application_theme_windows.h"
 #include "winui3_runtime_windows.h"
 #undef GetCurrentTime
@@ -163,7 +164,7 @@ class WinUI3MenuSession::Impl {
         if (sub.Items().Size()) {
           auto visible = std::make_shared<bool>(false);
           sub.Items().GetAt(0).Loaded([submenu, visible](auto&&, auto&&) {
-            if (!*visible) { *visible = true; submenu->Emit<MenuOpenedEvent>(submenu->GetId()); }
+            if (!*visible) { *visible = true; detail::ValidateMenuItems(*submenu); submenu->Emit<MenuOpenedEvent>(submenu->GetId()); }
           });
           sub.Items().GetAt(0).Unloaded([submenu, visible](auto&&, auto&&) {
             if (*visible) { *visible = false; submenu->Emit<MenuClosedEvent>(submenu->GetId()); }
@@ -314,6 +315,7 @@ bool WinUI3MenuSession::Open(Menu& menu, HWND owner, POINT anchor, Placement pla
     });
     impl.opened_event = impl.flyout.Opened(winrt::auto_revoke, [&impl](auto&&, auto&&) { impl.presented = true; });
     impl.opened = true;
+    detail::ValidateMenuItems(menu);
     menu.Emit<MenuOpenedEvent>(menu.GetId());
     if (!impl.done) {
       impl.Build(menu, impl.flyout.Items());

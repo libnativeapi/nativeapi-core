@@ -21,6 +21,39 @@ class Image;
 typedef IdAllocator::IdType MenuId;
 typedef IdAllocator::IdType MenuItemId;
 
+/** @brief Standard actions and system submenus. Labels and shortcuts remain customizable. */
+enum class MenuItemRole {
+  None,  ///< Custom action.
+  About,  ///< Show the application About panel.
+  Services,  ///< Register the attached Services submenu.
+  Hide,  ///< Hide this application.
+  HideOthers,  ///< Hide other applications.
+  ShowAll,  ///< Unhide other applications.
+  Quit,  ///< Request termination.
+  Undo,  ///< Undo the last edit.
+  Redo,  ///< Redo the last undone edit.
+  Cut,  ///< Cut the selection.
+  Copy,  ///< Copy the selection.
+  Paste,  ///< Paste the clipboard.
+  PasteAndMatchStyle,  ///< Paste using the destination style.
+  Delete,  ///< Delete the selection.
+  SelectAll,  ///< Select all content.
+  Find,  ///< Show the text finder.
+  FindNext,  ///< Find the next occurrence.
+  FindPrevious,  ///< Find the previous occurrence.
+  UseSelectionForFind,  ///< Use the selection as the search string.
+  Spelling,  ///< Show spelling and grammar.
+  CheckSpelling,  ///< Check spelling.
+  CheckSpellingWhileTyping,  ///< Toggle continuous spell checking.
+  CloseWindow,  ///< Close the current window.
+  Minimize,  ///< Minimize the current window.
+  Zoom,  ///< Zoom the current window.
+  ToggleFullScreen,  ///< Toggle full screen.
+  BringAllToFront,  ///< Bring application windows to the front.
+  Windows,  ///< Register the attached Window submenu.
+  Help,  ///< Register the attached Help submenu.
+};
+
 /** Presentation backend. WinUI3 is the Windows default when enabled at build time. */
 enum class MenuBackend {
   Native,
@@ -185,6 +218,22 @@ class MenuItemSubmenuClosedEvent : public MenuEvent {
   MenuItemId GetItemId() const { return item_id_; }
 
   std::string GetTypeName() const override { return "MenuItemSubmenuClosedEvent"; }
+
+ private:
+  MenuItemId item_id_;
+};
+
+/**
+ * @brief A menu item is about to be validated. Synchronous listeners can
+ * update SetEnabled here. Asynchronous hosts should push changes as their
+ * context changes, before the menu opens or a shortcut is pressed.
+ */
+class MenuItemValidatingEvent : public MenuEvent {
+ public:
+  explicit MenuItemValidatingEvent(MenuItemId item_id) : item_id_(item_id) {}
+  /** @brief Returns the item being validated. */
+  MenuItemId GetItemId() const { return item_id_; }
+  std::string GetTypeName() const override { return "MenuItemValidatingEvent"; }
 
  private:
   MenuItemId item_id_;
@@ -414,6 +463,28 @@ class MenuItem : public EventEmitter<MenuEvent>, public NativeObjectProvider {
    * @return true if the item is enabled, false if disabled
    */
   bool IsEnabled() const;
+
+  /**
+   * @brief Sets a system action or registers a special submenu. None restores custom clicks.
+   * @param role Use Services, Windows or Help on items with an attached submenu.
+   * @return false if unsupported or AppKit still owns the installed Windows submenu.
+   * Use a separate item for each system submenu. Unsupported platforms keep custom clicks.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ AppKit validates standard actions via the responder chain and
+   *   emits MenuItemValidatingEvent for custom actions before dispatch.
+   * - Windows: ⚠️ Custom clicks and menu opening validation only.
+   * - Linux: ⚠️ Custom clicks and menu opening validation only.
+   * - Android: ❌ No standard actions.
+   * - iOS: ❌ No standard actions.
+   * - OpenHarmony: ❌ No standard actions.
+   */
+  bool SetRole(MenuItemRole role);
+  /**
+   * @brief Returns the active role, or None for custom actions.
+   * @see SetRole() for platform availability.
+   */
+  MenuItemRole GetRole() const;
 
   /**
    * @brief Set the state of a checkbox or radio menu item.

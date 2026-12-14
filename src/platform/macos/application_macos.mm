@@ -446,6 +446,8 @@ class Application::Impl {
 
     // Set the application menu
     [NSApp setMainMenu:ns_menu];
+    // Keep native action targets and validation listeners alive with the menu.
+    main_menu_ = std::move(menu);
 
     return true;
   }
@@ -603,6 +605,7 @@ class Application::Impl {
   Brightness last_system_brightness_ = Brightness::System;
   NSHashTable* delegate_hosts_ = nil;
   detail::SingleInstancePosix single_instance_;
+  std::shared_ptr<Menu> main_menu_;
   NSImageView* dock_icon_view_ = nil;
   NSProgressIndicator* dock_progress_ = nil;
 };

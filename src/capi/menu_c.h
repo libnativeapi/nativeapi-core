@@ -32,6 +32,38 @@ typedef unsigned int native_menu_id_t;
 typedef unsigned int native_menu_item_id_t;
 
 typedef enum {
+  NATIVE_MENU_ITEM_ROLE_NONE = 0,
+  NATIVE_MENU_ITEM_ROLE_ABOUT = 1,
+  NATIVE_MENU_ITEM_ROLE_SERVICES = 2,
+  NATIVE_MENU_ITEM_ROLE_HIDE = 3,
+  NATIVE_MENU_ITEM_ROLE_HIDE_OTHERS = 4,
+  NATIVE_MENU_ITEM_ROLE_SHOW_ALL = 5,
+  NATIVE_MENU_ITEM_ROLE_QUIT = 6,
+  NATIVE_MENU_ITEM_ROLE_UNDO = 7,
+  NATIVE_MENU_ITEM_ROLE_REDO = 8,
+  NATIVE_MENU_ITEM_ROLE_CUT = 9,
+  NATIVE_MENU_ITEM_ROLE_COPY = 10,
+  NATIVE_MENU_ITEM_ROLE_PASTE = 11,
+  NATIVE_MENU_ITEM_ROLE_PASTE_AND_MATCH_STYLE = 12,
+  NATIVE_MENU_ITEM_ROLE_DELETE = 13,
+  NATIVE_MENU_ITEM_ROLE_SELECT_ALL = 14,
+  NATIVE_MENU_ITEM_ROLE_FIND = 15,
+  NATIVE_MENU_ITEM_ROLE_FIND_NEXT = 16,
+  NATIVE_MENU_ITEM_ROLE_FIND_PREVIOUS = 17,
+  NATIVE_MENU_ITEM_ROLE_USE_SELECTION_FOR_FIND = 18,
+  NATIVE_MENU_ITEM_ROLE_SPELLING = 19,
+  NATIVE_MENU_ITEM_ROLE_CHECK_SPELLING = 20,
+  NATIVE_MENU_ITEM_ROLE_CHECK_SPELLING_WHILE_TYPING = 21,
+  NATIVE_MENU_ITEM_ROLE_CLOSE_WINDOW = 22,
+  NATIVE_MENU_ITEM_ROLE_MINIMIZE = 23,
+  NATIVE_MENU_ITEM_ROLE_ZOOM = 24,
+  NATIVE_MENU_ITEM_ROLE_TOGGLE_FULL_SCREEN = 25,
+  NATIVE_MENU_ITEM_ROLE_BRING_ALL_TO_FRONT = 26,
+  NATIVE_MENU_ITEM_ROLE_WINDOWS = 27,
+  NATIVE_MENU_ITEM_ROLE_HELP = 28,
+} native_menu_item_role_t;
+
+typedef enum {
   NATIVE_MENU_BACKEND_NATIVE = 0,
   NATIVE_MENU_BACKEND_WIN_UI3 = 1,
 } native_menu_backend_t;
@@ -85,6 +117,7 @@ typedef enum {
   NATIVE_MENU_EVENT_TYPE_ITEM_CLICKED = 2,
   NATIVE_MENU_EVENT_TYPE_ITEM_SUBMENU_OPENED = 3,
   NATIVE_MENU_EVENT_TYPE_ITEM_SUBMENU_CLOSED = 4,
+  NATIVE_MENU_EVENT_TYPE_ITEM_VALIDATING = 5,
 } native_menu_event_type_t;
 
 /// One MenuEvent, tagged by its concrete type.
@@ -109,6 +142,9 @@ typedef struct {
     struct {
       native_menu_item_id_t item_id;
     } item_submenu_closed;
+    struct {
+      native_menu_item_id_t item_id;
+    } item_validating;
   } data;
 } native_menu_event_t;
 
@@ -161,6 +197,12 @@ void native_menu_item_set_enabled(native_menu_item_t menu_item, bool enabled);
 
 FFI_PLUGIN_EXPORT
 bool native_menu_item_is_enabled(native_menu_item_t menu_item);
+
+FFI_PLUGIN_EXPORT
+bool native_menu_item_set_role(native_menu_item_t menu_item, native_menu_item_role_t role);
+
+FFI_PLUGIN_EXPORT
+native_menu_item_role_t native_menu_item_get_role(native_menu_item_t menu_item);
 
 FFI_PLUGIN_EXPORT
 void native_menu_item_set_state(native_menu_item_t menu_item, native_menu_item_state_t state);
@@ -325,12 +367,144 @@ void free_c_menu_event(native_menu_event_t* value);
 
 // Conversion helpers between these C types and their C++ originals.
 
+inline native_menu_item_role_t to_c_menu_item_role(nativeapi::MenuItemRole value);
+inline nativeapi::MenuItemRole to_cpp_menu_item_role(native_menu_item_role_t value);
 inline native_menu_backend_t to_c_menu_backend(nativeapi::MenuBackend value);
 inline nativeapi::MenuBackend to_cpp_menu_backend(native_menu_backend_t value);
 inline native_menu_item_type_t to_c_menu_item_type(nativeapi::MenuItemType value);
 inline nativeapi::MenuItemType to_cpp_menu_item_type(native_menu_item_type_t value);
 inline native_menu_item_state_t to_c_menu_item_state(nativeapi::MenuItemState value);
 inline nativeapi::MenuItemState to_cpp_menu_item_state(native_menu_item_state_t value);
+
+inline native_menu_item_role_t to_c_menu_item_role(nativeapi::MenuItemRole value) {
+  switch (value) {
+    case nativeapi::MenuItemRole::None:
+      return NATIVE_MENU_ITEM_ROLE_NONE;
+    case nativeapi::MenuItemRole::About:
+      return NATIVE_MENU_ITEM_ROLE_ABOUT;
+    case nativeapi::MenuItemRole::Services:
+      return NATIVE_MENU_ITEM_ROLE_SERVICES;
+    case nativeapi::MenuItemRole::Hide:
+      return NATIVE_MENU_ITEM_ROLE_HIDE;
+    case nativeapi::MenuItemRole::HideOthers:
+      return NATIVE_MENU_ITEM_ROLE_HIDE_OTHERS;
+    case nativeapi::MenuItemRole::ShowAll:
+      return NATIVE_MENU_ITEM_ROLE_SHOW_ALL;
+    case nativeapi::MenuItemRole::Quit:
+      return NATIVE_MENU_ITEM_ROLE_QUIT;
+    case nativeapi::MenuItemRole::Undo:
+      return NATIVE_MENU_ITEM_ROLE_UNDO;
+    case nativeapi::MenuItemRole::Redo:
+      return NATIVE_MENU_ITEM_ROLE_REDO;
+    case nativeapi::MenuItemRole::Cut:
+      return NATIVE_MENU_ITEM_ROLE_CUT;
+    case nativeapi::MenuItemRole::Copy:
+      return NATIVE_MENU_ITEM_ROLE_COPY;
+    case nativeapi::MenuItemRole::Paste:
+      return NATIVE_MENU_ITEM_ROLE_PASTE;
+    case nativeapi::MenuItemRole::PasteAndMatchStyle:
+      return NATIVE_MENU_ITEM_ROLE_PASTE_AND_MATCH_STYLE;
+    case nativeapi::MenuItemRole::Delete:
+      return NATIVE_MENU_ITEM_ROLE_DELETE;
+    case nativeapi::MenuItemRole::SelectAll:
+      return NATIVE_MENU_ITEM_ROLE_SELECT_ALL;
+    case nativeapi::MenuItemRole::Find:
+      return NATIVE_MENU_ITEM_ROLE_FIND;
+    case nativeapi::MenuItemRole::FindNext:
+      return NATIVE_MENU_ITEM_ROLE_FIND_NEXT;
+    case nativeapi::MenuItemRole::FindPrevious:
+      return NATIVE_MENU_ITEM_ROLE_FIND_PREVIOUS;
+    case nativeapi::MenuItemRole::UseSelectionForFind:
+      return NATIVE_MENU_ITEM_ROLE_USE_SELECTION_FOR_FIND;
+    case nativeapi::MenuItemRole::Spelling:
+      return NATIVE_MENU_ITEM_ROLE_SPELLING;
+    case nativeapi::MenuItemRole::CheckSpelling:
+      return NATIVE_MENU_ITEM_ROLE_CHECK_SPELLING;
+    case nativeapi::MenuItemRole::CheckSpellingWhileTyping:
+      return NATIVE_MENU_ITEM_ROLE_CHECK_SPELLING_WHILE_TYPING;
+    case nativeapi::MenuItemRole::CloseWindow:
+      return NATIVE_MENU_ITEM_ROLE_CLOSE_WINDOW;
+    case nativeapi::MenuItemRole::Minimize:
+      return NATIVE_MENU_ITEM_ROLE_MINIMIZE;
+    case nativeapi::MenuItemRole::Zoom:
+      return NATIVE_MENU_ITEM_ROLE_ZOOM;
+    case nativeapi::MenuItemRole::ToggleFullScreen:
+      return NATIVE_MENU_ITEM_ROLE_TOGGLE_FULL_SCREEN;
+    case nativeapi::MenuItemRole::BringAllToFront:
+      return NATIVE_MENU_ITEM_ROLE_BRING_ALL_TO_FRONT;
+    case nativeapi::MenuItemRole::Windows:
+      return NATIVE_MENU_ITEM_ROLE_WINDOWS;
+    case nativeapi::MenuItemRole::Help:
+      return NATIVE_MENU_ITEM_ROLE_HELP;
+    default:
+      return NATIVE_MENU_ITEM_ROLE_NONE;
+  }
+}
+
+inline nativeapi::MenuItemRole to_cpp_menu_item_role(native_menu_item_role_t value) {
+  switch (value) {
+    case NATIVE_MENU_ITEM_ROLE_NONE:
+      return nativeapi::MenuItemRole::None;
+    case NATIVE_MENU_ITEM_ROLE_ABOUT:
+      return nativeapi::MenuItemRole::About;
+    case NATIVE_MENU_ITEM_ROLE_SERVICES:
+      return nativeapi::MenuItemRole::Services;
+    case NATIVE_MENU_ITEM_ROLE_HIDE:
+      return nativeapi::MenuItemRole::Hide;
+    case NATIVE_MENU_ITEM_ROLE_HIDE_OTHERS:
+      return nativeapi::MenuItemRole::HideOthers;
+    case NATIVE_MENU_ITEM_ROLE_SHOW_ALL:
+      return nativeapi::MenuItemRole::ShowAll;
+    case NATIVE_MENU_ITEM_ROLE_QUIT:
+      return nativeapi::MenuItemRole::Quit;
+    case NATIVE_MENU_ITEM_ROLE_UNDO:
+      return nativeapi::MenuItemRole::Undo;
+    case NATIVE_MENU_ITEM_ROLE_REDO:
+      return nativeapi::MenuItemRole::Redo;
+    case NATIVE_MENU_ITEM_ROLE_CUT:
+      return nativeapi::MenuItemRole::Cut;
+    case NATIVE_MENU_ITEM_ROLE_COPY:
+      return nativeapi::MenuItemRole::Copy;
+    case NATIVE_MENU_ITEM_ROLE_PASTE:
+      return nativeapi::MenuItemRole::Paste;
+    case NATIVE_MENU_ITEM_ROLE_PASTE_AND_MATCH_STYLE:
+      return nativeapi::MenuItemRole::PasteAndMatchStyle;
+    case NATIVE_MENU_ITEM_ROLE_DELETE:
+      return nativeapi::MenuItemRole::Delete;
+    case NATIVE_MENU_ITEM_ROLE_SELECT_ALL:
+      return nativeapi::MenuItemRole::SelectAll;
+    case NATIVE_MENU_ITEM_ROLE_FIND:
+      return nativeapi::MenuItemRole::Find;
+    case NATIVE_MENU_ITEM_ROLE_FIND_NEXT:
+      return nativeapi::MenuItemRole::FindNext;
+    case NATIVE_MENU_ITEM_ROLE_FIND_PREVIOUS:
+      return nativeapi::MenuItemRole::FindPrevious;
+    case NATIVE_MENU_ITEM_ROLE_USE_SELECTION_FOR_FIND:
+      return nativeapi::MenuItemRole::UseSelectionForFind;
+    case NATIVE_MENU_ITEM_ROLE_SPELLING:
+      return nativeapi::MenuItemRole::Spelling;
+    case NATIVE_MENU_ITEM_ROLE_CHECK_SPELLING:
+      return nativeapi::MenuItemRole::CheckSpelling;
+    case NATIVE_MENU_ITEM_ROLE_CHECK_SPELLING_WHILE_TYPING:
+      return nativeapi::MenuItemRole::CheckSpellingWhileTyping;
+    case NATIVE_MENU_ITEM_ROLE_CLOSE_WINDOW:
+      return nativeapi::MenuItemRole::CloseWindow;
+    case NATIVE_MENU_ITEM_ROLE_MINIMIZE:
+      return nativeapi::MenuItemRole::Minimize;
+    case NATIVE_MENU_ITEM_ROLE_ZOOM:
+      return nativeapi::MenuItemRole::Zoom;
+    case NATIVE_MENU_ITEM_ROLE_TOGGLE_FULL_SCREEN:
+      return nativeapi::MenuItemRole::ToggleFullScreen;
+    case NATIVE_MENU_ITEM_ROLE_BRING_ALL_TO_FRONT:
+      return nativeapi::MenuItemRole::BringAllToFront;
+    case NATIVE_MENU_ITEM_ROLE_WINDOWS:
+      return nativeapi::MenuItemRole::Windows;
+    case NATIVE_MENU_ITEM_ROLE_HELP:
+      return nativeapi::MenuItemRole::Help;
+    default:
+      return static_cast<nativeapi::MenuItemRole>(value);
+  }
+}
 
 inline native_menu_backend_t to_c_menu_backend(nativeapi::MenuBackend value) {
   switch (value) {
