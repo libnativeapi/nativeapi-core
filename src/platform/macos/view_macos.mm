@@ -880,12 +880,13 @@ void View::Impl::SetNativeAccessibilityLabel(const std::optional<std::string>& l
   if (!platform->view) {
     return;
   }
-  [platform->view
+  NSView* target = editor ? ((NSScrollView*)platform->view).documentView : platform->view;
+  [target
       setAccessibilityLabel:label ? [NSString stringWithUTF8String:label->c_str()] : nil];
 }
 
 void View::Impl::NativeFocus() {
-  NSView* view = platform->view;
+  NSView* view = editor ? ((NSScrollView*)platform->view).documentView : platform->view;
   if (view.window && view.acceptsFirstResponder) {
     [view.window makeFirstResponder:view];
   }
@@ -904,7 +905,7 @@ bool View::Impl::IsNativeFocused() const {
   if (!responder) {
     return false;
   }
-  if (responder == view) {
+  if (responder == view || (editor && responder == ((NSScrollView*)view).documentView)) {
     return true;
   }
   // An editing text field hands first responder to the shared field editor.

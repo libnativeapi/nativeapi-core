@@ -8,6 +8,104 @@
 
 #include "view_internal_macos.h"
 
+@interface NativeApiTextView : NSTextView
+@property(nonatomic, assign) nativeapi::TextEditor* editor;
+@property(nonatomic, copy) NSString* hint;
+@property(nonatomic, strong) NSColor* hintColor;
+@property(nonatomic, assign) BOOL wrapsHint;
+- (CGFloat)documentHeight;
+@end
+
+@implementation NativeApiTextView
+- (CGFloat)documentHeight {
+  NSLayoutManager* layout = self.layoutManager;
+  [layout ensureLayoutForTextContainer:self.textContainer];
+  CGFloat height = NSMaxY([layout usedRectForTextContainer:self.textContainer]);
+  height = MAX(height, NSMaxY(layout.extraLineFragmentRect));
+  return ceil(MAX(height, [layout defaultLineHeightForFont:self.font]) + 2*self.textContainerInset.height);
+}
+
+- (void)setFrameSize:(NSSize)size {
+  [super setFrameSize:size];
+  if (_editor) _editor->ReportHeight();
+}
+
+- (void)didChangeText {
+  [super didChangeText];
+  self.needsDisplay = YES;
+  if (_editor) _editor->Changed();
+}
+
+- (void)setMarkedText:(id)text selectedRange:(NSRange)selection replacementRange:(NSRange)range {
+  [super setMarkedText:text selectedRange:selection replacementRange:range];
+  self.needsDisplay = YES;
+}
+
+- (void)unmarkText {
+  [super unmarkText];
+  self.needsDisplay = YES;
+}
+
+- (void)drawRect:(NSRect)rect {
+  [super drawRect:rect];
+  if (!self.hint.length || self.string.length || self.hasMarkedText) return;
+  NSMutableParagraphStyle* style = [NSParagraphStyle.defaultParagraphStyle mutableCopy];
+  style.lineBreakMode = self.wrapsHint ? NSLineBreakByWordWrapping : NSLineBreakByTruncatingTail;
+  CGFloat x = self.textContainerInset.width + self.textContainer.lineFragmentPadding;
+  NSRect bounds = NSInsetRect(self.bounds, x, self.textContainerInset.height);
+  if (!self.wrapsHint) bounds.size.height = ceil([self.layoutManager defaultLineHeightForFont:self.font]);
+  [self.hint drawInRect:bounds withAttributes:@{NSFontAttributeName:self.font,
+     NSForegroundColorAttributeName:self.hintColor, NSParagraphStyleAttributeName:style}];
+#if !__has_feature(objc_arc)
+  [style release];
+#endif
+}
+
+- (void)keyDown:(NSEvent*)event {
+  if (!_editor || self.hasMarkedText) {
+    [super keyDown:event];
+    return;
+  }
+  NSEventModifierFlags flags = event.modifierFlags;
+  if (event.keyCode == 48) {
+    if (flags & NSEventModifierFlagShift) [self.window selectPreviousKeyView:self];
+    else [self.window selectNextKeyView:self];
+    return;
+  }
+  if (event.keyCode == 53) {
+    [self.nextResponder keyDown:event];
+    return;
+  }
+  if ((event.keyCode == 36 || event.keyCode == 76) &&
+      !(flags & (NSEventModifierFlagOption | NSEventModifierFlagControl)) &&
+      _editor->Submit(flags & NSEventModifierFlagCommand, flags & NSEventModifierFlagShift)) return;
+  [super keyDown:event];
+}
+
+- (void)paste:(id)sender {
+  if (!_editor || !_editor->InterceptPaste()) [super paste:sender];
+}
+
+- (BOOL)becomeFirstResponder {
+  BOOL ok = [super becomeFirstResponder];
+  if (ok && _editor) _editor->impl->Emit(nativeapi::ViewFocusedEvent(_editor->impl->id));
+  return ok;
+}
+- (BOOL)resignFirstResponder {
+  BOOL ok = [super resignFirstResponder];
+  if (ok && _editor) _editor->impl->Emit(nativeapi::ViewBlurredEvent(_editor->impl->id));
+  return ok;
+}
+
+#if !__has_feature(objc_arc)
+- (void)dealloc {
+  [_hint release];
+  [_hintColor release];
+  [super dealloc];
+}
+#endif
+@end
+
 namespace nativeapi {
 
 namespace {
@@ -490,6 +588,71 @@ int Button::GetFontWeight() const {
 // ---------------------------------------------------------------------------
 // TextField
 // ---------------------------------------------------------------------------
+
+namespace {
+ViewInternal::NativeControl CreateTextEditor() {
+  NSScrollView* scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 200, 80)];
+  scroll.hasVerticalScroller = YES;
+  scroll.autohidesScrollers = YES;
+  NativeApiTextView* view = [[NativeApiTextView alloc] initWithFrame:scroll.contentView.bounds];
+  view.richText = NO;
+  view.allowsUndo = YES;
+  view.verticallyResizable = YES;
+  view.horizontallyResizable = NO;
+  view.autoresizingMask = NSViewWidthSizable;
+  view.textContainer.containerSize = NSMakeSize(scroll.contentSize.width, CGFLOAT_MAX);
+  view.textContainer.widthTracksTextView = YES;
+  scroll.documentView = view;
+#if __has_feature(objc_arc)
+  return {(void*)CFAutorelease((__bridge_retained CFTypeRef)scroll)};
+#else
+  [view release];
+  return Adopt(scroll);
+#endif
+}
+}  // namespace
+
+TextView::TextView(const std::string& text) : View(CreateTextEditor()) {
+  auto* view = (NativeApiTextView*)((NSScrollView*)pimpl_->platform->view).documentView;
+  pimpl_->editor = std::make_shared<TextEditor>(pimpl_.get());
+  auto* state = pimpl_->editor.get();
+  view.string = ToNSString(text);
+  state->read = [view] { return FromNSString(view.string); };
+  state->write = [view](const std::string& value) {
+    view.string = ToNSString(value);
+    view.needsDisplay = YES;
+  };
+  state->select_all = [view] { [view selectAll:nil]; };
+  state->paste = [view] { [view paste:nil]; };
+  state->marked = [view] { return view.hasMarkedText == YES; };
+  state->measure = [view] { return [view documentHeight]; };
+  state->apply = [view, state] {
+    auto color = [](Color c) {
+      return [NSColor colorWithSRGBRed:c.r/255.0 green:c.g/255.0 blue:c.b/255.0 alpha:c.a/255.0];
+    };
+    view.editable = state->editable;
+    view.selectable = state->editable || state->selectable;
+    view.font = [NSFont systemFontOfSize:state->font_size];
+    NSMutableParagraphStyle* style = [NSParagraphStyle.defaultParagraphStyle mutableCopy];
+    style.minimumLineHeight = style.maximumLineHeight = state->line_height;
+    view.defaultParagraphStyle = style;
+    [view.textStorage addAttribute:NSParagraphStyleAttributeName value:style
+                              range:NSMakeRange(0, view.string.length)];
+#if !__has_feature(objc_arc)
+    [style release];
+#endif
+    view.selectedTextAttributes = @{NSBackgroundColorAttributeName: color(state->selection_color)};
+    view.hint = ToNSString(state->placeholder.value_or(""));
+    view.wrapsHint = state->placeholder_wrapped;
+    view.hintColor = color(state->placeholder_color);
+    view.accessibilityPlaceholderValue = view.hint;
+    view.accessibilityIdentifier = ToNSString(state->accessibility_identifier.value_or(""));
+    view.needsDisplay = YES;
+  };
+  state->detach = [view] { view.editor = nullptr; };
+  state->apply();
+  view.editor = state;
+}
 
 TextField::TextField(const std::string& text) : View(Adopt([&] {
   NSTextField* field = MakeTextField(false, true);

@@ -606,8 +606,10 @@ void PaintMultilineCue(ViewInternal::Impl& impl, HWND hwnd) {
   }
   SelectObject(hdc, font);
   SetBkMode(hdc, TRANSPARENT);
-  SetTextColor(hdc, cue);
+  SetTextColor(hdc, impl.editor ? ToColorRef(impl.editor->placeholder_color) : cue);
   UINT format = DT_TOP | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX;
+  if (impl.editor && !impl.editor->placeholder_wrapped)
+    format = DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
   switch (platform.text_alignment) {
     case TextAlignment::Center:
       format |= DT_CENTER;
@@ -673,6 +675,27 @@ LRESULT CALLBACK EditSubclassProc(HWND hwnd,
                                   UINT_PTR /*subclass_id*/,
                                   DWORD_PTR ref_data) {
   auto* impl = reinterpret_cast<ViewInternal::Impl*>(ref_data);
+  if (impl && impl->editor) {
+    auto editor = impl->editor;
+    if (msg == WM_PASTE && editor->InterceptPaste()) return 0;
+    if (!editor->editable && !editor->selectable &&
+        (msg == WM_LBUTTONDOWN || msg == WM_SETFOCUS || msg == WM_COPY)) return 0;
+    if (msg == WM_KEYDOWN) {
+      editor->suppress_return = false;
+      if (wparam == VK_RETURN && !(GetKeyState(VK_MENU) & 0x8000) &&
+          editor->Submit(GetKeyState(VK_CONTROL) & 0x8000, GetKeyState(VK_SHIFT) & 0x8000)) {
+        editor->suppress_return = true;
+        return 0;
+      }
+      if (wparam == VK_TAB && !editor->IsComposing()) {
+        HWND next = GetNextDlgTabItem(GetAncestor(hwnd, GA_ROOT), hwnd, GetKeyState(VK_SHIFT) & 0x8000);
+        if (next && next != hwnd) SetFocus(next);
+        return 0;
+      }
+    }
+    if (msg == WM_CHAR && (wparam == L'\t' ||
+        (editor->suppress_return && (wparam == L'\r' || wparam == L'\n')))) return 0;
+  }
   auto has_empty_cue = [](ViewInternal::Impl* target, HWND control) {
     return target && target->platform && target->platform->hwnd == control &&
            !target->platform->multiline && target->platform->placeholder &&
@@ -1785,7 +1808,8 @@ void View::Impl::Platform::OnCommand(UINT code) {
     case ViewKind::TextField:
       if (code == EN_CHANGE) {
         if (!suppress_change) {
-          self->Emit(TextFieldChangedEvent(self->id, WindowTextUtf8(hwnd)));
+          if (self->editor) self->editor->Changed();
+          else self->Emit(TextFieldChangedEvent(self->id, WindowTextUtf8(hwnd)));
         }
       } else if (code == EN_SETFOCUS) {
         self->Emit(ViewFocusedEvent(self->id));

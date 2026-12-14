@@ -887,6 +887,10 @@ void Button::SetFontWeight(int weight) {
 int Button::GetFontWeight() const {
   return pimpl_->platform->font_weight;
 }
+TextView::TextView(const std::string&) : View(NativeControl{nullptr}) {
+  pimpl_->editor = std::make_shared<TextEditor>(pimpl_.get());
+}
+
 TextField::TextField(const std::string& text) : View(NativeControl{Create(ARKUI_NODE_TEXT_INPUT)}) {
   Control(*pimpl_, ARKUI_NODE_TEXT_INPUT);
   pimpl_->platform->HookText(*pimpl_);

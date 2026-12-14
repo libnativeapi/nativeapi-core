@@ -776,6 +776,11 @@ struct XamlView::State {
 
   C::Button::Click_revoker click;
   C::TextBox::TextChanged_revoker text_changed;
+  C::TextBox::TextCompositionStarted_revoker composition_start;
+  C::TextBox::TextCompositionEnded_revoker composition_end;
+  C::TextBox::Paste_revoker editor_paste;
+  X::UIElement::PreviewKeyDown_revoker editor_key;
+  X::FrameworkElement::Loaded_revoker editor_loaded;
   C::PasswordBox::PasswordChanged_revoker password_changed;
   X::UIElement::ContextRequested_revoker text_context_requested;
   X::UIElement::ContextRequested_revoker password_context_requested;
@@ -2438,6 +2443,10 @@ void XamlView::StartListening() {
     if (s.text_box) {
       s.text_changed = s.text_box.TextChanged(winrt::auto_revoke, [state](auto&&, auto&&) {
         if (state->suppress_change || state->secure) return;
+        if (state->impl->editor) {
+          state->impl->editor->Changed();
+          return;
+        }
         state->Emit(TextFieldChangedEvent(state->impl->id,
                                           winrt::to_string(state->text_box.Text())));
       });
@@ -3188,6 +3197,82 @@ TextRange XamlView::GetSelection() const {
     result.length = length > 0 ? static_cast<size_t>(length) : 0;
   });
   return result;
+}
+
+void XamlView::InstallEditor(TextEditor& editor) {
+  auto& s = *state_;
+  if (!s.text_box) return;
+  SetMultiline(true);
+  auto box = s.text_box;
+  editor.read = [this] { return GetText(); };
+  editor.write = [this](const std::string& value) { SetText(value); };
+  editor.select_all = [box] { Guard("SelectAll", [&] { box.SelectAll(); }); };
+  editor.paste = [box] { Guard("Paste", [&] { box.PasteFromClipboard(); }); };
+  editor.measure = [box, &editor] {
+    double height = 0;
+    Guard("DocumentHeight", [&] {
+      auto padding = box.Padding();
+      auto scroll = FindDescendantByName(box, L"ContentElement").try_as<C::ScrollViewer>();
+      if (scroll && scroll.ExtentHeight() > scroll.ViewportHeight()) {
+        height = scroll.ExtentHeight() + padding.Top + padding.Bottom;
+        return;
+      }
+      TextMeasureOptions options;
+      options.font_size = editor.font_size;
+      options.max_width = (std::max)(0.0, box.ActualWidth() - padding.Left - padding.Right);
+      auto text = winrt::to_string(box.Text());
+      if (text.empty() || text.back() == '\r' || text.back() == '\n') text += " ";
+      Size measured{};
+      if (XamlView::MeasureText(text, options, &measured))
+        height = measured.height + padding.Top + padding.Bottom;
+    });
+    return height;
+  };
+  editor.apply = [box, &editor] {
+    Guard("EditorStyle", [&] {
+      box.FontSize(editor.font_size);
+      box.IsReadOnly(!editor.editable);
+      box.IsTabStop(editor.editable || editor.selectable);
+      box.IsHitTestVisible(editor.editable || editor.selectable);
+      box.PlaceholderText(ToHString(editor.composing ? "" : editor.placeholder.value_or("")));
+      box.PlaceholderForeground(Brush(editor.placeholder_color));
+      box.SelectionHighlightColor(Brush(editor.selection_color));
+      X::Automation::AutomationProperties::SetAutomationId(
+          box, ToHString(editor.accessibility_identifier.value_or("")));
+      if (auto hint = FindDescendantByName(box, L"PlaceholderTextContentPresenter").try_as<C::TextBlock>()) {
+        hint.TextWrapping(editor.placeholder_wrapped ? X::TextWrapping::Wrap : X::TextWrapping::NoWrap);
+        hint.TextTrimming(X::TextTrimming::CharacterEllipsis);
+      }
+    });
+  };
+  Guard("EditorEvents", [&] {
+    s.editor_loaded = box.Loaded(winrt::auto_revoke, [&editor](auto&&, auto&&) { editor.Refresh(); });
+    s.composition_start = box.TextCompositionStarted(winrt::auto_revoke, [&editor](auto&& sender, auto&&) {
+      editor.composing = true;
+      sender.PlaceholderText(L"");
+    });
+    s.composition_end = box.TextCompositionEnded(winrt::auto_revoke, [&editor](auto&& sender, auto&&) {
+      editor.composing = false;
+      sender.PlaceholderText(ToHString(editor.placeholder.value_or("")));
+    });
+    s.editor_paste = box.Paste(winrt::auto_revoke, [&editor](auto&&, auto&& args) {
+      if (editor.InterceptPaste()) args.Handled(true);
+    });
+    s.editor_key = box.PreviewKeyDown(winrt::auto_revoke, [&editor](auto&&, auto&& args) {
+      if (args.Key() == winrt::Windows::System::VirtualKey::Enter &&
+          !(GetKeyState(VK_MENU) & 0x8000) &&
+          editor.Submit(GetKeyState(VK_CONTROL) & 0x8000, GetKeyState(VK_SHIFT) & 0x8000))
+        args.Handled(true);
+    });
+  });
+  editor.detach = [&s] {
+    s.editor_loaded.revoke();
+    s.composition_start.revoke();
+    s.composition_end.revoke();
+    s.editor_paste.revoke();
+    s.editor_key.revoke();
+  };
+  editor.apply();
 }
 
 bool XamlView::IsComposing() const {

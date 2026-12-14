@@ -8,10 +8,12 @@
 #include <stdint.h>
 
 #include "common_c.h"
+typedef uint64_t native_event_request_t;
 typedef uint64_t native_image_t;
 typedef uint64_t native_window_t;
 
 #include "color_c.h"
+#include "event_request_c.h"
 #include "geometry_c.h"
 #include "image_c.h"
 #include "window_c.h"
@@ -63,6 +65,12 @@ typedef enum {
   NATIVE_VIEW_POINTER_EVENT_KIND_LEAVE = 5,
   NATIVE_VIEW_POINTER_EVENT_KIND_SECONDARY_DOWN = 6,
 } native_view_pointer_event_kind_t;
+
+typedef enum {
+  NATIVE_TEXT_VIEW_SUBMIT_MODE_NEWLINE = 0,
+  NATIVE_TEXT_VIEW_SUBMIT_MODE_RETURN = 1,
+  NATIVE_TEXT_VIEW_SUBMIT_MODE_COMMAND_RETURN = 2,
+} native_text_view_submit_mode_t;
 
 typedef struct {
   unsigned long start;
@@ -158,6 +166,20 @@ typedef uint64_t native_text_field_t;
 /// Never refers to a live TextField.
 #define NATIVE_INVALID_TEXT_FIELD ((native_text_field_t)0)
 
+/// Opaque TextView handle.
+///
+/// A generational index into the library's handle table, NOT a pointer:
+/// never dereference it, and compare it against NATIVE_INVALID_TEXT_VIEW rather than NULL.
+/// Releasing a handle invalidates it; later calls fail safely instead of
+/// touching freed memory.
+///
+/// A TextView is a View: this handle is accepted wherever a native_view_t is,
+/// including its listener registration.
+typedef uint64_t native_text_view_t;
+
+/// Never refers to a live TextView.
+#define NATIVE_INVALID_TEXT_VIEW ((native_text_view_t)0)
+
 /// Opaque ImageView handle.
 ///
 /// A generational index into the library's handle table, NOT a pointer:
@@ -184,6 +206,10 @@ typedef enum {
   NATIVE_VIEW_EVENT_TYPE_POINTER = 7,
   NATIVE_VIEW_EVENT_TYPE_SCROLL = 8,
   NATIVE_VIEW_EVENT_TYPE_KEY = 9,
+  NATIVE_VIEW_EVENT_TYPE_TEXT_VIEW_CHANGED = 10,
+  NATIVE_VIEW_EVENT_TYPE_TEXT_VIEW_SUBMITTED = 11,
+  NATIVE_VIEW_EVENT_TYPE_TEXT_VIEW_CONTENT_HEIGHT_CHANGED = 12,
+  NATIVE_VIEW_EVENT_TYPE_TEXT_VIEW_PASTE_REQUESTED = 13,
 } native_view_event_type_t;
 
 /// One ViewEvent, tagged by its concrete type.
@@ -219,6 +245,15 @@ typedef struct {
       int modifiers;
       char* characters;
     } key;
+    struct {
+      char* text;
+    } text_view_changed;
+    struct {
+      double content_height;
+    } text_view_content_height_changed;
+    struct {
+      native_event_request_t request;
+    } text_view_paste_requested;
   } data;
 } native_view_event_t;
 
@@ -692,6 +727,93 @@ bool native_text_field_is_composing(native_text_field_t text_field);
 FFI_PLUGIN_EXPORT
 void native_text_field_free(native_text_field_t text_field);
 
+/// Creates a TextView instance; release it with native_text_view_free().
+FFI_PLUGIN_EXPORT
+native_text_view_t native_text_view_create(const char* text);
+
+FFI_PLUGIN_EXPORT
+void native_text_view_set_text(native_text_view_t text_view, const char* text);
+
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_text_view_get_text(native_text_view_t text_view);
+
+FFI_PLUGIN_EXPORT
+void native_text_view_set_editable(native_text_view_t text_view, bool is_editable);
+
+FFI_PLUGIN_EXPORT
+bool native_text_view_is_editable(native_text_view_t text_view);
+
+FFI_PLUGIN_EXPORT
+void native_text_view_set_selectable(native_text_view_t text_view, bool is_selectable);
+
+FFI_PLUGIN_EXPORT
+bool native_text_view_is_selectable(native_text_view_t text_view);
+
+FFI_PLUGIN_EXPORT
+void native_text_view_set_font_size(native_text_view_t text_view, double font_size);
+
+FFI_PLUGIN_EXPORT
+double native_text_view_get_font_size(native_text_view_t text_view);
+
+FFI_PLUGIN_EXPORT
+void native_text_view_set_line_height(native_text_view_t text_view, double line_height);
+
+FFI_PLUGIN_EXPORT
+double native_text_view_get_line_height(native_text_view_t text_view);
+
+FFI_PLUGIN_EXPORT
+void native_text_view_set_selection_color(native_text_view_t text_view, native_color_t selection_color);
+
+FFI_PLUGIN_EXPORT
+native_color_t native_text_view_get_selection_color(native_text_view_t text_view);
+
+FFI_PLUGIN_EXPORT
+void native_text_view_set_placeholder(native_text_view_t text_view, const char* placeholder);
+
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_text_view_get_placeholder(native_text_view_t text_view);
+
+FFI_PLUGIN_EXPORT
+void native_text_view_set_placeholder_color(native_text_view_t text_view, native_color_t placeholder_color);
+
+FFI_PLUGIN_EXPORT
+native_color_t native_text_view_get_placeholder_color(native_text_view_t text_view);
+
+FFI_PLUGIN_EXPORT
+void native_text_view_set_placeholder_wrapped(native_text_view_t text_view, bool is_placeholder_wrapped);
+
+FFI_PLUGIN_EXPORT
+bool native_text_view_is_placeholder_wrapped(native_text_view_t text_view);
+
+FFI_PLUGIN_EXPORT
+void native_text_view_set_submit_mode(native_text_view_t text_view, native_text_view_submit_mode_t submit_mode);
+
+FFI_PLUGIN_EXPORT
+native_text_view_submit_mode_t native_text_view_get_submit_mode(native_text_view_t text_view);
+
+FFI_PLUGIN_EXPORT
+void native_text_view_set_accessibility_identifier(native_text_view_t text_view, const char* accessibility_identifier);
+
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_text_view_get_accessibility_identifier(native_text_view_t text_view);
+
+FFI_PLUGIN_EXPORT
+bool native_text_view_is_composing(native_text_view_t text_view);
+
+FFI_PLUGIN_EXPORT
+void native_text_view_select_all(native_text_view_t text_view);
+
+FFI_PLUGIN_EXPORT
+double native_text_view_get_content_height(native_text_view_t text_view);
+
+/// Releases the caller's reference. Safe to call with an invalid or
+/// already-released handle.
+FFI_PLUGIN_EXPORT
+void native_text_view_free(native_text_view_t text_view);
+
 /// Creates a ImageView instance; release it with native_image_view_free().
 FFI_PLUGIN_EXPORT
 native_image_view_t native_image_view_create(void);
@@ -742,6 +864,8 @@ inline native_view_backend_t to_c_view_backend(nativeapi::ViewBackend value);
 inline nativeapi::ViewBackend to_cpp_view_backend(native_view_backend_t value);
 inline native_view_pointer_event_kind_t to_c_view_pointer_event_kind(nativeapi::ViewPointerEventKind value);
 inline nativeapi::ViewPointerEventKind to_cpp_view_pointer_event_kind(native_view_pointer_event_kind_t value);
+inline native_text_view_submit_mode_t to_c_text_view_submit_mode(nativeapi::TextViewSubmitMode value);
+inline nativeapi::TextViewSubmitMode to_cpp_text_view_submit_mode(native_text_view_submit_mode_t value);
 inline native_text_range_t to_c_text_range(const nativeapi::TextRange& value);
 inline nativeapi::TextRange to_cpp_text_range(const native_text_range_t& value);
 inline native_text_measure_options_t to_c_text_measure_options(const nativeapi::TextMeasureOptions& value);
@@ -894,6 +1018,32 @@ inline nativeapi::ViewPointerEventKind to_cpp_view_pointer_event_kind(native_vie
       return nativeapi::ViewPointerEventKind::SecondaryDown;
     default:
       return static_cast<nativeapi::ViewPointerEventKind>(value);
+  }
+}
+
+inline native_text_view_submit_mode_t to_c_text_view_submit_mode(nativeapi::TextViewSubmitMode value) {
+  switch (value) {
+    case nativeapi::TextViewSubmitMode::Newline:
+      return NATIVE_TEXT_VIEW_SUBMIT_MODE_NEWLINE;
+    case nativeapi::TextViewSubmitMode::Return:
+      return NATIVE_TEXT_VIEW_SUBMIT_MODE_RETURN;
+    case nativeapi::TextViewSubmitMode::CommandReturn:
+      return NATIVE_TEXT_VIEW_SUBMIT_MODE_COMMAND_RETURN;
+    default:
+      return NATIVE_TEXT_VIEW_SUBMIT_MODE_NEWLINE;
+  }
+}
+
+inline nativeapi::TextViewSubmitMode to_cpp_text_view_submit_mode(native_text_view_submit_mode_t value) {
+  switch (value) {
+    case NATIVE_TEXT_VIEW_SUBMIT_MODE_NEWLINE:
+      return nativeapi::TextViewSubmitMode::Newline;
+    case NATIVE_TEXT_VIEW_SUBMIT_MODE_RETURN:
+      return nativeapi::TextViewSubmitMode::Return;
+    case NATIVE_TEXT_VIEW_SUBMIT_MODE_COMMAND_RETURN:
+      return nativeapi::TextViewSubmitMode::CommandReturn;
+    default:
+      return static_cast<nativeapi::TextViewSubmitMode>(value);
   }
 }
 
