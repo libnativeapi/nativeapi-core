@@ -33,7 +33,15 @@ class FileDialog : public Dialog {
   FileDialog(FileDialog&&) = delete;
   FileDialog& operator=(FileDialog&&) = delete;
   static bool IsSupported();
-  /** Configuration setters reject changes while open. */
+  /**
+   * @brief Sets the parent window, or clears it with nullptr.
+   * @return false if the picker is already open.
+   *
+   * On macOS, Open requires a visible, non-minimized parent without another
+   * sheet. Only a parentless picker runs application-modal. Sandboxed hosts
+   * need the user-selected file read-only or read-write entitlement matching
+   * the intended access. Paths do not grant access across app launches.
+   */
   bool SetParentWindow(std::shared_ptr<Window> window);
   /** Extensions such as .txt or .png; * allowed for Open, not Save.
    * On macOS 11+, extensions map to UniformTypeIdentifiers (UTType) allowedContentTypes.
