@@ -4,7 +4,7 @@
 // window must never trick FindUiThreadId() or WindowManager into treating the
 // GDI+ background thread as the application's UI thread.
 #include <windows.h>
-#include <gdiplus.h>
+#include "../src/platform/windows/gdiplus_compat.h"
 
 #include <atomic>
 #include <chrono>

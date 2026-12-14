@@ -6,11 +6,7 @@
 #include <dwrite_1.h>
 #include <objidl.h>
 #include <oleacc.h>
-#include <algorithm>
-// gdiplus.h spells min / max unqualified and breaks under NOMINMAX without these.
-using std::max;
-using std::min;
-#include <gdiplus.h>
+#include "gdiplus_compat.h"
 // clang-format on
 #include <atomic>
 #include <cmath>

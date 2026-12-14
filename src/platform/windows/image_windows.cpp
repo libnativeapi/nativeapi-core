@@ -1,11 +1,7 @@
 // clang-format off
 #include <windows.h>
 #include <comdef.h>
-#include <algorithm>
-// gdiplus.h spells min / max unqualified and breaks under NOMINMAX without these.
-using std::max;
-using std::min;
-#include <gdiplus.h>
+#include "gdiplus_compat.h"
 // clang-format on
 #include <memory>
 #include <string>
