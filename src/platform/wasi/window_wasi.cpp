@@ -109,6 +109,14 @@ static Rectangle Constrain(Rectangle frame, Size minimum, Size viewport) {
   return frame;
 }
 
+static Rectangle FitToHost(Rectangle frame, Size minimum) {
+  const auto size = Host().size;
+  frame = Constrain(frame, minimum, size);
+  frame.x = std::clamp(frame.x, 0.0, size.width - frame.width);
+  frame.y = std::clamp(frame.y, 0.0, size.height - frame.height);
+  return frame;
+}
+
 void SetFrame(const std::shared_ptr<WindowState>& state, Rectangle next) {
   auto old = state->bounds;
   state->bounds = next;
@@ -129,17 +137,11 @@ void ResizeHost(Size size) {
   for (auto& state : snapshot) {
     if (!state->close->IsAlive())
       continue;
-    auto fit = [size, minimum = state->minimum](Rectangle frame) {
-      frame = Constrain(frame, minimum, size);
-      frame.x = std::clamp(frame.x, 0.0, size.width - frame.width);
-      frame.y = std::clamp(frame.y, 0.0, size.height - frame.height);
-      return frame;
-    };
     if (state->maximized) {
-      state->restored = fit(state->restored);
+      state->restored = FitToHost(state->restored, state->minimum);
       SetFrame(state, {0, 0, size.width, size.height});
     } else {
-      SetFrame(state, fit(state->bounds));
+      SetFrame(state, FitToHost(state->bounds, state->minimum));
     }
   }
 }
@@ -323,7 +325,9 @@ void Window::SetSize(Size size, bool) {
   if (!s)
     return;
   auto b = s->maximized ? s->restored : s->bounds;
-  SetBounds({b.x, b.y, size.width, size.height});
+  // A content-driven resize keeps its anchor until it reaches a desktop edge.
+  if (size.width > 0 && size.height > 0 && std::isfinite(size.width) && std::isfinite(size.height))
+    SetBounds(wasi::FitToHost({b.x, b.y, size.width, size.height}, s->minimum));
 }
 Size Window::GetSize() const {
   auto b = GetBounds();
