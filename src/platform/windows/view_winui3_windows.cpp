@@ -718,7 +718,8 @@ struct XamlView::State {
   int resize_handler_id = 0;
   X::FrameworkElement::Loaded_revoker loaded;
   X::FrameworkElement::Loaded_revoker shadow_when_loaded;
-  X::FrameworkElement::Loaded_revoker borderless_loaded;
+  X::FrameworkElement::Loaded_revoker text_box_loaded;
+  X::FrameworkElement::Loaded_revoker password_box_loaded;
 
   // Composition DropShadow state (no Translation.Z perspective shift).
   bool has_shadow = false;
@@ -867,6 +868,7 @@ struct XamlView::State {
     if (!text_box || !password_box) return;
     text_box.Visibility(secure ? X::Visibility::Collapsed : X::Visibility::Visible);
     password_box.Visibility(secure ? X::Visibility::Visible : X::Visibility::Collapsed);
+    ApplyTextFieldTemplateParts();
   }
 
   /// Root only: the island over the whole client area, on top of any other
@@ -1040,35 +1042,85 @@ struct XamlView::State {
     }
   }
 
-  void ApplyBorderlessTemplateParts() {
-    if (!text_box) return;
-    text_box.ApplyTemplate();
-    if (auto del = FindDescendantByName(text_box, L"DeleteButton")) {
-      if (bordered) {
-        del.ClearValue(X::FrameworkElement::MaxWidthProperty());
-        del.ClearValue(X::FrameworkElement::MinWidthProperty());
-        del.ClearValue(X::FrameworkElement::WidthProperty());
-        del.ClearValue(X::UIElement::OpacityProperty());
-        del.IsHitTestVisible(true);
-      } else {
-        del.MaxWidth(0.0);
-        del.MinWidth(0.0);
-        del.Width(0.0);
-        del.Opacity(0.0);
-        del.IsHitTestVisible(false);
-        del.Visibility(X::Visibility::Collapsed);
+  void ApplyControlTemplateParts(C::Control const& control,
+                                 const wchar_t* action_button_name,
+                                 bool is_single_line) {
+    if (!control) return;
+    control.ApplyTemplate();
+    if (action_button_name) {
+      if (auto action = FindDescendantByName(control, action_button_name)) {
+        if (bordered) {
+          action.ClearValue(X::FrameworkElement::MaxWidthProperty());
+          action.ClearValue(X::FrameworkElement::MinWidthProperty());
+          action.ClearValue(X::FrameworkElement::WidthProperty());
+          action.ClearValue(X::UIElement::OpacityProperty());
+          action.ClearValue(X::UIElement::VisibilityProperty());
+          action.IsHitTestVisible(true);
+        } else {
+          action.MaxWidth(0.0);
+          action.MinWidth(0.0);
+          action.Width(0.0);
+          action.Opacity(0.0);
+          action.IsHitTestVisible(false);
+          action.Visibility(X::Visibility::Collapsed);
+        }
       }
     }
-    if (auto border = FindDescendantByName(text_box, L"BorderElement").try_as<C::Border>()) {
+    if (auto border = FindDescendantByName(control, L"BorderElement").try_as<C::Border>()) {
       if (bordered) {
         border.ClearValue(C::Border::BorderThicknessProperty());
         border.ClearValue(C::Border::BorderBrushProperty());
         border.ClearValue(C::Border::BackgroundProperty());
+        border.ClearValue(X::FrameworkElement::MinHeightProperty());
+        border.ClearValue(X::FrameworkElement::MinWidthProperty());
       } else {
         border.BorderThickness(X::Thickness{0, 0, 0, 0});
         border.BorderBrush(Brush(Color{0, 0, 0, 0}));
         border.Background(Brush(Color{0, 0, 0, 0}));
+        border.MinHeight(0.0);
+        border.MinWidth(0.0);
       }
+    }
+    // WinUI 3's default TextBox/PasswordBox templates stretch ContentElement
+    // and PlaceholderTextContentPresenter inside Grid.Row="1" without binding
+    // VerticalContentAlignment, so single-line text pins to the top edge once
+    // theme padding is removed. Center both template parts for single-line
+    // fields and keep top/stretch alignment for multiline editors.
+    if (auto content = FindDescendantByName(control, L"ContentElement")) {
+      content.VerticalAlignment(is_single_line ? X::VerticalAlignment::Center
+                                               : X::VerticalAlignment::Stretch);
+      if (auto content_ctrl = content.try_as<C::Control>()) {
+        content_ctrl.VerticalContentAlignment(is_single_line ? X::VerticalAlignment::Center
+                                                             : X::VerticalAlignment::Top);
+      }
+    }
+    if (auto placeholder = FindDescendantByName(control, L"PlaceholderTextContentPresenter")) {
+      placeholder.VerticalAlignment(is_single_line ? X::VerticalAlignment::Center
+                                                   : X::VerticalAlignment::Top);
+    }
+  }
+
+  void ApplyTextFieldTemplateParts() {
+    ApplyControlTemplateParts(text_box, L"DeleteButton", !multiline);
+    ApplyControlTemplateParts(password_box, L"RevealButton", /*is_single_line=*/true);
+  }
+
+  void EnsureTextFieldTemplatePartsOnLoad() {
+    ApplyTextFieldTemplateParts();
+    text_box_loaded.revoke();
+    password_box_loaded.revoke();
+    State* state = this;
+    if (text_box && !text_box.IsLoaded()) {
+      text_box_loaded = text_box.Loaded(winrt::auto_revoke, [state](auto&&, auto&&) {
+        state->text_box_loaded.revoke();
+        Guard("TextBox.Loaded", [state] { state->ApplyTextFieldTemplateParts(); });
+      });
+    }
+    if (password_box && !password_box.IsLoaded()) {
+      password_box_loaded = password_box.Loaded(winrt::auto_revoke, [state](auto&&, auto&&) {
+        state->password_box_loaded.revoke();
+        Guard("PasswordBox.Loaded", [state] { state->ApplyTextFieldTemplateParts(); });
+      });
     }
   }
 
@@ -1689,7 +1741,10 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
         s.field_host = s.element.as<C::Grid>();
         s.text_box = s.field_host.Children().GetAt(0).as<C::TextBox>();
         s.password_box = s.field_host.Children().GetAt(1).as<C::PasswordBox>();
+        s.text_box.VerticalContentAlignment(X::VerticalAlignment::Center);
+        s.password_box.VerticalContentAlignment(X::VerticalAlignment::Center);
         s.InstallTextFieldContextMenus();
+        s.EnsureTextFieldTemplatePartsOnLoad();
         break;
       case ViewKind::ImageView:
         s.image = s.element.as<C::Image>();
@@ -1735,7 +1790,8 @@ XamlView::~XamlView() {
     s.password_context_requested.revoke();
     s.focus_when_loaded.revoke();
     s.shadow_when_loaded.revoke();
-    s.borderless_loaded.revoke();
+    s.text_box_loaded.revoke();
+    s.password_box_loaded.revoke();
     s.ClearCompositionShadow();
     // Leave the parent's children, so nothing refers to a dead element.
     if (s.owned && s.element) {
@@ -3078,6 +3134,7 @@ void XamlView::SetMultiline(bool is_multiline) {
         is_multiline ? X::VerticalAlignment::Top : X::VerticalAlignment::Center);
     C::ScrollViewer::SetVerticalScrollBarVisibility(
         s.text_box, is_multiline ? C::ScrollBarVisibility::Auto : C::ScrollBarVisibility::Disabled);
+    s.EnsureTextFieldTemplatePartsOnLoad();
   });
   s.impl->InvalidateIntrinsicSize();
 }
@@ -3112,6 +3169,10 @@ void XamlView::SetBordered(bool is_bordered) {
         L"TextControlBorderThemeThickness",
         L"TextControlBorderThemeThicknessFocused",
     };
+    static const wchar_t* const kDimensionKeys[] = {
+        L"TextControlThemeMinHeight",
+        L"TextControlThemeMinWidth",
+    };
     const auto transparent = Brush(Color{0, 0, 0, 0});
     const X::Thickness zero{0, 0, 0, 0};
     for (auto& control : s.Controls()) {
@@ -3121,6 +3182,9 @@ void XamlView::SetBordered(bool is_bordered) {
           res.Remove(winrt::box_value(winrt::hstring(key)));
         }
         for (const wchar_t* key : kThicknessKeys) {
+          res.Remove(winrt::box_value(winrt::hstring(key)));
+        }
+        for (const wchar_t* key : kDimensionKeys) {
           res.Remove(winrt::box_value(winrt::hstring(key)));
         }
         control.ClearValue(C::Control::BorderThicknessProperty());
@@ -3139,6 +3203,9 @@ void XamlView::SetBordered(bool is_bordered) {
         for (const wchar_t* key : kThicknessKeys) {
           res.Insert(winrt::box_value(winrt::hstring(key)), winrt::box_value(zero));
         }
+        for (const wchar_t* key : kDimensionKeys) {
+          res.Insert(winrt::box_value(winrt::hstring(key)), winrt::box_value(0.0));
+        }
         control.BorderThickness(zero);
         control.BorderBrush(transparent);
         control.Padding(zero);
@@ -3152,15 +3219,7 @@ void XamlView::SetBordered(bool is_bordered) {
             s.multiline ? X::VerticalAlignment::Top : X::VerticalAlignment::Center);
       }
     }
-    s.ApplyBorderlessTemplateParts();
-    s.borderless_loaded.revoke();
-    if (!is_bordered && !s.text_box.IsLoaded()) {
-      State* state = state_.get();
-      s.borderless_loaded = s.text_box.Loaded(winrt::auto_revoke, [state](auto&&, auto&&) {
-        state->borderless_loaded.revoke();
-        Guard("SetBordered.Loaded", [state] { state->ApplyBorderlessTemplateParts(); });
-      });
-    }
+    s.EnsureTextFieldTemplatePartsOnLoad();
   });
   s.impl->InvalidateIntrinsicSize();
 }
