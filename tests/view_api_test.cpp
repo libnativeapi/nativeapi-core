@@ -1,5 +1,7 @@
 #include "../src/application.h"
 #include "../src/view.h"
+#include "../src/view_impl.h"
+#include "../src/foundation/event_request.h"
 #include "../src/window.h"
 #ifdef NATIVEAPI_TEST_WINUI3
 #include "../src/platform/windows/winui3_runtime_windows.h"
@@ -11,6 +13,7 @@
 
 #if defined(__linux__) && !defined(__ANDROID__)
 #include "gtk_test_compat.h"
+#include "../src/platform/linux/view_internal_linux.h"
 #endif
 
 #include <cmath>
@@ -91,6 +94,58 @@ static int CheckViews(int argc, char** argv) {
     std::cout << "view_api_test: View unsupported on this platform (skipped runtime checks)"
               << std::endl;
     return failures == 0 ? 0 : 1;
+  }
+
+  {
+    auto editor = std::make_shared<nativeapi::TextView>("first");
+    editor->SetFrame({0, 0, 240, 90});
+    editor->SetFontSize(15);
+    editor->SetLineHeight(24);
+    editor->SetPlaceholder("Enter text");
+    editor->SetPlaceholderWrapped(false);
+    editor->SetAccessibilityLabel("Document");
+    editor->SetAccessibilityIdentifier("document");
+    editor->SetSubmitMode(nativeapi::TextViewSubmitMode::CommandReturn);
+    int changes = 0, submits = 0, heights = 0;
+    editor->AddListener<nativeapi::TextViewChangedEvent>([&](const auto&) { ++changes; });
+    editor->AddListener<nativeapi::TextViewSubmittedEvent>([&](const auto&) { ++submits; });
+    editor->AddListener<nativeapi::TextViewContentHeightChangedEvent>([&](const auto&) { ++heights; });
+    double one = editor->GetContentHeight();
+    editor->SetText("one\ntwo\nthree");
+    check(editor->GetText().find("three") != std::string::npos && changes == 0,
+          "multiline document, programmatic update is silent");
+    check(editor->GetContentHeight() > one && heights > 0, "document grows with lines");
+    check(!editor->IsPlaceholderWrapped() && editor->GetAccessibilityIdentifier() == "document",
+          "hint and automation metadata");
+    auto& state = *nativeapi::ViewInternal::Of(*editor).editor;
+    check(!state.Submit(false, false) && !state.Submit(true, true) &&
+              state.Submit(true, false) && submits == 1, "submit shortcut");
+    editor->SetSubmitMode(nativeapi::TextViewSubmitMode::Return);
+    auto marked = state.marked;
+    state.marked = [] { return true; };
+    check(!state.Submit(false, false) && submits == 1, "composition owns Return");
+    state.marked = marked;
+#if defined(__linux__) && !defined(__ANDROID__)
+    auto& platform = *state.impl->platform;
+    editor->SetText("");
+    g_signal_emit_by_name(platform.text_view, "preedit-changed", "input");
+    check(editor->IsComposing() && !state.Submit(false, false) &&
+              !gtk_widget_get_visible(GTK_WIDGET(platform.placeholder_label)), "preedit hides hint");
+    g_signal_emit_by_name(platform.text_view, "preedit-changed", "");
+    check(!editor->IsComposing() && gtk_widget_get_visible(GTK_WIDGET(platform.placeholder_label)) &&
+              !gtk_text_view_get_accepts_tab(platform.text_view), "hint restored and Tab traverses");
+#endif
+    int pasted = 0;
+    state.paste = [&] { ++pasted; };
+    auto listener = editor->AddListener<nativeapi::TextViewPasteRequestedEvent>(
+        [](const auto& event) { event.GetRequest()->Cancel(); });
+    check(state.InterceptPaste() && pasted == 0, "cancel custom paste");
+    editor->RemoveListener(listener);
+    check(state.InterceptPaste() && pasted == 1, "allow paste once");
+    editor->SetEditable(false);
+    editor->SelectAll();
+    check(!editor->IsEditable() && editor->IsSelectable() && !state.Submit(false, false),
+          "read-only selection and no submission");
   }
 
   auto container = std::make_shared<View>();

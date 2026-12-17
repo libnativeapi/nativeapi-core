@@ -8,6 +8,7 @@
 #include <unordered_set>
 
 #include "foundation/dispatcher.h"
+#include "foundation/event_request_dispatch.h"
 #include "view_impl.h"
 #include "view_layout.h"
 
@@ -139,11 +140,12 @@ void View::Impl::EmitResizedIfNeeded() {
   if (!listening_events) {
     return;
   }
+  auto lifetime = owner->weak_from_this().lock();
+  if (editor) editor->ReportHeight();
   const Rectangle current = GetNativeFrame();
   const Size size{current.width, current.height};
   if (size.width != last_emitted_size.width || size.height != last_emitted_size.height) {
     last_emitted_size = size;
-    auto keep_alive = owner->weak_from_this().lock();
     Emit(ViewResizedEvent(id, size));
   }
 }
@@ -987,5 +989,141 @@ Label::~Label() = default;
 Button::~Button() = default;
 TextField::~TextField() = default;
 ImageView::~ImageView() = default;
+
+void TextEditor::ReportHeight() {
+  if (!measure || !impl->listening_events) return;
+  double height = measure();
+  if (std::abs(height - last_height) < 0.01) return;
+  last_height = height;
+  impl->Emit(TextViewContentHeightChangedEvent(impl->id, height));
+}
+
+void TextEditor::Refresh() {
+  if (apply) apply();
+  ReportHeight();
+}
+
+void TextEditor::Changed() {
+  auto lifetime = impl->owner->weak_from_this().lock();
+  ReportHeight();
+  if (impl->listening_events) impl->Emit(TextViewChangedEvent(impl->id, read()));
+}
+
+bool TextEditor::Submit(bool command, bool shift) {
+  if (!editable || shift || IsComposing() ||
+      submit_mode != (command ? TextViewSubmitMode::CommandReturn : TextViewSubmitMode::Return))
+    return false;
+  impl->Emit(TextViewSubmittedEvent(impl->id));
+  return true;
+}
+
+bool TextEditor::InterceptPaste() {
+  if (pasting || !impl->listening_events) return false;
+  if (!editable) return true;
+  auto weak = weak_from_this();
+  auto request = detail::EventRequestDispatch::Create(true, [weak](bool accepted) {
+    if (!accepted) return;
+    auto resume = [weak] {
+      auto editor = weak.lock();
+      if (!editor || !editor->editable || !editor->paste) return;
+      auto lifetime = editor->impl->owner->weak_from_this().lock();
+      editor->pasting = true;
+      editor->paste();
+      editor->pasting = false;
+    };
+    if (IsMainThread()) resume();
+    else RunOnMainThread(std::move(resume));
+  });
+  if (!request) return true;
+  impl->Emit(TextViewPasteRequestedEvent(impl->id, request));
+  detail::EventRequestDispatch::Finish(request);
+  return true;
+}
+
+TextView::~TextView() {
+  ShutdownEmitter();
+  if (pimpl_->editor->detach) pimpl_->editor->detach();
+  pimpl_->editor.reset();
+}
+
+void TextView::SetText(const std::string& text) {
+  auto editor = pimpl_->editor;
+  if (editor->write) editor->write(text);
+  editor->ReportHeight();
+}
+std::string TextView::GetText() const {
+  auto& read = pimpl_->editor->read;
+  return read ? read() : std::string{};
+}
+void TextView::SetEditable(bool value) {
+  auto editor = pimpl_->editor;
+  editor->editable = value;
+  editor->Refresh();
+}
+bool TextView::IsEditable() const { return pimpl_->editor->editable; }
+void TextView::SetSelectable(bool value) {
+  auto editor = pimpl_->editor;
+  editor->selectable = value;
+  editor->Refresh();
+}
+bool TextView::IsSelectable() const { return pimpl_->editor->selectable; }
+void TextView::SetFontSize(double value) {
+  if (!std::isfinite(value) || value <= 0) return;
+  auto editor = pimpl_->editor;
+  editor->font_size = value;
+  editor->Refresh();
+}
+double TextView::GetFontSize() const { return pimpl_->editor->font_size; }
+void TextView::SetLineHeight(double value) {
+  if (!std::isfinite(value) || value < 0) return;
+  auto editor = pimpl_->editor;
+  editor->line_height = value;
+  editor->Refresh();
+}
+double TextView::GetLineHeight() const { return pimpl_->editor->line_height; }
+void TextView::SetSelectionColor(Color value) {
+  auto editor = pimpl_->editor;
+  editor->selection_color = value;
+  editor->Refresh();
+}
+Color TextView::GetSelectionColor() const { return pimpl_->editor->selection_color; }
+void TextView::SetPlaceholder(const std::optional<std::string>& value) {
+  auto editor = pimpl_->editor;
+  editor->placeholder = value;
+  editor->Refresh();
+}
+std::optional<std::string> TextView::GetPlaceholder() const { return pimpl_->editor->placeholder; }
+void TextView::SetPlaceholderColor(Color value) {
+  auto editor = pimpl_->editor;
+  editor->placeholder_color = value;
+  editor->Refresh();
+}
+Color TextView::GetPlaceholderColor() const { return pimpl_->editor->placeholder_color; }
+void TextView::SetPlaceholderWrapped(bool value) {
+  auto editor = pimpl_->editor;
+  editor->placeholder_wrapped = value;
+  editor->Refresh();
+}
+bool TextView::IsPlaceholderWrapped() const { return pimpl_->editor->placeholder_wrapped; }
+void TextView::SetSubmitMode(TextViewSubmitMode value) {
+  auto editor = pimpl_->editor;
+  editor->submit_mode = value;
+}
+TextViewSubmitMode TextView::GetSubmitMode() const { return pimpl_->editor->submit_mode; }
+void TextView::SetAccessibilityIdentifier(const std::optional<std::string>& value) {
+  auto editor = pimpl_->editor;
+  editor->accessibility_identifier = value;
+  editor->Refresh();
+}
+std::optional<std::string> TextView::GetAccessibilityIdentifier() const { return pimpl_->editor->accessibility_identifier; }
+bool TextView::IsComposing() const { return pimpl_->editor->IsComposing(); }
+void TextView::SelectAll() {
+  auto& editor = *pimpl_->editor;
+  if (editor.selectable && editor.select_all) editor.select_all();
+}
+double TextView::GetContentHeight() const {
+  auto& measure = pimpl_->editor->measure;
+  return measure ? measure() : 0;
+}
 
 }  // namespace nativeapi

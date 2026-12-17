@@ -897,6 +897,131 @@ int Button::GetFontWeight() const {
 // TextField
 // ---------------------------------------------------------------------------
 
+namespace {
+void EditorPreedit(GtkTextView*, const char* text, gpointer data) {
+  auto* editor = static_cast<TextEditor*>(data);
+  editor->composing = text && *text;
+  editor->impl->platform->SyncPlaceholderVisibility();
+}
+
+void EditorPaste(GtkTextView* view, gpointer data) {
+  auto* editor = static_cast<TextEditor*>(data);
+  if (editor->InterceptPaste()) g_signal_stop_emission_by_name(view, "paste-clipboard");
+}
+
+gboolean EditorReturn(guint key, GdkModifierType modifiers, gpointer data) {
+  if (key != GDK_KEY_Return && key != GDK_KEY_KP_Enter) return FALSE;
+  return static_cast<TextEditor*>(data)->Submit(modifiers & GDK_CONTROL_MASK, modifiers & GDK_SHIFT_MASK);
+}
+
+#if NATIVEAPI_GTK4
+gboolean EditorKey(GtkEventControllerKey*, guint key, guint, GdkModifierType modifiers, gpointer data) {
+  return EditorReturn(key, modifiers, data);
+}
+#else
+gboolean EditorKey(GtkWidget*, GdkEventKey* event, gpointer data) {
+  return EditorReturn(event->keyval, static_cast<GdkModifierType>(event->state), data);
+}
+#endif
+}  // namespace
+
+TextView::TextView(const std::string& text) : View(Adopt(MakeEntry("", nullptr))) {
+  pimpl_->editor = std::make_shared<TextEditor>(pimpl_.get());
+  auto* editor = pimpl_->editor.get();
+  auto& platform = *pimpl_->platform;
+  if (!platform.widget) return;
+  GtkTextView* view = nullptr;
+  GtkLabel* hint = nullptr;
+  GtkWidget* overlay = MakeTextView(text, platform, &view, &hint);
+  if (!overlay) return;
+  platform.multiline = true;
+  platform.ReplaceWidget(overlay, view, hint);
+  gtk_text_view_set_accepts_tab(view, FALSE);
+  GtkTextBuffer* buffer = gtk_text_view_get_buffer(view);
+  editor->read = [view] { return ReadWidgetText(nullptr, view); };
+  editor->write = [buffer, &platform](const std::string& text) {
+    ++platform.suppress_changed;
+    gtk_text_buffer_set_text(buffer, text.c_str(), -1);
+    --platform.suppress_changed;
+  };
+  editor->select_all = [buffer] {
+    GtkTextIter start, end;
+    gtk_text_buffer_get_bounds(buffer, &start, &end);
+    gtk_text_buffer_select_range(buffer, &start, &end);
+  };
+  editor->paste = [view] { g_signal_emit_by_name(view, "paste-clipboard"); };
+  editor->measure = [buffer, view, editor] {
+    // GTK has no text layout before realization. Use the same Pango font
+    // and wrapping width for detached views and the first sizing pass.
+    if (!gtk_widget_get_realized(GTK_WIDGET(view))) {
+      auto text = ReadWidgetText(nullptr, view);
+      auto* layout = gtk_widget_create_pango_layout(GTK_WIDGET(view), text.c_str());
+      auto* font = pango_font_description_new();
+      pango_font_description_set_absolute_size(font, editor->font_size * PANGO_SCALE);
+      pango_layout_set_font_description(layout, font);
+      pango_font_description_free(font);
+      double width = editor->impl->frame.width;
+      if (width > 0) {
+        pango_layout_set_width(layout, LabelSpacingUnits(width));
+        pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
+      }
+      PangoAttrList* attrs = nullptr;
+      AddLabelLineHeight(attrs, editor->line_height);
+      if (attrs) {
+        pango_layout_set_attributes(layout, attrs);
+        pango_attr_list_unref(attrs);
+      }
+      int height = 0;
+      pango_layout_get_pixel_size(layout, nullptr, &height);
+      g_object_unref(layout);
+      return static_cast<double>(height);
+    }
+    GtkTextIter end;
+    gtk_text_buffer_get_end_iter(buffer, &end);
+    int top = 0, height = 0;
+    gtk_text_view_get_line_yrange(view, &end, &top, &height);
+    return static_cast<double>(top + height + gtk_text_view_get_top_margin(view) +
+                               gtk_text_view_get_bottom_margin(view));
+  };
+  editor->apply = [view, hint, editor, &platform] {
+    gtk_text_view_set_editable(view, editor->editable);
+    bool focus = editor->editable || editor->selectable;
+    gtk_text_view_set_cursor_visible(view, focus);
+    gtk_widget_set_can_focus(GTK_WIDGET(view), focus);
+    platform.placeholder = editor->placeholder;
+    platform.SyncPlaceholderVisibility();
+    gtk_label_set_ellipsize(hint, editor->placeholder_wrapped ? PANGO_ELLIPSIZE_NONE : PANGO_ELLIPSIZE_END);
+#if NATIVEAPI_GTK4
+    gtk_label_set_wrap(hint, editor->placeholder_wrapped);
+    gtk_widget_set_can_target(GTK_WIDGET(view), focus);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(view), GTK_ACCESSIBLE_PROPERTY_PLACEHOLDER,
+                                   editor->placeholder.value_or("").c_str(), -1);
+#else
+    gtk_label_set_line_wrap(hint, editor->placeholder_wrapped);
+#endif
+    g_object_set_data_full(G_OBJECT(view), "nativeapi-accessibility-identifier",
+        g_strdup(editor->accessibility_identifier.value_or("").c_str()), g_free);
+    platform.font_size = editor->font_size;
+    platform.ApplyCss(true);
+  };
+  g_signal_connect(view, "preedit-changed", G_CALLBACK(EditorPreedit), editor);
+  g_signal_connect(view, "paste-clipboard", G_CALLBACK(EditorPaste), editor);
+#if NATIVEAPI_GTK4
+  GtkEventController* keys = gtk_event_controller_key_new();
+  gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+  g_signal_connect(keys, "key-pressed", G_CALLBACK(EditorKey), editor);
+  gtk_widget_add_controller(GTK_WIDGET(view), keys);
+  editor->detach = [view, keys, editor] {
+    gtk_widget_remove_controller(GTK_WIDGET(view), keys);
+    g_signal_handlers_disconnect_by_data(view, editor);
+  };
+#else
+  g_signal_connect(view, "key-press-event", G_CALLBACK(EditorKey), editor);
+  editor->detach = [view, editor] { g_signal_handlers_disconnect_by_data(view, editor); };
+#endif
+  editor->apply();
+}
+
 TextField::TextField(const std::string& text) : View(Adopt(MakeEntry(text, nullptr))) {}
 
 void TextField::SetText(const std::string& text) {

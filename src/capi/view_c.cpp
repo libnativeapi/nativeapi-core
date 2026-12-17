@@ -21,6 +21,8 @@
 #include "geometry_c.h"
 #include "../foundation/color.h"
 #include "color_c.h"
+#include "../foundation/event_request.h"
+#include "event_request_c.h"
 #include "../image.h"
 #include "image_c.h"
 #include "../window.h"
@@ -1356,6 +1358,7 @@ native_listener_id_t native_view_add_listener_async(native_view_t view, native_v
         [callback, registration](const nativeapi::ViewEvent& event) {
           if (registration->context->holder->revoked()) return;
           std::shared_ptr<nativeapi::EventRequest> request;
+          if (const auto* typed = dynamic_cast<const nativeapi::TextViewPasteRequestedEvent*>(&event)) request = typed->GetRequest();
           auto vote = request && request->IsCancelable() ? request->Defer() : nullptr;
           native_event_delivery_t delivery = 0;
           try {
@@ -2407,6 +2410,463 @@ void native_text_field_free(native_text_field_t text_field) {
   nativeapi::HandleTable::GetInstance().Release(text_field);
 }
 
+native_text_view_t native_text_view_create(const char* text) {
+  try {
+    return nativeapi::HandleTable::GetInstance().Insert(
+        std::make_shared<nativeapi::TextView>(std::string(text ? text : "")));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_create: unexpected exception: " << e.what());
+    return 0;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_create: unexpected exception");
+    return 0;
+  }
+}
+
+void native_text_view_set_text(native_text_view_t text_view, const char* text) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    return;
+  }
+  try {
+    self->SetText(std::string(text ? text : ""));
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_text: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_text: unexpected exception");
+    return;
+  }
+}
+
+char* native_text_view_get_text(native_text_view_t text_view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    return nullptr;
+  }
+  try {
+    return to_c_str(self->GetText());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_text: unexpected exception: " << e.what());
+    return nullptr;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_text: unexpected exception");
+    return nullptr;
+  }
+}
+
+void native_text_view_set_editable(native_text_view_t text_view, bool is_editable) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    return;
+  }
+  try {
+    self->SetEditable(is_editable);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_editable: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_editable: unexpected exception");
+    return;
+  }
+}
+
+bool native_text_view_is_editable(native_text_view_t text_view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->IsEditable();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_is_editable: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_is_editable: unexpected exception");
+    return false;
+  }
+}
+
+void native_text_view_set_selectable(native_text_view_t text_view, bool is_selectable) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    return;
+  }
+  try {
+    self->SetSelectable(is_selectable);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_selectable: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_selectable: unexpected exception");
+    return;
+  }
+}
+
+bool native_text_view_is_selectable(native_text_view_t text_view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->IsSelectable();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_is_selectable: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_is_selectable: unexpected exception");
+    return false;
+  }
+}
+
+void native_text_view_set_font_size(native_text_view_t text_view, double font_size) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    return;
+  }
+  try {
+    self->SetFontSize(font_size);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_font_size: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_font_size: unexpected exception");
+    return;
+  }
+}
+
+double native_text_view_get_font_size(native_text_view_t text_view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    return 0;
+  }
+  try {
+    return self->GetFontSize();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_font_size: unexpected exception: " << e.what());
+    return 0;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_font_size: unexpected exception");
+    return 0;
+  }
+}
+
+void native_text_view_set_line_height(native_text_view_t text_view, double line_height) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    return;
+  }
+  try {
+    self->SetLineHeight(line_height);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_line_height: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_line_height: unexpected exception");
+    return;
+  }
+}
+
+double native_text_view_get_line_height(native_text_view_t text_view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    return 0;
+  }
+  try {
+    return self->GetLineHeight();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_line_height: unexpected exception: " << e.what());
+    return 0;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_line_height: unexpected exception");
+    return 0;
+  }
+}
+
+void native_text_view_set_selection_color(native_text_view_t text_view, native_color_t selection_color) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    return;
+  }
+  try {
+    nativeapi::Color selection_color_cpp = {};
+    if (!try_to_cpp_color(selection_color, selection_color_cpp)) {
+        return;
+    }
+    self->SetSelectionColor(selection_color_cpp);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_selection_color: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_selection_color: unexpected exception");
+    return;
+  }
+}
+
+native_color_t native_text_view_get_selection_color(native_text_view_t text_view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    native_color_t result = {};
+    return result;
+  }
+  try {
+    const auto cpp_result = self->GetSelectionColor();
+    return to_c_color(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_selection_color: unexpected exception: " << e.what());
+    native_color_t result = {};
+    return result;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_selection_color: unexpected exception");
+    native_color_t result = {};
+    return result;
+  }
+}
+
+void native_text_view_set_placeholder(native_text_view_t text_view, const char* placeholder) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    return;
+  }
+  try {
+    std::optional<std::string> placeholder_cpp;
+    if (placeholder) {
+      placeholder_cpp = std::string(placeholder);
+    }
+    self->SetPlaceholder(placeholder_cpp);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_placeholder: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_placeholder: unexpected exception");
+    return;
+  }
+}
+
+char* native_text_view_get_placeholder(native_text_view_t text_view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    return nullptr;
+  }
+  try {
+    const auto cpp_result = self->GetPlaceholder();
+    return cpp_result ? to_c_str(*cpp_result) : nullptr;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_placeholder: unexpected exception: " << e.what());
+    return nullptr;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_placeholder: unexpected exception");
+    return nullptr;
+  }
+}
+
+void native_text_view_set_placeholder_color(native_text_view_t text_view, native_color_t placeholder_color) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    return;
+  }
+  try {
+    nativeapi::Color placeholder_color_cpp = {};
+    if (!try_to_cpp_color(placeholder_color, placeholder_color_cpp)) {
+        return;
+    }
+    self->SetPlaceholderColor(placeholder_color_cpp);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_placeholder_color: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_placeholder_color: unexpected exception");
+    return;
+  }
+}
+
+native_color_t native_text_view_get_placeholder_color(native_text_view_t text_view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    native_color_t result = {};
+    return result;
+  }
+  try {
+    const auto cpp_result = self->GetPlaceholderColor();
+    return to_c_color(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_placeholder_color: unexpected exception: " << e.what());
+    native_color_t result = {};
+    return result;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_placeholder_color: unexpected exception");
+    native_color_t result = {};
+    return result;
+  }
+}
+
+void native_text_view_set_placeholder_wrapped(native_text_view_t text_view, bool is_placeholder_wrapped) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    return;
+  }
+  try {
+    self->SetPlaceholderWrapped(is_placeholder_wrapped);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_placeholder_wrapped: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_placeholder_wrapped: unexpected exception");
+    return;
+  }
+}
+
+bool native_text_view_is_placeholder_wrapped(native_text_view_t text_view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->IsPlaceholderWrapped();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_is_placeholder_wrapped: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_is_placeholder_wrapped: unexpected exception");
+    return false;
+  }
+}
+
+void native_text_view_set_submit_mode(native_text_view_t text_view, native_text_view_submit_mode_t submit_mode) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    return;
+  }
+  try {
+    self->SetSubmitMode(to_cpp_text_view_submit_mode(submit_mode));
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_submit_mode: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_submit_mode: unexpected exception");
+    return;
+  }
+}
+
+native_text_view_submit_mode_t native_text_view_get_submit_mode(native_text_view_t text_view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    return (native_text_view_submit_mode_t)NATIVE_TEXT_VIEW_SUBMIT_MODE_NEWLINE;
+  }
+  try {
+    return to_c_text_view_submit_mode(self->GetSubmitMode());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_submit_mode: unexpected exception: " << e.what());
+    return (native_text_view_submit_mode_t)NATIVE_TEXT_VIEW_SUBMIT_MODE_NEWLINE;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_submit_mode: unexpected exception");
+    return (native_text_view_submit_mode_t)NATIVE_TEXT_VIEW_SUBMIT_MODE_NEWLINE;
+  }
+}
+
+void native_text_view_set_accessibility_identifier(native_text_view_t text_view, const char* accessibility_identifier) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    return;
+  }
+  try {
+    std::optional<std::string> accessibility_identifier_cpp;
+    if (accessibility_identifier) {
+      accessibility_identifier_cpp = std::string(accessibility_identifier);
+    }
+    self->SetAccessibilityIdentifier(accessibility_identifier_cpp);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_accessibility_identifier: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_accessibility_identifier: unexpected exception");
+    return;
+  }
+}
+
+char* native_text_view_get_accessibility_identifier(native_text_view_t text_view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    return nullptr;
+  }
+  try {
+    const auto cpp_result = self->GetAccessibilityIdentifier();
+    return cpp_result ? to_c_str(*cpp_result) : nullptr;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_accessibility_identifier: unexpected exception: " << e.what());
+    return nullptr;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_accessibility_identifier: unexpected exception");
+    return nullptr;
+  }
+}
+
+bool native_text_view_is_composing(native_text_view_t text_view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->IsComposing();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_is_composing: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_is_composing: unexpected exception");
+    return false;
+  }
+}
+
+void native_text_view_select_all(native_text_view_t text_view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    return;
+  }
+  try {
+    self->SelectAll();
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_select_all: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_select_all: unexpected exception");
+    return;
+  }
+}
+
+double native_text_view_get_content_height(native_text_view_t text_view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
+  if (!self) {
+    return 0;
+  }
+  try {
+    return self->GetContentHeight();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_content_height: unexpected exception: " << e.what());
+    return 0;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_content_height: unexpected exception");
+    return 0;
+  }
+}
+
+void native_text_view_free(native_text_view_t text_view) {
+  // The table invalidates the handle itself, so releasing an unknown or
+  // already-released one is a no-op rather than a double free.
+  nativeapi::HandleTable::GetInstance().Release(text_view);
+}
+
 native_image_view_t native_image_view_create(void) {
   try {
     return nativeapi::HandleTable::GetInstance().Insert(
@@ -2526,6 +2986,26 @@ bool to_c_view_event(const nativeapi::ViewEvent& event, native_view_event_t* out
     out->data.key.characters = to_c_str(typed->GetCharacters());
     return true;
   }
+  if (const auto* typed = dynamic_cast<const nativeapi::TextViewChangedEvent*>(&event)) {
+    out->type = NATIVE_VIEW_EVENT_TYPE_TEXT_VIEW_CHANGED;
+    out->data.text_view_changed.text = to_c_str(typed->GetText());
+    return true;
+  }
+  if (const auto* typed = dynamic_cast<const nativeapi::TextViewSubmittedEvent*>(&event)) {
+    out->type = NATIVE_VIEW_EVENT_TYPE_TEXT_VIEW_SUBMITTED;
+    (void)typed;
+    return true;
+  }
+  if (const auto* typed = dynamic_cast<const nativeapi::TextViewContentHeightChangedEvent*>(&event)) {
+    out->type = NATIVE_VIEW_EVENT_TYPE_TEXT_VIEW_CONTENT_HEIGHT_CHANGED;
+    out->data.text_view_content_height_changed.content_height = typed->GetContentHeight();
+    return true;
+  }
+  if (const auto* typed = dynamic_cast<const nativeapi::TextViewPasteRequestedEvent*>(&event)) {
+    out->type = NATIVE_VIEW_EVENT_TYPE_TEXT_VIEW_PASTE_REQUESTED;
+    out->data.text_view_paste_requested.request = nativeapi::HandleTable::GetInstance().Insert(typed->GetRequest());
+    return true;
+  }
   return false;
 }
 
@@ -2540,6 +3020,14 @@ void free_c_view_event(native_view_event_t* value) {
   if (value->type == NATIVE_VIEW_EVENT_TYPE_KEY) {
     free_c_str(value->data.key.characters);
     value->data.key.characters = nullptr;
+  }
+  if (value->type == NATIVE_VIEW_EVENT_TYPE_TEXT_VIEW_CHANGED) {
+    free_c_str(value->data.text_view_changed.text);
+    value->data.text_view_changed.text = nullptr;
+  }
+  if (value->type == NATIVE_VIEW_EVENT_TYPE_TEXT_VIEW_PASTE_REQUESTED) {
+    nativeapi::HandleTable::GetInstance().Release(value->data.text_view_paste_requested.request);
+    value->data.text_view_paste_requested.request = 0;
   }
 }
 

@@ -14,6 +14,7 @@
 namespace nativeapi {
 
 class Image;
+class EventRequest;
 class Window;
 
 /**
@@ -421,6 +422,54 @@ class ViewKeyEvent : public ViewEvent {
   bool is_key_down_;
   int modifiers_;
   std::string characters_;
+};
+
+/** @brief Return key handling outside marked text. */
+enum class TextViewSubmitMode {
+  Newline,       ///< Always insert a newline.
+  Return,        ///< Plain Return submits. Shift+Return inserts a newline.
+  CommandReturn, ///< Command+Return on macOS, Ctrl+Return elsewhere.
+};
+
+/** @brief User edits in a multiline editor. Programmatic SetText is silent. */
+class TextViewChangedEvent : public ViewEvent {
+ public:
+  TextViewChangedEvent(ViewId id, std::string text) : ViewEvent(id), text_(std::move(text)) {}
+  /** @brief Returns the new UTF-8 text. */
+  std::string GetText() const { return text_; }
+  std::string GetTypeName() const override { return "TextViewChangedEvent"; }
+ private:
+  std::string text_;
+};
+
+/** @brief The configured submit shortcut was pressed outside IME composition. */
+class TextViewSubmittedEvent : public ViewEvent {
+ public:
+  using ViewEvent::ViewEvent;
+  std::string GetTypeName() const override { return "TextViewSubmittedEvent"; }
+};
+
+/** @brief The measured document height changed after editing or wrapping. */
+class TextViewContentHeightChangedEvent : public ViewEvent {
+ public:
+  TextViewContentHeightChangedEvent(ViewId id, double height) : ViewEvent(id), height_(height) {}
+  /** @brief Returns the new content height in logical pixels. */
+  double GetContentHeight() const { return height_; }
+  std::string GetTypeName() const override { return "TextViewContentHeightChangedEvent"; }
+ private:
+  double height_;
+};
+
+/** @brief Cancel the request to replace the native paste with custom clipboard handling. */
+class TextViewPasteRequestedEvent : public ViewEvent {
+ public:
+  TextViewPasteRequestedEvent(ViewId id, std::shared_ptr<EventRequest> request)
+      : ViewEvent(id), request_(std::move(request)) {}
+  /** @brief Returns the shared decision for this paste. */
+  std::shared_ptr<EventRequest> GetRequest() const { return request_; }
+  std::string GetTypeName() const override { return "TextViewPasteRequestedEvent"; }
+ private:
+  std::shared_ptr<EventRequest> request_;
 };
 
 // ---------------------------------------------------------------------------
@@ -1705,6 +1754,90 @@ class TextField : public View {
    * - OpenHarmony: ❌ Always false.
    */
   bool IsComposing() const;
+};
+
+/**
+ * @brief A wrapping, scrolling plain-text editor. Tab and Shift+Tab navigate
+ * focus and Escape stays available to the host. Use SetAccessibilityLabel
+ * for the spoken name and SetAccessibilityIdentifier for automation.
+ *
+ * @code
+ * auto editor = std::make_shared<TextView>("Notes");
+ * editor->SetSubmitMode(TextViewSubmitMode::CommandReturn);
+ * editor->Focus();
+ * editor->SelectAll();
+ * @endcode
+ *
+ * @note Platform availability:
+ * - macOS: ✅ NSTextView in a scrolling document.
+ * - Windows: ⚠️ WinUI 3 TextBox or multiline EDIT with native line spacing.
+ *   Classic EDIT uses system selection colors and lacks automation identifiers.
+ * - Linux: ✅ GtkTextView with GTK 4. GTK 3 uses native line spacing.
+ * - Android: ❌ No editor.
+ * - iOS: ❌ No editor.
+ * - OpenHarmony: ❌ No editor.
+ */
+class TextView : public View {
+ public:
+  /** @brief Creates a multiline editor with initial UTF-8 text. */
+  explicit TextView(const std::string& text = "");
+  ~TextView() override;
+  TextView(const TextView&) = delete;
+  TextView& operator=(const TextView&) = delete;
+  TextView(TextView&&) = delete;
+  TextView& operator=(TextView&&) = delete;
+
+  /** @brief Replaces the document without emitting a user edit. */
+  void SetText(const std::string& text);
+  /** @brief Returns the UTF-8 document. */
+  std::string GetText() const;
+  /** @brief Sets whether typing and pasting are allowed. */
+  void SetEditable(bool is_editable);
+  /** @brief Returns whether typing and pasting are allowed. */
+  bool IsEditable() const;
+  /** @brief Sets whether read-only text can be focused and selected. */
+  void SetSelectable(bool is_selectable);
+  /** @brief Returns whether read-only text can be focused and selected. */
+  bool IsSelectable() const;
+  /** @brief Sets the font size in logical pixels, greater than zero. */
+  void SetFontSize(double font_size);
+  /** @brief Returns the font size in logical pixels, greater than zero. */
+  double GetFontSize() const;
+  /** @brief Sets the line height in logical pixels, zero for natural spacing. */
+  void SetLineHeight(double line_height);
+  /** @brief Returns the line height in logical pixels, zero for natural spacing. */
+  double GetLineHeight() const;
+  /** @brief Sets the selection background color. */
+  void SetSelectionColor(Color selection_color);
+  /** @brief Returns the selection background color. */
+  Color GetSelectionColor() const;
+  /** @brief Sets the hint, hidden during composition. */
+  void SetPlaceholder(const std::optional<std::string>& placeholder);
+  /** @brief Returns the hint, hidden during composition. */
+  std::optional<std::string> GetPlaceholder() const;
+  /** @brief Sets the hint text color. */
+  void SetPlaceholderColor(Color placeholder_color);
+  /** @brief Returns the hint text color. */
+  Color GetPlaceholderColor() const;
+  /** @brief Sets whether the hint wraps or truncates to one line. */
+  void SetPlaceholderWrapped(bool is_placeholder_wrapped);
+  /** @brief Returns whether the hint wraps or truncates to one line. */
+  bool IsPlaceholderWrapped() const;
+  /** @brief Sets which Return shortcut submits outside IME composition. */
+  void SetSubmitMode(TextViewSubmitMode submit_mode);
+  /** @brief Returns which Return shortcut submits outside IME composition. */
+  TextViewSubmitMode GetSubmitMode() const;
+  /** @brief Sets the automation identifier, independent of the accessibility label. */
+  void SetAccessibilityIdentifier(const std::optional<std::string>& accessibility_identifier);
+  /** @brief Returns the automation identifier, independent of the accessibility label. */
+  std::optional<std::string> GetAccessibilityIdentifier() const;
+
+  /** @brief Returns false when the input method has no marked text. */
+  bool IsComposing() const;
+  /** @brief Selects all text when selectable, including in read-only mode. */
+  void SelectAll();
+  /** @brief Returns the laid-out content height in logical pixels. */
+  double GetContentHeight() const;
 };
 
 /**

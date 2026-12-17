@@ -27,6 +27,40 @@ struct ViewInternal {
   static Impl& Of(View& view) { return *view.pimpl_; }
 };
 
+// Editor callbacks are installed by the native TextView constructor. Only
+// multiline editors allocate this state. Platform objects own no strong back
+// references and deferred paste decisions use a weak token.
+struct TextEditor : std::enable_shared_from_this<TextEditor> {
+  explicit TextEditor(ViewInternal::Impl* impl) : impl(impl) {}
+  ViewInternal::Impl* impl;
+  bool editable = true;
+  bool selectable = true;
+  double font_size = 14;
+  double line_height = 0;
+  Color selection_color = {70, 130, 240, 100};
+  std::optional<std::string> placeholder = {};
+  Color placeholder_color = {128, 128, 128, 255};
+  bool placeholder_wrapped = true;
+  TextViewSubmitMode submit_mode = TextViewSubmitMode::Newline;
+  std::optional<std::string> accessibility_identifier = {};
+  bool composing = false;
+  bool pasting = false;
+  bool suppress_return = false;
+  double last_height = -1;
+  std::function<void()> apply, select_all, paste, detach;
+  std::function<void(const std::string&)> write;
+  std::function<std::string()> read;
+  std::function<double()> measure;
+  std::function<bool()> marked;
+
+  void Refresh();
+  void ReportHeight();
+  void Changed();
+  bool Submit(bool command, bool shift);
+  bool InterceptPaste();
+  bool IsComposing() const { return marked ? marked() : composing; }
+};
+
 /**
  * Shared state of every View (view.cpp). The platform file defines Platform,
  * the constructor / destructor pair and the `Native*` seam below; everything
@@ -91,6 +125,7 @@ class View::Impl {
     owner->EventEmitter<ViewEvent>::Emit(event);
   }
 
+  std::shared_ptr<TextEditor> editor;
   View* owner;
   /// The native view. A platform that swaps the control for another one
   /// (a text field turning secure) must point this at the replacement.

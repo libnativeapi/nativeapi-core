@@ -120,6 +120,7 @@ class XamlView {
   void SetEditable(bool is_editable);
   void SetSecure(bool is_secure);
   void SetMultiline(bool is_multiline);
+  void InstallEditor(TextEditor& editor);
   void SetBordered(bool is_bordered);
   void SetSelection(TextRange range);
   TextRange GetSelection() const;

@@ -167,6 +167,10 @@ int Button::GetFontWeight() const {
   return 0;
 }
 
+TextView::TextView(const std::string&) : View(NativeControl{nullptr}) {
+  pimpl_->editor = std::make_shared<TextEditor>(pimpl_.get());
+}
+
 TextField::TextField(const std::string&) : View(NativeControl{nullptr}) {}
 void TextField::SetText(const std::string&) {}
 std::string TextField::GetText() const {

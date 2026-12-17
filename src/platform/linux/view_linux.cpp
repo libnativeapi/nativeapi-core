@@ -724,6 +724,10 @@ void OnBufferChanged(GtkTextBuffer*, gpointer data) {
     return;
   }
   std::shared_ptr<View> keep_alive = impl->owner ? impl->owner->shared_from_this() : nullptr;
+  if (impl->editor) {
+    impl->editor->Changed();
+    return;
+  }
   impl->Emit(TextFieldChangedEvent(impl->id, ReadWidgetText(nullptr, platform.text_view)));
 }
 
@@ -1706,6 +1710,18 @@ void View::Impl::Platform::ApplyCssNow() {
     css += "background-color: transparent; background-image: none; }";
   }
 
+  if (auto editor = impl->editor) {
+    css += " textview text selection { background-color: ";
+    AppendCssRgba(css, editor->selection_color);
+    css += "; } label.dim-label { opacity: 1; color: ";
+    AppendCssRgba(css, editor->placeholder_color);
+    css += "; }";
+#if NATIVEAPI_GTK4
+    if (editor->line_height > 0) {
+      css += " textview text { line-height: " + std::to_string(editor->line_height) + "px; }";
+    }
+#endif
+  }
   if (css.empty() && !css_provider) {
     last_css.clear();
     last_font_css.clear();
@@ -1881,7 +1897,7 @@ void View::Impl::Platform::SyncPlaceholderVisibility() {
   const bool empty_text = ReadWidgetText(nullptr, text_view).empty();
   gtk_label_set_text(placeholder_label, has_placeholder ? placeholder->c_str() : "");
   gtk_widget_set_visible(GTK_WIDGET(placeholder_label),
-                         (has_placeholder && empty_text) ? TRUE : FALSE);
+                         (has_placeholder && empty_text && (!impl->editor || !impl->editor->composing)) ? TRUE : FALSE);
 }
 
 void View::Impl::Platform::ReplaceWidget(GtkWidget* replacement,

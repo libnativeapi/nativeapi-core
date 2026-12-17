@@ -97,6 +97,7 @@ class ProgressBar;
 class ScrollView;
 class VirtualList;
 class CanvasView;
+class TextView;
 namespace capi { class EventDelivery; }
 
 // ---------------------------------------------------------------------------
@@ -275,6 +276,11 @@ struct IdTypeTag<VirtualList> {
 template <>
 struct IdTypeTag<CanvasView> {
   static constexpr uint32_t value = 39;
+  using Base = View;
+};
+template <>
+struct IdTypeTag<TextView> {
+  static constexpr uint32_t value = 40;
   using Base = View;
 };
 

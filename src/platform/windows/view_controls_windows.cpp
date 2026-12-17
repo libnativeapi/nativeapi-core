@@ -446,6 +446,59 @@ int Button::GetFontWeight() const {
 // TextField
 // ---------------------------------------------------------------------------
 
+TextView::TextView(const std::string& text)
+    : View(AdoptFor(ViewKind::TextField, text, [] {
+        return CreateEditHwnd(TextAlignment::Start, true, false, true, true);
+      })) {
+  pimpl_->editor = std::make_shared<TextEditor>(pimpl_.get());
+  auto* editor = pimpl_->editor.get();
+  auto& platform = *pimpl_->platform;
+  platform.multiline = true;
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  if (platform.xaml) {
+    platform.xaml->InstallEditor(*editor);
+    return;
+  }
+#endif
+  HWND hwnd = platform.hwnd;
+  if (!hwnd) return;
+  SendMessageW(hwnd, EM_SETLIMITTEXT, 0, 0);
+  editor->read = [hwnd] { return WindowTextUtf8(hwnd); };
+  editor->write = [hwnd, &platform](const std::string& value) {
+    std::string native;
+    for (char ch : value) {
+      if (ch == '\n' && (native.empty() || native.back() != '\r')) native += '\r';
+      native += ch;
+    }
+    platform.suppress_change = true;
+    SetWindowTextUtf8(hwnd, native);
+    platform.suppress_change = false;
+  };
+  editor->marked = [&platform] { return platform.ime_composing; };
+  editor->select_all = [hwnd] { SendMessageW(hwnd, EM_SETSEL, 0, -1); };
+  editor->paste = [hwnd] { SendMessageW(hwnd, WM_PASTE, 0, 0); };
+  editor->measure = [hwnd] {
+    HDC dc = GetDC(hwnd);
+    if (!dc) return 0.0;
+    HGDIOBJ font = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(hwnd, WM_GETFONT, 0, 0)));
+    TEXTMETRICW metrics{};
+    GetTextMetricsW(dc, &metrics);
+    SelectObject(dc, font);
+    ReleaseDC(hwnd, dc);
+    const double lines = static_cast<double>(SendMessageW(hwnd, EM_GETLINECOUNT, 0, 0));
+    return lines * metrics.tmHeight / ScaleFor(hwnd);
+  };
+  editor->apply = [editor, hwnd, &platform] {
+    platform.editable = editor->editable;
+    platform.placeholder = editor->placeholder;
+    SetControlFontSize(*editor->impl, editor->font_size);
+    SendMessageW(hwnd, EM_SETREADONLY, !editor->editable, 0);
+    InvalidateRect(hwnd, nullptr, TRUE);
+  };
+  editor->apply();
+  editor->write(text);
+}
+
 TextField::TextField(const std::string& text)
     : View(AdoptFor(ViewKind::TextField, text, [] {
         return CreateEditHwnd(TextAlignment::Start, false, false, true, true);
