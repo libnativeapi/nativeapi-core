@@ -4,11 +4,7 @@
 // clang-format off
 #include <windows.h>
 #include <combaseapi.h>
-#include <algorithm>
-// gdiplus.h spells min / max unqualified and breaks under NOMINMAX without these.
-using std::max;
-using std::min;
-#include <gdiplus.h>
+#include "gdiplus_compat.h"
 #include <d3d11.h>
 #include <dxgi.h>
 #include <dwmapi.h>

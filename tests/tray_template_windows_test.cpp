@@ -1,5 +1,5 @@
 #include <windows.h>
-#include <gdiplus.h>
+#include "../src/platform/windows/gdiplus_compat.h"
 #include "nativeapi.h"
 #include <cstdlib>
 #include <iostream>

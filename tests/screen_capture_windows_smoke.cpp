@@ -1,7 +1,7 @@
 // Explicit desktop integration, no synthetic input; only captures our own window.
 #define NOMINMAX
 #include <windows.h>
-#include <gdiplus.h>
+#include "../src/platform/windows/gdiplus_compat.h"
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>

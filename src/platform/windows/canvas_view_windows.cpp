@@ -5,10 +5,7 @@
 
 // clang-format off
 #include <windows.h>
-#include <algorithm>
-using std::max;
-using std::min;
-#include <gdiplus.h>
+#include "gdiplus_compat.h"
 // clang-format on
 #undef GetCurrentTime
 
