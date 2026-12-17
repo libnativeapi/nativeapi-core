@@ -7,6 +7,7 @@
 #define _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
 #endif
 #include <windows.h>
+#include <shellapi.h>
 #include <combaseapi.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
@@ -35,6 +36,7 @@
 #include "../../foundation/log.h"
 #include "../../image.h"
 #include "../../screen_capture_backend.h"
+#include "../../screen_capturer.h"
 #include "../../window.h"
 
 namespace nativeapi::detail {
@@ -573,3 +575,12 @@ std::unique_ptr<CaptureEncoder> CreateCaptureEncoder(const std::string& path, in
   }
 }
 }  // namespace nativeapi::detail
+
+namespace nativeapi {
+bool ScreenCapturer::HasPermission() { return false; }
+bool ScreenCapturer::RequestPermission() { return false; }
+bool ScreenCapturer::OpenPermissionSettings() {
+  return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open",
+      L"ms-settings:privacy-graphicsCaptureProgrammatic", nullptr, nullptr, SW_SHOW)) > 32;
+}
+}  // namespace nativeapi

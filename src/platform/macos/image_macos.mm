@@ -20,7 +20,11 @@ class Image::Impl {
 
   Impl() : ns_image_(nil), size_({0, 0}), format_("Unknown") {}
 
-  ~Impl() {}
+  ~Impl() {
+#if !__has_feature(objc_arc)
+    [ns_image_ release];
+#endif
+  }
 
   Impl(const Impl& other)
       : ns_image_(nil), source_(other.source_), size_(other.size_), format_(other.format_) {
@@ -31,6 +35,9 @@ class Image::Impl {
 
   Impl& operator=(const Impl& other) {
     if (this != &other) {
+#if !__has_feature(objc_arc)
+      [ns_image_ release];
+#endif
       ns_image_ = nil;
       source_ = other.source_;
       size_ = other.size_;
@@ -108,6 +115,9 @@ std::shared_ptr<Image> Image::FromBase64(const std::string& base64_data) {
 
   if (imageData) {
     NSImage* nsImage = [[NSImage alloc] initWithData:imageData];
+#if !__has_feature(objc_arc)
+    [imageData release];
+#endif
     if (nsImage) {
       image->pimpl_->ns_image_ = nsImage;
       image->pimpl_->source_ = base64_data;

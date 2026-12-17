@@ -32,6 +32,16 @@ target_link_libraries(drop_target_test PRIVATE nativeapi)
 add_test(NAME drop_target_test COMMAND drop_target_test)
 
 add_executable(url_opener_test url_opener_test.cpp)
+add_executable(audio_capturer_test audio_capturer_test.cpp)
+target_link_libraries(audio_capturer_test PRIVATE nativeapi)
+add_test(NAME audio_capturer_test COMMAND audio_capturer_test)
+set_tests_properties(audio_capturer_test PROPERTIES TIMEOUT 30)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_test(NAME audio_capturer_test_pipewire
+           COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/audio_pipewire_fixture.sh $<TARGET_FILE:audio_capturer_test>)
+  set_tests_properties(audio_capturer_test_pipewire PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
+endif()
+
 add_executable(screen_capture_test screen_capture_test.cpp)
 target_link_libraries(screen_capture_test PRIVATE nativeapi)
 add_test(NAME screen_capture_test COMMAND screen_capture_test)

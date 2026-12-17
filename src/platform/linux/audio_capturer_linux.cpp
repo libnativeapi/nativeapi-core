@@ -1,0 +1,183 @@
+#include "../../audio_capturer_impl.h"
+
+#include <dlfcn.h>
+#include <gio/gio.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <cstring>
+#include <thread>
+#include <unordered_set>
+
+namespace nativeapi::detail {
+namespace {
+// Optional runtime dependency. Keep the GTK 3/4 build and consumers independent
+// of PipeWire and JSON development packages.
+struct Json {
+  struct Value;
+  void* library = dlopen("libjson-c.so.5", RTLD_NOW | RTLD_LOCAL);
+  template <typename F>
+  F Get(const char* symbol) const {
+    return library ? reinterpret_cast<F>(dlsym(library, symbol)) : nullptr;
+  }
+  Value* (*parse)(const char*) = Get<decltype(parse)>("json_tokener_parse");
+  int (*release)(Value*) = Get<decltype(release)>("json_object_put");
+  int (*type)(const Value*) = Get<decltype(type)>("json_object_get_type");
+  Value* (*field)(const Value*, const char*) = Get<decltype(field)>("json_object_object_get");
+  const char* (*text)(Value*) = Get<decltype(text)>("json_object_get_string");
+  size_t (*length)(const Value*) = Get<decltype(length)>("json_object_array_length");
+  Value* (*at)(const Value*, size_t) = Get<decltype(at)>("json_object_array_get_idx");
+  bool Ready() const { return parse && release && type && field && text && length && at; }
+  Value* Member(Value* obj, const char* key) const {
+    return obj && type(obj) == 4 ? field(obj, key) : nullptr;
+  }
+  size_t Count(Value* obj) const { return obj && type(obj) == 5 ? length(obj) : 0; }
+  std::string String(Value* obj, const char* key) const {
+    auto* value = Member(obj, key);
+    const char* str = value ? text(value) : nullptr;
+    return str ? str : "";
+  }
+};
+const Json json;
+
+struct Node {
+  std::string serial, name, label;
+  uint32_t pid;
+};
+
+std::vector<Node> Sources() {
+  std::vector<Node> nodes;
+  if (!json.Ready())
+    return nodes;
+  auto process = g_subprocess_new(static_cast<GSubprocessFlags>(G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+                                                                G_SUBPROCESS_FLAGS_STDERR_SILENCE),
+                                  nullptr, "pw-dump", nullptr);
+  if (!process)
+    return nodes;
+  gchar* dump = nullptr;
+  bool ok = g_subprocess_communicate_utf8(process, nullptr, nullptr, &dump, nullptr, nullptr) &&
+            g_subprocess_get_successful(process);
+  g_object_unref(process);
+  auto* root = ok && dump ? json.parse(dump) : nullptr;
+  g_free(dump);
+  std::unique_ptr<Json::Value, decltype(json.release)> owner(root, json.release);
+  std::string sink;
+  for (size_t i = 0; i < json.Count(root); ++i) {
+    auto obj = json.at(root, i);
+    auto metadata = json.Member(obj, "metadata");
+    for (size_t j = 0; j < json.Count(metadata); ++j) {
+      auto entry = json.at(metadata, j);
+      if (json.String(entry, "key") == "default.audio.sink")
+        sink = json.String(json.Member(entry, "value"), "name");
+    }
+  }
+  for (size_t i = 0; i < json.Count(root); ++i) {
+    auto obj = json.at(root, i);
+    if (json.String(obj, "type") != "PipeWire:Interface:Node")
+      continue;
+    auto props = json.Member(json.Member(obj, "info"), "props");
+    auto kind = json.String(props, "media.class");
+    auto name = json.String(props, "node.name");
+    auto serial = json.String(props, "object.serial");
+    if (serial.empty() || serial == "0" ||
+        serial.find_first_not_of("0123456789") != std::string::npos)
+      continue;
+    // Never use the default source (typically a microphone), even on lookup failure.
+    if (kind == "Audio/Sink" && !sink.empty() && name == sink) {
+      nodes.push_back({serial, name, "", 0});
+    } else if (kind == "Stream/Output/Audio") {
+      auto id = json.String(props, "application.process.id");
+      guint64 pid = 0;
+      if (!g_ascii_string_to_unsigned(id.c_str(), 10, 1, INT32_MAX, &pid, nullptr))
+        continue;
+      auto label = json.String(props, "application.name");
+      nodes.push_back({serial, name, label.empty() ? name : label, static_cast<uint32_t>(pid)});
+    }
+  }
+  return nodes;
+}
+
+bool Available(const char* program) {
+  gchar* path = g_find_program_in_path(program);
+  if (!path)
+    return false;
+  g_free(path);
+  return true;
+}
+}  // namespace
+
+AudioCapabilities AudioBackend() {
+  if (!json.Ready() || !Available("pw-cat") || !Available("pw-dump"))
+    return {};
+  bool system = false;
+  auto nodes = Sources();
+  for (const auto& node : nodes)
+    if (!node.pid)
+      system = true;
+  return {system, !nodes.empty(), false, static_cast<uint32_t>(getpid())};
+}
+
+std::vector<AudioApplication> AudioApplications() {
+  std::vector<AudioApplication> apps;
+  std::unordered_set<uint32_t> seen;
+  for (const auto& node : Sources())
+    if (node.pid && seen.insert(node.pid).second)
+      apps.push_back({node.pid, node.name, node.label, nullptr, false});
+  return apps;
+}
+
+std::string StreamAudio(const std::shared_ptr<AudioSession>& session, uint32_t pid, bool) {
+  std::string target;
+  for (const auto& node : Sources()) {
+    if (node.pid == pid) {
+      target = node.serial;
+      break;
+    }
+  }
+  if (target.empty())
+    return "PipeWire playback source unavailable";
+  const char* props =
+      pid ? "{ node.dont-reconnect = true node.dont-fallback = true }"
+          : "{ stream.capture.sink = true node.dont-reconnect = true node.dont-fallback = true }";
+  auto process = g_subprocess_new(static_cast<GSubprocessFlags>(G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+                                                                G_SUBPROCESS_FLAGS_STDERR_SILENCE),
+                                  nullptr, "pw-cat", "--record", "--target", target.c_str(),
+                                  "--properties", props, "--rate", "48000", "--channels", "2",
+                                  "--format", "s16", "--latency", "20ms", "-", nullptr);
+  if (!process)
+    return "Could not start pw-cat";
+  struct Cleanup {
+    GSubprocess* process;
+    ~Cleanup() {
+      g_subprocess_force_exit(process);
+      g_subprocess_wait(process, nullptr, nullptr);
+      g_object_unref(process);
+    }
+  } cleanup{process};
+  auto* stream = G_POLLABLE_INPUT_STREAM(g_subprocess_get_stdout_pipe(process));
+  unsigned char buffer[8192];
+  size_t used = 0;
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!session->Finished()) {
+    GError* error = nullptr;
+    auto size = g_pollable_input_stream_read_nonblocking(stream, buffer + used,
+                                                         sizeof(buffer) - used, nullptr, &error);
+    if (size <= 0) {
+      bool wait = g_error_matches(error, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK);
+      g_clear_error(&error);
+      if (!wait)
+        return "PipeWire playback source closed";
+      if (std::chrono::steady_clock::now() >= deadline)
+        return "PipeWire source stopped delivering audio";
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      continue;
+    }
+    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    used += size;
+    session->Samples(buffer, used - used % 4);
+    std::memmove(buffer, buffer + used - used % 4, used % 4);
+    used %= 4;
+  }
+  return {};
+}
+}  // namespace nativeapi::detail

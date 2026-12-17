@@ -1,4 +1,5 @@
 #include "../../screen_capture_backend.h"
+#include "../../screen_capturer.h"
 
 namespace nativeapi::detail {
 bool CaptureBackendSupported() { return false; }
@@ -16,3 +17,9 @@ std::unique_ptr<CaptureEncoder> CreateCaptureEncoder(const std::string&, int, in
   return nullptr;
 }
 }  // namespace nativeapi::detail
+
+namespace nativeapi {
+bool ScreenCapturer::HasPermission() { return false; }
+bool ScreenCapturer::RequestPermission() { return false; }
+bool ScreenCapturer::OpenPermissionSettings() { return false; }
+}  // namespace nativeapi
