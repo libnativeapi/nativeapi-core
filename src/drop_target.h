@@ -46,7 +46,7 @@ class DropTargetEvent : public Event {
  * @brief A drag carrying files or text entered the window, and the target
  * accepted it.
  *
- * Drags the target does not accept (no files or text, or an operation the
+ * Drags the target does not support (no usable data, or an operation the
  * source does not offer) produce no events at all.
  */
 class DropTargetEnteredEvent : public DropTargetEvent {
@@ -107,6 +107,37 @@ class DropTargetDroppedEvent : public DropTargetEvent {
 };
 
 /**
+ * @brief A supported drag is being evaluated, before highlighting the target.
+ * Synchronous listeners may call SetEnabled(false) to refuse it. Asynchronous
+ * listeners should update the enabled state when the page changes instead.
+ */
+class DropTargetValidatingEvent : public DropTargetEvent {
+ public:
+  using DropTargetEvent::DropTargetEvent;
+  std::string GetTypeName() const override { return "DropTargetValidatingEvent"; }
+};
+
+/** @brief A macOS file promise was accepted. Wait for Dropped or Failed. */
+class DropTargetReceivingEvent : public DropTargetEvent {
+ public:
+  using DropTargetEvent::DropTargetEvent;
+  std::string GetTypeName() const override { return "DropTargetReceivingEvent"; }
+};
+
+/** @brief A macOS image or promised file could not be materialized. */
+class DropTargetFailedEvent : public DropTargetEvent {
+ public:
+  DropTargetFailedEvent(WindowId window_id, Point position, std::string message)
+      : DropTargetEvent(window_id, position), message_(std::move(message)) {}
+  /** @brief Returns the failure description, including timeouts. */
+  std::string GetMessage() const { return message_; }
+  std::string GetTypeName() const override { return "DropTargetFailedEvent"; }
+
+ private:
+  std::string message_;
+};
+
+/**
  * @brief Makes a window accept files and text dragged onto it — from a file
  * manager, another application, or another window of this one.
  *
@@ -115,7 +146,8 @@ class DropTargetDroppedEvent : public DropTargetEvent {
  * destroying the target) unregisters it. A window without a live target
  * refuses drops.
  *
- * A drag produces DropTargetEnteredEvent, any number of DropTargetMovedEvent,
+ * A supported drag first produces DropTargetValidatingEvent. An accepted drag
+ * produces DropTargetEnteredEvent, any number of DropTargetMovedEvent,
  * and then either DropTargetExitedEvent or DropTargetDroppedEvent. The dropped
  * data is only delivered with DropTargetDroppedEvent; platforms do not reliably
  * expose it earlier.
@@ -132,8 +164,12 @@ class DropTargetDroppedEvent : public DropTargetEvent {
  * Events are emitted on the main thread.
  *
  * Platform notes:
- * - macOS: a transparent view is layered over the content view; it takes no
- *   mouse events.
+ * - macOS: a mouse-transparent overlay also accepts raw images and file
+ *   promises. Images and fulfilled files arrive as temporary file paths valid
+ *   until target destruction. Copy files before then for continued use.
+ *   Receiving replaces the synchronous drop for promises. It ends in Dropped
+ *   or Failed (including a 60-second timeout). Removing the last listener
+ *   abandons pending deliveries and removes their partial files.
  * - Windows: the top-level window is registered with OLE (RegisterDragDrop),
  *   which also covers child windows such as a Flutter view. Registration fails
  *   if another component already registered the same window.
@@ -204,6 +240,17 @@ class DropTarget : public EventEmitter<DropTargetEvent> {
    * @brief The operation the target performs on a drop.
    */
   DragOperation GetDropOperation() const;
+
+  /**
+   * @brief Sets whether new drags may enter (enabled by default).
+   * @param is_enabled Set false to refuse entry without showing a drop cursor.
+   */
+  void SetEnabled(bool is_enabled);
+  /**
+   * @brief Checks if new drags are enabled.
+   * @return false when disabled, independent of listener registration.
+   */
+  bool IsEnabled() const;
 
   /**
    * @brief Checks if the window is currently registered as a drop destination.

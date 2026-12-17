@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <vector>
@@ -38,6 +39,11 @@ class DropTarget::Impl {
   WindowId window_id;
   DragOperation operation = DragOperation::Copy;
   bool registered = false;
+  // Validation may remove all listeners or destroy the target synchronously.
+  struct Gate {
+    std::atomic<bool> enabled{true};
+  };
+  std::shared_ptr<Gate> gate = std::make_shared<Gate>();
 
   // The accepted drag in progress.
   bool accepted = false;
