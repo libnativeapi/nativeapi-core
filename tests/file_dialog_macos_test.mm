@@ -144,6 +144,16 @@ int main() {
     [ns_window orderBack:nil];
     auto parent = std::make_shared<Window>((__bridge void*)ns_window);
 
+    {
+      FileDialog dialog(FileDialogMode::OpenFile);
+      [ns_window orderOut:nil];
+      check(dialog.SetParentWindow(parent) && !dialog.Open() &&
+                dialog.GetResult() == FileDialogResult::Failed &&
+                !dialog.GetLastError().empty() && dialog.GetPaths().empty(),
+            "A hidden parent never falls back to an application-modal panel");
+      [ns_window orderBack:nil];
+    }
+
     // 3. OpenFile sheet: prompt, message, UTType filter (built-in + custom), immutability, Close().
     {
       FileDialog dialog(FileDialogMode::OpenFile);
@@ -163,6 +173,11 @@ int main() {
       ScheduleSheetAction(
           dialog, ns_window,
           [&](NSSavePanel* panel) {
+            FileDialog nested(FileDialogMode::SaveFile);
+            check(nested.SetParentWindow(parent) && !nested.Open() &&
+                      nested.GetResult() == FileDialogResult::Failed &&
+                      ns_window.attachedSheet == panel,
+                  "Nested Open fails without replacing or queuing behind the active sheet");
             pending_ok = (dialog.GetResult() == FileDialogResult::None && dialog.GetPaths().empty());
             immutable_ok = (!dialog.SetPrompt("Other") && !dialog.SetMessage("Other") &&
                             !dialog.SetCanCreateDirectories(false) && !dialog.SetFileTypes({".md"}));

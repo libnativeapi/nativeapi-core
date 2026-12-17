@@ -152,6 +152,13 @@ bool FileDialog::Impl::Open() {
         result = FileDialogResult::Failed;
         return false;
       }
+      // A nested blocking Open cannot wait for another sheet to finish.
+      // Never convert a requested sheet to an application-modal picker.
+      if (!parent_window.visible || parent_window.miniaturized || parent_window.attachedSheet) {
+        error = "Picker parent must be visible and have no attached sheet";
+        result = FileDialogResult::Failed;
+        return false;
+      }
     }
 
     NSSavePanel* panel = nil;
@@ -216,7 +223,7 @@ bool FileDialog::Impl::Open() {
     NSModalResponse response = NSModalResponseCancel;
     open = true;
 
-    if (parent_window && [parent_window isVisible]) {
+    if (parent_window) {
       // Attach as a window sheet and pump the default run loop without
       // forcibly activating the app, so non-activating floating panels keep
       // their focus ownership.
@@ -275,6 +282,11 @@ bool FileDialog::Impl::Open() {
 
     if (response == NSModalResponseOK) {
       CollectSelectedPaths(panel, mode, paths);
+      if (paths.empty()) {
+        error = "The file panel returned no usable file URL";
+        result = FileDialogResult::Failed;
+        return false;
+      }
     }
     result = paths.empty() ? FileDialogResult::Cancelled : FileDialogResult::Accepted;
     return true;
