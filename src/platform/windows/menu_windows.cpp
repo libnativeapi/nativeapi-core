@@ -11,6 +11,7 @@
 #include "../../foundation/log.h"
 #include "../../image.h"
 #include "../../menu.h"
+#include "../../menu_validation.h"
 #include "../../window.h"
 #include "application_theme_windows.h"
 #include "dpi_utils_windows.h"
@@ -511,6 +512,9 @@ KeyboardAccelerator MenuItem::GetAccelerator() const {
   return KeyboardAccelerator("", ModifierKey::None);
 }
 
+bool MenuItem::SetRole(MenuItemRole role) { return role == MenuItemRole::None; }
+MenuItemRole MenuItem::GetRole() const { return MenuItemRole::None; }
+
 void MenuItem::SetEnabled(bool enabled) {
   pimpl_->enabled_ = enabled;
   if (pimpl_->parent_menu_) {
@@ -738,7 +742,10 @@ Menu::Menu(void* native_menu)
   pimpl_->wraps_native_ = true;
   pimpl_->backend_ = MenuBackend::Native;
   // Set callbacks to emit events
-  pimpl_->opened_callback_ = [this](MenuId id) { Emit<MenuOpenedEvent>(id); };
+  pimpl_->opened_callback_ = [this](MenuId id) {
+    detail::ValidateMenuItems(*this);
+    Emit<MenuOpenedEvent>(id);
+  };
   pimpl_->closed_callback_ = [this](MenuId id) { Emit<MenuClosedEvent>(id); };
 
   // Register window procedure handler for menu commands and events
@@ -756,7 +763,10 @@ Menu::Menu() : pimpl_(std::make_unique<Impl>(IdAllocator::Allocate<Menu>(), Crea
     NATIVEAPI_LOG_ERROR("Menu", "CreatePopupMenu failed, error=" << GetLastError());
   }
   // Set callbacks to emit events
-  pimpl_->opened_callback_ = [this](MenuId id) { Emit<MenuOpenedEvent>(id); };
+  pimpl_->opened_callback_ = [this](MenuId id) {
+    detail::ValidateMenuItems(*this);
+    Emit<MenuOpenedEvent>(id);
+  };
   pimpl_->closed_callback_ = [this](MenuId id) { Emit<MenuClosedEvent>(id); };
 
   // Register window procedure handler for menu commands and events

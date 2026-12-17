@@ -55,6 +55,9 @@ KeyboardAccelerator MenuItem::GetAccelerator() const {
   return KeyboardAccelerator("");
 }
 
+bool MenuItem::SetRole(MenuItemRole role) { return role == MenuItemRole::None; }
+MenuItemRole MenuItem::GetRole() const { return MenuItemRole::None; }
+
 void MenuItem::SetEnabled(bool enabled) {
 }
 

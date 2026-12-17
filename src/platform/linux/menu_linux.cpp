@@ -13,6 +13,7 @@
 #include "../../foundation/log.h"
 #include "../../image.h"
 #include "../../menu.h"
+#include "../../menu_validation.h"
 #include "../../window.h"
 
 namespace nativeapi {
@@ -456,6 +457,9 @@ void MenuItem::SetAccelerator(const std::optional<KeyboardAccelerator>& accelera
 
 KeyboardAccelerator MenuItem::GetAccelerator() const { return pimpl_->accelerator_; }
 
+bool MenuItem::SetRole(MenuItemRole role) { return role == MenuItemRole::None; }
+MenuItemRole MenuItem::GetRole() const { return MenuItemRole::None; }
+
 void MenuItem::SetEnabled(bool enabled) {
   pimpl_->enabled_ = enabled;
   auto& map = BoundActionsMap();
@@ -641,6 +645,7 @@ class Menu::Impl {
   static void OnMap(GtkWidget*, gpointer user_data) {
     auto* menu_obj = static_cast<Menu*>(user_data);
     if (menu_obj) {
+      detail::ValidateMenuItems(*menu_obj);
       menu_obj->Emit(MenuOpenedEvent(menu_obj->GetId()));
     }
   }
@@ -1440,6 +1445,7 @@ static void OnGtkMenuMap(GtkWidget* /*menu*/, gpointer user_data) {
   if (!menu_obj) {
     return;
   }
+  detail::ValidateMenuItems(*menu_obj);
   menu_obj->Emit(MenuOpenedEvent(menu_obj->GetId()));
 }
 
