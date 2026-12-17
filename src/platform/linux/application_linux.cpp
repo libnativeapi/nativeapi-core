@@ -81,6 +81,19 @@ class Application::Impl {
     return status != 0 ? status : app_->exit_code_;
   }
 
+  bool window_loop = false;
+  bool resident = false;
+  bool resident_hold = false;
+
+  void UpdateResidentHold(bool hold) {
+    if (hold == resident_hold) return;
+    if (hold)
+      g_application_hold(G_APPLICATION(gtk_app_));
+    else
+      g_application_release(G_APPLICATION(gtk_app_));
+    resident_hold = hold;
+  }
+
   int Run(std::shared_ptr<Window> window) {
     if (!window) {
       return -1;
@@ -110,12 +123,16 @@ class Application::Impl {
       g_application_hold(G_APPLICATION(gtk_app_));
     }
 
+    window_loop = true;
+    UpdateResidentHold(resident);
     // Show the window
     window->Show();
     window->Focus();
 
     // Run the GTK main loop
     int status = g_application_run(G_APPLICATION(gtk_app_), 0, nullptr);
+    window_loop = false;
+    UpdateResidentHold(false);
 
     // g_application_quit() carries no status; Quit() recorded it.
     return status != 0 ? status : app_->exit_code_;
@@ -707,6 +724,30 @@ bool Application::IsVisible() const {
 bool Application::SetIcon(const std::string& icon_path) {
   return pimpl_->SetIcon(icon_path);
 }
+
+bool Application::SetTerminateAfterLastWindowClosed(bool is_enabled) {
+  pimpl_->resident = !is_enabled;
+  if (pimpl_->window_loop) pimpl_->UpdateResidentHold(pimpl_->resident);
+  return true;
+}
+
+bool Application::ShouldTerminateAfterLastWindowClosed() const { return !pimpl_->resident; }
+
+bool Application::IsActive() const {
+  if (!gdk_display_get_default()) return false;
+  GList* windows = gtk_window_list_toplevels();
+  bool active = false;
+  for (GList* item = windows; item; item = item->next) {
+    if (gtk_window_is_active(GTK_WINDOW(item->data))) {
+      active = true;
+      break;
+    }
+  }
+  g_list_free(windows);
+  return active;
+}
+
+bool Application::Deactivate() { return false; }
 
 bool Application::SetDockIconVisible(bool visible) {
   return pimpl_->SetDockIconVisible(visible);
