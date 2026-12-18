@@ -846,7 +846,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME notification_service_linux_test COMMAND ${DBUS_RUN_SESSION} --
       /usr/bin/python3 ${CMAKE_CURRENT_SOURCE_DIR}/notification_service_linux.py
       $<TARGET_FILE:notification_manager_test>)
-    set_tests_properties(notification_service_linux_test PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
+    add_test(NAME notification_omarchy_linux_test COMMAND ${DBUS_RUN_SESSION} --
+      /usr/bin/python3 ${CMAKE_CURRENT_SOURCE_DIR}/notification_service_linux.py
+      $<TARGET_FILE:notification_manager_test> --omarchy)
+    set_tests_properties(notification_service_linux_test notification_omarchy_linux_test
+      PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
   endif()
 endif()
 if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")

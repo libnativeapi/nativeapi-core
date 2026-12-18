@@ -27,6 +27,8 @@ On Windows, configure with `-DNATIVEAPI_ENABLE_WINUI3=ON` to use the WinUI 3 bac
 
 On Linux, window control policies depend on the window manager and decoration type — see [docs/linux-window-controls.md](docs/linux-window-controls.md) for supported behavior and compositor limitations.
 
+Omarchy 4.5 can keep a banner visible after the notification service accepts a close request. When Quickshell serves notifications, `OMARCHY_PATH` is set and `omarchy-shell` is available, nativeapi appends an invisible random identifier to the D-Bus summary for each delivery. The identifier lets `Remove()` dismiss the matching banner without closing others with the same title. The identifier may appear in notification history or raw text copied from it. If the shell command fails, the banner may remain until it expires.
+
 WebAssembly compilation of the C++ API and C ABI is supported with Emscripten.
 This is a compile-only backend; native desktop services are unavailable. See
 [docs/wasm.md](docs/wasm.md) for build commands, embedding and limitations.
