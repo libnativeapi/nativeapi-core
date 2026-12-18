@@ -836,3 +836,24 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NA
   add_test(NAME application_single_instance_test COMMAND application_single_instance_test)
   set_tests_properties(application_single_instance_test PROPERTIES TIMEOUT 20)
 endif()
+
+add_executable(notification_manager_test notification_manager_test.cpp)
+target_link_libraries(notification_manager_test PRIVATE nativeapi)
+add_test(NAME notification_manager_test COMMAND notification_manager_test)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  find_program(DBUS_RUN_SESSION dbus-run-session)
+  if(DBUS_RUN_SESSION AND EXISTS "/usr/bin/python3")
+    add_test(NAME notification_service_linux_test COMMAND ${DBUS_RUN_SESSION} --
+      /usr/bin/python3 ${CMAKE_CURRENT_SOURCE_DIR}/notification_service_linux.py
+      $<TARGET_FILE:notification_manager_test>)
+    set_tests_properties(notification_service_linux_test PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
+  endif()
+endif()
+if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  add_executable(notification_manager_macos_test MACOSX_BUNDLE notification_manager_macos_test.mm)
+  set_target_properties(notification_manager_macos_test PROPERTIES
+    MACOSX_BUNDLE_GUI_IDENTIFIER "org.nativeapi.notification-test")
+  target_compile_options(notification_manager_macos_test PRIVATE -fobjc-arc)
+  target_link_libraries(notification_manager_macos_test PRIVATE nativeapi "-framework UserNotifications")
+  add_test(NAME notification_manager_macos_test COMMAND notification_manager_macos_test)
+endif()

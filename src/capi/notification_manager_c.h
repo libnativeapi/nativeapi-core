@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "common_c.h"
+#include "string_utils_c.h"
 
 #if _WIN32
 #define FFI_PLUGIN_EXPORT __declspec(dllexport)
@@ -20,9 +21,24 @@
 extern "C" {
 #endif
 
+typedef enum {
+  NATIVE_NOTIFICATION_SHORTCUT_POLICY_REQUIRE_CREATE = 0,
+  NATIVE_NOTIFICATION_SHORTCUT_POLICY_REQUIRE_NO_CREATE = 1,
+  NATIVE_NOTIFICATION_SHORTCUT_POLICY_IGNORE = 2,
+} native_notification_shortcut_policy_t;
+
+typedef enum {
+  NATIVE_NOTIFICATION_CLOSE_REASON_UNKNOWN = 0,
+  NATIVE_NOTIFICATION_CLOSE_REASON_USER_CANCELED = 1,
+  NATIVE_NOTIFICATION_CLOSE_REASON_TIMED_OUT = 2,
+} native_notification_close_reason_t;
+
 /// Which concrete NotificationEvent arrived.
 typedef enum {
   NATIVE_NOTIFICATION_EVENT_TYPE_ACTIVATED = 0,
+  NATIVE_NOTIFICATION_EVENT_TYPE_SHOWN = 1,
+  NATIVE_NOTIFICATION_EVENT_TYPE_CLOSED = 2,
+  NATIVE_NOTIFICATION_EVENT_TYPE_FAILED = 3,
 } native_notification_event_type_t;
 
 /// One NotificationEvent, tagged by its concrete type.
@@ -35,6 +51,17 @@ typedef struct {
     struct {
       char* argument;
     } activated;
+    struct {
+      char* tag;
+    } shown;
+    struct {
+      char* tag;
+      native_notification_close_reason_t reason;
+    } closed;
+    struct {
+      char* tag;
+      char* message;
+    } failed;
   } data;
 } native_notification_event_t;
 
@@ -48,10 +75,16 @@ FFI_PLUGIN_EXPORT
 bool native_notification_manager_initialize(void);
 
 FFI_PLUGIN_EXPORT
+bool native_notification_manager_initialize_for_app(const char* app_name, native_notification_shortcut_policy_t shortcut_policy);
+
+FFI_PLUGIN_EXPORT
 void native_notification_manager_shutdown(void);
 
 FFI_PLUGIN_EXPORT
 bool native_notification_manager_show(const char* title, const char* message, const char* tag, const char* button_label);
+
+FFI_PLUGIN_EXPORT
+bool native_notification_manager_show_local(const char* tag, const char* title, const char* subtitle, const char* message, bool is_silent, native_string_list_t actions);
 
 FFI_PLUGIN_EXPORT
 bool native_notification_manager_remove(const char* tag);
@@ -91,3 +124,69 @@ bool to_c_notification_event(const nativeapi::NotificationEvent& event, native_n
 void free_c_notification_event(native_notification_event_t* value);
 
 #endif
+
+#ifdef __cplusplus
+#include "../notification_manager.h"
+#include "string_utils_c.h"
+#include "user_data.h"
+
+// Conversion helpers between these C types and their C++ originals.
+
+inline native_notification_shortcut_policy_t to_c_notification_shortcut_policy(nativeapi::NotificationShortcutPolicy value);
+inline nativeapi::NotificationShortcutPolicy to_cpp_notification_shortcut_policy(native_notification_shortcut_policy_t value);
+inline native_notification_close_reason_t to_c_notification_close_reason(nativeapi::NotificationCloseReason value);
+inline nativeapi::NotificationCloseReason to_cpp_notification_close_reason(native_notification_close_reason_t value);
+
+inline native_notification_shortcut_policy_t to_c_notification_shortcut_policy(nativeapi::NotificationShortcutPolicy value) {
+  switch (value) {
+    case nativeapi::NotificationShortcutPolicy::RequireCreate:
+      return NATIVE_NOTIFICATION_SHORTCUT_POLICY_REQUIRE_CREATE;
+    case nativeapi::NotificationShortcutPolicy::RequireNoCreate:
+      return NATIVE_NOTIFICATION_SHORTCUT_POLICY_REQUIRE_NO_CREATE;
+    case nativeapi::NotificationShortcutPolicy::Ignore:
+      return NATIVE_NOTIFICATION_SHORTCUT_POLICY_IGNORE;
+    default:
+      return NATIVE_NOTIFICATION_SHORTCUT_POLICY_REQUIRE_CREATE;
+  }
+}
+
+inline nativeapi::NotificationShortcutPolicy to_cpp_notification_shortcut_policy(native_notification_shortcut_policy_t value) {
+  switch (value) {
+    case NATIVE_NOTIFICATION_SHORTCUT_POLICY_REQUIRE_CREATE:
+      return nativeapi::NotificationShortcutPolicy::RequireCreate;
+    case NATIVE_NOTIFICATION_SHORTCUT_POLICY_REQUIRE_NO_CREATE:
+      return nativeapi::NotificationShortcutPolicy::RequireNoCreate;
+    case NATIVE_NOTIFICATION_SHORTCUT_POLICY_IGNORE:
+      return nativeapi::NotificationShortcutPolicy::Ignore;
+    default:
+      return static_cast<nativeapi::NotificationShortcutPolicy>(value);
+  }
+}
+
+inline native_notification_close_reason_t to_c_notification_close_reason(nativeapi::NotificationCloseReason value) {
+  switch (value) {
+    case nativeapi::NotificationCloseReason::Unknown:
+      return NATIVE_NOTIFICATION_CLOSE_REASON_UNKNOWN;
+    case nativeapi::NotificationCloseReason::UserCanceled:
+      return NATIVE_NOTIFICATION_CLOSE_REASON_USER_CANCELED;
+    case nativeapi::NotificationCloseReason::TimedOut:
+      return NATIVE_NOTIFICATION_CLOSE_REASON_TIMED_OUT;
+    default:
+      return NATIVE_NOTIFICATION_CLOSE_REASON_UNKNOWN;
+  }
+}
+
+inline nativeapi::NotificationCloseReason to_cpp_notification_close_reason(native_notification_close_reason_t value) {
+  switch (value) {
+    case NATIVE_NOTIFICATION_CLOSE_REASON_UNKNOWN:
+      return nativeapi::NotificationCloseReason::Unknown;
+    case NATIVE_NOTIFICATION_CLOSE_REASON_USER_CANCELED:
+      return nativeapi::NotificationCloseReason::UserCanceled;
+    case NATIVE_NOTIFICATION_CLOSE_REASON_TIMED_OUT:
+      return nativeapi::NotificationCloseReason::TimedOut;
+    default:
+      return static_cast<nativeapi::NotificationCloseReason>(value);
+  }
+}
+
+#endif  // __cplusplus

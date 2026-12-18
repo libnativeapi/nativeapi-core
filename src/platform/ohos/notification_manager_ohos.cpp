@@ -474,6 +474,17 @@ bool NotificationManager::Show(const std::string& title,
   const bool ok = operation->Run();
   return pimpl_->Result(operation, ok, generation);
 }
+bool NotificationManager::InitializeForApp(const std::string&, NotificationShortcutPolicy) {
+  std::lock_guard<std::mutex> lock(pimpl_->state->mutex);
+  pimpl_->state->error = "Use Initialize on OpenHarmony";
+  return false;
+}
+bool NotificationManager::ShowLocal(const std::string&, const std::string&, const std::string&,
+                                    const std::string&, bool, const std::vector<std::string>&) {
+  std::lock_guard<std::mutex> lock(pimpl_->state->mutex);
+  pimpl_->state->error = "Use Show on OpenHarmony";
+  return false;
+}
 bool NotificationManager::Remove(const std::string& tag) {
   uint64_t generation;
   {

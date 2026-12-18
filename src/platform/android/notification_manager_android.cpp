@@ -8,6 +8,13 @@ bool NotificationManager::IsSupported() { return false; }
 bool NotificationManager::Initialize() { return false; }
 void NotificationManager::Shutdown() {}
 bool NotificationManager::Show(const std::string&, const std::string&, const std::string&, const std::string&) { return false; }
+bool NotificationManager::InitializeForApp(const std::string&, NotificationShortcutPolicy) {
+  return false;
+}
+bool NotificationManager::ShowLocal(const std::string&, const std::string&, const std::string&,
+                                    const std::string&, bool, const std::vector<std::string>&) {
+  return false;
+}
 bool NotificationManager::Remove(const std::string&) { return false; }
 std::string NotificationManager::GetLastError() const { return "System notifications are not implemented on this platform"; }
 }

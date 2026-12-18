@@ -23,6 +23,13 @@ bool NotificationManager::Show(const std::string&,
                                const std::string&) {
   return false;
 }
+bool NotificationManager::InitializeForApp(const std::string&, NotificationShortcutPolicy) {
+  return false;
+}
+bool NotificationManager::ShowLocal(const std::string&, const std::string&, const std::string&,
+                                    const std::string&, bool, const std::vector<std::string>&) {
+  return false;
+}
 bool NotificationManager::Remove(const std::string&) {
   return false;
 }
