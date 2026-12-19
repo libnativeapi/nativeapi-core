@@ -4,6 +4,15 @@
 
 namespace nativeapi {
 
+class AccessibilityManager::Impl {};
+
+AccessibilityManager::AccessibilityManager()
+    : pimpl_(std::make_unique<Impl>()), enabled_(false) {}
+
+AccessibilityManager::~AccessibilityManager() {
+  ShutdownEmitter();
+}
+
 void AccessibilityManager::Enable() {
   // On iOS, accessibility features are controlled by system settings
   // This method sets the internal flag
@@ -14,5 +23,17 @@ bool AccessibilityManager::IsEnabled() {
   // Return the internal enabled state
   return enabled_;
 }
+
+bool AccessibilityManager::IsDisplayPreferencesSupported() {
+  return false;
+}
+
+AccessibilityDisplayPreferences AccessibilityManager::GetDisplayPreferences() const {
+  return AccessibilityDisplayPreferences{};
+}
+
+void AccessibilityManager::StartEventListening() {}
+
+void AccessibilityManager::StopEventListening() {}
 
 }  // namespace nativeapi

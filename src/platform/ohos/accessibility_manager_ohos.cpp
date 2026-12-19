@@ -4,6 +4,15 @@
 
 namespace nativeapi {
 
+class AccessibilityManager::Impl {};
+
+AccessibilityManager::AccessibilityManager()
+    : pimpl_(std::make_unique<Impl>()), enabled_(false) {}
+
+AccessibilityManager::~AccessibilityManager() {
+  ShutdownEmitter();
+}
+
 void AccessibilityManager::Enable() {
   // The public accessibility module only queries the system state. Enabling an
   // extension requires the system-only config.enableAbility API and
@@ -22,5 +31,17 @@ bool AccessibilityManager::IsEnabled() {
   });
   return enabled;
 }
+
+bool AccessibilityManager::IsDisplayPreferencesSupported() {
+  return false;
+}
+
+AccessibilityDisplayPreferences AccessibilityManager::GetDisplayPreferences() const {
+  return AccessibilityDisplayPreferences{};
+}
+
+void AccessibilityManager::StartEventListening() {}
+
+void AccessibilityManager::StopEventListening() {}
 
 }  // namespace nativeapi
