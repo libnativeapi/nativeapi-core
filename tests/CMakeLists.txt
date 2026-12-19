@@ -305,6 +305,11 @@ if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   add_executable(window_shape_macos_test window_shape_macos_test.mm)
   target_link_libraries(window_shape_macos_test PRIVATE nativeapi)
   add_test(NAME window_shape_macos_test COMMAND window_shape_macos_test)
+  add_executable(window_modifiers_macos_test window_modifiers_macos_test.mm)
+  target_compile_options(window_modifiers_macos_test PRIVATE -fobjc-arc)
+  target_link_libraries(window_modifiers_macos_test PRIVATE nativeapi "-framework Cocoa")
+  add_test(NAME window_modifiers_macos_test COMMAND window_modifiers_macos_test)
+  set_tests_properties(window_modifiers_macos_test PROPERTIES TIMEOUT 10)
 endif()
 
 # Links the full library because EventEmitter now routes async delivery through

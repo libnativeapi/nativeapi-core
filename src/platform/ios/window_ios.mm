@@ -67,6 +67,18 @@ bool Window::IsFocused() const {
   return pimpl_->ui_window_ && [pimpl_->ui_window_ isKeyWindow];
 }
 
+uint32_t Window::GetCurrentModifiers() const {
+  return 0;
+}
+
+bool Window::IsCapsLockOn() const {
+  return false;
+}
+
+void Window::StartModifierObservation() {}
+
+void Window::StopModifierObservation() {}
+
 void Window::Show() {
   if (pimpl_->ui_window_) {
     // On iOS, windows are typically shown through view controllers

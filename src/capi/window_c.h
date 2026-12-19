@@ -142,6 +142,7 @@ typedef enum {
   NATIVE_WINDOW_EVENT_TYPE_UNDOCKED = 15,
   NATIVE_WINDOW_EVENT_TYPE_SCALE_FACTOR_CHANGED = 16,
   NATIVE_WINDOW_EVENT_TYPE_DISMISS_REQUESTED = 17,
+  NATIVE_WINDOW_EVENT_TYPE_MODIFIERS_CHANGED = 18,
 } native_window_event_type_t;
 
 /// One WindowEvent, tagged by its concrete type.
@@ -173,6 +174,9 @@ typedef struct {
     struct {
       double scale_factor;
     } scale_factor_changed;
+    struct {
+      unsigned int modifiers;
+    } modifiers_changed;
   } data;
 } native_window_event_t;
 
@@ -211,6 +215,12 @@ void native_window_blur(native_window_t window);
 
 FFI_PLUGIN_EXPORT
 bool native_window_is_focused(native_window_t window);
+
+FFI_PLUGIN_EXPORT
+unsigned int native_window_get_current_modifiers(native_window_t window);
+
+FFI_PLUGIN_EXPORT
+bool native_window_is_caps_lock_on(native_window_t window);
 
 FFI_PLUGIN_EXPORT
 void native_window_show(native_window_t window);

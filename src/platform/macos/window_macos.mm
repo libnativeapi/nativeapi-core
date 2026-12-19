@@ -4,6 +4,7 @@
 #include <iostream>
 #include <string>
 #include "../../foundation/id_allocator.h"
+#include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
 #include "../../window.h"
 #include "../../window_shape.h"
@@ -921,15 +922,58 @@ class Window::Impl {
 #endif
   }
   ~Impl() {
+    StopModifierMonitoring();
 #if !__has_feature(objc_arc)
     [ns_window_ release];
 #endif
   }
   Impl(const Impl&) = delete;
   Impl& operator=(const Impl&) = delete;
+
+  void StopModifierMonitoring() {
+    if (modifier_monitor_) {
+      [NSEvent removeMonitor:modifier_monitor_];
+#if !__has_feature(objc_arc)
+      [modifier_monitor_ release];
+#endif
+      modifier_monitor_ = nil;
+    }
+    if (key_gain_observer_) {
+      [[NSNotificationCenter defaultCenter] removeObserver:key_gain_observer_];
+#if !__has_feature(objc_arc)
+      [key_gain_observer_ release];
+#endif
+      key_gain_observer_ = nil;
+    }
+    if (key_resign_observer_) {
+      [[NSNotificationCenter defaultCenter] removeObserver:key_resign_observer_];
+#if !__has_feature(objc_arc)
+      [key_resign_observer_ release];
+#endif
+      key_resign_observer_ = nil;
+    }
+    has_observed_modifiers_ = false;
+  }
+
   WindowId id_;
   NSWindow* ns_window_;
+  id modifier_monitor_ = nil;
+  id key_gain_observer_ = nil;
+  id key_resign_observer_ = nil;
+  uint32_t last_observed_modifiers_ = 0;
+  bool has_observed_modifiers_ = false;
 };
+
+static uint32_t FromNSEventModifiers(NSEventModifierFlags flags) {
+  uint32_t mods = 0;
+  if (flags & NSEventModifierFlagShift) mods |= static_cast<uint32_t>(ModifierKey::Shift);
+  if (flags & NSEventModifierFlagControl) mods |= static_cast<uint32_t>(ModifierKey::Ctrl);
+  if (flags & NSEventModifierFlagOption) mods |= static_cast<uint32_t>(ModifierKey::Alt);
+  if (flags & NSEventModifierFlagCommand) mods |= static_cast<uint32_t>(ModifierKey::Meta);
+  if (flags & NSEventModifierFlagFunction) mods |= static_cast<uint32_t>(ModifierKey::Fn);
+  if (flags & NSEventModifierFlagCapsLock) mods |= static_cast<uint32_t>(ModifierKey::CapsLock);
+  return mods;
+}
 
 Window::Window() : Window(nullptr) {}
 
@@ -990,6 +1034,78 @@ void Window::Blur() {
 
 bool Window::IsFocused() const {
   return [pimpl_->ns_window_ isKeyWindow];
+}
+
+uint32_t Window::GetCurrentModifiers() const {
+  NSEvent* current = [NSApp currentEvent];
+  const NSEventModifierFlags flags = current ? current.modifierFlags : [NSEvent modifierFlags];
+  return FromNSEventModifiers(flags);
+}
+
+bool Window::IsCapsLockOn() const {
+  return ([NSEvent modifierFlags] & NSEventModifierFlagCapsLock) != 0;
+}
+
+void Window::StartModifierObservation() {
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window || pimpl_->modifier_monitor_) {
+    return;
+  }
+  Impl* impl = pimpl_.get();
+  Window* owner = this;
+  impl->last_observed_modifiers_ = FromNSEventModifiers([NSEvent modifierFlags]);
+  impl->has_observed_modifiers_ = true;
+
+  auto publish = [impl, owner](uint32_t mods) {
+    if (!impl->has_observed_modifiers_ || mods != impl->last_observed_modifiers_) {
+      impl->last_observed_modifiers_ = mods;
+      impl->has_observed_modifiers_ = true;
+      owner->Emit(WindowModifiersChangedEvent(impl->id_, mods));
+    }
+  };
+
+  impl->modifier_monitor_ = [NSEvent
+      addLocalMonitorForEventsMatchingMask:NSEventMaskFlagsChanged
+                                   handler:^NSEvent*(NSEvent* event) {
+                                     if (!event) {
+                                       return event;
+                                     }
+                                     NSWindow* target = impl->ns_window_;
+                                     if (!target) {
+                                       return event;
+                                     }
+                                     if (event.window == target ||
+                                         (event.window == nil && [target isKeyWindow])) {
+                                       publish(FromNSEventModifiers(event.modifierFlags));
+                                     }
+                                     return event;
+                                   }];
+#if !__has_feature(objc_arc)
+  [impl->modifier_monitor_ retain];
+#endif
+
+  auto sync_live = ^(NSNotification*) {
+    publish(FromNSEventModifiers([NSEvent modifierFlags]));
+  };
+  NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
+  impl->key_gain_observer_ = [center addObserverForName:NSWindowDidBecomeKeyNotification
+                                                 object:window
+                                                  queue:nil
+                                             usingBlock:sync_live];
+  impl->key_resign_observer_ = [center addObserverForName:NSWindowDidResignKeyNotification
+                                                   object:window
+                                                    queue:nil
+                                               usingBlock:sync_live];
+#if !__has_feature(objc_arc)
+  [impl->key_gain_observer_ retain];
+  [impl->key_resign_observer_ retain];
+#endif
+}
+
+void Window::StopModifierObservation() {
+  if (pimpl_) {
+    pimpl_->StopModifierMonitoring();
+  }
 }
 
 void Window::Show() {

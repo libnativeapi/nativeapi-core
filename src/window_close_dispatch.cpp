@@ -316,11 +316,13 @@ void Window::StartEventListening() {
         });
     // Reuse platform notification monitors for this object's observations.
     subscription->Monitor(WindowManager::GetInstance());
+    StartModifierObservation();
   }));
   if (!DispatchWindowTask(std::move(setup)))
     StopEventListening();
 }
 void Window::StopEventListening() {
+  StopModifierObservation();
   auto subscription = std::atomic_exchange(&event_subscription_,
                                            std::shared_ptr<detail::WindowEventSubscription>{});
   if (subscription)
