@@ -26,6 +26,14 @@ int main() {
                   !LaunchAtLogin::IsSupported() && !NotificationManager::IsSupported() &&
                   !TrayManager::GetInstance().IsSupported(),
               "Desktop services must report unavailable");
+  {
+    FileDialog dialog(FileDialogMode::OpenFile);
+    bool picker_called = false;
+    dialog.OpenAsync([&](bool accepted) { picker_called = !accepted; });
+    ok &= check(picker_called && dialog.GetResult() == FileDialogResult::Unsupported &&
+                    dialog.GetPaths().empty() && dialog.GetSelectedFileCount() == 0,
+                "Unsupported file dialog async open must report Unsupported");
+  }
   bool called = false;
   Clipboard::GetInstance().ReadText(
       [&](bool success, std::optional<std::string> text) { called = !success && !text; });

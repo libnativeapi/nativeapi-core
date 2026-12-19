@@ -99,6 +99,76 @@ instance.exports.__main_argc_argv(0, 0);
 - These windows stay inside the desktop element. Native views, independent
   browser popups and OS display enumeration remain unavailable.
 
+## Browser file picker (opt-in)
+
+To open files through a browser file picker from a WASI reactor, build with
+`-DNATIVEAPI_WASI_WEB` and export `nativeapi_file_dialog_attach`,
+`nativeapi_file_dialog_detach`, `nativeapi_file_dialog_alloc`,
+`nativeapi_file_dialog_free`, `nativeapi_file_dialog_add_file`, and
+`nativeapi_file_dialog_complete`. Load [file-dialog-host.js](../web/file-dialog-host.js)
+and attach it when the host exposes `window.showOpenFilePicker` or DOM `<input type="file">`:
+
+```js
+import { createFileDialogHost } from './file-dialog-host.js';
+
+const fileDialogHost = createFileDialogHost();
+const instance = await WebAssembly.instantiate(module, {
+  wasi_snapshot_preview1: wasi.wasiImport,
+  nativeapi_file_dialog: fileDialogHost.imports,
+});
+wasi.initialize(instance);
+fileDialogHost.attach(instance);
+```
+
+- **Host & mode scope**: Plain WASI commands and hosts without browser picker
+  APIs keep `FileDialog::IsSupported() == false`. When attached, `OpenAsync()`
+  supports `FileDialogMode::OpenFile` (single selection), `FileDialogMode::OpenFiles`
+  (multi-selection), and extension filtering via `SetFileTypes()` (e.g. `.txt`, `.png`,
+  or `*` for any file). `SaveFile` and `SelectFolder` report
+  `FileDialogResult::Unsupported`.
+- **User gesture & outcomes**: `OpenAsync()` triggers the browser picker
+  synchronously inside the click handler to preserve transient user activation,
+  then invokes the completion callback once. Inspect `GetResult()` to distinguish
+  `Accepted`, `Cancelled`, `PermissionDenied` (`NotAllowedError`/`SecurityError`),
+  `Unsupported`, and `Failed`.
+- **No fabricated paths & lifetime**: Browser hosts never fabricate local paths;
+  `GetPaths()` stays empty. Selected files are buffered in memory on the
+  `FileDialog` instance and exposed through `GetSelectedFileCount()`,
+  `GetSelectedFileName(index)`, `GetSelectedFileMimeType(index)`, and
+  `GetSelectedFileDataBase64(index)`. Buffered file data remains valid from the
+  `OpenAsync()` callback until `ClearSelectedFiles()`, the next `Open()`/`OpenAsync()`
+  call, or `FileDialog` destruction.
+
+Minimal Swift usage:
+
+```swift
+import Foundation
+import NativeAPI
+
+func pickDocuments(onFiles: @escaping ([(name: String, mime: String, data: Data)]) -> Void) {
+  guard FileDialog.isSupported() else { return }
+  let dialog = FileDialog(mode: .openFiles)
+  _ = dialog.setFileTypes([".txt", ".md"])
+  dialog.openAsync { accepted in
+    defer {
+      dialog.clearSelectedFiles()
+      dialog.dispose()
+    }
+    guard accepted, dialog.result == .accepted else { return }
+    var items: [(String, String, Data)] = []
+    for index in 0..<dialog.selectedFileCount {
+      let name = dialog.getSelectedFileName(index)
+      let mime = dialog.getSelectedFileMimeType(index)
+      let b64 = dialog.getSelectedFileDataBase64(index)
+      if let data = Data(base64Encoded: b64) {
+        items.append((name, mime, data))
+      }
+    }
+    onFiles(items)
+  }
+}
+```
+
 ## Default runtime behavior
 
 - `DeviceInfo::GetOsName()` reports `"WASI"`, and `GetArchitecture()` reports

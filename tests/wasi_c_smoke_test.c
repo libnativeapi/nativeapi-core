@@ -9,6 +9,11 @@ static void read_text_callback(bool success,
   *called = !success && text == NULL && native_event_delivery_complete(delivery, false);
 }
 
+static void file_dialog_callback(bool accepted, void* user_data) {
+  int* called = user_data;
+  *called = !accepted;
+}
+
 int wasi_c_smoke_test(void) {
   char* os_name = native_device_info_get_os_name();
   int ok = os_name && strcmp(os_name, "WASI") == 0;
@@ -26,5 +31,16 @@ int wasi_c_smoke_test(void) {
   native_preferences_free(preferences);
   int called = 0;
   native_clipboard_read_text(read_text_callback, &called, NULL);
+  int dialog_called = 0;
+  native_file_dialog_t dialog = native_file_dialog_create(NATIVE_FILE_DIALOG_MODE_OPEN_FILE);
+  if (dialog) {
+    native_file_dialog_open_async(dialog, file_dialog_callback, &dialog_called, NULL);
+    ok = ok && dialog_called &&
+         native_file_dialog_get_result(dialog) == NATIVE_FILE_DIALOG_RESULT_UNSUPPORTED &&
+         native_file_dialog_get_selected_file_count(dialog) == 0;
+    native_file_dialog_free(dialog);
+  } else {
+    ok = 0;
+  }
   return ok && called && !native_clipboard_is_supported() && !native_tray_manager_is_supported();
 }

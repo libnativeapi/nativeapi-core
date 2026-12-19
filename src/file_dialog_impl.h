@@ -4,6 +4,11 @@
 #include "file_dialog.h"
 #include "window.h"
 namespace nativeapi {
+struct FileDialogSelectedFile {
+  std::string name;
+  std::string mime_type;
+  std::string data_base64;
+};
 class FileDialog::Impl {
  public:
   explicit Impl(FileDialogMode value)
@@ -15,6 +20,9 @@ class FileDialog::Impl {
   }
   ~Impl();
   bool Open();
+#if defined(__wasi__)
+  void OpenAsync(std::function<void(bool)> callback);
+#endif
   bool Close();
   FileDialogMode mode;
   DialogModality modality = DialogModality::Window;
@@ -26,6 +34,7 @@ class FileDialog::Impl {
   std::string message;
   bool can_create_directories = false;
   std::vector<std::string> paths;
+  std::vector<FileDialogSelectedFile> selected_files;
   std::string error;
   // Public callers use this gate; platform implementations own `open` while
   // running their native event loop. Result fields are published on return.
@@ -34,5 +43,8 @@ class FileDialog::Impl {
   bool open = false;
   // Platform cancellation is installed only for the duration of Open().
   std::function<bool()> cancel;
+#if defined(__wasi__)
+  uint64_t active_request_id = 0;
+#endif
 };
 }  // namespace nativeapi
