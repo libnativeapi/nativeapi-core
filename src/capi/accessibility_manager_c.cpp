@@ -43,3 +43,27 @@ bool native_accessibility_manager_is_enabled(void) {
   }
 }
 
+bool native_accessibility_manager_is_announcement_supported(void) {
+  try {
+    return nativeapi::AccessibilityManager::GetInstance().IsAnnouncementSupported();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_accessibility_manager_is_announcement_supported: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_accessibility_manager_is_announcement_supported: unexpected exception");
+    return false;
+  }
+}
+
+bool native_accessibility_manager_announce(const char* message, native_accessibility_announcement_priority_t priority) {
+  try {
+    return nativeapi::AccessibilityManager::GetInstance().Announce(std::string(message ? message : ""), to_cpp_accessibility_announcement_priority(priority));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_accessibility_manager_announce: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_accessibility_manager_announce: unexpected exception");
+    return false;
+  }
+}
+
