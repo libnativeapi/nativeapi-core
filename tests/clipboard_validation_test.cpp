@@ -29,5 +29,12 @@ int main() {
   data.file_paths = {"/does-not-exist/file.txt", "/directory"};
 #endif
   check(ValidData(data));
+  int async_calls = 0;
+  bool async_result = true;
+  nativeapi::Clipboard::GetInstance().WriteTextAsync(std::string("a\0b", 3), [&](bool ok) {
+    ++async_calls;
+    async_result = ok;
+  });
+  check(async_calls == 1 && !async_result);
   std::cout << "clipboard validation passed\n";
 }

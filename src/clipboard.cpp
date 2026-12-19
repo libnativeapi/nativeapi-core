@@ -80,6 +80,29 @@ bool Clipboard::WriteText(const std::string& text) {
   data.text = text;
   return Write(data);
 }
+void Clipboard::WriteAsync(const ClipboardData& data, std::function<void(bool)> callback) {
+  if (!callback)
+    return;
+  auto guarded = CreateGuardedCallback(std::move(callback));
+#if defined(__wasi__)
+  try {
+    if (!IsSupported() || !clipboard_internal::ValidData(data)) {
+      guarded(false);
+      return;
+    }
+    pimpl_->WriteAsync(data, std::move(guarded));
+  } catch (...) {
+    guarded(false);
+  }
+#else
+  guarded(Write(data));
+#endif
+}
+void Clipboard::WriteTextAsync(const std::string& text, std::function<void(bool)> callback) {
+  ClipboardData data;
+  data.text = text;
+  WriteAsync(data, std::move(callback));
+}
 bool Clipboard::WriteHtml(const std::string& html) {
   ClipboardData data;
   data.html = html;

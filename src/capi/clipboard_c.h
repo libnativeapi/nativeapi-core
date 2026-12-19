@@ -46,6 +46,10 @@ typedef void (*native_clipboard_read_file_paths_callback_t)(bool arg0, const nat
 /// Arguments are borrowed until event_delivery_complete(delivery, ...), which is required exactly once.
 typedef void (*native_clipboard_read_format_base64_callback_t)(bool arg0, const char* arg1, native_event_delivery_t delivery, void* user_data);
 
+typedef void (*native_clipboard_write_async_callback_t)(bool arg0, void* user_data);
+
+typedef void (*native_clipboard_write_text_async_callback_t)(bool arg0, void* user_data);
+
 struct native_clipboard_data_t {
   char* text;
   char* html;
@@ -106,6 +110,12 @@ bool native_clipboard_write(native_clipboard_data_t data);
 
 FFI_PLUGIN_EXPORT
 bool native_clipboard_write_text(const char* text);
+
+FFI_PLUGIN_EXPORT
+void native_clipboard_write_async(native_clipboard_data_t data, native_clipboard_write_async_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data);
+
+FFI_PLUGIN_EXPORT
+void native_clipboard_write_text_async(const char* text, native_clipboard_write_text_async_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data);
 
 FFI_PLUGIN_EXPORT
 bool native_clipboard_write_html(const char* html);
