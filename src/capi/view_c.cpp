@@ -43,6 +43,22 @@ void native_text_measure_options_free(native_text_measure_options_t* value) {
   value->font_family = nullptr;
 }
 
+void native_font_metrics_options_free(native_font_metrics_options_t* value) {
+  if (!value) {
+    return;
+  }
+  free_c_str(value->font_family);
+  value->font_family = nullptr;
+}
+
+void native_font_metrics_free(native_font_metrics_t* value) {
+  if (!value) {
+    return;
+  }
+  free_c_str(value->resolved_family);
+  value->resolved_family = nullptr;
+}
+
 void native_view_frame_update_free(native_view_frame_update_t* value) {
   if (!value) {
     return;
@@ -213,6 +229,26 @@ native_size_t native_view_measure_text(const char* text, native_text_measure_opt
   } catch (...) {
     NATIVEAPI_LOG_ERROR("CApi", "native_view_measure_text: unexpected exception");
     native_size_t result = {};
+    return result;
+  }
+}
+
+native_font_metrics_t native_view_measure_font_metrics(native_font_metrics_options_t options) {
+  try {
+    nativeapi::FontMetricsOptions options_cpp = {};
+    if (!try_to_cpp_font_metrics_options(options, options_cpp)) {
+        native_font_metrics_t result = {};
+        return result;
+    }
+    const auto cpp_result = nativeapi::View::MeasureFontMetrics(options_cpp);
+    return to_c_font_metrics(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_measure_font_metrics: unexpected exception: " << e.what());
+    native_font_metrics_t result = {};
+    return result;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_measure_font_metrics: unexpected exception");
+    native_font_metrics_t result = {};
     return result;
   }
 }

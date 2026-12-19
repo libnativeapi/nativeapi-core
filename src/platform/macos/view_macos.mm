@@ -9,6 +9,7 @@
 #include "../../window.h"
 #include "view_internal_macos.h"
 
+#import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
 
 // ---------------------------------------------------------------------------
@@ -313,6 +314,94 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
     [paragraph release];
 #endif
     return result;
+  }
+}
+
+namespace {
+
+bool IsGenericFontFamilyName(const std::string& family) {
+  return family.empty() || family == "system-ui" || family == "sans-serif" ||
+         family == "monospace" || family == "ui-monospace" || family == "serif" ||
+         family == "ui-serif";
+}
+
+bool MacFontFamilyExists(NSString* family_name) {
+  if (!family_name || family_name.length == 0) {
+    return false;
+  }
+  NSDictionary* attrs = @{
+    (__bridge NSString*)kCTFontFamilyNameAttribute : family_name,
+  };
+  CTFontDescriptorRef query =
+      CTFontDescriptorCreateWithAttributes((__bridge CFDictionaryRef)attrs);
+  if (!query) {
+    return false;
+  }
+  const void* keys[] = {kCTFontFamilyNameAttribute};
+  CFSetRef mandatory = CFSetCreate(kCFAllocatorDefault, keys, 1, &kCFTypeSetCallBacks);
+  CTFontDescriptorRef match = CTFontDescriptorCreateMatchingFontDescriptor(query, mandatory);
+  if (mandatory) {
+    CFRelease(mandatory);
+  }
+  CFRelease(query);
+  if (match) {
+    CFRelease(match);
+    return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions& options) {
+  @autoreleasepool {
+    FontMetrics metrics{};
+    const bool is_generic = IsGenericFontFamilyName(options.font_family);
+    bool is_fallback = false;
+
+    if (!is_generic) {
+      NSString* requested = [NSString stringWithUTF8String:options.font_family.c_str()];
+      if (!MacFontFamilyExists(requested)) {
+        is_fallback = true;
+      }
+    }
+
+    TextMeasureOptions measure_opts;
+    measure_opts.font_family = is_fallback ? "" : options.font_family;
+    measure_opts.font_size = options.font_size;
+    measure_opts.font_weight = options.font_weight;
+    measure_opts.italic = options.italic;
+
+    NSFont* font = ResolveMeasureFont(measure_opts);
+    if (!font) {
+      return metrics;
+    }
+
+    CTFontRef ct_font = (__bridge CTFontRef)font;
+    metrics.valid = true;
+    metrics.is_fallback = is_fallback;
+    metrics.font_size = std::max(0.0, static_cast<double>(CTFontGetSize(ct_font)));
+    metrics.ascent = std::max(0.0, static_cast<double>(CTFontGetAscent(ct_font)));
+    metrics.descent = std::max(0.0, static_cast<double>(CTFontGetDescent(ct_font)));
+    metrics.leading = std::max(0.0, static_cast<double>(CTFontGetLeading(ct_font)));
+    metrics.line_height = metrics.ascent + metrics.descent + metrics.leading;
+    metrics.cap_height = std::max(0.0, static_cast<double>(CTFontGetCapHeight(ct_font)));
+    metrics.x_height = std::max(0.0, static_cast<double>(CTFontGetXHeight(ct_font)));
+
+    CFStringRef cf_family = CTFontCopyFamilyName(ct_font);
+    if (cf_family) {
+      NSString* ns_family = (__bridge NSString*)cf_family;
+      if (const char* utf8 = [ns_family UTF8String]) {
+        metrics.resolved_family = utf8;
+      }
+      CFRelease(cf_family);
+    } else if (font.familyName) {
+      if (const char* utf8 = [font.familyName UTF8String]) {
+        metrics.resolved_family = utf8;
+      }
+    }
+
+    return metrics;
   }
 }
 

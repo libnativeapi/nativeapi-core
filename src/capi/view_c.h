@@ -89,6 +89,26 @@ typedef struct {
 } native_text_measure_options_t;
 
 typedef struct {
+  char* font_family;
+  double font_size;
+  int font_weight;
+  bool italic;
+} native_font_metrics_options_t;
+
+typedef struct {
+  bool valid;
+  bool is_fallback;
+  char* resolved_family;
+  double font_size;
+  double ascent;
+  double descent;
+  double leading;
+  double line_height;
+  double cap_height;
+  double x_height;
+} native_font_metrics_t;
+
+typedef struct {
   native_view_id_t view_id;
   native_rectangle_t frame;
 } native_view_frame_update_t;
@@ -270,6 +290,14 @@ void native_text_measure_options_free(native_text_measure_options_t* value);
 
 /// Frees everything the struct owns.
 FFI_PLUGIN_EXPORT
+void native_font_metrics_options_free(native_font_metrics_options_t* value);
+
+/// Frees everything the struct owns.
+FFI_PLUGIN_EXPORT
+void native_font_metrics_free(native_font_metrics_t* value);
+
+/// Frees everything the struct owns.
+FFI_PLUGIN_EXPORT
 void native_view_frame_update_free(native_view_frame_update_t* value);
 
 /// Frees everything the struct owns.
@@ -310,6 +338,9 @@ void native_view_set_frames(const native_view_frame_update_t* updates, size_t up
 
 FFI_PLUGIN_EXPORT
 native_size_t native_view_measure_text(const char* text, native_text_measure_options_t options);
+
+FFI_PLUGIN_EXPORT
+native_font_metrics_t native_view_measure_font_metrics(native_font_metrics_options_t options);
 
 FFI_PLUGIN_EXPORT
 bool native_view_request_update(native_view_t view);
@@ -870,6 +901,10 @@ inline native_text_range_t to_c_text_range(const nativeapi::TextRange& value);
 inline nativeapi::TextRange to_cpp_text_range(const native_text_range_t& value);
 inline native_text_measure_options_t to_c_text_measure_options(const nativeapi::TextMeasureOptions& value);
 inline nativeapi::TextMeasureOptions to_cpp_text_measure_options(const native_text_measure_options_t& value);
+inline native_font_metrics_options_t to_c_font_metrics_options(const nativeapi::FontMetricsOptions& value);
+inline nativeapi::FontMetricsOptions to_cpp_font_metrics_options(const native_font_metrics_options_t& value);
+inline native_font_metrics_t to_c_font_metrics(const nativeapi::FontMetrics& value);
+inline nativeapi::FontMetrics to_cpp_font_metrics(const native_font_metrics_t& value);
 inline native_view_frame_update_t to_c_view_frame_update(const nativeapi::ViewFrameUpdate& value);
 inline nativeapi::ViewFrameUpdate to_cpp_view_frame_update(const native_view_frame_update_t& value);
 inline native_text_run_t to_c_text_run(const nativeapi::TextRun& value);
@@ -1096,6 +1131,66 @@ inline bool try_to_cpp_text_measure_options(const native_text_measure_options_t&
 inline nativeapi::TextMeasureOptions to_cpp_text_measure_options(const native_text_measure_options_t& value) {
   nativeapi::TextMeasureOptions result = {};
   (void)try_to_cpp_text_measure_options(value, result);
+  return result;
+}
+
+inline native_font_metrics_options_t to_c_font_metrics_options(const nativeapi::FontMetricsOptions& value) {
+  native_font_metrics_options_t result = {};
+  result.font_family = to_c_str(value.font_family);
+  result.font_size = value.font_size;
+  result.font_weight = value.font_weight;
+  result.italic = value.italic;
+  return result;
+}
+
+inline bool try_to_cpp_font_metrics_options(const native_font_metrics_options_t& value, nativeapi::FontMetricsOptions& result) {
+  result = {};
+  result.font_family = value.font_family ? value.font_family : "";
+  result.font_size = value.font_size;
+  result.font_weight = value.font_weight;
+  result.italic = value.italic;
+  return true;
+}
+
+inline nativeapi::FontMetricsOptions to_cpp_font_metrics_options(const native_font_metrics_options_t& value) {
+  nativeapi::FontMetricsOptions result = {};
+  (void)try_to_cpp_font_metrics_options(value, result);
+  return result;
+}
+
+inline native_font_metrics_t to_c_font_metrics(const nativeapi::FontMetrics& value) {
+  native_font_metrics_t result = {};
+  result.valid = value.valid;
+  result.is_fallback = value.is_fallback;
+  result.resolved_family = to_c_str(value.resolved_family);
+  result.font_size = value.font_size;
+  result.ascent = value.ascent;
+  result.descent = value.descent;
+  result.leading = value.leading;
+  result.line_height = value.line_height;
+  result.cap_height = value.cap_height;
+  result.x_height = value.x_height;
+  return result;
+}
+
+inline bool try_to_cpp_font_metrics(const native_font_metrics_t& value, nativeapi::FontMetrics& result) {
+  result = {};
+  result.valid = value.valid;
+  result.is_fallback = value.is_fallback;
+  result.resolved_family = value.resolved_family ? value.resolved_family : "";
+  result.font_size = value.font_size;
+  result.ascent = value.ascent;
+  result.descent = value.descent;
+  result.leading = value.leading;
+  result.line_height = value.line_height;
+  result.cap_height = value.cap_height;
+  result.x_height = value.x_height;
+  return true;
+}
+
+inline nativeapi::FontMetrics to_cpp_font_metrics(const native_font_metrics_t& value) {
+  nativeapi::FontMetrics result = {};
+  (void)try_to_cpp_font_metrics(value, result);
   return result;
 }
 
