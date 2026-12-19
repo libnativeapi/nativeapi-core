@@ -1216,7 +1216,7 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
   if (msg == WM_SETCURSOR && LOWORD(lparam) == HTCLIENT) {
     const ViewCursor effective = impl->EffectiveCursor();
     if (effective != ViewCursor::Inherit) {
-      LPCWSTR idc = IDC_ARROW;
+      LPCTSTR idc = IDC_ARROW;
       switch (effective) {
         case ViewCursor::Default:
           idc = IDC_ARROW;
@@ -1245,7 +1245,7 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
         default:
           break;
       }
-      if (HCURSOR hcursor = LoadCursorW(nullptr, idc)) {
+      if (HCURSOR hcursor = LoadCursor(nullptr, idc)) {
         ::SetCursor(hcursor);
         return TRUE;
       }
