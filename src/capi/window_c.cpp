@@ -185,6 +185,71 @@ bool native_window_is_focused(native_window_t window) {
   }
 }
 
+native_window_focus_id_t native_window_save_focus(native_window_t window) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    return 0;
+  }
+  try {
+    return self->SaveFocus();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_save_focus: unexpected exception: " << e.what());
+    return 0;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_save_focus: unexpected exception");
+    return 0;
+  }
+}
+
+void native_window_clear_focus(native_window_t window) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    return;
+  }
+  try {
+    self->ClearFocus();
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_clear_focus: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_clear_focus: unexpected exception");
+    return;
+  }
+}
+
+bool native_window_restore_focus(native_window_t window, native_window_focus_id_t focus_id) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->RestoreFocus(focus_id);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_restore_focus: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_restore_focus: unexpected exception");
+    return false;
+  }
+}
+
+bool native_window_discard_saved_focus(native_window_t window, native_window_focus_id_t focus_id) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->DiscardSavedFocus(focus_id);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_discard_saved_focus: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_discard_saved_focus: unexpected exception");
+    return false;
+  }
+}
+
 void native_window_show(native_window_t window) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
   if (!self) {

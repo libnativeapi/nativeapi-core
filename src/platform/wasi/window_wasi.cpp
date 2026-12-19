@@ -221,6 +221,16 @@ bool Window::IsFocused() const {
   auto id = GetId();
   return id && id == wasi::Host().focused;
 }
+WindowFocusId Window::SaveFocus() {
+  return IdAllocator::kInvalidId;
+}
+void Window::ClearFocus() {}
+bool Window::RestoreFocus(WindowFocusId /*focus_id*/) {
+  return false;
+}
+bool Window::DiscardSavedFocus(WindowFocusId /*focus_id*/) {
+  return false;
+}
 void Window::Show() {
   auto id = GetId();
   ShowInactive();

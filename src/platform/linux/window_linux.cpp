@@ -831,6 +831,13 @@ class Window::Impl {
   }
 
   ~Impl() {
+    for (auto& entry : saved_focus_) {
+      if (entry.second && *entry.second) {
+        g_object_remove_weak_pointer(G_OBJECT(*entry.second),
+                                     reinterpret_cast<gpointer*>(entry.second.get()));
+      }
+    }
+    saved_focus_.clear();
     RemoveDisplayProvider(bg_css_provider_, bg_css_display_);
     RemoveDisplayProvider(titlebar_css_provider_, titlebar_css_display_);
     if (widget_) {
@@ -840,6 +847,9 @@ class Window::Impl {
       g_object_remove_weak_pointer(G_OBJECT(widget_), reinterpret_cast<gpointer*>(&widget_));
     }
   }
+
+  std::unordered_map<WindowFocusId, std::unique_ptr<GtkWidget*>> saved_focus_;
+  WindowFocusId next_focus_id_ = 1;
 
   void RemoveDisplayProvider(GtkCssProvider*& provider, GdkDisplay*& display) {
     if (provider) {
@@ -1351,6 +1361,67 @@ void Window::Blur() {
 bool Window::IsFocused() const {
   return pimpl_->widget_ && GTK_IS_WINDOW(pimpl_->widget_) &&
          gtk_window_is_active(GTK_WINDOW(pimpl_->widget_)) != FALSE;
+}
+
+WindowFocusId Window::SaveFocus() {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
+    return IdAllocator::kInvalidId;
+  }
+  GtkWidget* focused = gtk_window_get_focus(GTK_WINDOW(pimpl_->widget_));
+  if (!focused || focused == pimpl_->widget_) {
+    return IdAllocator::kInvalidId;
+  }
+  WindowFocusId focus_id = pimpl_->next_focus_id_++;
+  if (focus_id == IdAllocator::kInvalidId) {
+    focus_id = pimpl_->next_focus_id_++;
+  }
+  auto slot = std::make_unique<GtkWidget*>(focused);
+  g_object_add_weak_pointer(G_OBJECT(focused), reinterpret_cast<gpointer*>(slot.get()));
+  pimpl_->saved_focus_[focus_id] = std::move(slot);
+  return focus_id;
+}
+
+void Window::ClearFocus() {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
+    return;
+  }
+  gtk_window_set_focus(GTK_WINDOW(pimpl_->widget_), nullptr);
+}
+
+bool Window::RestoreFocus(WindowFocusId focus_id) {
+  auto it = pimpl_->saved_focus_.find(focus_id);
+  if (it == pimpl_->saved_focus_.end()) {
+    return false;
+  }
+  auto slot = std::move(it->second);
+  pimpl_->saved_focus_.erase(it);
+  GtkWidget* target = slot ? *slot : nullptr;
+  if (target) {
+    g_object_remove_weak_pointer(G_OBJECT(target), reinterpret_cast<gpointer*>(slot.get()));
+  }
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_) || !target || !GTK_IS_WIDGET(target)) {
+    return false;
+  }
+  if (GTK_WIDGET(gtk_widget_get_root(target)) != pimpl_->widget_ ||
+      !gtk_widget_is_visible(target) || !gtk_widget_is_sensitive(target) ||
+      !gtk_widget_get_can_focus(target)) {
+    return false;
+  }
+  gtk_window_set_focus(GTK_WINDOW(pimpl_->widget_), target);
+  return gtk_window_get_focus(GTK_WINDOW(pimpl_->widget_)) == target;
+}
+
+bool Window::DiscardSavedFocus(WindowFocusId focus_id) {
+  auto it = pimpl_->saved_focus_.find(focus_id);
+  if (it == pimpl_->saved_focus_.end()) {
+    return false;
+  }
+  if (it->second && *it->second) {
+    g_object_remove_weak_pointer(G_OBJECT(*it->second),
+                                 reinterpret_cast<gpointer*>(it->second.get()));
+  }
+  pimpl_->saved_focus_.erase(it);
+  return true;
 }
 
 void Window::Show() {
@@ -3100,6 +3171,13 @@ class Window::Impl {
   }
 
   ~Impl() {
+    for (auto& entry : saved_focus_) {
+      if (entry.second && *entry.second) {
+        g_object_remove_weak_pointer(G_OBJECT(*entry.second),
+                                     reinterpret_cast<gpointer*>(entry.second.get()));
+      }
+    }
+    saved_focus_.clear();
     if (hints_refresh_source_) {
       g_source_remove(hints_refresh_source_);
     }
@@ -3113,6 +3191,9 @@ class Window::Impl {
     if (widget_)
       g_object_remove_weak_pointer(G_OBJECT(widget_), reinterpret_cast<gpointer*>(&widget_));
   }
+
+  std::unordered_map<WindowFocusId, std::unique_ptr<GtkWidget*>> saved_focus_;
+  WindowFocusId next_focus_id_ = 1;
 
   void ApplyGeometryHints() {
     if (widget_ && GTK_IS_WINDOW(widget_) && !hints_widget_) {
@@ -3704,6 +3785,67 @@ bool Window::IsFocused() const {
   if (!pimpl_->gdk_window_)
     return false;
   return gdk_window_get_state(pimpl_->gdk_window_) & GDK_WINDOW_STATE_FOCUSED;
+}
+
+WindowFocusId Window::SaveFocus() {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
+    return IdAllocator::kInvalidId;
+  }
+  GtkWidget* focused = gtk_window_get_focus(GTK_WINDOW(pimpl_->widget_));
+  if (!focused || focused == pimpl_->widget_) {
+    return IdAllocator::kInvalidId;
+  }
+  WindowFocusId focus_id = pimpl_->next_focus_id_++;
+  if (focus_id == IdAllocator::kInvalidId) {
+    focus_id = pimpl_->next_focus_id_++;
+  }
+  auto slot = std::make_unique<GtkWidget*>(focused);
+  g_object_add_weak_pointer(G_OBJECT(focused), reinterpret_cast<gpointer*>(slot.get()));
+  pimpl_->saved_focus_[focus_id] = std::move(slot);
+  return focus_id;
+}
+
+void Window::ClearFocus() {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
+    return;
+  }
+  gtk_window_set_focus(GTK_WINDOW(pimpl_->widget_), nullptr);
+}
+
+bool Window::RestoreFocus(WindowFocusId focus_id) {
+  auto it = pimpl_->saved_focus_.find(focus_id);
+  if (it == pimpl_->saved_focus_.end()) {
+    return false;
+  }
+  auto slot = std::move(it->second);
+  pimpl_->saved_focus_.erase(it);
+  GtkWidget* target = slot ? *slot : nullptr;
+  if (target) {
+    g_object_remove_weak_pointer(G_OBJECT(target), reinterpret_cast<gpointer*>(slot.get()));
+  }
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_) || !target || !GTK_IS_WIDGET(target)) {
+    return false;
+  }
+  if (gtk_widget_get_toplevel(target) != pimpl_->widget_ ||
+      !gtk_widget_is_visible(target) || !gtk_widget_is_sensitive(target) ||
+      !gtk_widget_get_can_focus(target)) {
+    return false;
+  }
+  gtk_window_set_focus(GTK_WINDOW(pimpl_->widget_), target);
+  return gtk_window_get_focus(GTK_WINDOW(pimpl_->widget_)) == target;
+}
+
+bool Window::DiscardSavedFocus(WindowFocusId focus_id) {
+  auto it = pimpl_->saved_focus_.find(focus_id);
+  if (it == pimpl_->saved_focus_.end()) {
+    return false;
+  }
+  if (it->second && *it->second) {
+    g_object_remove_weak_pointer(G_OBJECT(*it->second),
+                                 reinterpret_cast<gpointer*>(it->second.get()));
+  }
+  pimpl_->saved_focus_.erase(it);
+  return true;
 }
 
 // Present through GTK so both its iconify-on-map bookkeeping and the WM's
