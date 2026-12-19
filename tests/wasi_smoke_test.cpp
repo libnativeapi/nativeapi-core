@@ -26,6 +26,15 @@ int main() {
                   !LaunchAtLogin::IsSupported() && !NotificationManager::IsSupported() &&
                   !TrayManager::GetInstance().IsSupported(),
               "Desktop services must report unavailable");
+  Menu menu;
+  menu.AddItem(std::make_shared<MenuItem>("Open"));
+  ok &= check(!Menu::IsBackendSupported(MenuBackend::Native) &&
+                  !Menu::IsBackendSupported(MenuBackend::WinUI3) &&
+                  !menu.SetBackend(MenuBackend::Native) &&
+                  !menu.SetBackend(MenuBackend::WinUI3) &&
+                  menu.GetBackend() == MenuBackend::Native &&
+                  !menu.Open(PositioningStrategy::Absolute({10, 10})) && !menu.Close(),
+              "WASI menus must report all backends unsupported and fail to open");
   bool called = false;
   Clipboard::GetInstance().ReadText(
       [&](bool success, std::optional<std::string> text) { called = !success && !text; });
