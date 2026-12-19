@@ -1368,6 +1368,30 @@ struct XamlView::State {
     }
   }
 
+  ULONGLONG last_click_time = 0;
+  double last_click_x = 0.0;
+  double last_click_y = 0.0;
+  bool last_click_secondary = false;
+  int last_click_count = 0;
+
+  int NextClickCount(double rx, double ry, bool secondary) {
+    const ULONGLONG now = GetTickCount64();
+    const ULONGLONG max_interval = static_cast<ULONGLONG>(GetDoubleClickTime());
+    const bool within_time = last_click_time != 0 && (now - last_click_time) <= max_interval;
+    const bool within_dist =
+        std::fabs(rx - last_click_x) <= 4.0 && std::fabs(ry - last_click_y) <= 4.0;
+    if (within_time && within_dist && last_click_secondary == secondary) {
+      last_click_count = std::max(1, last_click_count) + 1;
+    } else {
+      last_click_count = 1;
+    }
+    last_click_time = now;
+    last_click_x = rx;
+    last_click_y = ry;
+    last_click_secondary = secondary;
+    return last_click_count;
+  }
+
   template <typename E>
   void Emit(const E& event) {
     // The listener may destroy the view: nothing may touch `this` afterwards.
@@ -2559,11 +2583,12 @@ void XamlView::StartListening() {
                             IInspectable const&, const X::Input::PointerRoutedEventArgs& args) {
         auto pt = root_point(args);
         const auto pos = pt.Position();
-        const ViewPointerEventKind kind = pt.Properties().IsRightButtonPressed()
-                                              ? ViewPointerEventKind::SecondaryDown
-                                              : ViewPointerEventKind::Down;
+        const bool secondary = pt.Properties().IsRightButtonPressed();
+        const int clicks = state->NextClickCount(pos.X, pos.Y, secondary);
+        const ViewPointerEventKind kind =
+            secondary ? ViewPointerEventKind::SecondaryDown : ViewPointerEventKind::Down;
         state->Emit(ViewPointerEvent(state->impl->id, kind, pos.X, pos.Y,
-                                     xaml_modifiers(args.KeyModifiers())));
+                                     xaml_modifiers(args.KeyModifiers()), clicks));
       };
       auto on_moved = [state, root_point, xaml_modifiers](
                           IInspectable const&, const X::Input::PointerRoutedEventArgs& args) {
@@ -2579,8 +2604,9 @@ void XamlView::StartListening() {
       auto on_released = [state, root_point, xaml_modifiers](
                              IInspectable const&, const X::Input::PointerRoutedEventArgs& args) {
         const auto pos = root_point(args).Position();
+        const int clicks = std::max(1, state->last_click_count);
         state->Emit(ViewPointerEvent(state->impl->id, ViewPointerEventKind::Up, pos.X, pos.Y,
-                                     xaml_modifiers(args.KeyModifiers())));
+                                     xaml_modifiers(args.KeyModifiers()), clicks));
       };
       auto on_canceled = [state, root_point, xaml_modifiers](
                              IInspectable const&, const X::Input::PointerRoutedEventArgs& args) {
@@ -2662,27 +2688,35 @@ void XamlView::StartListening() {
         s.root_key_down = s.element.PreviewKeyDown(
             winrt::auto_revoke,
             [state, current_key_modifiers](auto&&, const X::Input::KeyRoutedEventArgs& args) {
-              state->Emit(ViewKeyEvent(state->impl->id, static_cast<int>(args.Key()), true,
-                                       current_key_modifiers(), ""));
+              if (state->impl->EmitKeyEvent(static_cast<int>(args.Key()), true,
+                                            current_key_modifiers(), "", true)) {
+                args.Handled(true);
+              }
             });
         s.root_key_up = s.element.PreviewKeyUp(
             winrt::auto_revoke,
             [state, current_key_modifiers](auto&&, const X::Input::KeyRoutedEventArgs& args) {
-              state->Emit(ViewKeyEvent(state->impl->id, static_cast<int>(args.Key()), false,
-                                       current_key_modifiers(), ""));
+              if (state->impl->EmitKeyEvent(static_cast<int>(args.Key()), false,
+                                            current_key_modifiers(), "", true)) {
+                args.Handled(true);
+              }
             });
       } else {
         s.raw_key_down = s.element.KeyDown(
             winrt::auto_revoke,
             [state, current_key_modifiers](auto&&, const X::Input::KeyRoutedEventArgs& args) {
-              state->Emit(ViewKeyEvent(state->impl->id, static_cast<int>(args.Key()), true,
-                                       current_key_modifiers(), ""));
+              if (state->impl->EmitKeyEvent(static_cast<int>(args.Key()), true,
+                                            current_key_modifiers(), "", true)) {
+                args.Handled(true);
+              }
             });
         s.raw_key_up = s.element.KeyUp(
             winrt::auto_revoke,
             [state, current_key_modifiers](auto&&, const X::Input::KeyRoutedEventArgs& args) {
-              state->Emit(ViewKeyEvent(state->impl->id, static_cast<int>(args.Key()), false,
-                                       current_key_modifiers(), ""));
+              if (state->impl->EmitKeyEvent(static_cast<int>(args.Key()), false,
+                                            current_key_modifiers(), "", true)) {
+                args.Handled(true);
+              }
             });
       }
     }
