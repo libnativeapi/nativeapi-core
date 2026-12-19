@@ -29,12 +29,6 @@ extern "C" {
 #endif
 
 typedef enum {
-  NATIVE_BRIGHTNESS_SYSTEM = 0,
-  NATIVE_BRIGHTNESS_LIGHT = 1,
-  NATIVE_BRIGHTNESS_DARK = 2,
-} native_brightness_t;
-
-typedef enum {
   NATIVE_LOG_LEVEL_OFF = 0,
   NATIVE_LOG_LEVEL_ERROR = 1,
   NATIVE_LOG_LEVEL_WARNING = 2,
@@ -212,36 +206,8 @@ void free_c_application_event(native_application_event_t* value);
 
 // Conversion helpers between these C types and their C++ originals.
 
-inline native_brightness_t to_c_brightness(nativeapi::Brightness value);
-inline nativeapi::Brightness to_cpp_brightness(native_brightness_t value);
 inline native_log_level_t to_c_log_level(nativeapi::LogLevel value);
 inline nativeapi::LogLevel to_cpp_log_level(native_log_level_t value);
-
-inline native_brightness_t to_c_brightness(nativeapi::Brightness value) {
-  switch (value) {
-    case nativeapi::Brightness::System:
-      return NATIVE_BRIGHTNESS_SYSTEM;
-    case nativeapi::Brightness::Light:
-      return NATIVE_BRIGHTNESS_LIGHT;
-    case nativeapi::Brightness::Dark:
-      return NATIVE_BRIGHTNESS_DARK;
-    default:
-      return NATIVE_BRIGHTNESS_SYSTEM;
-  }
-}
-
-inline nativeapi::Brightness to_cpp_brightness(native_brightness_t value) {
-  switch (value) {
-    case NATIVE_BRIGHTNESS_SYSTEM:
-      return nativeapi::Brightness::System;
-    case NATIVE_BRIGHTNESS_LIGHT:
-      return nativeapi::Brightness::Light;
-    case NATIVE_BRIGHTNESS_DARK:
-      return nativeapi::Brightness::Dark;
-    default:
-      return static_cast<nativeapi::Brightness>(value);
-  }
-}
 
 inline native_log_level_t to_c_log_level(nativeapi::LogLevel value) {
   switch (value) {

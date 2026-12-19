@@ -67,6 +67,22 @@ class WindowEvent : public Event {
 };
 
 /**
+ * @brief Light or dark appearance for the application or an individual window.
+ *
+ * Passed to Application::SetBrightness() and Window::SetBrightness() to
+ * override the appearance the operating system would otherwise apply, and
+ * returned by Application::GetSystemBrightness() and Window::GetBrightness().
+ */
+enum class Brightness {
+  /** Follow the inherited or operating system appearance setting, or unknown. */
+  System,
+  /** Always use the light appearance. */
+  Light,
+  /** Always use the dark appearance. */
+  Dark
+};
+
+/**
  * @brief Title bar style options for windows.
  *
  * Defines how a window's title bar should be displayed. This affects the
@@ -1875,6 +1891,74 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
    * @see SetVisualEffect() for platform availability.
    */
   static bool IsVisualEffectSupported(VisualEffect effect);
+
+  /**
+   * @brief Sets or clears a per-window light or dark appearance override.
+   *
+   * Overrides take precedence in the following order:
+   * 1. Per-window override (Window::SetBrightness() set to Light or Dark)
+   * 2. Application-level override (Application::SetBrightness() set to Light or Dark)
+   * 3. Operating system appearance (when both window and application are Brightness::System)
+   *
+   * Passing Brightness::System clears any per-window override so the window
+   * resumes following the application-level override or the operating system
+   * appearance, including subsequent system theme changes.
+   *
+   * @param brightness Brightness::Light or Brightness::Dark to force that
+   *                   appearance on this window, or Brightness::System to clear
+   *                   the per-window override.
+   * @return true if the appearance override was applied or cleared; false if
+   *         per-window brightness is unsupported, the window is invalid or
+   *         closed, or the window is an OS status-bar host window
+   *         (IsStatusBarWindow() == true).
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Sets NSWindow.appearance (Aqua, DarkAqua, or nil to inherit); rejects NSStatusBarWindow hosts
+   * - Windows: ✅ Fully supported - Applies DWMWA_USE_IMMERSIVE_DARK_MODE per HWND and preserves overrides across Application::SetBrightness() and system theme changes
+   * - Linux: ⚠️ Partial - Records per-window override and toggles nativeapi-brightness-dark / nativeapi-brightness-light CSS classes on the GTK window; compositor chrome may still follow desktop theme
+   * - Android: ❌ Not applicable - Always returns false
+   * - iOS: ❌ Not applicable - Always returns false
+   * - OpenHarmony: ❌ Not applicable - Always returns false
+   */
+  bool SetBrightness(Brightness brightness);
+
+  /**
+   * @brief Gets this window's per-window light or dark appearance override.
+   * @return Brightness::Light or Brightness::Dark when a per-window override is
+   *         active, or Brightness::System when inheriting from the application
+   *         and system appearance (or when the window is invalid/closed).
+   * @see SetBrightness() for platform availability.
+   */
+  Brightness GetBrightness() const;
+
+  /**
+   * @brief Checks whether per-window light/dark appearance overrides are
+   * supported on this platform.
+   * @return true if SetBrightness() is supported on the current platform; false
+   *         otherwise.
+   * @see SetBrightness() for platform availability.
+   */
+  static bool IsBrightnessSupported();
+
+  /**
+   * @brief Checks if this window is an OS-managed status-bar host window.
+   *
+   * On macOS, menu-bar status items (tray icons) are backed by internal
+   * NSStatusBarWindow instances that appear in WindowManager::GetAll(). Callers
+   * batch-applying window themes or policies can check this predicate to skip
+   * status-bar hosts so menu-bar icons keep following the system appearance.
+   *
+   * @return true if this window backs an OS status-bar item; false otherwise.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Returns true for AppKit NSStatusBarWindow instances
+   * - Windows: ❌ Not applicable - Tray icons do not appear as top-level windows; always returns false
+   * - Linux: ❌ Not applicable - Status items do not appear as top-level windows; always returns false
+   * - Android: ❌ Not applicable - Always returns false
+   * - iOS: ❌ Not applicable - Always returns false
+   * - OpenHarmony: ❌ Not applicable - Always returns false
+   */
+  bool IsStatusBarWindow() const;
 
   /**
    * @brief Sets a polygonal visible region, or restores the rectangle with nullptr.

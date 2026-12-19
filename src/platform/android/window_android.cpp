@@ -434,6 +434,22 @@ bool Window::IsVisualEffectSupported(VisualEffect effect) {
   return effect == VisualEffect::None;
 }
 
+bool Window::SetBrightness(Brightness /*brightness*/) {
+  return false;
+}
+
+Brightness Window::GetBrightness() const {
+  return Brightness::System;
+}
+
+bool Window::IsBrightnessSupported() {
+  return false;
+}
+
+bool Window::IsStatusBarWindow() const {
+  return false;
+}
+
 void Window::SetBackgroundColor(const Color& color) {
 }
 

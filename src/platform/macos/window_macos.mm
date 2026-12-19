@@ -1856,6 +1856,72 @@ bool Window::IsVisualEffectSupported(VisualEffect effect) {
   return true;
 }
 
+bool Window::IsStatusBarWindow() const {
+  if (!pimpl_ || !pimpl_->ns_window_) {
+    return false;
+  }
+  Class status_bar_cls = NSClassFromString(@"NSStatusBarWindow");
+  if (status_bar_cls && [pimpl_->ns_window_ isKindOfClass:status_bar_cls]) {
+    return true;
+  }
+  return [NSStringFromClass([pimpl_->ns_window_ class]) isEqualToString:@"NSStatusBarWindow"];
+}
+
+bool Window::IsBrightnessSupported() {
+  if (@available(macOS 10.14, *)) {
+    return true;
+  }
+  return false;
+}
+
+bool Window::SetBrightness(Brightness brightness) {
+  if (!pimpl_ || !pimpl_->ns_window_) {
+    return false;
+  }
+  if (IsStatusBarWindow()) {
+    return false;
+  }
+  if (@available(macOS 10.14, *)) {
+    NSAppearance* appearance = nil;
+    switch (brightness) {
+      case Brightness::Light:
+        appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+        break;
+      case Brightness::Dark:
+        appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        break;
+      case Brightness::System:
+      default:
+        appearance = nil;  // Inherit from NSApp.appearance / system.
+        break;
+    }
+    pimpl_->ns_window_.appearance = appearance;
+    return true;
+  }
+  return brightness != Brightness::Dark;
+}
+
+Brightness Window::GetBrightness() const {
+  if (!pimpl_ || !pimpl_->ns_window_) {
+    return Brightness::System;
+  }
+  if (@available(macOS 10.14, *)) {
+    NSAppearance* appearance = pimpl_->ns_window_.appearance;
+    if (!appearance) {
+      return Brightness::System;
+    }
+    NSAppearanceName match =
+        [appearance bestMatchFromAppearancesWithNames:@[
+          NSAppearanceNameAqua, NSAppearanceNameDarkAqua
+        ]];
+    if ([match isEqualToString:NSAppearanceNameDarkAqua]) {
+      return Brightness::Dark;
+    }
+    return Brightness::Light;
+  }
+  return Brightness::System;
+}
+
 void Window::SetBackgroundColor(const Color& color) {
   NSColor* nsColor = [NSColor colorWithRed:color.r / 255.0
                                      green:color.g / 255.0

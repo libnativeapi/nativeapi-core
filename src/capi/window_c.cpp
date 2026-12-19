@@ -1796,6 +1796,66 @@ bool native_window_is_visual_effect_supported(native_visual_effect_t effect) {
   }
 }
 
+bool native_window_set_brightness(native_window_t window, native_brightness_t brightness) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->SetBrightness(to_cpp_brightness(brightness));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_brightness: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_brightness: unexpected exception");
+    return false;
+  }
+}
+
+native_brightness_t native_window_get_brightness(native_window_t window) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    return (native_brightness_t)NATIVE_BRIGHTNESS_SYSTEM;
+  }
+  try {
+    return to_c_brightness(self->GetBrightness());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_brightness: unexpected exception: " << e.what());
+    return (native_brightness_t)NATIVE_BRIGHTNESS_SYSTEM;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_brightness: unexpected exception");
+    return (native_brightness_t)NATIVE_BRIGHTNESS_SYSTEM;
+  }
+}
+
+bool native_window_is_brightness_supported(void) {
+  try {
+    return nativeapi::Window::IsBrightnessSupported();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_brightness_supported: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_brightness_supported: unexpected exception");
+    return false;
+  }
+}
+
+bool native_window_is_status_bar_window(native_window_t window) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->IsStatusBarWindow();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_status_bar_window: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_status_bar_window: unexpected exception");
+    return false;
+  }
+}
+
 bool native_window_set_shape(native_window_t window, native_window_shape_t shape) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
   if (!self) {
