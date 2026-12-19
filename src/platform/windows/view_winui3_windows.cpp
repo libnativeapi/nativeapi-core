@@ -1381,7 +1381,7 @@ struct XamlView::State {
     const bool within_dist =
         std::fabs(rx - last_click_x) <= 4.0 && std::fabs(ry - last_click_y) <= 4.0;
     if (within_time && within_dist && last_click_secondary == secondary) {
-      last_click_count = std::max(1, last_click_count) + 1;
+      last_click_count = (std::max)(1, last_click_count) + 1;
     } else {
       last_click_count = 1;
     }
@@ -2604,7 +2604,7 @@ void XamlView::StartListening() {
       auto on_released = [state, root_point, xaml_modifiers](
                              IInspectable const&, const X::Input::PointerRoutedEventArgs& args) {
         const auto pos = root_point(args).Position();
-        const int clicks = std::max(1, state->last_click_count);
+        const int clicks = (std::max)(1, state->last_click_count);
         state->Emit(ViewPointerEvent(state->impl->id, ViewPointerEventKind::Up, pos.X, pos.Y,
                                      xaml_modifiers(args.KeyModifiers()), clicks));
       };

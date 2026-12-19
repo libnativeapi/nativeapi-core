@@ -1211,7 +1211,7 @@ int NextWin32ClickCount(ViewInternal::Impl::Platform& platform,
   const bool within_dist =
       std::fabs(rx - platform.last_click_x) <= 4.0 && std::fabs(ry - platform.last_click_y) <= 4.0;
   if (within_time && within_dist && platform.last_click_secondary == secondary) {
-    platform.last_click_count = std::max(1, platform.last_click_count) + 1;
+    platform.last_click_count = (std::max)(1, platform.last_click_count) + 1;
   } else {
     platform.last_click_count = 1;
   }
@@ -1332,7 +1332,7 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
           if (was_captured && GetCapture() == hwnd) {
             ReleaseCapture();
           }
-          const int clicks = std::max(1, target->platform->last_click_count);
+          const int clicks = (std::max)(1, target->platform->last_click_count);
           target->Emit(
               ViewPointerEvent(target->id, ViewPointerEventKind::Up, rx, ry, mods, clicks));
         }
