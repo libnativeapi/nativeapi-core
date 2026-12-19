@@ -28,6 +28,7 @@ class View;
 /// Plain container with a top-left origin, so subview frames need no flipping.
 @interface NativeApiContainerView : NSView
 @property(nonatomic, assign) BOOL hitTestVisible;
+@property(nonatomic, strong) NSCursor* nativeCursor;
 @end
 
 /// Text fields that report focus themselves. The delegate's begin / end editing
@@ -35,9 +36,17 @@ class View;
 /// field becomes first responder, and leaves when its field editor ends.
 @interface NativeApiTextField : NSTextField
 @property(nonatomic, assign) BOOL hitTestVisible;
+@property(nonatomic, strong) NSCursor* nativeCursor;
 @end
 @interface NativeApiSecureTextField : NSSecureTextField
 @property(nonatomic, assign) BOOL hitTestVisible;
+@property(nonatomic, strong) NSCursor* nativeCursor;
+@end
+
+/// Receives cursorUpdate: for views that are not custom subclasses (buttons,
+/// image views, or borrowed root NSViews).
+@interface NativeApiCursorTracker : NSObject
+@property(nonatomic, assign) nativeapi::ViewInternal::Impl* impl;
 @end
 
 namespace nativeapi {
@@ -51,6 +60,8 @@ struct View::Impl::Platform {
   NativeApiViewBridge* bridge = nil;
   NSObject* frame_observer = nil;
   ::id input_monitor = nil;
+  NSTrackingArea* cursor_tracking_area = nil;
+  NativeApiCursorTracker* cursor_tracker = nil;
   bool pointer_inside = false;
   bool pointer_captured = false;
   bool listening = false;
@@ -79,6 +90,7 @@ struct View::Impl::Platform {
   void UnhookControl();
   void InstallInputMonitor();
   void RemoveInputMonitor();
+  void RemoveCursorTracking();
   void ApplyTransform();
   void ApplyVisualProperties();
 };

@@ -64,6 +64,7 @@ void View::Impl::SetNativeCornerRadius(double) {}
 void View::Impl::SetNativeOpacity(double) {}
 void View::Impl::SetNativeClipToBounds(bool) {}
 void View::Impl::SetNativeHitTestVisible(bool) {}
+void View::Impl::SetNativeCursor(ViewCursor) {}
 void View::Impl::SetNativeShadow(bool, Color, double, double, double) {}
 void View::Impl::SetNativeTransform(double, double, double) {}
 

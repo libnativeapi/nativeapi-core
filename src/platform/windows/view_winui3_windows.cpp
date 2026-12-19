@@ -2340,6 +2340,51 @@ void XamlView::SetHitTestVisible(bool is_hit_test_visible) {
   });
 }
 
+void XamlView::SetCursor(ViewCursor cursor) {
+  auto& s = *state_;
+  Guard("SetCursor", [&] {
+    if (!s.element) return;
+    auto protected_el = s.element.try_as<xaml::IUIElementProtected>();
+    if (!protected_el) return;
+    if (cursor == ViewCursor::Inherit) {
+      protected_el.ProtectedCursor(nullptr);
+      return;
+    }
+    using winrt::Microsoft::UI::Input::InputSystemCursor;
+    using winrt::Microsoft::UI::Input::InputSystemCursorShape;
+    InputSystemCursorShape shape = InputSystemCursorShape::Arrow;
+    switch (cursor) {
+      case ViewCursor::Default:
+        shape = InputSystemCursorShape::Arrow;
+        break;
+      case ViewCursor::Pointer:
+      case ViewCursor::Grab:
+      case ViewCursor::Grabbing:
+        shape = InputSystemCursorShape::Hand;
+        break;
+      case ViewCursor::Text:
+        shape = InputSystemCursorShape::IBeam;
+        break;
+      case ViewCursor::Crosshair:
+        shape = InputSystemCursorShape::Cross;
+        break;
+      case ViewCursor::ResizeHorizontal:
+        shape = InputSystemCursorShape::SizeWestEast;
+        break;
+      case ViewCursor::ResizeVertical:
+        shape = InputSystemCursorShape::SizeNorthSouth;
+        break;
+      case ViewCursor::NotAllowed:
+        shape = InputSystemCursorShape::UniversalNo;
+        break;
+      case ViewCursor::Inherit:
+      default:
+        break;
+    }
+    protected_el.ProtectedCursor(InputSystemCursor::Create(shape));
+  });
+}
+
 void XamlView::SetShadow(bool has_shadow, Color color, double radius, double offset_x,
                          double offset_y) {
   auto& s = *state_;

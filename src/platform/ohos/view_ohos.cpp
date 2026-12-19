@@ -569,6 +569,7 @@ void View::Impl::SetNativeHitTestVisible(bool is_hit_test_visible) {
             is_hit_test_visible ? ARKUI_HIT_TEST_MODE_DEFAULT : ARKUI_HIT_TEST_MODE_NONE);
 }
 void View::Impl::SetNativeShadow(bool, Color, double, double, double) {}
+void View::Impl::SetNativeCursor(ViewCursor) {}
 void View::Impl::SetNativeTransform(double sx, double sy, double deg) {
   if (!Main() || !native)
     return;

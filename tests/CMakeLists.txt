@@ -109,6 +109,11 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NA
   target_link_libraries(canvas_view_test PRIVATE nativeapi)
   add_test(NAME canvas_view_test COMMAND canvas_view_test)
   set_tests_properties(canvas_view_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
+
+  add_executable(view_cursor_test view_cursor_test.cpp)
+  target_link_libraries(view_cursor_test PRIVATE nativeapi)
+  add_test(NAME view_cursor_test COMMAND view_cursor_test)
+  set_tests_properties(view_cursor_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
 endif()
 
 # Plain arithmetic behind the Windows screen coordinates; runs everywhere.

@@ -90,6 +90,35 @@ enum class TextAlignment {
 };
 
 /**
+ * @brief Mouse cursor shape associated with a View.
+ *
+ * Inherit defers to the enclosing parent view's cursor (or the platform
+ * default arrow when no ancestor specifies a cursor).
+ */
+enum class ViewCursor {
+  /** Inherit the parent view's cursor, or use the platform default. The default. */
+  Inherit,
+  /** Standard pointing arrow cursor. */
+  Default,
+  /** Interactive pointing hand (link / clickable control). */
+  Pointer,
+  /** Text I-beam insertion cursor. */
+  Text,
+  /** Crosshair selection cursor. */
+  Crosshair,
+  /** Open hand (grabbable). */
+  Grab,
+  /** Closed hand (actively dragging). */
+  Grabbing,
+  /** Horizontal resize cursor (left-right, e.g. vertical split divider). */
+  ResizeHorizontal,
+  /** Vertical resize cursor (up-down, e.g. horizontal split divider). */
+  ResizeVertical,
+  /** Action not allowed / forbidden cursor. */
+  NotAllowed
+};
+
+/**
  * @brief A UTF-16 code-unit selection or caret range inside a TextField.
  *
  * `start` is the zero-based offset from the beginning of the text and `length`
@@ -1177,6 +1206,35 @@ class View : public EventEmitter<ViewEvent>,
    * @return The text set by SetTooltip(), or std::nullopt.
    */
   std::optional<std::string> GetTooltip() const;
+
+  /**
+   * @brief Sets the mouse cursor shown while the pointer is over this view.
+   *
+   * Pass ViewCursor::Inherit to clear this view's cursor override and fall back
+   * to the nearest ancestor view's cursor (or the platform default). Moving
+   * between nested views activates the innermost non-Inherit cursor; hiding,
+   * detaching, or destroying a view or closing its window invalidates cursor
+   * regions so no stale cursor override remains.
+   *
+   * @param cursor The cursor shape to display over this view.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - AppKit cursor rects and cursorUpdate tracking
+   * - Windows: ✅ Fully supported - Win32 WM_SETCURSOR and WinUI 3 ProtectedCursor
+   * - Linux: ✅ Fully supported - GTK 4 widget cursor and GTK 3 GdkWindow cursor
+   * - Android: ❌ Not applicable - Views are unsupported
+   * - iOS: ❌ Not applicable - Views are unsupported
+   * - OpenHarmony: ❌ Not applicable - Stored only without changing the pointer cursor
+   */
+  void SetCursor(ViewCursor cursor);
+
+  /**
+   * @brief Gets the mouse cursor configured on this view.
+   *
+   * @return The cursor set by SetCursor(), or ViewCursor::Inherit by default.
+   * @see SetCursor() for platform availability.
+   */
+  ViewCursor GetCursor() const;
 
   /**
    * @brief Sets the accessible name announced by assistive technologies.
