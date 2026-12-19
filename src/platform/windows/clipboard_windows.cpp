@@ -539,4 +539,80 @@ void Clipboard::Impl::Stop() {
     RemoveClipboardFormatListener(platform->window);
   monitoring = false;
 }
+
+// ---------------------------------------------------------------------------
+// ClipboardScope (Windows in-process isolated store)
+// ---------------------------------------------------------------------------
+
+struct ClipboardScope::Impl::Platform {
+  std::unique_ptr<clipboard_internal::MemoryScopeState> state;
+};
+
+ClipboardScope::Impl::Impl() : platform(std::make_unique<Platform>()) {}
+ClipboardScope::Impl::~Impl() {
+  Release();
+}
+bool ClipboardScope::IsSupported() {
+  return true;
+}
+std::unique_ptr<ClipboardScope::Impl> ClipboardScope::Impl::CreateUnique() {
+  auto impl = std::make_unique<ClipboardScope::Impl>();
+  impl->platform->state = clipboard_internal::CreateUniqueMemoryScope();
+  return impl;
+}
+std::unique_ptr<ClipboardScope::Impl> ClipboardScope::Impl::FromName(const std::string& name) {
+  auto impl = std::make_unique<ClipboardScope::Impl>();
+  impl->platform->state = clipboard_internal::OpenNamedMemoryScope(name);
+  return impl;
+}
+std::string ClipboardScope::Impl::GetName() const {
+  return (platform->state && !platform->state->released) ? platform->state->name : std::string{};
+}
+bool ClipboardScope::Impl::IsUnique() const {
+  return platform->state && platform->state->is_unique;
+}
+bool ClipboardScope::Impl::IsReleased() const {
+  return !platform->state || platform->state->released;
+}
+void ClipboardScope::Impl::Release() {
+  clipboard_internal::ReleaseMemoryScope(platform->state.get(), this);
+  monitoring = false;
+}
+void ClipboardScope::Impl::Read(unsigned mask, std::function<void(bool, ClipboardData)> callback) {
+  clipboard_internal::ReadMemoryScope(platform->state.get(), mask, std::move(callback));
+}
+void ClipboardScope::Impl::ReadCustomFormatBase64(
+    const std::string& format,
+    std::function<void(bool, std::optional<std::string>)> callback) {
+  clipboard_internal::ReadMemoryScopeCustomFormatBase64(platform->state.get(), format,
+                                                        std::move(callback));
+}
+bool ClipboardScope::Impl::Write(const ClipboardData& data) {
+  return clipboard_internal::WriteMemoryScope(platform->state.get(), data);
+}
+bool ClipboardScope::Impl::WriteCustomFormatBase64(const std::string& format,
+                                                   const std::string& base64_data) {
+  return clipboard_internal::WriteMemoryScopeCustomFormatBase64(platform->state.get(), format,
+                                                                base64_data);
+}
+int64_t ClipboardScope::Impl::GetChangeCount() const {
+  return clipboard_internal::GetMemoryScopeChangeCount(platform->state.get());
+}
+bool ClipboardScope::Impl::IsConcealed() const {
+  return false;
+}
+bool ClipboardScope::Impl::HasFormat(ClipboardReadFormat format) const {
+  return clipboard_internal::HasMemoryScopeFormat(platform->state.get(), format);
+}
+bool ClipboardScope::Impl::HasCustomFormat(const std::string& format) const {
+  return clipboard_internal::HasMemoryScopeCustomFormat(platform->state.get(), format);
+}
+bool ClipboardScope::Impl::Start() {
+  return clipboard_internal::StartMemoryScopeMonitoring(platform->state.get(), this,
+                                                        [this] { Changed(); });
+}
+void ClipboardScope::Impl::Stop() {
+  clipboard_internal::StopMemoryScopeMonitoring(platform->state.get(), this);
+  monitoring = false;
+}
 }  // namespace nativeapi
