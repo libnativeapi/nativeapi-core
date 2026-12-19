@@ -2,6 +2,9 @@
 #include <iostream>
 #include <memory>
 #include "nativeapi.h"
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__)
+#include "gtk_test_compat.h"
+#endif
 
 namespace {
 bool Check(bool condition, const char* message) {
@@ -11,13 +14,15 @@ bool Check(bool condition, const char* message) {
 }
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
   using namespace nativeapi;
   const auto invalid_backend = static_cast<MenuBackend>(100);
   bool ok = Check(!Menu::IsBackendSupported(invalid_backend),
                   "Invalid menu backend must not be reported as supported");
 
 #if defined(__wasi__)
+  (void)argc;
+  (void)argv;
   ok &= Check(!Menu::IsBackendSupported(MenuBackend::Native),
               "WASI must report MenuBackend::Native unsupported");
   ok &= Check(!Menu::IsBackendSupported(MenuBackend::WinUI3),
@@ -45,10 +50,11 @@ int main() {
 #endif
 
 #if defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__)
-  const bool has_display =
-      std::getenv("DISPLAY") != nullptr || std::getenv("WAYLAND_DISPLAY") != nullptr;
-  if (!has_display)
+  if (!GtkTestInit(&argc, &argv))
     return ok ? 0 : 1;
+#else
+  (void)argc;
+  (void)argv;
 #endif
 
   Menu menu;
