@@ -2,10 +2,15 @@
 #include <memory>
 #include <stdexcept>
 
+#include "../src/application.h"
 #include "../src/capi/view_c.h"
 #include "../src/view.h"
 #include "../src/view_impl.h"
 #include "../src/window.h"
+
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "gtk_test_compat.h"
+#endif
 
 namespace {
 
@@ -16,9 +21,19 @@ void Check(bool value, const char* message) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
   try {
     using namespace nativeapi;
+
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (!GtkTestInit(&argc, &argv)) {
+      return 77;
+    }
+#else
+    (void)argc;
+    (void)argv;
+#endif
+    Application::GetInstance();
 
     if (!View::IsSupported()) {
       return 77;
