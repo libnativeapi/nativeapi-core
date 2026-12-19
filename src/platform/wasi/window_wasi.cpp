@@ -221,6 +221,9 @@ bool Window::IsFocused() const {
   auto id = GetId();
   return id && id == wasi::Host().focused;
 }
+bool Window::IsTextComposing() const {
+  return false;
+}
 void Window::Show() {
   auto id = GetId();
   ShowInactive();

@@ -525,6 +525,37 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
    */
   bool IsFocused() const;
 
+  /**
+   * @brief Checks if the window's currently focused text input has active IME composition.
+   *
+   * Inspects the native control or host editor that currently holds keyboard
+   * focus within this window and reports whether an input method editor (IME)
+   * has active uncommitted marked text. Call this synchronously inside a key
+   * or submit handler to distinguish confirming an IME candidate from
+   * submitting the editor's content.
+   *
+   * Returns false when the window has no focused text editor, when the focused
+   * control does not participate in IME composition, or after composition is
+   * committed or cancelled.
+   *
+   * @return true if the window's focused text input is currently composing,
+   *         false otherwise
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Queries `hasMarkedText` on the window's
+   *   `firstResponder` (or its active field editor) when it conforms to
+   *   `NSTextInputClient`.
+   * - Windows: ✅ Fully supported - Queries `ImmGetCompositionStringW`
+   *   (`GCS_COMPSTR`) on the focused child `HWND` belonging to this window.
+   * - Linux: ⚠️ Partial - GTK 3 compares the focused `GtkEntry` layout text
+   *   against its committed text; GTK 4 returns false because arbitrary host
+   *   widgets do not expose preedit state publicly.
+   * - Android: ❌ Not applicable - Always returns false.
+   * - iOS: ❌ Not applicable - Always returns false.
+   * - OpenHarmony: ❌ Not applicable - Always returns false.
+   */
+  bool IsTextComposing() const;
+
   // === Visibility Management ===
 
   /**
