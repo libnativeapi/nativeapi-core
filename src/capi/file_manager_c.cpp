@@ -54,3 +54,27 @@ bool native_file_manager_open_path(const char* path) {
   }
 }
 
+char* native_file_manager_get_user_config_directory(void) {
+  try {
+    return to_c_str(nativeapi::FileManager::GetInstance().GetUserConfigDirectory());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_manager_get_user_config_directory: unexpected exception: " << e.what());
+    return nullptr;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_manager_get_user_config_directory: unexpected exception");
+    return nullptr;
+  }
+}
+
+char* native_file_manager_get_user_state_directory(void) {
+  try {
+    return to_c_str(nativeapi::FileManager::GetInstance().GetUserStateDirectory());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_manager_get_user_state_directory: unexpected exception: " << e.what());
+    return nullptr;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_manager_get_user_state_directory: unexpected exception");
+    return nullptr;
+  }
+}
+

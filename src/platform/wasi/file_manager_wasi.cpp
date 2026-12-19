@@ -14,6 +14,8 @@ class UnsupportedFileManagerImpl final : public FileManager::Impl {
     (void)path;
     return false;
   }
+  std::string GetUserConfigDirectory() const override { return {}; }
+  std::string GetUserStateDirectory() const override { return {}; }
 };
 
 }  // namespace

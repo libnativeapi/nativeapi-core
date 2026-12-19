@@ -29,6 +29,14 @@ bool native_file_manager_reveal(const char* path);
 FFI_PLUGIN_EXPORT
 bool native_file_manager_open_path(const char* path);
 
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_file_manager_get_user_config_directory(void);
+
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_file_manager_get_user_state_directory(void);
+
 #ifdef __cplusplus
 }
 #endif
