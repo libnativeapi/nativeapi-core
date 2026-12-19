@@ -25,18 +25,18 @@ ControlSizingMetrics MakeScaledTier(ControlSize tier,
   return m;
 }
 
-void OnGtkTypographySettingChanged(GObject*, GParamSpec*, gpointer data) {
-  if (auto* impl = static_cast<SystemTypography::Impl*>(data)) {
-    impl->NotifyPlatformChanged();
-  }
-}
-
 }  // namespace
 
 struct SystemTypography::Impl::Platform {
   GtkSettings* settings = nullptr;
   gulong font_signal_id = 0;
   gulong dpi_signal_id = 0;
+
+  static void OnSettingChanged(GObject*, GParamSpec*, gpointer data) {
+    if (auto* impl = static_cast<SystemTypography::Impl*>(data)) {
+      impl->NotifyPlatformChanged();
+    }
+  }
 
   void Disconnect() {
     if (settings && G_IS_OBJECT(settings)) {
@@ -156,9 +156,9 @@ void SystemTypography::Impl::StartNativeListening() {
   if (GtkSettings* settings = gtk_settings_get_default()) {
     platform->settings = settings;
     platform->font_signal_id = g_signal_connect(
-        settings, "notify::gtk-font-name", G_CALLBACK(OnGtkTypographySettingChanged), this);
+        settings, "notify::gtk-font-name", G_CALLBACK(&Platform::OnSettingChanged), this);
     platform->dpi_signal_id = g_signal_connect(
-        settings, "notify::gtk-xft-dpi", G_CALLBACK(OnGtkTypographySettingChanged), this);
+        settings, "notify::gtk-xft-dpi", G_CALLBACK(&Platform::OnSettingChanged), this);
   }
 }
 
