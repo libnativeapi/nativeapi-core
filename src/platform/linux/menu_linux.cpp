@@ -457,9 +457,6 @@ void MenuItem::SetAccelerator(const std::optional<KeyboardAccelerator>& accelera
 
 KeyboardAccelerator MenuItem::GetAccelerator() const { return pimpl_->accelerator_; }
 
-bool MenuItem::SetRole(MenuItemRole role) { return role == MenuItemRole::None; }
-MenuItemRole MenuItem::GetRole() const { return MenuItemRole::None; }
-
 void MenuItem::SetEnabled(bool enabled) {
   pimpl_->enabled_ = enabled;
   auto& map = BoundActionsMap();
@@ -1826,5 +1823,8 @@ void* Menu::GetNativeObjectInternal() const {
 }
 
 #endif
+
+bool MenuItem::SetRole(MenuItemRole role) { return role == MenuItemRole::None; }
+MenuItemRole MenuItem::GetRole() const { return MenuItemRole::None; }
 
 }  // namespace nativeapi
