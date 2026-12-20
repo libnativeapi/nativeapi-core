@@ -26,6 +26,11 @@ typedef enum {
   NATIVE_ACCESSIBILITY_PREFERENCE_STATE_ENABLED = 2,
 } native_accessibility_preference_state_t;
 
+typedef enum {
+  NATIVE_ACCESSIBILITY_ANNOUNCEMENT_PRIORITY_NORMAL = 0,
+  NATIVE_ACCESSIBILITY_ANNOUNCEMENT_PRIORITY_HIGH = 1,
+} native_accessibility_announcement_priority_t;
+
 typedef struct {
   native_accessibility_preference_state_t increase_contrast;
   native_accessibility_preference_state_t reduce_transparency;
@@ -71,6 +76,12 @@ bool native_accessibility_manager_is_display_preferences_supported(void);
 FFI_PLUGIN_EXPORT
 native_accessibility_display_preferences_t native_accessibility_manager_get_display_preferences(void);
 
+FFI_PLUGIN_EXPORT
+bool native_accessibility_manager_is_announcement_supported(void);
+
+FFI_PLUGIN_EXPORT
+bool native_accessibility_manager_announce(const char* message, native_accessibility_announcement_priority_t priority);
+
 /// Registers @p callback for every AccessibilityEvent this AccessibilityManager emits.
 /// @return the listener id, or NATIVE_INVALID_LISTENER_ID on failure.
 FFI_PLUGIN_EXPORT
@@ -112,6 +123,8 @@ void free_c_accessibility_event(native_accessibility_event_t* value);
 
 inline native_accessibility_preference_state_t to_c_accessibility_preference_state(nativeapi::AccessibilityPreferenceState value);
 inline nativeapi::AccessibilityPreferenceState to_cpp_accessibility_preference_state(native_accessibility_preference_state_t value);
+inline native_accessibility_announcement_priority_t to_c_accessibility_announcement_priority(nativeapi::AccessibilityAnnouncementPriority value);
+inline nativeapi::AccessibilityAnnouncementPriority to_cpp_accessibility_announcement_priority(native_accessibility_announcement_priority_t value);
 inline native_accessibility_display_preferences_t to_c_accessibility_display_preferences(const nativeapi::AccessibilityDisplayPreferences& value);
 inline nativeapi::AccessibilityDisplayPreferences to_cpp_accessibility_display_preferences(const native_accessibility_display_preferences_t& value);
 
@@ -138,6 +151,28 @@ inline nativeapi::AccessibilityPreferenceState to_cpp_accessibility_preference_s
       return nativeapi::AccessibilityPreferenceState::Enabled;
     default:
       return static_cast<nativeapi::AccessibilityPreferenceState>(value);
+  }
+}
+
+inline native_accessibility_announcement_priority_t to_c_accessibility_announcement_priority(nativeapi::AccessibilityAnnouncementPriority value) {
+  switch (value) {
+    case nativeapi::AccessibilityAnnouncementPriority::Normal:
+      return NATIVE_ACCESSIBILITY_ANNOUNCEMENT_PRIORITY_NORMAL;
+    case nativeapi::AccessibilityAnnouncementPriority::High:
+      return NATIVE_ACCESSIBILITY_ANNOUNCEMENT_PRIORITY_HIGH;
+    default:
+      return NATIVE_ACCESSIBILITY_ANNOUNCEMENT_PRIORITY_NORMAL;
+  }
+}
+
+inline nativeapi::AccessibilityAnnouncementPriority to_cpp_accessibility_announcement_priority(native_accessibility_announcement_priority_t value) {
+  switch (value) {
+    case NATIVE_ACCESSIBILITY_ANNOUNCEMENT_PRIORITY_NORMAL:
+      return nativeapi::AccessibilityAnnouncementPriority::Normal;
+    case NATIVE_ACCESSIBILITY_ANNOUNCEMENT_PRIORITY_HIGH:
+      return nativeapi::AccessibilityAnnouncementPriority::High;
+    default:
+      return static_cast<nativeapi::AccessibilityAnnouncementPriority>(value);
   }
 }
 

@@ -26,5 +26,7 @@ int wasi_c_smoke_test(void) {
   native_preferences_free(preferences);
   int called = 0;
   native_clipboard_read_text(read_text_callback, &called, NULL);
-  return ok && called && !native_clipboard_is_supported() && !native_tray_manager_is_supported();
+  return ok && called && !native_clipboard_is_supported() && !native_tray_manager_is_supported() &&
+         !native_menu_is_backend_supported(NATIVE_MENU_BACKEND_NATIVE) &&
+         !native_menu_is_backend_supported(NATIVE_MENU_BACKEND_WIN_UI3);
 }

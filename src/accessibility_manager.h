@@ -84,6 +84,30 @@ class AccessibilityDisplayPreferencesChangedEvent : public AccessibilityEvent {
 };
 
 /**
+ * @brief Priority level for an accessibility announcement.
+ *
+ * Controls how assistive technologies schedule spoken or braille output
+ * relative to ongoing speech.
+ */
+enum class AccessibilityAnnouncementPriority {
+  /**
+   * Normal (polite) priority; queued after current speech where supported.
+   * - macOS: NSAccessibilityPriorityMedium
+   * - Windows: NotificationProcessing_All
+   * - Linux: GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM (GTK 4.14+)
+   */
+  Normal,
+
+  /**
+   * High (assertive) priority; interrupts current speech where supported.
+   * - macOS: NSAccessibilityPriorityHigh
+   * - Windows: NotificationProcessing_ImportantMostRecent
+   * - Linux: GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_HIGH (GTK 4.14+)
+   */
+  High
+};
+
+/**
  * @class AccessibilityManager
  * @brief A singleton class that manages system accessibility features
  *
@@ -201,6 +225,56 @@ class AccessibilityManager : public EventEmitter<AccessibilityEvent> {
    * @see IsDisplayPreferencesSupported() for platform availability.
    */
   AccessibilityDisplayPreferences GetDisplayPreferences() const;
+
+  /**
+   * @brief Checks whether accessibility announcements are supported on this
+   * platform and backend.
+   * @return true if Announce() can dispatch announcements on the current
+   * platform/backend; false otherwise.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Uses AppKit NSAccessibilityAnnouncementRequestedNotification
+   * - Windows: ✅ Fully supported - Uses UI Automation UiaRaiseNotificationEvent (Windows 10 1709+)
+   * - Linux: ⚠️ Conditional - Uses gtk_accessible_announce on GTK 4.14+ (or ATK notification signal on GTK 3)
+   * - Android: ❌ Not applicable - Always returns false
+   * - iOS: ❌ Not applicable - Always returns false
+   * - OpenHarmony: ❌ Not applicable - Always returns false
+   */
+  static bool IsAnnouncementSupported();
+
+  /**
+   * @brief Posts a text announcement to active assistive technologies without
+   * moving input focus.
+   *
+   * Use this method for transient status updates such as save confirmation,
+   * copy feedback, or urgent validation errors.
+   *
+   * @param message Non-empty UTF-8 text to announce. Empty strings are rejected
+   *                and return false.
+   * @param priority Scheduling priority relative to ongoing speech. Defaults to
+   *                 AccessibilityAnnouncementPriority::Normal.
+   * @return true if the announcement was accepted and dispatched to the
+   *         platform accessibility subsystem; false if @p message is empty,
+   *         announcements are unsupported on the current platform/backend, or
+   *         no accessible host window is available to dispatch from.
+   *
+   * When no assistive technology (such as VoiceOver, Narrator, or Orca) is
+   * currently active, supported backends silently ignore the dispatched
+   * announcement without moving focus or blocking, and Announce() still returns
+   * true. Callers that want to degrade when no assistive technology is active
+   * can combine this with IsEnabled() and IsAnnouncementSupported().
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Posts NSAccessibilityAnnouncementRequestedNotification on the main thread (Normal -> Medium, High -> High) without moving focus
+   * - Windows: ✅ Fully supported - Raises a UI Automation notification event on an existing process window (Normal -> All, High -> ImportantMostRecent); returns false if no process window exists or UIA notifications are unavailable
+   * - Linux: ⚠️ Conditional - Calls gtk_accessible_announce on GTK 4.14+ (Normal -> Medium, High -> High) or emits ATK notification on GTK 3 for an existing top-level window; returns false if unavailable or no window exists
+   * - Android: ❌ Not applicable - Always returns false
+   * - iOS: ❌ Not applicable - Always returns false
+   * - OpenHarmony: ❌ Not applicable - Always returns false
+   */
+  bool Announce(const std::string& message,
+                AccessibilityAnnouncementPriority priority =
+                    AccessibilityAnnouncementPriority::Normal);
 
  protected:
   void StartEventListening() override;
