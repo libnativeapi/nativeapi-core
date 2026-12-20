@@ -11,7 +11,7 @@ if(WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
   add_test(NAME wasi_window_test COMMAND wasi_window_test)
 
   # These tests exercise shared arithmetic without desktop APIs or threads.
-  foreach(test window_shape view_layout screen_layout positioning_strategy ohos_window_mask window_shadow_blur)
+  foreach(test window_shape view_layout screen_layout positioning_strategy ohos_window_mask window_shadow_blur menu_backend_support)
     add_executable(${test}_test ${test}_test.cpp)
     target_link_libraries(${test}_test PRIVATE nativeapi)
     add_test(NAME ${test}_test COMMAND ${test}_test)
@@ -56,6 +56,10 @@ add_test(NAME protocol_handler_test COMMAND protocol_handler_test)
 add_executable(window_shape_test window_shape_test.cpp)
 target_link_libraries(window_shape_test PRIVATE nativeapi)
 add_test(NAME window_shape_test COMMAND window_shape_test)
+
+add_executable(menu_backend_support_test menu_backend_support_test.cpp)
+target_link_libraries(menu_backend_support_test PRIVATE nativeapi)
+add_test(NAME menu_backend_support_test COMMAND menu_backend_support_test)
 
 # SDK-independent polygon/raster math; no window/input or OHOS headers required.
 add_executable(ohos_window_mask_test ohos_window_mask_test.cpp)
