@@ -16,12 +16,22 @@
 #include "../../menu.h"
 #include "../../window_manager.h"
 #include "../single_instance_posix.h"
+#include "application_system_events_linux.h"
 
 namespace nativeapi {
 
 class Application::Impl {
  public:
-  Impl(Application* app) : app_(app), gtk_app_(nullptr) {}
+  Impl(Application* app)
+      : app_(app),
+        gtk_app_(nullptr),
+        system_event_monitor_(
+            [this](SystemShutdownReason reason) {
+              app_->Emit<ApplicationSystemShutdownEvent>(reason);
+            },
+            [this](SystemSessionChangeReason reason, int session_id) {
+              app_->Emit<ApplicationSystemSessionChangedEvent>(reason, session_id);
+            }) {}
   ~Impl() = default;
 
   bool Initialize() {
@@ -408,26 +418,40 @@ class Application::Impl {
   }
 
   void StartEventMonitoring() {
-    if (portal_bus_) {
+    if (event_monitoring_) {
       return;
     }
+    event_monitoring_ = true;
     last_system_brightness_ = GetSystemBrightness();
     GError* error = nullptr;
     portal_bus_ = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
     if (!portal_bus_) {
       NATIVEAPI_LOG_WARN("Application",
-                         "g_bus_get_sync failed for brightness monitoring: "
+                         "g_bus_get_sync failed for session bus monitoring: "
                              << (error ? error->message : "unknown"));
       g_clear_error(&error);
-      return;
+    } else {
+      portal_signal_id_ = g_dbus_connection_signal_subscribe(
+          portal_bus_, "org.freedesktop.portal.Desktop", "org.freedesktop.portal.Settings",
+          "SettingChanged", "/org/freedesktop/portal/desktop", "org.freedesktop.appearance",
+          G_DBUS_SIGNAL_FLAGS_NONE, OnPortalSettingChanged, this, nullptr);
     }
-    portal_signal_id_ = g_dbus_connection_signal_subscribe(
-        portal_bus_, "org.freedesktop.portal.Desktop", "org.freedesktop.portal.Settings",
-        "SettingChanged", "/org/freedesktop/portal/desktop", "org.freedesktop.appearance",
-        G_DBUS_SIGNAL_FLAGS_NONE, OnPortalSettingChanged, this, nullptr);
+    GDBusConnection* system_bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, nullptr, &error);
+    if (!system_bus) {
+      NATIVEAPI_LOG_WARN("Application",
+                         "g_bus_get_sync failed for system bus monitoring: "
+                             << (error ? error->message : "unknown"));
+      g_clear_error(&error);
+    }
+    system_event_monitor_.Start(system_bus, portal_bus_);
+    if (system_bus) {
+      g_object_unref(system_bus);
+    }
   }
 
   void StopEventMonitoring() {
+    event_monitoring_ = false;
+    system_event_monitor_.Stop();
     if (portal_bus_) {
       if (portal_signal_id_ != 0) {
         g_dbus_connection_signal_unsubscribe(portal_bus_, portal_signal_id_);
@@ -533,9 +557,11 @@ class Application::Impl {
   bool launcher_count_visible_ = false;
   std::string original_theme_name_;
   Brightness brightness_override_ = Brightness::System;
+  bool event_monitoring_ = false;
   GDBusConnection* portal_bus_ = nullptr;
   guint portal_signal_id_ = 0;
   Brightness last_system_brightness_ = Brightness::System;
+  detail::LinuxSystemEventMonitor system_event_monitor_;
 #if NATIVEAPI_GTK4
   std::shared_ptr<Menu> menubar_;
   std::vector<std::string> menubar_actions_;

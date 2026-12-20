@@ -208,6 +208,27 @@ static void NativeApiObserveDelegateChanges(NSApplication* app,
                            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+static int GetCurrentMacSessionId() {
+  CFDictionaryRef session = CGSessionCopyCurrentDictionary();
+  if (!session) {
+    return -1;
+  }
+  int session_id = -1;
+  CFTypeRef value = CFDictionaryGetValue(session, CFSTR("kCGSSessionIDKey"));
+  if (!value) {
+    value = CFDictionaryGetValue(session, CFSTR("kCGSSessionAuditIDKey"));
+  }
+  if (value && CFGetTypeID(value) == CFNumberGetTypeID()) {
+    int32_t id_val = -1;
+    if (CFNumberGetValue(static_cast<CFNumberRef>(value), kCFNumberSInt32Type, &id_val) &&
+        id_val >= 0) {
+      session_id = static_cast<int>(id_val);
+    }
+  }
+  CFRelease(session);
+  return session_id;
+}
+
 namespace nativeapi {
 
 class Application::Impl {
@@ -216,6 +237,8 @@ class Application::Impl {
   ~Impl() {
 #if !__has_feature(objc_arc)
     [notification_observers_ release];
+    [workspace_observers_ release];
+    [distributed_session_observers_ release];
     [delegate_hosts_ release];
 #endif
   }
@@ -458,6 +481,7 @@ class Application::Impl {
     event_monitoring_ = true;
     ObserveDelegate();
     MonitorTheme();
+    MonitorSystemEvents();
   }
 
   void ObserveDelegate() {
@@ -491,6 +515,67 @@ class Application::Impl {
 #if !__has_feature(objc_arc)
       [theme_observer_ retain];
 #endif
+    }
+  }
+
+  void MonitorSystemEvents() {
+    auto* app = app_;
+    if (!workspace_observers_) {
+      workspace_observers_ = [[NSMutableArray alloc] init];
+      NSNotificationCenter* ws_center = [[NSWorkspace sharedWorkspace] notificationCenter];
+      id power_off = [ws_center
+          addObserverForName:NSWorkspaceWillPowerOffNotification
+                      object:nil
+                       queue:nil
+                  usingBlock:^(NSNotification*) {
+                    app->Emit<ApplicationSystemShutdownEvent>(SystemShutdownReason::Shutdown);
+                  }];
+      [workspace_observers_ addObject:power_off];
+
+      id session_active = [ws_center
+          addObserverForName:NSWorkspaceSessionDidBecomeActiveNotification
+                      object:nil
+                       queue:nil
+                  usingBlock:^(NSNotification*) {
+                    app->Emit<ApplicationSystemSessionChangedEvent>(
+                        SystemSessionChangeReason::ConsoleConnect, GetCurrentMacSessionId());
+                  }];
+      [workspace_observers_ addObject:session_active];
+
+      id session_resign = [ws_center
+          addObserverForName:NSWorkspaceSessionDidResignActiveNotification
+                      object:nil
+                       queue:nil
+                  usingBlock:^(NSNotification*) {
+                    app->Emit<ApplicationSystemSessionChangedEvent>(
+                        SystemSessionChangeReason::ConsoleDisconnect, GetCurrentMacSessionId());
+                  }];
+      [workspace_observers_ addObject:session_resign];
+    }
+
+    if (!distributed_session_observers_) {
+      distributed_session_observers_ = [[NSMutableArray alloc] init];
+      NSDistributedNotificationCenter* dist_center =
+          [NSDistributedNotificationCenter defaultCenter];
+      id screen_locked = [dist_center
+          addObserverForName:@"com.apple.screenIsLocked"
+                      object:nil
+                       queue:NSOperationQueue.mainQueue
+                  usingBlock:^(NSNotification*) {
+                    app->Emit<ApplicationSystemSessionChangedEvent>(
+                        SystemSessionChangeReason::SessionLock, GetCurrentMacSessionId());
+                  }];
+      [distributed_session_observers_ addObject:screen_locked];
+
+      id screen_unlocked = [dist_center
+          addObserverForName:@"com.apple.screenIsUnlocked"
+                      object:nil
+                       queue:NSOperationQueue.mainQueue
+                  usingBlock:^(NSNotification*) {
+                    app->Emit<ApplicationSystemSessionChangedEvent>(
+                        SystemSessionChangeReason::SessionUnlock, GetCurrentMacSessionId());
+                  }];
+      [distributed_session_observers_ addObject:screen_unlocked];
     }
   }
 
@@ -548,6 +633,25 @@ class Application::Impl {
 #endif
       theme_observer_ = nil;
     }
+    if (workspace_observers_) {
+      NSNotificationCenter* ws_center = [[NSWorkspace sharedWorkspace] notificationCenter];
+      for (id token in workspace_observers_)
+        [ws_center removeObserver:token];
+#if !__has_feature(objc_arc)
+      [workspace_observers_ release];
+#endif
+      workspace_observers_ = nil;
+    }
+    if (distributed_session_observers_) {
+      NSDistributedNotificationCenter* dist_center =
+          [NSDistributedNotificationCenter defaultCenter];
+      for (id token in distributed_session_observers_)
+        [dist_center removeObserver:token];
+#if !__has_feature(objc_arc)
+      [distributed_session_observers_ release];
+#endif
+      distributed_session_observers_ = nil;
+    }
     for (id token in notification_observers_)
       [NSNotificationCenter.defaultCenter removeObserver:token];
 #if !__has_feature(objc_arc)
@@ -601,6 +705,8 @@ class Application::Impl {
   NativeApplicationDelegate* delegate_;
   bool event_monitoring_ = false;
   NSMutableArray* notification_observers_ = nil;
+  NSMutableArray* workspace_observers_ = nil;
+  NSMutableArray* distributed_session_observers_ = nil;
   id theme_observer_ = nil;
   Brightness last_system_brightness_ = Brightness::System;
   NSHashTable* delegate_hosts_ = nil;
