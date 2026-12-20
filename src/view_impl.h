@@ -196,6 +196,7 @@ class View::Impl {
   bool RequestNativeUpdate();
   /// Measures formatted UTF-8 text with the platform's native text engine.
   static Size MeasureNativeText(const std::string& text, const TextMeasureOptions& options);
+  static FontMetrics MeasureNativeFontMetrics(const FontMetricsOptions& options);
 
   /// Creates the native container for a plain View.
   static void* CreateNativeContainer();

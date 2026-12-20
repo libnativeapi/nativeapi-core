@@ -367,6 +367,19 @@ Size View::MeasureText(const std::string& text, const TextMeasureOptions& option
   return Impl::MeasureNativeText(text, normalized);
 }
 
+FontMetrics View::MeasureFontMetrics(const FontMetricsOptions& options) {
+  FontMetricsOptions normalized = options;
+  if (!std::isfinite(normalized.font_size) || normalized.font_size < 0.0) {
+    normalized.font_size = 0.0;
+  }
+  if (normalized.font_weight <= 0) {
+    normalized.font_weight = 400;
+  } else {
+    normalized.font_weight = std::clamp(normalized.font_weight, 100, 900);
+  }
+  return Impl::MeasureNativeFontMetrics(normalized);
+}
+
 namespace {
 
 bool IsWideCodePoint(uint32_t cp) {

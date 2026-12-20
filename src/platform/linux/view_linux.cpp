@@ -330,6 +330,138 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
   return result;
 }
 
+FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions& options) {
+  FontMetrics metrics{};
+  MeasureTextCache& cache = GetMeasureTextCache();
+  PangoContext* context = nullptr;
+#if NATIVEAPI_GTK4
+  if (gtk_is_initialized()) {
+    static GtkWidget* probe_label = nullptr;
+    if (!probe_label) {
+      probe_label = gtk_label_new(nullptr);
+      g_object_ref_sink(probe_label);
+    }
+    context = gtk_widget_get_pango_context(probe_label);
+  }
+#endif
+  if (!context) {
+    if (!cache.fallback_context) {
+      PangoFontMap* default_map = pango_cairo_font_map_get_default();
+      cache.fallback_context = default_map ? pango_font_map_create_context(default_map) : nullptr;
+    }
+    context = cache.fallback_context;
+  }
+  if (!context) {
+    return metrics;
+  }
+
+  PangoFontMap* font_map = pango_context_get_font_map(context);
+  if (!font_map) {
+    font_map = pango_cairo_font_map_get_default();
+  }
+  if (!font_map) {
+    return metrics;
+  }
+
+  PangoFontDescription* base_desc = nullptr;
+  if (GtkSettings* settings = gtk_settings_get_default()) {
+    gchar* font_name = nullptr;
+    g_object_get(settings, "gtk-font-name", &font_name, nullptr);
+    if (font_name && *font_name) {
+      base_desc = pango_font_description_from_string(font_name);
+    }
+    g_free(font_name);
+  }
+  if (!base_desc) {
+    base_desc = pango_font_description_new();
+    pango_font_description_set_family(base_desc, "Sans");
+    pango_font_description_set_absolute_size(base_desc, 13 * PANGO_SCALE);
+  }
+
+  const bool is_generic =
+      options.font_family.empty() || options.font_family == "system-ui" ||
+      options.font_family == "sans-serif" || options.font_family == "sans" ||
+      options.font_family == "monospace" || options.font_family == "ui-monospace" ||
+      options.font_family == "serif" || options.font_family == "ui-serif";
+
+  bool is_fallback = false;
+  const std::string normalized_family = NormalizeLinuxFontFamily(options.font_family);
+  if (!is_generic && !normalized_family.empty()) {
+    PangoFontFamily** families = nullptr;
+    int n_families = 0;
+    pango_font_map_list_families(font_map, &families, &n_families);
+    bool found = false;
+    for (int i = 0; i < n_families; ++i) {
+      const char* name = families[i] ? pango_font_family_get_name(families[i]) : nullptr;
+      if (name && g_ascii_strcasecmp(name, normalized_family.c_str()) == 0) {
+        found = true;
+        break;
+      }
+    }
+    g_free(families);
+    is_fallback = !found;
+  }
+
+  PangoFontDescription* desc = pango_font_description_copy(base_desc);
+  pango_font_description_free(base_desc);
+  if (!is_fallback && !normalized_family.empty()) {
+    pango_font_description_set_family(desc, normalized_family.c_str());
+  }
+  if (options.font_size > 0.0) {
+    pango_font_description_set_absolute_size(
+        desc, static_cast<gint>(std::lround(options.font_size * PANGO_SCALE)));
+  }
+  pango_font_description_set_weight(desc, static_cast<PangoWeight>(options.font_weight));
+  pango_font_description_set_style(
+      desc, options.italic ? PANGO_STYLE_ITALIC : PANGO_STYLE_NORMAL);
+
+  PangoFont* font = pango_font_map_load_font(font_map, context, desc);
+  if (!font) {
+    pango_font_description_free(desc);
+    return metrics;
+  }
+
+  PangoFontMetrics* pango_metrics =
+      pango_font_get_metrics(font, pango_context_get_language(context));
+  if (!pango_metrics) {
+    g_object_unref(font);
+    pango_font_description_free(desc);
+    return metrics;
+  }
+
+  metrics.valid = true;
+  metrics.is_fallback = is_fallback;
+  metrics.font_size =
+      options.font_size > 0.0
+          ? options.font_size
+          : std::max(0.0, static_cast<double>(pango_font_description_get_size(desc)) /
+                              static_cast<double>(PANGO_SCALE));
+  metrics.ascent = std::max(
+      0.0, static_cast<double>(pango_font_metrics_get_ascent(pango_metrics)) / PANGO_SCALE);
+  metrics.descent = std::max(
+      0.0, static_cast<double>(pango_font_metrics_get_descent(pango_metrics)) / PANGO_SCALE);
+#if PANGO_VERSION_CHECK(1, 44, 0)
+  const double total_height = std::max(
+      0.0, static_cast<double>(pango_font_metrics_get_height(pango_metrics)) / PANGO_SCALE);
+  metrics.leading = std::max(0.0, total_height - (metrics.ascent + metrics.descent));
+#else
+  metrics.leading = 0.0;
+#endif
+  metrics.line_height = metrics.ascent + metrics.descent + metrics.leading;
+
+  if (PangoFontDescription* resolved_desc = pango_font_describe(font)) {
+    if (const char* family = pango_font_description_get_family(resolved_desc)) {
+      metrics.resolved_family = family;
+    }
+    pango_font_description_free(resolved_desc);
+  }
+
+  pango_font_metrics_unref(pango_metrics);
+  g_object_unref(font);
+  pango_font_description_free(desc);
+  return metrics;
+}
+
 namespace {
 
 using Impl = ViewInternal::Impl;

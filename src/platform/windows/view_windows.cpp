@@ -2709,6 +2709,105 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
   return MeasureTextFallback(text, options);
 }
 
+FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions& options) {
+  FontMetrics metrics{};
+  IDWriteFactory* factory = GetDirectWriteFactory();
+  if (!factory) {
+    return metrics;
+  }
+
+  IDWriteFontCollection* collection = nullptr;
+  if (FAILED(factory->GetSystemFontCollection(&collection, FALSE)) || !collection) {
+    return metrics;
+  }
+
+  const bool is_generic =
+      options.font_family.empty() || options.font_family == "system-ui" ||
+      options.font_family == "sans-serif" || options.font_family == "monospace" ||
+      options.font_family == "ui-monospace" || options.font_family == "serif" ||
+      options.font_family == "ui-serif";
+  const std::wstring target_family = ResolveWindowsFontFamily(options.font_family);
+
+  UINT32 family_index = 0;
+  BOOL exists = FALSE;
+  bool is_fallback = false;
+  if (FAILED(collection->FindFamilyName(target_family.c_str(), &family_index, &exists)) ||
+      !exists) {
+    if (!is_generic) {
+      is_fallback = true;
+    }
+    const std::wstring fallback_family = ResolveWindowsFontFamily("");
+    if (FAILED(collection->FindFamilyName(fallback_family.c_str(), &family_index, &exists)) ||
+        !exists) {
+      if (FAILED(collection->FindFamilyName(L"Segoe UI", &family_index, &exists)) || !exists) {
+        if (collection->GetFontFamilyCount() == 0) {
+          collection->Release();
+          return metrics;
+        }
+        family_index = 0;
+        exists = TRUE;
+      }
+    }
+  }
+
+  IDWriteFontFamily* dwrite_family = nullptr;
+  if (FAILED(collection->GetFontFamily(family_index, &dwrite_family)) || !dwrite_family) {
+    collection->Release();
+    return metrics;
+  }
+
+  IDWriteLocalizedStrings* family_names = nullptr;
+  if (SUCCEEDED(dwrite_family->GetFamilyNames(&family_names)) && family_names) {
+    UINT32 name_index = 0;
+    BOOL has_en = FALSE;
+    if (FAILED(family_names->FindLocaleName(L"en-US", &name_index, &has_en)) || !has_en) {
+      name_index = 0;
+    }
+    UINT32 length = 0;
+    if (SUCCEEDED(family_names->GetStringLength(name_index, &length)) && length > 0) {
+      std::wstring buffer(length + 1, L'\0');
+      if (SUCCEEDED(family_names->GetString(name_index, buffer.data(), length + 1))) {
+        buffer.resize(length);
+        metrics.resolved_family = WStringToString(buffer);
+      }
+    }
+    family_names->Release();
+  }
+
+  const auto dw_weight = static_cast<DWRITE_FONT_WEIGHT>(options.font_weight);
+  const DWRITE_FONT_STYLE dw_style =
+      options.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
+  IDWriteFont* dwrite_font = nullptr;
+  const HRESULT font_hr = dwrite_family->GetFirstMatchingFont(
+      dw_weight, DWRITE_FONT_STRETCH_NORMAL, dw_style, &dwrite_font);
+  dwrite_family->Release();
+  collection->Release();
+  if (FAILED(font_hr) || !dwrite_font) {
+    return metrics;
+  }
+
+  DWRITE_FONT_METRICS dw_metrics = {};
+  dwrite_font->GetMetrics(&dw_metrics);
+  dwrite_font->Release();
+  if (dw_metrics.designUnitsPerEm == 0) {
+    return metrics;
+  }
+
+  const double font_size = static_cast<double>(ResolveWindowsFontSizeDips(options.font_size));
+  const double scale = font_size / static_cast<double>(dw_metrics.designUnitsPerEm);
+
+  metrics.valid = true;
+  metrics.is_fallback = is_fallback;
+  metrics.font_size = font_size;
+  metrics.ascent = (std::max)(0.0, static_cast<double>(dw_metrics.ascent) * scale);
+  metrics.descent = (std::max)(0.0, static_cast<double>(dw_metrics.descent) * scale);
+  metrics.leading = (std::max)(0.0, static_cast<double>(dw_metrics.lineGap) * scale);
+  metrics.line_height = metrics.ascent + metrics.descent + metrics.leading;
+  metrics.cap_height = (std::max)(0.0, static_cast<double>(dw_metrics.capHeight) * scale);
+  metrics.x_height = (std::max)(0.0, static_cast<double>(dw_metrics.xHeight) * scale);
+  return metrics;
+}
+
 void View::Impl::EndNativeUpdates(bool redraw) {
   // A transaction must not send synchronous erase/paint work to other windows
   // while publishing geometry. Leave it to the final invalidation boundary.

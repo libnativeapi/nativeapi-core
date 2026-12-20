@@ -19,6 +19,10 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
   return MeasureTextFallback(text, options);
 }
 
+FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions&) {
+  return FontMetrics{};
+}
+
 struct View::Impl::Platform {};
 
 View::Impl::Impl(View* owner, void* native, bool owned)
