@@ -23,4 +23,13 @@ bool AccessibilityManager::IsEnabled() {
   return enabled;
 }
 
+bool AccessibilityManager::IsAnnouncementSupported() {
+  return false;
+}
+
+bool AccessibilityManager::Announce(const std::string& /*message*/,
+                                    AccessibilityAnnouncementPriority /*priority*/) {
+  return false;
+}
+
 }  // namespace nativeapi
