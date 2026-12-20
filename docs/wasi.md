@@ -99,6 +99,52 @@ instance.exports.__main_argc_argv(0, 0);
 - These windows stay inside the desktop element. Native views, independent
   browser popups and OS display enumeration remain unavailable.
 
+## Browser clipboard (opt-in)
+
+To write text through the browser Clipboard API from a WASI reactor, build with
+`-DNATIVEAPI_WASI_WEB` and export `nativeapi_clipboard_attach`,
+`nativeapi_clipboard_detach`, and `nativeapi_clipboard_complete`. Load
+[clipboard-host.js](../web/clipboard-host.js) and attach it only when the host
+exposes `navigator.clipboard.writeText`:
+
+```js
+import { createClipboardHost } from './clipboard-host.js';
+
+const clipboardHost = createClipboardHost();
+const instance = await WebAssembly.instantiate(module, {
+  wasi_snapshot_preview1: wasi.wasiImport,
+  nativeapi_clipboard: clipboardHost.imports,
+});
+wasi.initialize(instance);
+clipboardHost.attach(instance);
+```
+
+- Plain WASI commands and browsers without `navigator.clipboard.writeText`
+  (such as insecure contexts) leave `Clipboard::IsSupported()` as `false`.
+- `Clipboard::WriteTextAsync()` / `WriteAsync()` calls
+  `navigator.clipboard.writeText` synchronously inside the click handler so
+  transient user activation is preserved, then invokes the completion callback
+  exactly once with `true` on resolution or `false` on permission denial,
+  unsupported host, invalid payload, or host disposal (`clipboardHost.dispose()`).
+- Synchronous `Clipboard::Write()` / `WriteText()` always return `false` on
+  WASI so callers never observe a false positive before browser authorization.
+
+Minimal Swift usage (identical on desktop and browser WASI):
+
+```swift
+import NativeAPI
+
+func copyCode(_ text: String, onResult: @escaping (Bool) -> Void) {
+  guard Clipboard.shared.isSupported() else {
+    onResult(false)
+    return
+  }
+  Clipboard.shared.writeTextAsync(text) { succeeded in
+    onResult(succeeded)
+  }
+}
+```
+
 ## Default runtime behavior
 
 - `DeviceInfo::GetOsName()` reports `"WASI"`, and `GetArchitecture()` reports

@@ -329,6 +329,46 @@ bool native_clipboard_write_text(const char* text) {
   }
 }
 
+void native_clipboard_write_async(native_clipboard_data_t data, native_clipboard_write_async_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
+  auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
+  try {
+    nativeapi::ClipboardData data_cpp = {};
+    if (!try_to_cpp_clipboard_data(data, data_cpp)) {
+        return;
+    }
+    std::function<void(bool)> callback_cpp;
+    if (callback) {
+      callback_cpp = [callback, callback_holder](bool arg0) { if (!callback_holder->revoked()) callback(arg0, callback_holder->get()); };
+    }
+    nativeapi::Clipboard::GetInstance().WriteAsync(data_cpp, callback_cpp);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_write_async: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_write_async: unexpected exception");
+    return;
+  }
+}
+
+void native_clipboard_write_text_async(const char* text, native_clipboard_write_text_async_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
+  auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
+  try {
+    std::function<void(bool)> callback_cpp;
+    if (callback) {
+      callback_cpp = [callback, callback_holder](bool arg0) { if (!callback_holder->revoked()) callback(arg0, callback_holder->get()); };
+    }
+    nativeapi::Clipboard::GetInstance().WriteTextAsync(std::string(text ? text : ""), callback_cpp);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_write_text_async: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_write_text_async: unexpected exception");
+    return;
+  }
+}
+
 bool native_clipboard_write_html(const char* html) {
   try {
     return nativeapi::Clipboard::GetInstance().WriteHtml(std::string(html ? html : ""));

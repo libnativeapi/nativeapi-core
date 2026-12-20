@@ -65,6 +65,11 @@ class ClipboardChangedEvent : public ClipboardEvent {
  *   reads follow READ_PASTEBOARD permission policy. Foreign sandbox URIs that cannot
  *   resolve to an accessible local path are ignored. File conversion/validation
  *   completes before publication. Before initialization reads fail and writes return false.
+ * - WASI: ⚠️ Browser host attachment required - Plain WASI reports IsSupported() == false.
+ *   When a browser host with navigator.clipboard.writeText is attached via the opt-in
+ *   WASI web adapter, IsSupported() returns true and WriteAsync()/WriteTextAsync() initiate
+ *   the browser write synchronously within the user gesture and report authorization once
+ *   asynchronously. Synchronous Write()/WriteText() remain false on WASI.
  *
  * @code
  * auto& clipboard = Clipboard::GetInstance();
@@ -124,6 +129,26 @@ class Clipboard : public EventEmitter<ClipboardEvent> {
   bool Write(const ClipboardData& data);
   /** @brief Writes only plain text. @param text UTF-8 text. @return false on failure. */
   bool WriteText(const std::string& text);
+  /**
+   * @brief Asynchronously replaces the clipboard and reports completion once.
+   *
+   * Initiates the platform write synchronously so browser hosts preserve transient user
+   * activation from a click or key gesture, then invokes @p callback exactly once with
+   * true on authorization/success or false on unsupported host, invalid data, permission
+   * denial, or interruption. On desktop and mobile platforms this delegates to Write().
+   *
+   * @param data Content to publish.
+   * @param callback Completion receiving true only when the write succeeded, or empty to ignore.
+   * @see Clipboard for platform availability.
+   */
+  void WriteAsync(const ClipboardData& data, std::function<void(bool)> callback);
+  /**
+   * @brief Asynchronously writes only plain UTF-8 text and reports completion once.
+   * @param text UTF-8 text.
+   * @param callback Completion receiving true only when the write succeeded.
+   * @see WriteAsync() for user-activation and failure semantics.
+   */
+  void WriteTextAsync(const std::string& text, std::function<void(bool)> callback);
   /** @brief Writes only HTML. Android requires Write with an explicit plain-text fallback.
    * @param html UTF-8 fragment. @return false on failure or unsupported HTML-only writes. */
   bool WriteHtml(const std::string& html);

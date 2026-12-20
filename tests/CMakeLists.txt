@@ -10,6 +10,10 @@ if(WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
   target_link_libraries(wasi_window_test PRIVATE nativeapi)
   add_test(NAME wasi_window_test COMMAND wasi_window_test)
 
+  add_executable(wasi_clipboard_test wasi_clipboard_test.cpp)
+  target_link_libraries(wasi_clipboard_test PRIVATE nativeapi)
+  add_test(NAME wasi_clipboard_test COMMAND wasi_clipboard_test)
+
   # These tests exercise shared arithmetic without desktop APIs or threads.
   foreach(test window_shape view_layout screen_layout positioning_strategy ohos_window_mask window_shadow_blur menu_backend_support)
     add_executable(${test}_test ${test}_test.cpp)

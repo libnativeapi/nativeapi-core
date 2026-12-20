@@ -25,6 +25,9 @@ class Clipboard::Impl {
   void ReadCustomFormatBase64(const std::string& format,
                               std::function<void(bool, std::optional<std::string>)> callback);
   bool Write(const ClipboardData& data);
+#if defined(__wasi__)
+  void WriteAsync(const ClipboardData& data, std::function<void(bool)> callback);
+#endif
   bool WriteCustomFormatBase64(const std::string& format, const std::string& base64_data);
   int64_t GetChangeCount() const;
   bool IsConcealed() const;
