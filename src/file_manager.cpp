@@ -112,4 +112,12 @@ FileReadTextResult FileManager::ReadUtf8TextFile(const std::string& path,
   return result;
 }
 
+std::string FileManager::GetUserConfigDirectory() const {
+  return pimpl_->GetUserConfigDirectory();
+}
+
+std::string FileManager::GetUserStateDirectory() const {
+  return pimpl_->GetUserStateDirectory();
+}
+
 }  // namespace nativeapi

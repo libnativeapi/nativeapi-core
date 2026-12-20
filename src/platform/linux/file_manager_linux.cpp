@@ -1,11 +1,13 @@
 #include <gio/gio.h>
+#include <pwd.h>
+#include <unistd.h>
 
 #include <cerrno>
 #include <cstdint>
+#include <cstdlib>
 #include <fcntl.h>
 #include <string>
 #include <sys/stat.h>
-#include <unistd.h>
 
 #include "../../file_manager.h"
 #include "../../foundation/log.h"
@@ -96,6 +98,37 @@ FileReadTextResult ReadPosixRegularFile(const std::string& path, size_t max_byte
   return {FileReadTextStatus::Ok, std::move(content)};
 }
 
+std::string TrimTrailingSlashes(std::string path) {
+  while (path.size() > 1 && path.back() == '/') {
+    path.pop_back();
+  }
+  return path;
+}
+
+std::string ResolveHomeDirectory() {
+  if (const char* home = std::getenv("HOME"); home && home[0] == '/') {
+    return TrimTrailingSlashes(std::string(home));
+  }
+  if (struct passwd* pw = getpwuid(getuid()); pw && pw->pw_dir && pw->pw_dir[0] == '/') {
+    return TrimTrailingSlashes(std::string(pw->pw_dir));
+  }
+  return {};
+}
+
+std::string ResolveXdgDirectory(const char* env_var, const char* home_suffix) {
+  // Per the XDG Base Directory Specification, relative paths in XDG_*_HOME
+  // must be ignored in favor of the default location.
+  if (const char* override_dir = std::getenv(env_var);
+      override_dir && override_dir[0] == '/') {
+    return TrimTrailingSlashes(std::string(override_dir));
+  }
+  const std::string home = ResolveHomeDirectory();
+  if (home.empty()) {
+    return {};
+  }
+  return home + home_suffix;
+}
+
 class LinuxFileManagerImpl final : public FileManager::Impl {
  public:
   bool IsSupported() const override { return true; }
@@ -155,6 +188,14 @@ class LinuxFileManagerImpl final : public FileManager::Impl {
   FileReadTextResult ReadUtf8TextFile(const std::string& path,
                                       size_t max_bytes) const override {
     return ReadPosixRegularFile(path, max_bytes);
+  }
+
+  std::string GetUserConfigDirectory() const override {
+    return ResolveXdgDirectory("XDG_CONFIG_HOME", "/.config");
+  }
+
+  std::string GetUserStateDirectory() const override {
+    return ResolveXdgDirectory("XDG_STATE_HOME", "/.local/state");
   }
 };
 

@@ -7,8 +7,4 @@ AccessibilityManager& AccessibilityManager::GetInstance() {
   return instance;
 }
 
-AccessibilityManager::AccessibilityManager() : enabled_(false) {}
-
-AccessibilityManager::~AccessibilityManager() {}
-
 }  // namespace nativeapi

@@ -163,7 +163,9 @@ struct PickSession : std::enable_shared_from_this<PickSession> {
              const std::vector<std::string>& extensions,
              std::string name) {
     env = environment;
-    multiple = mode == FileDialogMode::OpenFiles;
+    const bool is_folder_mode =
+        mode == FileDialogMode::SelectFolder || mode == FileDialogMode::SelectFolders;
+    multiple = mode == FileDialogMode::OpenFiles || mode == FileDialogMode::SelectFolders;
     napi_value module = nullptr, constructor = nullptr, instance = nullptr, options = nullptr;
     napi_value callback = nullptr, returned = nullptr;
     if (!ohos::js::Module(env, "@ohos.file.picker", module) ||
@@ -190,8 +192,8 @@ struct PickSession : std::enable_shared_from_this<PickSession> {
       if (!multiple)
         configured &= Set(env, options, "maxSelectNumber", ohos::js::Number(env, 1));
       configured &= Set(env, options, "selectMode",
-                        ohos::js::Number(env, mode == FileDialogMode::SelectFolder ? 1 : 0));
-      if (!extensions.empty() && mode != FileDialogMode::SelectFolder) {
+                        ohos::js::Number(env, is_folder_mode ? 1 : 0));
+      if (!extensions.empty() && !is_folder_mode) {
         std::string filter;
         for (const auto& ext : extensions) {
           if (ext == "*") {
@@ -244,6 +246,10 @@ bool FileDialog::IsSupported() {
                 napi_typeof(env, constructor, &type) == napi_ok && type == napi_function;
   });
   return supported;
+}
+bool FileDialog::IsModeSupported(FileDialogMode mode) {
+  return mode >= FileDialogMode::OpenFile && mode <= FileDialogMode::SelectFolders &&
+         IsSupported();
 }
 FileDialog::Impl::~Impl() = default;
 bool FileDialog::Impl::Open() {

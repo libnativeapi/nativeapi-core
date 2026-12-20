@@ -93,6 +93,53 @@ class FileManager {
   FileReadTextResult ReadUtf8TextFile(const std::string& path,
                                       size_t max_bytes = 1048576) const;
 
+  /**
+   * @brief Returns the user-level configuration root directory without creating it.
+   *
+   * This returns the shared user configuration root rather than an
+   * application-specific subdirectory; callers that need app-scoped storage
+   * should append their own directory name. The query never creates directories
+   * on disk.
+   *
+   * @return The absolute path to the user configuration root directory, or an
+   *         empty string if unavailable on this platform or in the current
+   *         environment.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Returns NSApplicationSupportDirectory (typically ~/Library/Application Support).
+   * - Windows: ✅ Fully supported - Returns FOLDERID_RoamingAppData (%APPDATA%) via SHGetKnownFolderPath with KF_FLAG_DONT_VERIFY.
+   * - Linux: ✅ Fully supported - Returns $XDG_CONFIG_HOME when set to an absolute path, otherwise $HOME/.config.
+   * - Android: ❌ Not applicable - Returns empty string; host provides app storage paths.
+   * - iOS: ❌ Not applicable - Returns empty string; host provides app container paths.
+   * - OpenHarmony: ❌ Not applicable - Returns empty string; host provides context paths.
+   * - WebAssembly: ❌ Not applicable - Returns empty string.
+   */
+  std::string GetUserConfigDirectory() const;
+
+  /**
+   * @brief Returns the user-level persistent state root directory without creating it.
+   *
+   * State data holds persistent runtime state that is distinct from
+   * user-authored configuration and disposable caches (for example, active
+   * theme symlinks or session history). This returns the user-level root rather
+   * than an application-specific subdirectory, and never creates directories on
+   * disk.
+   *
+   * @return The absolute path to the user state root directory, or an empty
+   *         string if unavailable on this platform or in the current
+   *         environment.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Returns NSApplicationSupportDirectory (typically ~/Library/Application Support).
+   * - Windows: ✅ Fully supported - Returns FOLDERID_LocalAppData (%LOCALAPPDATA%) via SHGetKnownFolderPath with KF_FLAG_DONT_VERIFY.
+   * - Linux: ✅ Fully supported - Returns $XDG_STATE_HOME when set to an absolute path, otherwise $HOME/.local/state.
+   * - Android: ❌ Not applicable - Returns empty string; host provides app storage paths.
+   * - iOS: ❌ Not applicable - Returns empty string; host provides app container paths.
+   * - OpenHarmony: ❌ Not applicable - Returns empty string; host provides context paths.
+   * - WebAssembly: ❌ Not applicable - Returns empty string.
+   */
+  std::string GetUserStateDirectory() const;
+
   FileManager(const FileManager&) = delete;
   FileManager& operator=(const FileManager&) = delete;
   FileManager(FileManager&&) = delete;
@@ -107,6 +154,8 @@ class FileManager {
     virtual bool OpenPath(const std::string& path) const = 0;
     virtual FileReadTextResult ReadUtf8TextFile(const std::string& path,
                                                 size_t max_bytes) const = 0;
+    virtual std::string GetUserConfigDirectory() const = 0;
+    virtual std::string GetUserStateDirectory() const = 0;
   };
 
  private:

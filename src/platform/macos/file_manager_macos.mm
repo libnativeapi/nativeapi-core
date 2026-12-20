@@ -117,6 +117,30 @@ class MacosFileManagerImpl final : public FileManager::Impl {
                                       size_t max_bytes) const override {
     return ReadPosixRegularFile(path, max_bytes);
   }
+
+  std::string GetUserConfigDirectory() const override {
+    return QueryApplicationSupportDirectory();
+  }
+
+  std::string GetUserStateDirectory() const override {
+    return QueryApplicationSupportDirectory();
+  }
+
+ private:
+  static std::string QueryApplicationSupportDirectory() {
+    @autoreleasepool {
+      NSArray<NSURL*>* urls =
+          [[NSFileManager defaultManager] URLsForDirectory:NSApplicationSupportDirectory
+                                                 inDomains:NSUserDomainMask];
+      NSURL* first = [urls firstObject];
+      NSString* path = [first path];
+      if (!path || [path length] == 0) {
+        return {};
+      }
+      const char* utf8 = [path UTF8String];
+      return utf8 ? std::string(utf8) : std::string{};
+    }
+  }
 };
 
 }  // namespace

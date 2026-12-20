@@ -20,6 +20,8 @@ class UnsupportedFileManagerImpl final : public FileManager::Impl {
     (void)max_bytes;
     return {FileReadTextStatus::Unsupported, {}};
   }
+  std::string GetUserConfigDirectory() const override { return {}; }
+  std::string GetUserStateDirectory() const override { return {}; }
 };
 
 }  // namespace

@@ -77,3 +77,27 @@ native_file_read_text_result_t native_file_manager_read_utf8_text_file(const cha
   }
 }
 
+char* native_file_manager_get_user_config_directory(void) {
+  try {
+    return to_c_str(nativeapi::FileManager::GetInstance().GetUserConfigDirectory());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_manager_get_user_config_directory: unexpected exception: " << e.what());
+    return nullptr;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_manager_get_user_config_directory: unexpected exception");
+    return nullptr;
+  }
+}
+
+char* native_file_manager_get_user_state_directory(void) {
+  try {
+    return to_c_str(nativeapi::FileManager::GetInstance().GetUserStateDirectory());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_manager_get_user_state_directory: unexpected exception: " << e.what());
+    return nullptr;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_manager_get_user_state_directory: unexpected exception");
+    return nullptr;
+  }
+}
+
