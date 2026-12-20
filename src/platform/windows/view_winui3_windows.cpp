@@ -2368,7 +2368,7 @@ void XamlView::SetCursor(ViewCursor cursor) {
   auto& s = *state_;
   Guard("SetCursor", [&] {
     if (!s.element) return;
-    auto protected_el = s.element.try_as<xaml::IUIElementProtected>();
+    auto protected_el = s.element.try_as<X::IUIElementProtected>();
     if (!protected_el) return;
     if (cursor == ViewCursor::Inherit) {
       protected_el.ProtectedCursor(nullptr);
