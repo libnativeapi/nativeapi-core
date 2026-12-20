@@ -118,8 +118,9 @@ bool FileDialog::Open() {
 void FileDialog::OpenAsync(std::function<void(bool)> callback) {
 #if defined(__wasi__)
   {
-    std::lock_guard<std::mutex> lock(pimpl_->state_mutex);
+    std::unique_lock<std::mutex> lock(pimpl_->state_mutex);
     if (pimpl_->opening) {
+      lock.unlock();
       if (callback)
         callback(false);
       return;
@@ -132,6 +133,7 @@ void FileDialog::OpenAsync(std::function<void(bool)> callback) {
         pimpl_->mode > FileDialogMode::SelectFolder) {
       pimpl_->result = FileDialogResult::Failed;
       pimpl_->error = "Invalid picker mode or modality";
+      lock.unlock();
       if (callback)
         callback(false);
       return;
@@ -142,8 +144,9 @@ void FileDialog::OpenAsync(std::function<void(bool)> callback) {
 #else
   if (!IsSupported()) {
     {
-      std::lock_guard<std::mutex> lock(pimpl_->state_mutex);
+      std::unique_lock<std::mutex> lock(pimpl_->state_mutex);
       if (pimpl_->opening) {
+        lock.unlock();
         if (callback)
           callback(false);
         return;
