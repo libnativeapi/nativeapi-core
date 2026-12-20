@@ -19,6 +19,14 @@
 #include "../foundation/handle_table.h"
 #include "../file_manager.h"
 
+void native_file_read_text_result_free(native_file_read_text_result_t* value) {
+  if (!value) {
+    return;
+  }
+  free_c_str(value->content);
+  value->content = nullptr;
+}
+
 bool native_file_manager_is_supported(void) {
   try {
     return nativeapi::FileManager::GetInstance().IsSupported();
@@ -100,6 +108,45 @@ bool native_file_manager_is_watching_directory(native_file_watch_id_t watch_id) 
   } catch (...) {
     NATIVEAPI_LOG_ERROR("CApi", "native_file_manager_is_watching_directory: unexpected exception");
     return false;
+  }
+}
+
+native_file_read_text_result_t native_file_manager_read_utf8_text_file(const char* path, unsigned long max_bytes) {
+  try {
+    const auto cpp_result = nativeapi::FileManager::GetInstance().ReadUtf8TextFile(std::string(path ? path : ""), max_bytes);
+    return to_c_file_read_text_result(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_manager_read_utf8_text_file: unexpected exception: " << e.what());
+    native_file_read_text_result_t result = {};
+    return result;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_manager_read_utf8_text_file: unexpected exception");
+    native_file_read_text_result_t result = {};
+    return result;
+  }
+}
+
+char* native_file_manager_get_user_config_directory(void) {
+  try {
+    return to_c_str(nativeapi::FileManager::GetInstance().GetUserConfigDirectory());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_manager_get_user_config_directory: unexpected exception: " << e.what());
+    return nullptr;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_manager_get_user_config_directory: unexpected exception");
+    return nullptr;
+  }
+}
+
+char* native_file_manager_get_user_state_directory(void) {
+  try {
+    return to_c_str(nativeapi::FileManager::GetInstance().GetUserStateDirectory());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_manager_get_user_state_directory: unexpected exception: " << e.what());
+    return nullptr;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_manager_get_user_state_directory: unexpected exception");
+    return nullptr;
   }
 }
 

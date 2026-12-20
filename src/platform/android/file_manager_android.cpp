@@ -22,6 +22,14 @@ class UnsupportedFileManagerImpl final : public FileManager::Impl {
   }
   bool StopDirectoryWatch(FileWatchId) override { return false; }
   bool IsWatchingDirectory(FileWatchId) const override { return false; }
+  FileReadTextResult ReadUtf8TextFile(const std::string& path,
+                                      size_t max_bytes) const override {
+    (void)path;
+    (void)max_bytes;
+    return {FileReadTextStatus::Unsupported, {}};
+  }
+  std::string GetUserConfigDirectory() const override { return {}; }
+  std::string GetUserStateDirectory() const override { return {}; }
 };
 
 }  // namespace
