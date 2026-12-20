@@ -28,6 +28,16 @@ class WindowTaskbar;
 typedef IdAllocator::IdType WindowId;
 
 /**
+ * @typedef WindowFocusId
+ * @brief Opaque token identifying a saved control-focus snapshot within a window.
+ *
+ * Returned by Window::SaveFocus() and consumed by Window::RestoreFocus() or
+ * Window::DiscardSavedFocus(). Zero (IdAllocator::kInvalidId) indicates that no
+ * focusable control was saved.
+ */
+typedef IdAllocator::IdType WindowFocusId;
+
+/**
  * Base class for all window-related events
  *
  * This class provides common functionality for window events,
@@ -524,6 +534,77 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
    * @return true if the window has focus, false otherwise
    */
   bool IsFocused() const;
+
+  /**
+   * @brief Saves a weak reference to the currently focused control within this window.
+   *
+   * Captures the native control or host editor (such as a SwiftUI TextField or
+   * TextEditor) that currently holds keyboard focus inside this window so it
+   * can be restored later with RestoreFocus(). Multiple snapshots may be saved
+   * for nested modal dialogs; each call returns a distinct WindowFocusId.
+   *
+   * The snapshot holds only a weak reference and never extends the lifetime of
+   * the control or the window.
+   *
+   * @return A non-zero WindowFocusId token, or 0 if the window is closed, has
+   *         no focused child control, or the platform is unsupported
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Weakly captures `NSWindow.firstResponder`
+   *   (unwrapping a shared field editor to its owning delegate view).
+   * - Windows: ✅ Fully supported - Captures the focused child `HWND` belonging
+   *   to this window.
+   * - Linux: ✅ Fully supported - Weakly captures `gtk_window_get_focus()`.
+   * - Android: ❌ Not applicable - Always returns 0.
+   * - iOS: ❌ Not applicable - Always returns 0.
+   * - OpenHarmony: ❌ Not applicable - Always returns 0.
+   */
+  WindowFocusId SaveFocus();
+
+  /**
+   * @brief Clears keyboard focus from the currently focused control within this window.
+   *
+   * Removes input focus from any active editor or control inside this window
+   * without blurring or hiding the window itself.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Resigns first responder via
+   *   `makeFirstResponder:nil`.
+   * - Windows: ✅ Fully supported - Clears thread keyboard focus when a child
+   *   of this window is focused.
+   * - Linux: ✅ Fully supported - Calls `gtk_window_set_focus(window, nullptr)`.
+   * - Android: ❌ Not applicable - Always ignored.
+   * - iOS: ❌ Not applicable - Always ignored.
+   * - OpenHarmony: ❌ Not applicable - Always ignored.
+   */
+  void ClearFocus();
+
+  /**
+   * @brief Restores keyboard focus to a previously saved control snapshot.
+   *
+   * Consumes the snapshot identified by @p focus_id and restores keyboard focus
+   * to the saved control if it is still alive, attached to this window,
+   * visible, and enabled. The snapshot entry is always removed regardless of
+   * whether restoration succeeds.
+   *
+   * @param focus_id Token previously returned by SaveFocus().
+   * @return true if focus was restored to the saved control, false if
+   *         @p focus_id is invalid or unknown, the window was closed, or the
+   *         control was removed, hidden, disabled, or refused focus
+   *
+   * @see SaveFocus() for platform availability.
+   */
+  bool RestoreFocus(WindowFocusId focus_id);
+
+  /**
+   * @brief Discards a previously saved focus snapshot without restoring focus.
+   *
+   * @param focus_id Token previously returned by SaveFocus().
+   * @return true if the snapshot existed and was removed, false otherwise
+   *
+   * @see SaveFocus() for platform availability.
+   */
+  bool DiscardSavedFocus(WindowFocusId focus_id);
 
   /**
    * @brief Checks if the window's currently focused text input has active IME composition.

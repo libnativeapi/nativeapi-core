@@ -69,6 +69,20 @@ bool Window::IsFocused() const {
   return pimpl_->native_window_ != nullptr;
 }
 
+WindowFocusId Window::SaveFocus() {
+  return IdAllocator::kInvalidId;
+}
+
+void Window::ClearFocus() {}
+
+bool Window::RestoreFocus(WindowFocusId /*focus_id*/) {
+  return false;
+}
+
+bool Window::DiscardSavedFocus(WindowFocusId /*focus_id*/) {
+  return false;
+}
+
 bool Window::IsTextComposing() const {
   return false;
 }

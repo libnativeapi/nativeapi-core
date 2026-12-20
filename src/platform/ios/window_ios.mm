@@ -67,6 +67,20 @@ bool Window::IsFocused() const {
   return pimpl_->ui_window_ && [pimpl_->ui_window_ isKeyWindow];
 }
 
+WindowFocusId Window::SaveFocus() {
+  return IdAllocator::kInvalidId;
+}
+
+void Window::ClearFocus() {}
+
+bool Window::RestoreFocus(WindowFocusId /*focus_id*/) {
+  return false;
+}
+
+bool Window::DiscardSavedFocus(WindowFocusId /*focus_id*/) {
+  return false;
+}
+
 bool Window::IsTextComposing() const {
   return false;
 }

@@ -217,6 +217,20 @@ bool Window::IsFocused() const {
   return ohos::WindowBoolean(pimpl_->state_, "isFocused");
 }
 
+WindowFocusId Window::SaveFocus() {
+  return IdAllocator::kInvalidId;
+}
+
+void Window::ClearFocus() {}
+
+bool Window::RestoreFocus(WindowFocusId /*focus_id*/) {
+  return false;
+}
+
+bool Window::DiscardSavedFocus(WindowFocusId /*focus_id*/) {
+  return false;
+}
+
 bool Window::IsTextComposing() const {
   return false;
 }

@@ -1302,6 +1302,8 @@ class Window::Impl {
   int aspect_ratio_handler_id_ = 0;
   bool always_on_bottom_ = false;
   int always_on_bottom_handler_id_ = 0;
+  std::unordered_map<WindowFocusId, HWND> saved_focus_;
+  WindowFocusId next_focus_id_ = 1;
 };
 
 // Custom window procedure to handle window messages
@@ -1623,6 +1625,63 @@ bool Window::IsFocused() const {
   info.cbSize = sizeof(info);
   return GetGUIThreadInfo(GetWindowThreadProcessId(pimpl_->hwnd_, nullptr), &info) &&
          info.hwndFocus && GetAncestor(info.hwndFocus, GA_ROOT) == pimpl_->hwnd_;
+}
+
+WindowFocusId Window::SaveFocus() {
+  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_)) {
+    return IdAllocator::kInvalidId;
+  }
+  GUITHREADINFO info = {};
+  info.cbSize = sizeof(info);
+  if (!GetGUIThreadInfo(GetWindowThreadProcessId(pimpl_->hwnd_, nullptr), &info) ||
+      !info.hwndFocus || !IsWindow(info.hwndFocus) ||
+      GetAncestor(info.hwndFocus, GA_ROOT) != pimpl_->hwnd_ ||
+      info.hwndFocus == pimpl_->hwnd_) {
+    return IdAllocator::kInvalidId;
+  }
+  WindowFocusId focus_id = pimpl_->next_focus_id_++;
+  if (focus_id == IdAllocator::kInvalidId) {
+    focus_id = pimpl_->next_focus_id_++;
+  }
+  pimpl_->saved_focus_[focus_id] = info.hwndFocus;
+  return focus_id;
+}
+
+void Window::ClearFocus() {
+  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_)) {
+    return;
+  }
+  GUITHREADINFO info = {};
+  info.cbSize = sizeof(info);
+  if (GetGUIThreadInfo(GetWindowThreadProcessId(pimpl_->hwnd_, nullptr), &info) &&
+      info.hwndFocus && GetAncestor(info.hwndFocus, GA_ROOT) == pimpl_->hwnd_) {
+    SetFocus(nullptr);
+  }
+}
+
+bool Window::RestoreFocus(WindowFocusId focus_id) {
+  auto it = pimpl_->saved_focus_.find(focus_id);
+  if (it == pimpl_->saved_focus_.end()) {
+    return false;
+  }
+  HWND target = it->second;
+  pimpl_->saved_focus_.erase(it);
+  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_) || !target || !IsWindow(target)) {
+    return false;
+  }
+  if (GetAncestor(target, GA_ROOT) != pimpl_->hwnd_ || !IsWindowVisible(target) ||
+      !IsWindowEnabled(target)) {
+    return false;
+  }
+  SetFocus(target);
+  GUITHREADINFO info = {};
+  info.cbSize = sizeof(info);
+  return GetGUIThreadInfo(GetWindowThreadProcessId(pimpl_->hwnd_, nullptr), &info) &&
+         info.hwndFocus == target;
+}
+
+bool Window::DiscardSavedFocus(WindowFocusId focus_id) {
+  return pimpl_->saved_focus_.erase(focus_id) > 0;
 }
 
 bool Window::IsTextComposing() const {
