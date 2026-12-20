@@ -682,6 +682,13 @@ add_executable(clipboard_validation_test clipboard_validation_test.cpp)
 target_link_libraries(clipboard_validation_test PRIVATE nativeapi)
 add_test(NAME clipboard_validation_test COMMAND clipboard_validation_test)
 
+if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS"))
+  add_executable(clipboard_scope_test clipboard_scope_test.cpp)
+  target_link_libraries(clipboard_scope_test PRIVATE nativeapi)
+  add_test(NAME clipboard_scope_test COMMAND clipboard_scope_test)
+  set_tests_properties(clipboard_scope_test PROPERTIES TIMEOUT 20)
+endif()
+
 if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   # Manually run: snapshots and restores every native pasteboard item/type.
   add_executable(clipboard_macos_test clipboard_macos_test.mm)
