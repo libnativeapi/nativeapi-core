@@ -84,13 +84,16 @@ bool FontManager::Impl::EnumerateNativeFontFamilies(std::vector<FontFamilyInfo>&
       }
 
       bool is_monospace = false;
-      NSFontDescriptor* desc =
-          [NSFontDescriptor fontDescriptorWithFontAttributes:@{NSFontFamilyAttribute : ns_name}];
-      if (desc) {
-        NSFont* sample = [NSFont fontWithDescriptor:desc size:12.0];
-        if (sample) {
-          is_monospace =
-              (sample.fontDescriptor.symbolicTraits & NSFontDescriptorTraitMonoSpace) != 0;
+      if (font_manager) {
+        NSArray<NSArray*>* members = [font_manager availableMembersOfFontFamily:ns_name];
+        for (NSArray* member in members) {
+          if (member.count >= 4 && [member[3] isKindOfClass:[NSNumber class]]) {
+            const NSFontTraitMask traits = [member[3] unsignedIntegerValue];
+            if ((traits & NSFixedPitchFontMask) != 0) {
+              is_monospace = true;
+              break;
+            }
+          }
         }
       }
 

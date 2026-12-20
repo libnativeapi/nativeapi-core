@@ -7,6 +7,7 @@
 #include "string_utils_windows.h"
 
 #include <atomic>
+#include <future>
 #include <string>
 #include <thread>
 
@@ -14,14 +15,21 @@ namespace nativeapi {
 
 namespace {
 
+using DWriteCreateFactoryFn = HRESULT(WINAPI*)(DWRITE_FACTORY_TYPE, REFIID, IUnknown**);
+
+DWriteCreateFactoryFn ResolveDWriteCreateFactory() {
+  static DWriteCreateFactoryFn create_fn = []() -> DWriteCreateFactoryFn {
+    HMODULE module = LoadLibraryW(L"dwrite.dll");
+    if (!module) {
+      return nullptr;
+    }
+    return reinterpret_cast<DWriteCreateFactoryFn>(GetProcAddress(module, "DWriteCreateFactory"));
+  }();
+  return create_fn;
+}
+
 IDWriteFactory* CreateFontManagerDWriteFactory() {
-  HMODULE module = LoadLibraryW(L"dwrite.dll");
-  if (!module) {
-    return nullptr;
-  }
-  using DWriteCreateFactoryFn = HRESULT(WINAPI*)(DWRITE_FACTORY_TYPE, REFIID, IUnknown**);
-  auto create_fn =
-      reinterpret_cast<DWriteCreateFactoryFn>(GetProcAddress(module, "DWriteCreateFactory"));
+  DWriteCreateFactoryFn create_fn = ResolveDWriteCreateFactory();
   if (!create_fn) {
     return nullptr;
   }
@@ -85,7 +93,9 @@ struct FontManager::Impl::Platform {
     if (running.exchange(true)) {
       return;
     }
-    monitor_thread = std::thread([this, impl]() {
+    std::promise<HWND> ready_promise;
+    std::future<HWND> ready_future = ready_promise.get_future();
+    monitor_thread = std::thread([this, impl, ready = std::move(ready_promise)]() mutable {
       WNDCLASSEXW wc{};
       wc.cbSize = sizeof(wc);
       wc.lpfnWndProc = WndProc;
@@ -93,11 +103,14 @@ struct FontManager::Impl::Platform {
       wc.lpszClassName = kFontMonitorWindowClass;
       RegisterClassExW(&wc);
 
-      HWND w = CreateWindowExW(0, kFontMonitorWindowClass, L"", 0, 0, 0, 0, 0, HWND_MESSAGE,
+      // Use a hidden top-level window (nullptr parent, not HWND_MESSAGE) so
+      // HWND_BROADCAST messages such as WM_FONTCHANGE are delivered.
+      HWND w = CreateWindowExW(0, kFontMonitorWindowClass, L"", WS_OVERLAPPED, 0, 0, 0, 0, nullptr,
                                nullptr, wc.hInstance, impl);
       hwnd.store(w, std::memory_order_release);
+      ready.set_value(w);
       if (!w) {
-        running.store(false);
+        running.store(false, std::memory_order_release);
         return;
       }
 
@@ -111,6 +124,10 @@ struct FontManager::Impl::Platform {
       }
       hwnd.store(nullptr, std::memory_order_release);
     });
+
+    if (!ready_future.get() && monitor_thread.joinable()) {
+      monitor_thread.join();
+    }
   }
 
   void Stop() {
