@@ -30,6 +30,7 @@ typedef enum {
   NATIVE_FILE_DIALOG_MODE_OPEN_FILES = 1,
   NATIVE_FILE_DIALOG_MODE_SAVE_FILE = 2,
   NATIVE_FILE_DIALOG_MODE_SELECT_FOLDER = 3,
+  NATIVE_FILE_DIALOG_MODE_SELECT_FOLDERS = 4,
 } native_file_dialog_mode_t;
 
 typedef enum {
@@ -37,7 +38,11 @@ typedef enum {
   NATIVE_FILE_DIALOG_RESULT_ACCEPTED = 1,
   NATIVE_FILE_DIALOG_RESULT_CANCELLED = 2,
   NATIVE_FILE_DIALOG_RESULT_FAILED = 3,
+  NATIVE_FILE_DIALOG_RESULT_PERMISSION_DENIED = 4,
+  NATIVE_FILE_DIALOG_RESULT_UNSUPPORTED = 5,
 } native_file_dialog_result_t;
+
+typedef void (*native_file_dialog_open_async_callback_t)(bool arg0, void* user_data);
 
 /// Opaque FileDialog handle.
 ///
@@ -56,6 +61,9 @@ native_file_dialog_t native_file_dialog_create(native_file_dialog_mode_t mode);
 
 FFI_PLUGIN_EXPORT
 bool native_file_dialog_is_supported(void);
+
+FFI_PLUGIN_EXPORT
+bool native_file_dialog_is_mode_supported(native_file_dialog_mode_t mode);
 
 FFI_PLUGIN_EXPORT
 bool native_file_dialog_set_parent_window(native_file_dialog_t file_dialog, native_window_t window);
@@ -96,6 +104,9 @@ FFI_PLUGIN_EXPORT
 bool native_file_dialog_open(native_file_dialog_t file_dialog);
 
 FFI_PLUGIN_EXPORT
+void native_file_dialog_open_async(native_file_dialog_t file_dialog, native_file_dialog_open_async_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data);
+
+FFI_PLUGIN_EXPORT
 bool native_file_dialog_close(native_file_dialog_t file_dialog);
 
 FFI_PLUGIN_EXPORT
@@ -103,6 +114,24 @@ native_file_dialog_result_t native_file_dialog_get_result(native_file_dialog_t f
 
 FFI_PLUGIN_EXPORT
 native_string_list_t native_file_dialog_get_paths(native_file_dialog_t file_dialog);
+
+FFI_PLUGIN_EXPORT
+unsigned long native_file_dialog_get_selected_file_count(native_file_dialog_t file_dialog);
+
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_file_dialog_get_selected_file_name(native_file_dialog_t file_dialog, unsigned long index);
+
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_file_dialog_get_selected_file_mime_type(native_file_dialog_t file_dialog, unsigned long index);
+
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_file_dialog_get_selected_file_data_base64(native_file_dialog_t file_dialog, unsigned long index);
+
+FFI_PLUGIN_EXPORT
+void native_file_dialog_clear_selected_files(native_file_dialog_t file_dialog);
 
 /// Caller owns the returned string; free it with free_c_str().
 FFI_PLUGIN_EXPORT
@@ -139,6 +168,8 @@ inline native_file_dialog_mode_t to_c_file_dialog_mode(nativeapi::FileDialogMode
       return NATIVE_FILE_DIALOG_MODE_SAVE_FILE;
     case nativeapi::FileDialogMode::SelectFolder:
       return NATIVE_FILE_DIALOG_MODE_SELECT_FOLDER;
+    case nativeapi::FileDialogMode::SelectFolders:
+      return NATIVE_FILE_DIALOG_MODE_SELECT_FOLDERS;
     default:
       return NATIVE_FILE_DIALOG_MODE_OPEN_FILE;
   }
@@ -154,6 +185,8 @@ inline nativeapi::FileDialogMode to_cpp_file_dialog_mode(native_file_dialog_mode
       return nativeapi::FileDialogMode::SaveFile;
     case NATIVE_FILE_DIALOG_MODE_SELECT_FOLDER:
       return nativeapi::FileDialogMode::SelectFolder;
+    case NATIVE_FILE_DIALOG_MODE_SELECT_FOLDERS:
+      return nativeapi::FileDialogMode::SelectFolders;
     default:
       return static_cast<nativeapi::FileDialogMode>(value);
   }
@@ -169,6 +202,10 @@ inline native_file_dialog_result_t to_c_file_dialog_result(nativeapi::FileDialog
       return NATIVE_FILE_DIALOG_RESULT_CANCELLED;
     case nativeapi::FileDialogResult::Failed:
       return NATIVE_FILE_DIALOG_RESULT_FAILED;
+    case nativeapi::FileDialogResult::PermissionDenied:
+      return NATIVE_FILE_DIALOG_RESULT_PERMISSION_DENIED;
+    case nativeapi::FileDialogResult::Unsupported:
+      return NATIVE_FILE_DIALOG_RESULT_UNSUPPORTED;
     default:
       return NATIVE_FILE_DIALOG_RESULT_NONE;
   }
@@ -184,6 +221,10 @@ inline nativeapi::FileDialogResult to_cpp_file_dialog_result(native_file_dialog_
       return nativeapi::FileDialogResult::Cancelled;
     case NATIVE_FILE_DIALOG_RESULT_FAILED:
       return nativeapi::FileDialogResult::Failed;
+    case NATIVE_FILE_DIALOG_RESULT_PERMISSION_DENIED:
+      return nativeapi::FileDialogResult::PermissionDenied;
+    case NATIVE_FILE_DIALOG_RESULT_UNSUPPORTED:
+      return nativeapi::FileDialogResult::Unsupported;
     default:
       return static_cast<nativeapi::FileDialogResult>(value);
   }

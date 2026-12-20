@@ -35,6 +35,8 @@ extern "C" {
 
 typedef unsigned int native_window_id_t;
 
+typedef unsigned int native_window_focus_id_t;
+
 typedef long long native_window_number_t;
 
 typedef enum {
@@ -217,6 +219,21 @@ void native_window_blur(native_window_t window);
 
 FFI_PLUGIN_EXPORT
 bool native_window_is_focused(native_window_t window);
+
+FFI_PLUGIN_EXPORT
+native_window_focus_id_t native_window_save_focus(native_window_t window);
+
+FFI_PLUGIN_EXPORT
+void native_window_clear_focus(native_window_t window);
+
+FFI_PLUGIN_EXPORT
+bool native_window_restore_focus(native_window_t window, native_window_focus_id_t focus_id);
+
+FFI_PLUGIN_EXPORT
+bool native_window_discard_saved_focus(native_window_t window, native_window_focus_id_t focus_id);
+
+FFI_PLUGIN_EXPORT
+bool native_window_is_text_composing(native_window_t window);
 
 FFI_PLUGIN_EXPORT
 void native_window_show(native_window_t window);

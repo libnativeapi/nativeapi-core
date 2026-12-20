@@ -91,17 +91,26 @@ int main() {
 
     // 1. Support & configuration defaults/validation.
     check(FileDialog::IsSupported(), "FileDialog::IsSupported() is true on macOS");
+    check(FileDialog::IsModeSupported(FileDialogMode::OpenFile), "OpenFile mode supported");
+    check(FileDialog::IsModeSupported(FileDialogMode::OpenFiles), "OpenFiles mode supported");
+    check(FileDialog::IsModeSupported(FileDialogMode::SaveFile), "SaveFile mode supported");
+    check(FileDialog::IsModeSupported(FileDialogMode::SelectFolder), "SelectFolder mode supported");
+    check(FileDialog::IsModeSupported(FileDialogMode::SelectFolders),
+          "SelectFolders mode supported");
 
     {
       FileDialog open_one(FileDialogMode::OpenFile);
       FileDialog open_many(FileDialogMode::OpenFiles);
       FileDialog save(FileDialogMode::SaveFile);
       FileDialog folder(FileDialogMode::SelectFolder);
+      FileDialog folders(FileDialogMode::SelectFolders);
 
       check(!open_one.GetCanCreateDirectories(), "OpenFile defaults canCreateDirectories=false");
       check(!open_many.GetCanCreateDirectories(), "OpenFiles defaults canCreateDirectories=false");
       check(save.GetCanCreateDirectories(), "SaveFile defaults canCreateDirectories=true");
       check(folder.GetCanCreateDirectories(), "SelectFolder defaults canCreateDirectories=true");
+      check(folders.GetCanCreateDirectories(),
+            "SelectFolders defaults canCreateDirectories=true");
 
       check(save.SetPrompt("Export"), "SetPrompt accepts valid text");
       check(save.GetPrompt() == "Export", "GetPrompt returns configured prompt");
@@ -329,6 +338,40 @@ int main() {
             "SelectFolder sheet configures directories-only, canCreateDirectories=true, prompt, message");
       check(dialog.GetResult() == FileDialogResult::Cancelled && dialog.GetPaths().empty(),
             "SelectFolder ends Cancelled after Close()");
+      PumpRunLoop(0.1);
+    }
+
+    // 6b. SelectFolders sheet: directory-only, multi-selection enabled, canCreateDirectories=true.
+    {
+      FileDialog dialog(FileDialogMode::SelectFolders);
+      check(dialog.SetParentWindow(parent), "SelectFolders SetParentWindow");
+      check(dialog.SetPrompt("Choose Folders"), "SelectFolders SetPrompt");
+      check(dialog.SetMessage("Pick multiple workspace folders"), "SelectFolders SetMessage");
+
+      bool inspected = false;
+      bool close_ok = false;
+      bool folders_ok = false;
+
+      ScheduleSheetAction(
+          dialog, ns_window,
+          [&](NSSavePanel* panel) {
+            if ([panel isKindOfClass:[NSOpenPanel class]]) {
+              NSOpenPanel* open_panel = (NSOpenPanel*)panel;
+              folders_ok = ![open_panel canChooseFiles] && [open_panel canChooseDirectories] &&
+                           [open_panel allowsMultipleSelection] &&
+                           [open_panel canCreateDirectories] &&
+                           [[open_panel prompt] isEqualToString:@"Choose Folders"] &&
+                           [[open_panel message] isEqualToString:@"Pick multiple workspace folders"];
+            }
+            return true;
+          },
+          inspected, true, close_ok);
+
+      check(dialog.Open(), "SelectFolders sheet Open() returns true");
+      check(inspected && folders_ok && close_ok,
+            "SelectFolders sheet configures directories-only, multi-select, canCreateDirectories=true, prompt, message");
+      check(dialog.GetResult() == FileDialogResult::Cancelled && dialog.GetPaths().empty(),
+            "SelectFolders ends Cancelled after Close()");
       PumpRunLoop(0.1);
     }
 
