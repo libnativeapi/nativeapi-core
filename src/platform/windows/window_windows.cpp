@@ -21,6 +21,7 @@
 #include "../../window_shape.h"
 #include "../../window_manager.h"
 #include "../../window_registry.h"
+#include "application_theme_windows.h"
 #include "dpi_utils_windows.h"
 #include "string_utils_windows.h"
 #include "window_message_dispatcher.h"
@@ -3257,6 +3258,28 @@ VisualEffect Window::GetVisualEffect() const {
 
 bool Window::IsVisualEffectSupported(VisualEffect effect) {
   return effect == VisualEffect::None || RecipeFor(effect).IsAvailable();
+}
+
+bool Window::SetBrightness(Brightness brightness) {
+  if (!pimpl_ || !pimpl_->hwnd_) {
+    return false;
+  }
+  return SetWindowBrightnessOverride(pimpl_->hwnd_, brightness);
+}
+
+Brightness Window::GetBrightness() const {
+  if (!pimpl_ || !pimpl_->hwnd_) {
+    return Brightness::System;
+  }
+  return GetWindowBrightnessOverride(pimpl_->hwnd_);
+}
+
+bool Window::IsBrightnessSupported() {
+  return true;
+}
+
+bool Window::IsStatusBarWindow() const {
+  return false;
 }
 
 void Window::SetBackgroundColor(const Color& color) {

@@ -40,6 +40,12 @@ typedef unsigned int native_window_focus_id_t;
 typedef long long native_window_number_t;
 
 typedef enum {
+  NATIVE_BRIGHTNESS_SYSTEM = 0,
+  NATIVE_BRIGHTNESS_LIGHT = 1,
+  NATIVE_BRIGHTNESS_DARK = 2,
+} native_brightness_t;
+
+typedef enum {
   NATIVE_TITLE_BAR_STYLE_NORMAL = 0,
   NATIVE_TITLE_BAR_STYLE_HIDDEN = 1,
 } native_title_bar_style_t;
@@ -518,6 +524,18 @@ FFI_PLUGIN_EXPORT
 bool native_window_is_visual_effect_supported(native_visual_effect_t effect);
 
 FFI_PLUGIN_EXPORT
+bool native_window_set_brightness(native_window_t window, native_brightness_t brightness);
+
+FFI_PLUGIN_EXPORT
+native_brightness_t native_window_get_brightness(native_window_t window);
+
+FFI_PLUGIN_EXPORT
+bool native_window_is_brightness_supported(void);
+
+FFI_PLUGIN_EXPORT
+bool native_window_is_status_bar_window(native_window_t window);
+
+FFI_PLUGIN_EXPORT
 bool native_window_set_shape(native_window_t window, native_window_shape_t shape);
 
 FFI_PLUGIN_EXPORT
@@ -676,6 +694,8 @@ void free_c_window_event(native_window_event_t* value);
 
 // Conversion helpers between these C types and their C++ originals.
 
+inline native_brightness_t to_c_brightness(nativeapi::Brightness value);
+inline nativeapi::Brightness to_cpp_brightness(native_brightness_t value);
 inline native_title_bar_style_t to_c_title_bar_style(nativeapi::TitleBarStyle value);
 inline nativeapi::TitleBarStyle to_cpp_title_bar_style(native_title_bar_style_t value);
 inline native_window_dock_side_t to_c_window_dock_side(nativeapi::WindowDockSide value);
@@ -692,6 +712,32 @@ inline native_visual_effect_t to_c_visual_effect(nativeapi::VisualEffect value);
 inline nativeapi::VisualEffect to_cpp_visual_effect(native_visual_effect_t value);
 inline native_resize_edge_t to_c_resize_edge(nativeapi::ResizeEdge value);
 inline nativeapi::ResizeEdge to_cpp_resize_edge(native_resize_edge_t value);
+
+inline native_brightness_t to_c_brightness(nativeapi::Brightness value) {
+  switch (value) {
+    case nativeapi::Brightness::System:
+      return NATIVE_BRIGHTNESS_SYSTEM;
+    case nativeapi::Brightness::Light:
+      return NATIVE_BRIGHTNESS_LIGHT;
+    case nativeapi::Brightness::Dark:
+      return NATIVE_BRIGHTNESS_DARK;
+    default:
+      return NATIVE_BRIGHTNESS_SYSTEM;
+  }
+}
+
+inline nativeapi::Brightness to_cpp_brightness(native_brightness_t value) {
+  switch (value) {
+    case NATIVE_BRIGHTNESS_SYSTEM:
+      return nativeapi::Brightness::System;
+    case NATIVE_BRIGHTNESS_LIGHT:
+      return nativeapi::Brightness::Light;
+    case NATIVE_BRIGHTNESS_DARK:
+      return nativeapi::Brightness::Dark;
+    default:
+      return static_cast<nativeapi::Brightness>(value);
+  }
+}
 
 inline native_title_bar_style_t to_c_title_bar_style(nativeapi::TitleBarStyle value) {
   switch (value) {

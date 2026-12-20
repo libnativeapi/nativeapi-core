@@ -455,6 +455,9 @@ class Application::Impl {
           GetWindowThreadProcessId(hwnd, &process_id);
           if (process_id != GetCurrentProcessId())
             return TRUE;
+          // Preserve per-window brightness overrides.
+          if (GetWindowBrightnessOverride(hwnd) != Brightness::System)
+            return TRUE;
           auto& update = *reinterpret_cast<ThemeUpdate*>(data);
           HRESULT hr = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &update.dark,
                                              sizeof(update.dark));
@@ -574,6 +577,9 @@ class Application::Impl {
         Brightness current = self->GetSystemBrightness();
         if (current != self->last_system_brightness_) {
           self->last_system_brightness_ = current;
+          if (application_brightness.load() == Brightness::System) {
+            self->SetBrightness(Brightness::System);
+          }
           self->app_->Emit<ApplicationSystemBrightnessChangedEvent>(current);
         }
       }

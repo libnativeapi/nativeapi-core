@@ -2124,6 +2124,44 @@ bool Window::SetVisualEffect(VisualEffect effect) { return effect == VisualEffec
 VisualEffect Window::GetVisualEffect() const { return VisualEffect::None; }
 bool Window::IsVisualEffectSupported(VisualEffect effect) { return effect == VisualEffect::None; }
 
+bool Window::SetBrightness(Brightness brightness) {
+  if (!pimpl_ || !pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
+    return false;
+  }
+  g_object_set_data(G_OBJECT(pimpl_->widget_), "nativeapi-brightness",
+                    GINT_TO_POINTER(static_cast<int>(brightness)));
+  gtk_widget_remove_css_class(pimpl_->widget_, "nativeapi-brightness-light");
+  gtk_widget_remove_css_class(pimpl_->widget_, "nativeapi-brightness-dark");
+  if (brightness == Brightness::Light) {
+    gtk_widget_add_css_class(pimpl_->widget_, "nativeapi-brightness-light");
+  } else if (brightness == Brightness::Dark) {
+    gtk_widget_add_css_class(pimpl_->widget_, "nativeapi-brightness-dark");
+  }
+  return true;
+}
+
+Brightness Window::GetBrightness() const {
+  if (!pimpl_ || !pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
+    return Brightness::System;
+  }
+  int stored = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(pimpl_->widget_), "nativeapi-brightness"));
+  if (stored == static_cast<int>(Brightness::Light)) {
+    return Brightness::Light;
+  }
+  if (stored == static_cast<int>(Brightness::Dark)) {
+    return Brightness::Dark;
+  }
+  return Brightness::System;
+}
+
+bool Window::IsBrightnessSupported() {
+  return true;
+}
+
+bool Window::IsStatusBarWindow() const {
+  return false;
+}
+
 void Window::SetBackgroundColor(const Color& color) {
   pimpl_->background_color_ = color;
   if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) return;
@@ -5173,6 +5211,47 @@ VisualEffect Window::GetVisualEffect() const {
 
 bool Window::IsVisualEffectSupported(VisualEffect effect) {
   return effect == VisualEffect::None;
+}
+
+bool Window::SetBrightness(Brightness brightness) {
+  if (!pimpl_ || !pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
+    return false;
+  }
+  g_object_set_data(G_OBJECT(pimpl_->widget_), "nativeapi-brightness",
+                    GINT_TO_POINTER(static_cast<int>(brightness)));
+  GtkStyleContext* ctx = gtk_widget_get_style_context(pimpl_->widget_);
+  if (ctx) {
+    gtk_style_context_remove_class(ctx, "nativeapi-brightness-light");
+    gtk_style_context_remove_class(ctx, "nativeapi-brightness-dark");
+    if (brightness == Brightness::Light) {
+      gtk_style_context_add_class(ctx, "nativeapi-brightness-light");
+    } else if (brightness == Brightness::Dark) {
+      gtk_style_context_add_class(ctx, "nativeapi-brightness-dark");
+    }
+  }
+  return true;
+}
+
+Brightness Window::GetBrightness() const {
+  if (!pimpl_ || !pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
+    return Brightness::System;
+  }
+  int stored = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(pimpl_->widget_), "nativeapi-brightness"));
+  if (stored == static_cast<int>(Brightness::Light)) {
+    return Brightness::Light;
+  }
+  if (stored == static_cast<int>(Brightness::Dark)) {
+    return Brightness::Dark;
+  }
+  return Brightness::System;
+}
+
+bool Window::IsBrightnessSupported() {
+  return true;
+}
+
+bool Window::IsStatusBarWindow() const {
+  return false;
 }
 
 static const char* kBackgroundCssProviderKey = "NativeAPIBackgroundCssProvider";
