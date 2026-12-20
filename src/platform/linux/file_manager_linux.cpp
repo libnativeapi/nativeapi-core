@@ -1,5 +1,8 @@
 #include <gio/gio.h>
+#include <pwd.h>
+#include <unistd.h>
 
+#include <cstdlib>
 #include <string>
 
 #include "../../file_manager.h"
@@ -25,6 +28,37 @@ bool LaunchPathUri(const std::string& path) {
     g_error_free(error);
   }
   return ok == TRUE;
+}
+
+std::string TrimTrailingSlashes(std::string path) {
+  while (path.size() > 1 && path.back() == '/') {
+    path.pop_back();
+  }
+  return path;
+}
+
+std::string ResolveHomeDirectory() {
+  if (const char* home = std::getenv("HOME"); home && home[0] == '/') {
+    return TrimTrailingSlashes(std::string(home));
+  }
+  if (struct passwd* pw = getpwuid(getuid()); pw && pw->pw_dir && pw->pw_dir[0] == '/') {
+    return TrimTrailingSlashes(std::string(pw->pw_dir));
+  }
+  return {};
+}
+
+std::string ResolveXdgDirectory(const char* env_var, const char* home_suffix) {
+  // Per the XDG Base Directory Specification, relative paths in XDG_*_HOME
+  // must be ignored in favor of the default location.
+  if (const char* override_dir = std::getenv(env_var);
+      override_dir && override_dir[0] == '/') {
+    return TrimTrailingSlashes(std::string(override_dir));
+  }
+  const std::string home = ResolveHomeDirectory();
+  if (home.empty()) {
+    return {};
+  }
+  return home + home_suffix;
 }
 
 class LinuxFileManagerImpl final : public FileManager::Impl {
@@ -81,6 +115,14 @@ class LinuxFileManagerImpl final : public FileManager::Impl {
 
   bool OpenPath(const std::string& path) const override {
     return LaunchPathUri(path);
+  }
+
+  std::string GetUserConfigDirectory() const override {
+    return ResolveXdgDirectory("XDG_CONFIG_HOME", "/.config");
+  }
+
+  std::string GetUserStateDirectory() const override {
+    return ResolveXdgDirectory("XDG_STATE_HOME", "/.local/state");
   }
 };
 

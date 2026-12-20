@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <knownfolders.h>
 #include <shellapi.h>
 #include <shlobj.h>
 
@@ -28,6 +29,33 @@ std::wstring Utf8ToWide(const std::string& input) {
     }
   }
   return output;
+}
+
+std::string WideToUtf8(const wchar_t* input) {
+  if (!input || *input == L'\0') {
+    return {};
+  }
+  const int size = WideCharToMultiByte(CP_UTF8, 0, input, -1, nullptr, 0, nullptr, nullptr);
+  if (size <= 1) {
+    return {};
+  }
+  std::string output(static_cast<size_t>(size - 1), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, input, -1, output.data(), size, nullptr, nullptr);
+  return output;
+}
+
+std::string QueryKnownFolder(REFKNOWNFOLDERID folder_id) {
+  PWSTR wide_path = nullptr;
+  const HRESULT hr = SHGetKnownFolderPath(folder_id, KF_FLAG_DONT_VERIFY, nullptr, &wide_path);
+  if (FAILED(hr) || !wide_path) {
+    if (wide_path) {
+      CoTaskMemFree(wide_path);
+    }
+    return {};
+  }
+  std::string result = WideToUtf8(wide_path);
+  CoTaskMemFree(wide_path);
+  return result;
 }
 
 class WindowsFileManagerImpl final : public FileManager::Impl {
@@ -73,6 +101,14 @@ class WindowsFileManagerImpl final : public FileManager::Impl {
       return false;
     }
     return true;
+  }
+
+  std::string GetUserConfigDirectory() const override {
+    return QueryKnownFolder(FOLDERID_RoamingAppData);
+  }
+
+  std::string GetUserStateDirectory() const override {
+    return QueryKnownFolder(FOLDERID_LocalAppData);
   }
 };
 
