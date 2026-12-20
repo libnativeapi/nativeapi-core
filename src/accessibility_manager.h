@@ -1,8 +1,87 @@
 #pragma once
 
+#include <memory>
 #include <string>
 
+#include "foundation/event.h"
+#include "foundation/event_emitter.h"
+
 namespace nativeapi {
+
+/**
+ * @brief Availability and enabled state of a boolean accessibility preference.
+ *
+ * Distinguishes a preference that is explicitly disabled from one that cannot
+ * be queried on the current platform or environment.
+ */
+enum class AccessibilityPreferenceState {
+  /** The preference cannot be queried on this platform or environment. */
+  Unavailable,
+  /** The preference was queried and is currently disabled. */
+  Disabled,
+  /** The preference was queried and is currently enabled. */
+  Enabled
+};
+
+/**
+ * @brief Snapshot of system display accessibility preferences.
+ *
+ * Boolean preferences use AccessibilityPreferenceState so callers can
+ * distinguish Disabled from Unavailable. Text scale is reported via
+ * has_text_scale together with text_scale (1.0 = 100% baseline scale).
+ */
+struct AccessibilityDisplayPreferences {
+  /** Whether increased contrast / high contrast is enabled. */
+  AccessibilityPreferenceState increase_contrast =
+      AccessibilityPreferenceState::Unavailable;
+  /** Whether reduced transparency is enabled. */
+  AccessibilityPreferenceState reduce_transparency =
+      AccessibilityPreferenceState::Unavailable;
+  /** Whether reduced motion / disabled animations is enabled. */
+  AccessibilityPreferenceState reduce_motion =
+      AccessibilityPreferenceState::Unavailable;
+  /** Whether text_scale was successfully queried from the system. */
+  bool has_text_scale = false;
+  /** System text scale multiplier (1.0 = 100%), or 0.0 when has_text_scale is false. */
+  double text_scale = 0.0;
+};
+
+/**
+ * @brief Base class for accessibility manager events.
+ */
+class AccessibilityEvent : public Event {
+ public:
+  AccessibilityEvent() = default;
+  virtual ~AccessibilityEvent() = default;
+  std::string GetTypeName() const override { return "AccessibilityEvent"; }
+};
+
+/**
+ * @brief Event emitted when system display accessibility preferences change.
+ *
+ * Delivered on the main/UI thread in listener registration order. Multiple
+ * observers can subscribe and independently unsubscribe through
+ * AccessibilityManager::AddListener() and AccessibilityManager::RemoveListener().
+ */
+class AccessibilityDisplayPreferencesChangedEvent : public AccessibilityEvent {
+ public:
+  explicit AccessibilityDisplayPreferencesChangedEvent(
+      AccessibilityDisplayPreferences preferences)
+      : preferences_(preferences) {}
+
+  /**
+   * @brief Gets the updated snapshot of display accessibility preferences.
+   * @return Current AccessibilityDisplayPreferences snapshot.
+   */
+  AccessibilityDisplayPreferences GetPreferences() const { return preferences_; }
+
+  std::string GetTypeName() const override {
+    return "AccessibilityDisplayPreferencesChangedEvent";
+  }
+
+ private:
+  AccessibilityDisplayPreferences preferences_;
+};
 
 /**
  * @brief Priority level for an accessibility announcement.
@@ -58,7 +137,7 @@ enum class AccessibilityAnnouncementPriority {
  * - OpenHarmony: ⚠️ Queries enabled system accessibility extensions; Enable is
  *   unavailable to normal applications and is a no-op.
  */
-class AccessibilityManager {
+class AccessibilityManager : public EventEmitter<AccessibilityEvent> {
  public:
   /**
    * @brief Gets the singleton instance of AccessibilityManager
@@ -78,6 +157,12 @@ class AccessibilityManager {
    * shutdown.
    */
   virtual ~AccessibilityManager();
+
+  // Delete copy and move operations to prevent copies
+  AccessibilityManager(const AccessibilityManager&) = delete;
+  AccessibilityManager& operator=(const AccessibilityManager&) = delete;
+  AccessibilityManager(AccessibilityManager&&) = delete;
+  AccessibilityManager& operator=(AccessibilityManager&&) = delete;
 
   /**
    * @brief Enables system accessibility features
@@ -108,6 +193,38 @@ class AccessibilityManager {
    * distinct from screen-reader, touch-guide or application trust status.
    */
   bool IsEnabled();
+
+  /**
+   * @brief Checks whether reading system display accessibility preferences is
+   * supported on this platform and environment.
+   * @return true if at least one display accessibility preference can be
+   *         queried on the current platform; false otherwise.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Reads NSWorkspace accessibility display properties and observes NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
+   * - Windows: ✅ Fully supported - Reads SystemParametersInfo (High Contrast, Client Area Animation) and registry settings (EnableTransparency, TextScaleFactor) with registry change notifications
+   * - Linux: ⚠️ Conditional - Reads and observes GNOME GSettings (high-contrast, enable-animations, text-scaling-factor) with GtkSettings fallback
+   * - Android: ❌ Not applicable - Always returns false
+   * - iOS: ❌ Not applicable - Always returns false
+   * - OpenHarmony: ❌ Not applicable - Always returns false
+   */
+  static bool IsDisplayPreferencesSupported();
+
+  /**
+   * @brief Reads the current system display accessibility preferences.
+   * @return Snapshot of increase_contrast, reduce_transparency, reduce_motion,
+   *         and text_scale. Fields that cannot be queried on the current
+   *         platform report AccessibilityPreferenceState::Unavailable (or
+   *         has_text_scale = false with text_scale = 0.0).
+   *
+   * Subscribe to AccessibilityDisplayPreferencesChangedEvent via AddListener()
+   * to observe live changes. Notifications are delivered on the main/UI thread
+   * in listener registration order and can be independently unsubscribed via
+   * RemoveListener().
+   *
+   * @see IsDisplayPreferencesSupported() for platform availability.
+   */
+  AccessibilityDisplayPreferences GetDisplayPreferences() const;
 
   /**
    * @brief Checks whether accessibility announcements are supported on this
@@ -159,9 +276,9 @@ class AccessibilityManager {
                 AccessibilityAnnouncementPriority priority =
                     AccessibilityAnnouncementPriority::Normal);
 
-  // Delete copy constructor and assignment operator to prevent copies
-  AccessibilityManager(const AccessibilityManager&) = delete;
-  AccessibilityManager& operator=(const AccessibilityManager&) = delete;
+ protected:
+  void StartEventListening() override;
+  void StopEventListening() override;
 
  private:
   /**
@@ -171,6 +288,9 @@ class AccessibilityManager {
    * private to prevent direct instantiation - use GetInstance() instead.
    */
   AccessibilityManager();
+
+  class Impl;
+  std::unique_ptr<Impl> pimpl_;
 
   /**
    * @brief Internal flag tracking accessibility state
