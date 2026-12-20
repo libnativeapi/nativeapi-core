@@ -847,6 +847,11 @@ if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   target_link_libraries(text_view_macos_test PRIVATE nativeapi "-framework Cocoa")
   add_test(NAME text_view_macos_test COMMAND text_view_macos_test)
 
+  add_executable(view_input_macos_test view_input_macos_test.mm)
+  target_compile_options(view_input_macos_test PRIVATE -fobjc-arc)
+  target_link_libraries(view_input_macos_test PRIVATE nativeapi "-framework Cocoa")
+  add_test(NAME view_input_macos_test COMMAND view_input_macos_test)
+
   add_executable(menu_roles_macos_test menu_roles_macos_test.mm)
   target_compile_options(menu_roles_macos_test PRIVATE -fobjc-arc)
   target_link_libraries(menu_roles_macos_test PRIVATE nativeapi "-framework Cocoa")

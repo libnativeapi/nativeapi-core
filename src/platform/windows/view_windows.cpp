@@ -1200,6 +1200,28 @@ std::string Win32KeyToUtf8(WPARAM wparam, LPARAM lparam) {
   return WStringToString(std::wstring(chars, static_cast<size_t>(count)));
 }
 
+int NextWin32ClickCount(ViewInternal::Impl::Platform& platform,
+                        double rx,
+                        double ry,
+                        bool secondary) {
+  const ULONGLONG now = GetTickCount64();
+  const ULONGLONG max_interval = static_cast<ULONGLONG>(GetDoubleClickTime());
+  const bool within_time =
+      platform.last_click_time != 0 && (now - platform.last_click_time) <= max_interval;
+  const bool within_dist =
+      std::fabs(rx - platform.last_click_x) <= 4.0 && std::fabs(ry - platform.last_click_y) <= 4.0;
+  if (within_time && within_dist && platform.last_click_secondary == secondary) {
+    platform.last_click_count = (std::max)(1, platform.last_click_count) + 1;
+  } else {
+    platform.last_click_count = 1;
+  }
+  platform.last_click_time = now;
+  platform.last_click_x = rx;
+  platform.last_click_y = ry;
+  platform.last_click_secondary = secondary;
+  return platform.last_click_count;
+}
+
 LRESULT CALLBACK InputSubclassProc(HWND hwnd,
                                    UINT msg,
                                    WPARAM wparam,
@@ -1243,6 +1265,43 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
     return DefSubclassProc(hwnd, msg, wparam, lparam);
   }
 
+  if (msg == WM_CHAR || msg == WM_SYSCHAR) {
+    if (impl->platform->suppress_next_char) {
+      impl->platform->suppress_next_char = false;
+      return 0;
+    }
+    return DefSubclassProc(hwnd, msg, wparam, lparam);
+  }
+
+  if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYUP) {
+    const bool is_down = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN);
+    impl->platform->suppress_next_char = false;
+    const int mods = CurrentWin32Modifiers();
+    const std::string chars = Win32KeyToUtf8(wparam, lparam);
+    // Capture phase: deliver to listening root view before focused child view.
+    View* root_view = impl->Root();
+    if (root_view && root_view != impl->owner) {
+      auto& root_impl = ViewInternal::Of(*root_view);
+      if (root_impl.platform && root_impl.platform->listening) {
+        if (root_impl.EmitKeyEvent(static_cast<int>(wparam), is_down, mods, chars, true)) {
+          if (is_down) {
+            impl->platform->suppress_next_char = true;
+          }
+          return 0;
+        }
+      }
+    }
+    if (impl->platform->listening) {
+      if (impl->EmitKeyEvent(static_cast<int>(wparam), is_down, mods, chars, true)) {
+        if (is_down) {
+          impl->platform->suppress_next_char = true;
+        }
+        return 0;
+      }
+    }
+    return DefSubclassProc(hwnd, msg, wparam, lparam);
+  }
+
   const bool forward_pointer =
       impl->platform->listening || !IsInteractiveNativeControl(impl->platform->kind);
   ViewInternal::Impl* target = forward_pointer ? FindListeningRoot(hwnd, impl) : nullptr;
@@ -1251,13 +1310,16 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
     auto keep_target = target->owner ? target->owner->weak_from_this().lock() : nullptr;
     const int mods = CurrentWin32Modifiers();
     switch (msg) {
-      case WM_LBUTTONDOWN: {
+      case WM_LBUTTONDOWN:
+      case WM_LBUTTONDBLCLK: {
         if (impl->hit_test_visible) {
           double rx = 0.0, ry = 0.0;
           Win32ToRootCoords(target, hwnd, lparam, false, &rx, &ry);
+          const int clicks = NextWin32ClickCount(*target->platform, rx, ry, false);
           impl->platform->pointer_captured = true;
           SetCapture(hwnd);
-          target->Emit(ViewPointerEvent(target->id, ViewPointerEventKind::Down, rx, ry, mods));
+          target->Emit(
+              ViewPointerEvent(target->id, ViewPointerEventKind::Down, rx, ry, mods, clicks));
         }
         break;
       }
@@ -1270,16 +1332,20 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
           if (was_captured && GetCapture() == hwnd) {
             ReleaseCapture();
           }
-          target->Emit(ViewPointerEvent(target->id, ViewPointerEventKind::Up, rx, ry, mods));
+          const int clicks = (std::max)(1, target->platform->last_click_count);
+          target->Emit(
+              ViewPointerEvent(target->id, ViewPointerEventKind::Up, rx, ry, mods, clicks));
         }
         break;
       }
-      case WM_RBUTTONDOWN: {
+      case WM_RBUTTONDOWN:
+      case WM_RBUTTONDBLCLK: {
         if (impl->hit_test_visible) {
           double rx = 0.0, ry = 0.0;
           Win32ToRootCoords(target, hwnd, lparam, false, &rx, &ry);
-          target->Emit(
-              ViewPointerEvent(target->id, ViewPointerEventKind::SecondaryDown, rx, ry, mods));
+          const int clicks = NextWin32ClickCount(*target->platform, rx, ry, true);
+          target->Emit(ViewPointerEvent(target->id, ViewPointerEventKind::SecondaryDown, rx, ry,
+                                        mods, clicks));
         }
         break;
       }
@@ -1330,22 +1396,6 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
           const double dx = msg == WM_MOUSEHWHEEL ? delta : 0.0;
           const double dy = msg == WM_MOUSEWHEEL ? delta : 0.0;
           target->Emit(ViewScrollEvent(target->id, rx, ry, dx, dy, mods));
-        }
-        break;
-      }
-      case WM_KEYDOWN:
-      case WM_SYSKEYDOWN: {
-        if (impl->platform->listening) {
-          impl->Emit(ViewKeyEvent(impl->id, static_cast<int>(wparam), true, mods,
-                                  Win32KeyToUtf8(wparam, lparam)));
-        }
-        break;
-      }
-      case WM_KEYUP:
-      case WM_SYSKEYUP: {
-        if (impl->platform->listening) {
-          impl->Emit(ViewKeyEvent(impl->id, static_cast<int>(wparam), false, mods,
-                                  Win32KeyToUtf8(wparam, lparam)));
         }
         break;
       }
@@ -3095,6 +3145,8 @@ void View::Impl::SetNativeHitTestVisible(bool is_hit_test_visible) {
   NATIVEAPI_VIEW_XAML(*this, SetHitTestVisible(is_hit_test_visible))
   platform->UpdateInputSubclass();
 }
+
+void View::Impl::SetNativeInactiveHoverEnabled(bool) {}
 
 void View::Impl::SetNativeShadow(bool enabled,
                                  Color color,
