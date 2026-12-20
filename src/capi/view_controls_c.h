@@ -24,6 +24,11 @@ typedef uint64_t native_view_t;
 extern "C" {
 #endif
 
+typedef enum {
+  NATIVE_SEPARATOR_ORIENTATION_HORIZONTAL = 0,
+  NATIVE_SEPARATOR_ORIENTATION_VERTICAL = 1,
+} native_separator_orientation_t;
+
 typedef void (*native_toggle_set_changed_handler_callback_t)(bool arg0, void* user_data);
 
 typedef void (*native_checkbox_set_changed_handler_callback_t)(bool arg0, void* user_data);
@@ -101,6 +106,20 @@ typedef uint64_t native_progress_bar_t;
 
 /// Never refers to a live ProgressBar.
 #define NATIVE_INVALID_PROGRESS_BAR ((native_progress_bar_t)0)
+
+/// Opaque Separator handle.
+///
+/// A generational index into the library's handle table, NOT a pointer:
+/// never dereference it, and compare it against NATIVE_INVALID_SEPARATOR rather than NULL.
+/// Releasing a handle invalidates it; later calls fail safely instead of
+/// touching freed memory.
+///
+/// A Separator is a View: this handle is accepted wherever a native_view_t is,
+/// including its listener registration.
+typedef uint64_t native_separator_t;
+
+/// Never refers to a live Separator.
+#define NATIVE_INVALID_SEPARATOR ((native_separator_t)0)
 
 /// Creates a Toggle instance; release it with native_toggle_free().
 FFI_PLUGIN_EXPORT
@@ -223,6 +242,55 @@ bool native_progress_bar_is_indeterminate(native_progress_bar_t progress_bar);
 FFI_PLUGIN_EXPORT
 void native_progress_bar_free(native_progress_bar_t progress_bar);
 
+/// Creates a Separator instance; release it with native_separator_free().
+FFI_PLUGIN_EXPORT
+native_separator_t native_separator_create(native_separator_orientation_t orientation);
+
+FFI_PLUGIN_EXPORT
+void native_separator_set_orientation(native_separator_t separator, native_separator_orientation_t orientation);
+
+FFI_PLUGIN_EXPORT
+native_separator_orientation_t native_separator_get_orientation(native_separator_t separator);
+
+/// Releases the caller's reference. Safe to call with an invalid or
+/// already-released handle.
+FFI_PLUGIN_EXPORT
+void native_separator_free(native_separator_t separator);
+
 #ifdef __cplusplus
 }
 #endif
+
+#ifdef __cplusplus
+#include "../view_controls.h"
+#include "string_utils_c.h"
+#include "user_data.h"
+
+// Conversion helpers between these C types and their C++ originals.
+
+inline native_separator_orientation_t to_c_separator_orientation(nativeapi::SeparatorOrientation value);
+inline nativeapi::SeparatorOrientation to_cpp_separator_orientation(native_separator_orientation_t value);
+
+inline native_separator_orientation_t to_c_separator_orientation(nativeapi::SeparatorOrientation value) {
+  switch (value) {
+    case nativeapi::SeparatorOrientation::Horizontal:
+      return NATIVE_SEPARATOR_ORIENTATION_HORIZONTAL;
+    case nativeapi::SeparatorOrientation::Vertical:
+      return NATIVE_SEPARATOR_ORIENTATION_VERTICAL;
+    default:
+      return NATIVE_SEPARATOR_ORIENTATION_HORIZONTAL;
+  }
+}
+
+inline nativeapi::SeparatorOrientation to_cpp_separator_orientation(native_separator_orientation_t value) {
+  switch (value) {
+    case NATIVE_SEPARATOR_ORIENTATION_HORIZONTAL:
+      return nativeapi::SeparatorOrientation::Horizontal;
+    case NATIVE_SEPARATOR_ORIENTATION_VERTICAL:
+      return nativeapi::SeparatorOrientation::Vertical;
+    default:
+      return static_cast<nativeapi::SeparatorOrientation>(value);
+  }
+}
+
+#endif  // __cplusplus

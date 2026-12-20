@@ -40,6 +40,9 @@ ViewInternal::NativeControl CreateNativeProgressBar(double value);
 void ApplyNativeProgressBarValue(ViewInternal::Impl& impl, double value);
 void ApplyNativeProgressBarIndeterminate(ViewInternal::Impl& impl, bool is_indeterminate);
 
+ViewInternal::NativeControl CreateNativeSeparator(SeparatorOrientation orientation);
+void ApplyNativeSeparatorOrientation(ViewInternal::Impl& impl, SeparatorOrientation orientation);
+
 }  // namespace detail
 
 namespace {
@@ -495,6 +498,35 @@ void ProgressBar::SetIndeterminate(bool is_indeterminate) {
 
 bool ProgressBar::IsIndeterminate() const {
   return control_state_->indeterminate;
+}
+
+// ---------------------------------------------------------------------------
+// Separator
+// ---------------------------------------------------------------------------
+
+struct Separator::ControlState {
+  SeparatorOrientation orientation = SeparatorOrientation::Horizontal;
+};
+
+Separator::Separator(SeparatorOrientation orientation)
+    : View(detail::CreateNativeSeparator(orientation)),
+      control_state_(std::make_unique<ControlState>()) {
+  control_state_->orientation = orientation;
+}
+
+Separator::~Separator() = default;
+
+void Separator::SetOrientation(SeparatorOrientation orientation) {
+  if (control_state_->orientation == orientation) {
+    return;
+  }
+  control_state_->orientation = orientation;
+  detail::ApplyNativeSeparatorOrientation(ViewInternal::Of(*this), orientation);
+  ViewInternal::Of(*this).InvalidateIntrinsicSize();
+}
+
+SeparatorOrientation Separator::GetOrientation() const {
+  return control_state_->orientation;
 }
 
 }  // namespace nativeapi

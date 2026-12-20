@@ -1,4 +1,4 @@
-// Toggle, Checkbox, Slider, Picker, and ProgressBar on Windows (WinUI 3 + Win32).
+// Toggle, Checkbox, Slider, Picker, ProgressBar, and Separator on Windows (WinUI 3 + Win32).
 
 #include "../../view_controls.h"
 
@@ -21,9 +21,11 @@
 #undef GetCurrentTime
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
+#include <winrt/Microsoft.UI.Xaml.Media.h>
 #include <winrt/Microsoft.UI.Xaml.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.UI.h>
 #endif
 
 #include "view_internal_windows.h"
@@ -853,6 +855,57 @@ void ApplyNativeProgressBarIndeterminate(ViewInternal::Impl& impl, bool is_indet
   }
   SetWindowLongPtrW(hwnd, GWL_STYLE, style);
   SendMessageW(hwnd, PBM_SETMARQUEE, is_indeterminate ? TRUE : FALSE, 30);
+}
+
+// ---------------------------------------------------------------------------
+// Separator
+// ---------------------------------------------------------------------------
+
+ViewInternal::NativeControl CreateNativeSeparator(SeparatorOrientation orientation) {
+  const bool vertical = orientation == SeparatorOrientation::Vertical;
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  if (XamlView::IsActive()) {
+    try {
+      C::Border border;
+      border.Tag(winrt::box_value(vertical ? L"nativeapi.Separator.V" : L"nativeapi.Separator.H"));
+      border.Background(X::Media::SolidColorBrush(winrt::Windows::UI::Color{40, 128, 128, 128}));
+      border.IsHitTestVisible(false);
+      border.MinWidth(vertical ? 1.0 : 0.0);
+      border.MinHeight(vertical ? 0.0 : 1.0);
+      return ViewInternal::NativeControl{winrt::detach_abi(border.as<IInspectable>())};
+    } catch (...) {
+      return ViewInternal::NativeControl{nullptr};
+    }
+  }
+#endif
+  HWND hwnd = CreateWin32Control(L"STATIC", vertical ? SS_ETCHEDVERT : SS_ETCHEDHORZ, 0);
+  return ViewInternal::NativeControl{hwnd};
+}
+
+void ApplyNativeSeparatorOrientation(ViewInternal::Impl& impl, SeparatorOrientation orientation) {
+  const bool vertical = orientation == SeparatorOrientation::Vertical;
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  if (auto border = BorrowXamlElement(impl).try_as<C::Border>()) {
+    try {
+      border.Tag(winrt::box_value(vertical ? L"nativeapi.Separator.V" : L"nativeapi.Separator.H"));
+      border.MinWidth(vertical ? 1.0 : 0.0);
+      border.MinHeight(vertical ? 0.0 : 1.0);
+    } catch (...) {
+    }
+    return;
+  }
+#endif
+  HWND hwnd = impl.platform ? impl.platform->hwnd : nullptr;
+  if (!hwnd || !IsWindow(hwnd)) {
+    return;
+  }
+  LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+  style = (style & ~static_cast<LONG_PTR>(SS_TYPEMASK)) |
+          static_cast<LONG_PTR>(vertical ? SS_ETCHEDVERT : SS_ETCHEDHORZ);
+  SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+  SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+               SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  InvalidateRect(hwnd, nullptr, TRUE);
 }
 
 }  // namespace detail
