@@ -14,6 +14,14 @@ class UnsupportedFileManagerImpl final : public FileManager::Impl {
     (void)path;
     return false;
   }
+  bool StartDirectoryWatch(
+      FileWatchId,
+      const std::string&,
+      std::function<void(FileWatchId, const std::string&)>) override {
+    return false;
+  }
+  bool StopDirectoryWatch(FileWatchId) override { return false; }
+  bool IsWatchingDirectory(FileWatchId) const override { return false; }
   FileReadTextResult ReadUtf8TextFile(const std::string& path,
                                       size_t max_bytes) const override {
     (void)path;
@@ -26,8 +34,15 @@ class UnsupportedFileManagerImpl final : public FileManager::Impl {
 
 }  // namespace
 
+bool FileManager::IsDirectoryWatchingSupported() {
+  return false;
+}
+
 FileManager::FileManager() : pimpl_(std::make_unique<UnsupportedFileManagerImpl>()) {}
 
-FileManager::~FileManager() = default;
+FileManager::~FileManager() {
+  pimpl_.reset();
+  ShutdownEmitter();
+}
 
 }  // namespace nativeapi
