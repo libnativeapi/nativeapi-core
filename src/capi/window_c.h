@@ -213,6 +213,9 @@ FFI_PLUGIN_EXPORT
 bool native_window_is_focused(native_window_t window);
 
 FFI_PLUGIN_EXPORT
+bool native_window_is_text_composing(native_window_t window);
+
+FFI_PLUGIN_EXPORT
 void native_window_show(native_window_t window);
 
 FFI_PLUGIN_EXPORT

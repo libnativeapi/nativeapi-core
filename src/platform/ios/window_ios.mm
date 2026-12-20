@@ -67,6 +67,10 @@ bool Window::IsFocused() const {
   return pimpl_->ui_window_ && [pimpl_->ui_window_ isKeyWindow];
 }
 
+bool Window::IsTextComposing() const {
+  return false;
+}
+
 void Window::Show() {
   if (pimpl_->ui_window_) {
     // On iOS, windows are typically shown through view controllers

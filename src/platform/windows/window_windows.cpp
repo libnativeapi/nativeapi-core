@@ -1625,6 +1625,41 @@ bool Window::IsFocused() const {
          info.hwndFocus && GetAncestor(info.hwndFocus, GA_ROOT) == pimpl_->hwnd_;
 }
 
+bool Window::IsTextComposing() const {
+  if (!pimpl_->hwnd_) {
+    return false;
+  }
+  GUITHREADINFO info = {};
+  info.cbSize = sizeof(info);
+  if (!GetGUIThreadInfo(GetWindowThreadProcessId(pimpl_->hwnd_, nullptr), &info) ||
+      !info.hwndFocus || GetAncestor(info.hwndFocus, GA_ROOT) != pimpl_->hwnd_) {
+    return false;
+  }
+  using ImmGetContextFn = HANDLE(WINAPI*)(HWND);
+  using ImmGetCompositionStringWFn = LONG(WINAPI*)(HANDLE, DWORD, LPVOID, DWORD);
+  using ImmReleaseContextFn = BOOL(WINAPI*)(HWND, HANDLE);
+  static HMODULE imm32 = LoadLibraryW(L"imm32.dll");
+  static auto get_ctx =
+      imm32 ? reinterpret_cast<ImmGetContextFn>(GetProcAddress(imm32, "ImmGetContext")) : nullptr;
+  static auto get_comp = imm32 ? reinterpret_cast<ImmGetCompositionStringWFn>(
+                                     GetProcAddress(imm32, "ImmGetCompositionStringW"))
+                               : nullptr;
+  static auto rel_ctx = imm32 ? reinterpret_cast<ImmReleaseContextFn>(
+                                    GetProcAddress(imm32, "ImmReleaseContext"))
+                              : nullptr;
+  if (!get_ctx || !get_comp || !rel_ctx) {
+    return false;
+  }
+  HANDLE himc = get_ctx(info.hwndFocus);
+  if (!himc) {
+    return false;
+  }
+  constexpr DWORD kGcsCompStr = 0x0008;
+  const LONG bytes = get_comp(himc, kGcsCompStr, nullptr, 0);
+  rel_ctx(info.hwndFocus, himc);
+  return bytes > 0;
+}
+
 void Window::Show() {
   if (pimpl_->hwnd_) {
     if (IsFocusable()) {
