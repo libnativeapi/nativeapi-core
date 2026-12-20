@@ -30,6 +30,7 @@ typedef enum {
   NATIVE_FILE_DIALOG_MODE_OPEN_FILES = 1,
   NATIVE_FILE_DIALOG_MODE_SAVE_FILE = 2,
   NATIVE_FILE_DIALOG_MODE_SELECT_FOLDER = 3,
+  NATIVE_FILE_DIALOG_MODE_SELECT_FOLDERS = 4,
 } native_file_dialog_mode_t;
 
 typedef enum {
@@ -60,6 +61,9 @@ native_file_dialog_t native_file_dialog_create(native_file_dialog_mode_t mode);
 
 FFI_PLUGIN_EXPORT
 bool native_file_dialog_is_supported(void);
+
+FFI_PLUGIN_EXPORT
+bool native_file_dialog_is_mode_supported(native_file_dialog_mode_t mode);
 
 FFI_PLUGIN_EXPORT
 bool native_file_dialog_set_parent_window(native_file_dialog_t file_dialog, native_window_t window);
@@ -164,6 +168,8 @@ inline native_file_dialog_mode_t to_c_file_dialog_mode(nativeapi::FileDialogMode
       return NATIVE_FILE_DIALOG_MODE_SAVE_FILE;
     case nativeapi::FileDialogMode::SelectFolder:
       return NATIVE_FILE_DIALOG_MODE_SELECT_FOLDER;
+    case nativeapi::FileDialogMode::SelectFolders:
+      return NATIVE_FILE_DIALOG_MODE_SELECT_FOLDERS;
     default:
       return NATIVE_FILE_DIALOG_MODE_OPEN_FILE;
   }
@@ -179,6 +185,8 @@ inline nativeapi::FileDialogMode to_cpp_file_dialog_mode(native_file_dialog_mode
       return nativeapi::FileDialogMode::SaveFile;
     case NATIVE_FILE_DIALOG_MODE_SELECT_FOLDER:
       return nativeapi::FileDialogMode::SelectFolder;
+    case NATIVE_FILE_DIALOG_MODE_SELECT_FOLDERS:
+      return nativeapi::FileDialogMode::SelectFolders;
     default:
       return static_cast<nativeapi::FileDialogMode>(value);
   }

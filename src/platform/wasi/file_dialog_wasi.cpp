@@ -137,6 +137,11 @@ void CompleteFileDialog(uint64_t request_id,
 bool FileDialog::IsSupported() {
   return State().host.open != nullptr;
 }
+bool FileDialog::IsModeSupported(FileDialogMode mode) {
+  if (!State().host.open)
+    return false;
+  return mode == FileDialogMode::OpenFile || mode == FileDialogMode::OpenFiles;
+}
 
 FileDialog::Impl::~Impl() {
   uint64_t request_id = 0;
@@ -161,7 +166,6 @@ FileDialog::Impl::~Impl() {
     }
   }
 }
-
 bool FileDialog::Impl::Open() {
   if (!State().host.open) {
     error = "File dialogs are not supported on this platform";

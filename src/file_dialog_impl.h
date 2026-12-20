@@ -14,7 +14,8 @@ class FileDialog::Impl {
   explicit Impl(FileDialogMode value)
       : mode(value),
         can_create_directories(value == FileDialogMode::SaveFile ||
-                               value == FileDialogMode::SelectFolder) {
+                               value == FileDialogMode::SelectFolder ||
+                               value == FileDialogMode::SelectFolders) {
     if (mode == FileDialogMode::SaveFile)
       extensions = {".txt"};
   }

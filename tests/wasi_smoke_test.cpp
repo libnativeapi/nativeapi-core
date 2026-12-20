@@ -34,10 +34,22 @@ int main() {
                     dialog.GetPaths().empty() && dialog.GetSelectedFileCount() == 0,
                 "Unsupported file dialog async open must report Unsupported");
   }
+  Menu menu;
+  menu.AddItem(std::make_shared<MenuItem>("Open"));
+  ok &= check(!Menu::IsBackendSupported(MenuBackend::Native) &&
+                  !Menu::IsBackendSupported(MenuBackend::WinUI3) &&
+                  !menu.SetBackend(MenuBackend::Native) &&
+                  !menu.SetBackend(MenuBackend::WinUI3) &&
+                  menu.GetBackend() == MenuBackend::Native &&
+                  !menu.Open(PositioningStrategy::Absolute({10, 10})) && !menu.Close(),
+              "WASI menus must report all backends unsupported and fail to open");
   bool called = false;
   Clipboard::GetInstance().ReadText(
       [&](bool success, std::optional<std::string> text) { called = !success && !text; });
   ok &= check(called, "Unsupported clipboard reads must complete with failure");
+  bool write_called = false;
+  Clipboard::GetInstance().WriteTextAsync("hello", [&](bool success) { write_called = !success; });
+  ok &= check(write_called, "Unsupported clipboard async writes must complete with failure");
   ok &= check(!IsMainThreadDispatchSupported() && !RunMainThreadLoopFor(1),
               "No native event loop should be advertised");
   bool dispatched = false;
