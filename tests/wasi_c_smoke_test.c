@@ -9,6 +9,11 @@ static void read_text_callback(bool success,
   *called = !success && text == NULL && native_event_delivery_complete(delivery, false);
 }
 
+static void file_dialog_callback(bool accepted, void* user_data) {
+  int* called = user_data;
+  *called = !accepted;
+}
+
 static void write_text_callback(bool success, void* user_data) {
   int* called = user_data;
   *called = !success;
@@ -31,6 +36,17 @@ int wasi_c_smoke_test(void) {
   native_preferences_free(preferences);
   int called = 0;
   native_clipboard_read_text(read_text_callback, &called, NULL);
+  int dialog_called = 0;
+  native_file_dialog_t dialog = native_file_dialog_create(NATIVE_FILE_DIALOG_MODE_OPEN_FILE);
+  if (dialog) {
+    native_file_dialog_open_async(dialog, file_dialog_callback, &dialog_called, NULL);
+    ok = ok && dialog_called &&
+         native_file_dialog_get_result(dialog) == NATIVE_FILE_DIALOG_RESULT_UNSUPPORTED &&
+         native_file_dialog_get_selected_file_count(dialog) == 0;
+    native_file_dialog_free(dialog);
+  } else {
+    ok = 0;
+  }
   int write_called = 0;
   native_clipboard_write_text_async("hello", write_text_callback, &write_called, NULL);
   return ok && called && write_called && !native_clipboard_is_supported() &&

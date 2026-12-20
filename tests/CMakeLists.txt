@@ -10,6 +10,10 @@ if(WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
   target_link_libraries(wasi_window_test PRIVATE nativeapi)
   add_test(NAME wasi_window_test COMMAND wasi_window_test)
 
+  add_executable(wasi_file_dialog_test wasi_file_dialog_test.cpp)
+  target_link_libraries(wasi_file_dialog_test PRIVATE nativeapi)
+  add_test(NAME wasi_file_dialog_test COMMAND wasi_file_dialog_test)
+
   add_executable(wasi_clipboard_test wasi_clipboard_test.cpp)
   target_link_libraries(wasi_clipboard_test PRIVATE nativeapi)
   add_test(NAME wasi_clipboard_test COMMAND wasi_clipboard_test)

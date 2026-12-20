@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -17,7 +18,20 @@ enum class FileDialogMode {
   /** Select one or more directories. */
   SelectFolders
 };
-enum class FileDialogResult { None, Accepted, Cancelled, Failed };
+enum class FileDialogResult {
+  /** No final outcome yet (initial state or picker in progress). */
+  None,
+  /** User accepted the picker and selected one or more items. */
+  Accepted,
+  /** User cancelled or dismissed the picker without selecting. */
+  Cancelled,
+  /** Picker failed due to an invalid request, I/O error, or interruption. */
+  Failed,
+  /** Picker was rejected because permission or user activation was denied. */
+  PermissionDenied,
+  /** Picker or requested mode is unsupported on the current host. */
+  Unsupported
+};
 /** System file picker. Open blocks until the native picker is dismissed.
  * macOS, Windows, and Linux require the UI thread and pump their native message loop.
  * OpenHarmony requires a worker while the ArkTS UI thread keeps processing events.
@@ -34,6 +48,12 @@ enum class FileDialogResult { None, Accepted, Cancelled, Failed };
  * - OpenHarmony: ✅ Public DocumentViewPicker after host/context initialization;
  *   attached visible parent required, current window used when unset. Results are
  *   authorized document URIs; programmatic Close is unavailable in the public SDK.
+ * - WASI: ⚠️ Browser host attachment required - Plain WASI reports IsSupported() == false.
+ *   When a browser file-picker host is attached via the opt-in WASI web adapter,
+ *   IsSupported() returns true and OpenAsync() supports OpenFile and OpenFiles with
+ *   extension filters via SetFileTypes(). Selected files are exposed by name, MIME type,
+ *   and Base64 data (GetSelectedFileCount()/Name/MimeType/DataBase64) without fabricating
+ *   local paths; GetPaths() stays empty. SaveFile and SelectFolder report Unsupported.
  */
 class FileDialog : public Dialog {
  public:
@@ -133,6 +153,20 @@ class FileDialog : public Dialog {
    * OpenHarmony SaveFile uses the SDK default that pre-creates an empty selected document.
    */
   bool Open() override;
+  /**
+   * @brief Asynchronously opens the file picker and reports completion once.
+   *
+   * Initiates the picker synchronously so browser hosts preserve transient user
+   * activation from a click or key gesture, then invokes @p callback exactly once
+   * with true when the user accepted a selection or false otherwise. Inspect
+   * GetResult() inside @p callback to distinguish Accepted, Cancelled,
+   * PermissionDenied, Unsupported, and Failed. On desktop and mobile platforms
+   * this delegates to Open() when supported, or sets Result::Unsupported when
+   * IsSupported() is false.
+   *
+   * @param callback Completion receiving true iff GetResult() == Accepted, or empty to ignore.
+   */
+  void OpenAsync(std::function<void(bool)> callback);
   /** Request native cancellation. OpenHarmony returns false: the SDK exposes no
    * close operation; the user can still cancel in the system picker UI.
    */
@@ -142,8 +176,43 @@ class FileDialog : public Dialog {
   /** Empty while pending or after cancellation/failure. OpenHarmony returns the
    * exact authorized document URIs from the system, for use with @ohos.file.fs;
    * do not strip their scheme or treat them as accessible POSIX paths.
+   * Browser WASI hosts never fabricate local paths and leave GetPaths() empty;
+   * use GetSelectedFileCount(), GetSelectedFileName(), GetSelectedFileMimeType(),
+   * and GetSelectedFileDataBase64() instead.
    */
   std::vector<std::string> GetPaths() const;
+  /**
+   * @brief Returns the number of selected files available after acceptance.
+   * @return 0 while pending, after cancellation/failure, or after ClearSelectedFiles().
+   */
+  size_t GetSelectedFileCount() const;
+  /**
+   * @brief Returns the display file name (not a local path) for a selected file.
+   * @param index Zero-based index less than GetSelectedFileCount().
+   * @return File name, or empty string if @p index is out of range.
+   */
+  std::string GetSelectedFileName(size_t index) const;
+  /**
+   * @brief Returns the MIME type reported by the host for a selected file.
+   * @param index Zero-based index less than GetSelectedFileCount().
+   * @return MIME type (e.g. "text/plain"), or empty string if unavailable or out of range.
+   */
+  std::string GetSelectedFileMimeType(size_t index) const;
+  /**
+   * @brief Returns the Base64-encoded contents of a selected file when buffered by the host.
+   *
+   * On browser WASI hosts, the buffer remains valid from the OpenAsync() callback until
+   * ClearSelectedFiles(), the next Open()/OpenAsync() call, or FileDialog destruction.
+   * Desktop and OpenHarmony callers should read directly from GetPaths().
+   *
+   * @param index Zero-based index less than GetSelectedFileCount().
+   * @return Base64-encoded file bytes, or empty string if unavailable or out of range.
+   */
+  std::string GetSelectedFileDataBase64(size_t index) const;
+  /**
+   * @brief Releases any host-buffered selected file entries and resets selected file count to 0.
+   */
+  void ClearSelectedFiles();
   std::string GetLastError() const;
 
  private:
