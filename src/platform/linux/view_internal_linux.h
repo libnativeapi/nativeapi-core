@@ -55,6 +55,7 @@ struct View::Impl::Platform {
   GtkEventController* focus_controller = nullptr;
   GtkWidget* focus_controller_widget = nullptr;
   GtkGesture* click_gesture = nullptr;
+  GtkGesture* long_press_gesture = nullptr;
   GtkGesture* touch_drag_gesture = nullptr;
   GtkEventController* motion_controller = nullptr;
   GtkEventController* scroll_controller = nullptr;
@@ -74,6 +75,7 @@ struct View::Impl::Platform {
   gulong scroll_event_id = 0;
   gulong key_press_id = 0;
   gulong key_release_id = 0;
+  int last_click_count = 1;
 #endif
   gulong size_allocate_id = 0;
   /// Idle source of a relayout the root's size-allocate asked for; 0 if none.

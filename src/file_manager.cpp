@@ -1,6 +1,93 @@
 #include "file_manager.h"
 
+#include <algorithm>
+#include <atomic>
+#include <cstdint>
+
 namespace nativeapi {
+namespace {
+
+std::atomic<FileWatchId> g_next_watch_id{1};
+
+std::string NormalizeWatchPath(std::string path) {
+  while (path.size() > 1 && (path.back() == '/' || path.back() == '\\')) {
+#if defined(_WIN32)
+    if (path.size() == 3 && path[1] == ':') {
+      break;
+    }
+#endif
+    path.pop_back();
+  }
+  return path;
+}
+
+constexpr size_t kDefaultMaxUtf8TextBytes = 1024 * 1024;       // 1 MiB
+constexpr size_t kHardMaxUtf8TextBytes = 16 * 1024 * 1024;     // 16 MiB
+
+bool IsValidUtf8(const std::string& text) {
+  const auto* bytes = reinterpret_cast<const uint8_t*>(text.data());
+  const size_t len = text.size();
+  size_t i = 0;
+  while (i < len) {
+    const uint8_t b0 = bytes[i];
+    if (b0 <= 0x7F) {
+      ++i;
+      continue;
+    }
+    if (b0 >= 0xC2 && b0 <= 0xDF) {
+      if (i + 1 >= len) {
+        return false;
+      }
+      const uint8_t b1 = bytes[i + 1];
+      if ((b1 & 0xC0) != 0x80) {
+        return false;
+      }
+      i += 2;
+      continue;
+    }
+    if (b0 >= 0xE0 && b0 <= 0xEF) {
+      if (i + 2 >= len) {
+        return false;
+      }
+      const uint8_t b1 = bytes[i + 1];
+      const uint8_t b2 = bytes[i + 2];
+      if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80) {
+        return false;
+      }
+      if (b0 == 0xE0 && b1 < 0xA0) {
+        return false;  // overlong
+      }
+      if (b0 == 0xED && b1 >= 0xA0) {
+        return false;  // UTF-16 surrogate
+      }
+      i += 3;
+      continue;
+    }
+    if (b0 >= 0xF0 && b0 <= 0xF4) {
+      if (i + 3 >= len) {
+        return false;
+      }
+      const uint8_t b1 = bytes[i + 1];
+      const uint8_t b2 = bytes[i + 2];
+      const uint8_t b3 = bytes[i + 3];
+      if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80) {
+        return false;
+      }
+      if (b0 == 0xF0 && b1 < 0x90) {
+        return false;  // overlong
+      }
+      if (b0 == 0xF4 && b1 > 0x8F) {
+        return false;  // > U+10FFFF
+      }
+      i += 4;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+}  // namespace
 
 FileManager& FileManager::GetInstance() {
   static FileManager instance;
@@ -23,6 +110,58 @@ bool FileManager::OpenPath(const std::string& path) const {
     return false;
   }
   return pimpl_->OpenPath(path);
+}
+
+FileWatchId FileManager::WatchDirectory(const std::string& path) {
+  if (path.empty() || path.find('\0') != std::string::npos || !IsDirectoryWatchingSupported()) {
+    return IdAllocator::kInvalidId;
+  }
+  const std::string normalized = NormalizeWatchPath(path);
+  const FileWatchId watch_id = g_next_watch_id.fetch_add(1, std::memory_order_relaxed);
+  auto callback = [this](FileWatchId id, const std::string& watched_path) {
+    this->Emit<FileWatchChangedEvent>(id, watched_path);
+  };
+  if (!pimpl_->StartDirectoryWatch(watch_id, normalized, std::move(callback))) {
+    return IdAllocator::kInvalidId;
+  }
+  return watch_id;
+}
+
+bool FileManager::UnwatchDirectory(FileWatchId watch_id) {
+  if (watch_id == IdAllocator::kInvalidId) {
+    return false;
+  }
+  return pimpl_->StopDirectoryWatch(watch_id);
+}
+
+bool FileManager::IsWatchingDirectory(FileWatchId watch_id) const {
+  if (watch_id == IdAllocator::kInvalidId) {
+    return false;
+  }
+  return pimpl_->IsWatchingDirectory(watch_id);
+}
+
+FileReadTextResult FileManager::ReadUtf8TextFile(const std::string& path,
+                                                 size_t max_bytes) const {
+  if (path.empty() || path.find('\0') != std::string::npos) {
+    return {FileReadTextStatus::InvalidPath, {}};
+  }
+  const size_t effective_max =
+      max_bytes == 0 ? kDefaultMaxUtf8TextBytes : std::min(max_bytes, kHardMaxUtf8TextBytes);
+  FileReadTextResult result = pimpl_->ReadUtf8TextFile(path, effective_max);
+  if (result.status == FileReadTextStatus::Ok && !IsValidUtf8(result.content)) {
+    result.content.clear();
+    result.status = FileReadTextStatus::InvalidUtf8;
+  }
+  return result;
+}
+
+std::string FileManager::GetUserConfigDirectory() const {
+  return pimpl_->GetUserConfigDirectory();
+}
+
+std::string FileManager::GetUserStateDirectory() const {
+  return pimpl_->GetUserStateDirectory();
 }
 
 }  // namespace nativeapi

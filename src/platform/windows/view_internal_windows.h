@@ -102,6 +102,12 @@ struct View::Impl::Platform {
   bool input_subclassed = false;
   bool pointer_inside = false;
   bool pointer_captured = false;
+  bool suppress_next_char = false;
+  ULONGLONG last_click_time = 0;
+  double last_click_x = 0.0;
+  double last_click_y = 0.0;
+  bool last_click_secondary = false;
+  int last_click_count = 0;
 
   /// The control's font: the system message font at the control's DPI, or one
   /// of `font_size` points. Always owned here.

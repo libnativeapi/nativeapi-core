@@ -150,6 +150,21 @@ void View::Impl::EmitResizedIfNeeded() {
   }
 }
 
+bool View::Impl::EmitKeyEvent(int key_code,
+                              bool is_key_down,
+                              int modifiers,
+                              std::string characters,
+                              bool cancelable) {
+  auto lifetime = owner ? owner->weak_from_this().lock() : nullptr;
+  auto request = detail::EventRequestDispatch::Create(cancelable, [](bool) {});
+  Emit(ViewKeyEvent(id, key_code, is_key_down, modifiers, std::move(characters), request));
+  if (request) {
+    detail::EventRequestDispatch::Finish(request);
+    return cancelable && request->IsCancelled();
+  }
+  return false;
+}
+
 Size View::Impl::IntrinsicSize() const {
   if (g_layout_depth > 0 && measured_pass == g_layout_pass) {
     return measured;
@@ -350,6 +365,19 @@ Size View::MeasureText(const std::string& text, const TextMeasureOptions& option
     normalized.tracking = 0.0;
   }
   return Impl::MeasureNativeText(text, normalized);
+}
+
+FontMetrics View::MeasureFontMetrics(const FontMetricsOptions& options) {
+  FontMetricsOptions normalized = options;
+  if (!std::isfinite(normalized.font_size) || normalized.font_size < 0.0) {
+    normalized.font_size = 0.0;
+  }
+  if (normalized.font_weight <= 0) {
+    normalized.font_weight = 400;
+  } else {
+    normalized.font_weight = std::clamp(normalized.font_weight, 100, 900);
+  }
+  return Impl::MeasureNativeFontMetrics(normalized);
 }
 
 namespace {
@@ -852,6 +880,18 @@ bool View::IsHitTestVisible() const {
   return pimpl_->hit_test_visible;
 }
 
+void View::SetInactiveHoverEnabled(bool is_inactive_hover_enabled) {
+  if (pimpl_->inactive_hover_enabled == is_inactive_hover_enabled) {
+    return;
+  }
+  pimpl_->inactive_hover_enabled = is_inactive_hover_enabled;
+  pimpl_->SetNativeInactiveHoverEnabled(is_inactive_hover_enabled);
+}
+
+bool View::IsInactiveHoverEnabled() const {
+  return pimpl_->inactive_hover_enabled;
+}
+
 void View::SetShadow(const Color& color, double radius, double offset_x, double offset_y) {
   if (!std::isfinite(radius) || radius < 0.0) {
     radius = 0.0;
@@ -918,6 +958,29 @@ void View::SetTooltip(const std::optional<std::string>& tooltip) {
 
 std::optional<std::string> View::GetTooltip() const {
   return pimpl_->tooltip;
+}
+
+ViewCursor View::Impl::EffectiveCursor() const {
+  const View::Impl* cur = this;
+  while (cur) {
+    if (cur->cursor != ViewCursor::Inherit) {
+      return cur->cursor;
+    }
+    auto p = cur->parent.lock();
+    cur = p ? p->pimpl_.get() : nullptr;
+  }
+  return ViewCursor::Inherit;
+}
+
+void View::SetCursor(ViewCursor cursor) {
+  if (pimpl_->cursor == cursor)
+    return;
+  pimpl_->cursor = cursor;
+  pimpl_->SetNativeCursor(cursor);
+}
+
+ViewCursor View::GetCursor() const {
+  return pimpl_->cursor;
 }
 
 void View::SetAccessibilityLabel(const std::optional<std::string>& label) {
