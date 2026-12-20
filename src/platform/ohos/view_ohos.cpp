@@ -463,6 +463,10 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
   }
   return MeasureTextFallback(text, options);
 }
+
+FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions&) {
+  return FontMetrics{};
+}
 Size View::Impl::GetNativeIntrinsicSize() const {
   if (!Main() || !native)
     return {};
@@ -568,6 +572,7 @@ void View::Impl::SetNativeHitTestVisible(bool is_hit_test_visible) {
     NodeInt(Node(*this), NODE_HIT_TEST_BEHAVIOR,
             is_hit_test_visible ? ARKUI_HIT_TEST_MODE_DEFAULT : ARKUI_HIT_TEST_MODE_NONE);
 }
+void View::Impl::SetNativeInactiveHoverEnabled(bool) {}
 void View::Impl::SetNativeShadow(bool, Color, double, double, double) {}
 void View::Impl::SetNativeCursor(ViewCursor) {}
 void View::Impl::SetNativeTransform(double sx, double sy, double deg) {

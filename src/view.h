@@ -158,6 +158,71 @@ struct TextMeasureOptions {
 };
 
 /**
+ * @brief Options for querying font typography metrics with View::MeasureFontMetrics().
+ *
+ * All dimensions are in logical points, matching TextMeasureOptions and
+ * View::MeasureText(). Non-positive `font_size` selects the platform default
+ * system font size; non-positive `font_weight` selects normal weight (400).
+ */
+struct FontMetricsOptions {
+  /**
+   * Font family name; empty string, "system-ui", or "sans-serif" selects the
+   * platform default system font; "monospace" or "ui-monospace" selects the
+   * system monospace font; "serif" or "ui-serif" selects the serif font.
+   */
+  std::string font_family;
+  /** Font size in logical points; values <= 0 use the platform default size. */
+  double font_size = 0.0;
+  /** Numeric font weight (100-900); values <= 0 use normal weight (400). */
+  int font_weight = 400;
+  /** Whether italic or oblique slant is applied. */
+  bool italic = false;
+};
+
+/**
+ * @brief Vertical typography metrics for a resolved font, returned by View::MeasureFontMetrics().
+ *
+ * Units, sign, rounding, and natural line height:
+ * - All metric values are in unrounded logical points (pt / DIPs), matching
+ *   View::MeasureText(). Callers aligning to an integer pixel grid should apply
+ *   rounding (such as `std::ceil(line_height)`) explicitly.
+ * - `ascent`, `descent`, `leading`, `line_height`, `cap_height`, and `x_height`
+ *   are all non-negative magnitudes (`>= 0.0`). In a top-down coordinate space
+ *   (y down), the text baseline sits at `y = ascent` from the top of the line
+ *   box and the bottom of descenders sits at `y = ascent + descent`.
+ * - Natural single-line height is `line_height = ascent + descent + leading`.
+ * - When an explicit (non-empty, non-generic) `font_family` is not installed
+ *   and the platform substitutes another font, `valid` is `true`, `is_fallback`
+ *   is `true`, and `resolved_family` holds the actually resolved family name.
+ *   When the backend cannot resolve metrics at all, `valid` is `false`.
+ */
+struct FontMetrics {
+  /** Whether native font metrics were successfully resolved. */
+  bool valid = false;
+  /**
+   * True when an explicit requested `font_family` was not found and the
+   * platform substituted a fallback font.
+   */
+  bool is_fallback = false;
+  /** Actual font family name resolved by the platform (empty if invalid). */
+  std::string resolved_family;
+  /** Effective font size in logical points. */
+  double font_size = 0.0;
+  /** Distance from baseline to top of ascenders in logical points (>= 0). */
+  double ascent = 0.0;
+  /** Distance from baseline to bottom of descenders in logical points (>= 0). */
+  double descent = 0.0;
+  /** Recommended inter-line gap (leading) in logical points (>= 0). */
+  double leading = 0.0;
+  /** Natural single-line height (`ascent + descent + leading`) in logical points. */
+  double line_height = 0.0;
+  /** Height of uppercase letters above the baseline in logical points (>= 0, 0 if unavailable). */
+  double cap_height = 0.0;
+  /** Height of lowercase 'x' above the baseline in logical points (>= 0, 0 if unavailable). */
+  double x_height = 0.0;
+};
+
+/**
  * @brief A single view frame update entry for View::SetFrames().
  */
 struct ViewFrameUpdate {
@@ -354,6 +419,8 @@ class ViewResizedEvent : public ViewEvent {
  * Coordinates (`root_x`, `root_y`) are always in logical points relative to
  * the owning window's content view top-left corner (never local to a moving
  * child view). `modifiers` is a bitmask matching ModifierKey values.
+ * `click_count` is 1 for a single click, 2 for a double click, etc. on Down,
+ * SecondaryDown, and Up events, and 0 on Move, Enter, Leave, and Cancel.
  */
 class ViewPointerEvent : public ViewEvent {
  public:
@@ -361,17 +428,20 @@ class ViewPointerEvent : public ViewEvent {
                    ViewPointerEventKind kind,
                    double root_x,
                    double root_y,
-                   int modifiers = 0)
+                   int modifiers = 0,
+                   int click_count = 0)
       : ViewEvent(view_id),
         kind_(kind),
         root_x_(root_x),
         root_y_(root_y),
-        modifiers_(modifiers) {}
+        modifiers_(modifiers),
+        click_count_(click_count) {}
 
   ViewPointerEventKind GetKind() const { return kind_; }
   double GetRootX() const { return root_x_; }
   double GetRootY() const { return root_y_; }
   int GetModifiers() const { return modifiers_; }
+  int GetClickCount() const { return click_count_; }
 
   std::string GetTypeName() const override { return "ViewPointerEvent"; }
 
@@ -380,6 +450,7 @@ class ViewPointerEvent : public ViewEvent {
   double root_x_;
   double root_y_;
   int modifiers_;
+  int click_count_;
 };
 
 /**
@@ -423,6 +494,11 @@ class ViewScrollEvent : public ViewEvent {
 /**
  * @brief A keyboard key-down or key-up event delivered to a listening view.
  *
+ * On a window's root view (Window::GetContentView()), key events are delivered
+ * in capture phase before focused child controls process them. Synchronous
+ * listeners may call GetRequest()->Cancel() when IsCancelable() is true to
+ * intercept and consume the key event.
+ *
  * `modifiers` is a bitmask matching ModifierKey values.
  */
 class ViewKeyEvent : public ViewEvent {
@@ -431,18 +507,21 @@ class ViewKeyEvent : public ViewEvent {
                int key_code,
                bool is_key_down,
                int modifiers = 0,
-               std::string characters = "")
+               std::string characters = "",
+               std::shared_ptr<EventRequest> request = nullptr)
       : ViewEvent(view_id),
         key_code_(key_code),
         is_key_down_(is_key_down),
         modifiers_(modifiers),
-        characters_(std::move(characters)) {}
+        characters_(std::move(characters)),
+        request_(std::move(request)) {}
 
   int GetKeyCode() const { return key_code_; }
   bool GetKeyDown() const { return is_key_down_; }
   bool IsKeyDown() const { return is_key_down_; }
   int GetModifiers() const { return modifiers_; }
   std::string GetCharacters() const { return characters_; }
+  std::shared_ptr<EventRequest> GetRequest() const { return request_; }
 
   std::string GetTypeName() const override { return "ViewKeyEvent"; }
 
@@ -451,6 +530,7 @@ class ViewKeyEvent : public ViewEvent {
   bool is_key_down_;
   int modifiers_;
   std::string characters_;
+  std::shared_ptr<EventRequest> request_;
 };
 
 /** @brief Return key handling outside marked text. */
@@ -672,6 +752,32 @@ class View : public EventEmitter<ViewEvent>,
    *   deterministic fallback estimation otherwise
    */
   static Size MeasureText(const std::string& text, const TextMeasureOptions& options);
+
+  /**
+   * @brief Queries baseline, ascent, descent, and leading metrics for a font.
+   *
+   * Resolves the font using the same rules as View::MeasureText() so baseline
+   * alignment across controls matches on-screen rendering. All metric values
+   * are returned as unrounded, non-negative logical points; natural line height
+   * is `ascent + descent + leading`.
+   *
+   * If an explicit `font_family` does not exist on the system, the platform
+   * falls back to the default system font, sets `is_fallback = true`, and
+   * populates `resolved_family` with the substituted family name. On
+   * unsupported platforms or when native resolution fails, `valid` is `false`.
+   *
+   * @param options Font family, size, weight, and italic slant options.
+   * @return Resolved font metrics in logical points.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - CoreText / AppKit NSFont metrics
+   * - Windows: ✅ Fully supported - DirectWrite IDWriteFont metrics
+   * - Linux: ✅ Fully supported - Pango font metrics
+   * - Android: ❌ Not implemented - Returns invalid FontMetrics (`valid == false`)
+   * - iOS: ❌ Not implemented - Returns invalid FontMetrics (`valid == false`)
+   * - OpenHarmony: ❌ Not implemented - Returns invalid FontMetrics (`valid == false`)
+   */
+  static FontMetrics MeasureFontMetrics(const FontMetricsOptions& options);
 
   /**
    * @brief Requests a coalesced asynchronous ViewUpdatingEvent.
@@ -1129,6 +1235,33 @@ class View : public EventEmitter<ViewEvent>,
    * @see SetHitTestVisible() for platform availability.
    */
   bool IsHitTestVisible() const;
+
+  /**
+   * @brief Sets whether this view receives hover events while its owning
+   * application or window is inactive.
+   *
+   * Useful for non-activating floating windows (Window::SetNonActivating(true))
+   * that need ViewPointerEventKind::Enter, Leave, and Move while the app is
+   * in the background.
+   *
+   * @param is_inactive_hover_enabled true to track hover even when inactive;
+   *        false by default.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - NSTrackingArea with NSTrackingActiveAlways
+   * - Windows: ✅ Fully supported - Win32/WinUI 3 deliver hover to inactive windows natively
+   * - Linux: ✅ Fully supported - GTK motion controllers deliver hover to inactive windows natively
+   * - Android: ⚠️ Stored only - Views are unsupported
+   * - iOS: ⚠️ Stored only - Views are unsupported
+   * - OpenHarmony: ⚠️ Stored only
+   */
+  void SetInactiveHoverEnabled(bool is_inactive_hover_enabled);
+
+  /**
+   * @brief Checks if this view tracks hover events while inactive.
+   * @see SetInactiveHoverEnabled() for platform availability.
+   */
+  bool IsInactiveHoverEnabled() const;
 
   /**
    * @brief Applies a drop shadow to this view.

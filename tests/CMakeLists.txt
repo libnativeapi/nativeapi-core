@@ -10,8 +10,16 @@ if(WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
   target_link_libraries(wasi_window_test PRIVATE nativeapi)
   add_test(NAME wasi_window_test COMMAND wasi_window_test)
 
+  add_executable(wasi_file_dialog_test wasi_file_dialog_test.cpp)
+  target_link_libraries(wasi_file_dialog_test PRIVATE nativeapi)
+  add_test(NAME wasi_file_dialog_test COMMAND wasi_file_dialog_test)
+
+  add_executable(wasi_clipboard_test wasi_clipboard_test.cpp)
+  target_link_libraries(wasi_clipboard_test PRIVATE nativeapi)
+  add_test(NAME wasi_clipboard_test COMMAND wasi_clipboard_test)
+
   # These tests exercise shared arithmetic without desktop APIs or threads.
-  foreach(test window_shape view_layout screen_layout positioning_strategy ohos_window_mask window_shadow_blur)
+  foreach(test window_shape view_layout screen_layout positioning_strategy ohos_window_mask window_shadow_blur menu_backend_support)
     add_executable(${test}_test ${test}_test.cpp)
     target_link_libraries(${test}_test PRIVATE nativeapi)
     add_test(NAME ${test}_test COMMAND ${test}_test)
@@ -32,6 +40,16 @@ target_link_libraries(drop_target_test PRIVATE nativeapi)
 add_test(NAME drop_target_test COMMAND drop_target_test)
 
 add_executable(url_opener_test url_opener_test.cpp)
+add_executable(file_manager_watch_test file_manager_watch_test.cpp)
+target_link_libraries(file_manager_watch_test PRIVATE nativeapi)
+add_test(NAME file_manager_watch_test COMMAND file_manager_watch_test)
+set_tests_properties(file_manager_watch_test PROPERTIES TIMEOUT 20)
+add_executable(file_manager_read_utf8_test file_manager_read_utf8_test.cpp)
+target_link_libraries(file_manager_read_utf8_test PRIVATE nativeapi)
+add_test(NAME file_manager_read_utf8_test COMMAND file_manager_read_utf8_test)
+add_executable(file_manager_directories_test file_manager_directories_test.cpp)
+target_link_libraries(file_manager_directories_test PRIVATE nativeapi)
+add_test(NAME file_manager_directories_test COMMAND file_manager_directories_test)
 add_executable(audio_capturer_test audio_capturer_test.cpp)
 target_link_libraries(audio_capturer_test PRIVATE nativeapi)
 add_test(NAME audio_capturer_test COMMAND audio_capturer_test)
@@ -56,6 +74,10 @@ add_test(NAME protocol_handler_test COMMAND protocol_handler_test)
 add_executable(window_shape_test window_shape_test.cpp)
 target_link_libraries(window_shape_test PRIVATE nativeapi)
 add_test(NAME window_shape_test COMMAND window_shape_test)
+
+add_executable(menu_backend_support_test menu_backend_support_test.cpp)
+target_link_libraries(menu_backend_support_test PRIVATE nativeapi)
+add_test(NAME menu_backend_support_test COMMAND menu_backend_support_test)
 
 # SDK-independent polygon/raster math; no window/input or OHOS headers required.
 add_executable(ohos_window_mask_test ohos_window_mask_test.cpp)
@@ -84,6 +106,21 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NA
   endif()
   add_test(NAME view_api_test COMMAND view_api_test)
   set_tests_properties(view_api_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
+
+  add_executable(font_metrics_test font_metrics_test.cpp)
+  target_link_libraries(font_metrics_test PRIVATE nativeapi)
+  add_test(NAME font_metrics_test COMMAND font_metrics_test)
+  set_tests_properties(font_metrics_test PROPERTIES TIMEOUT 20)
+
+  add_executable(font_manager_test font_manager_test.cpp)
+  target_link_libraries(font_manager_test PRIVATE nativeapi)
+  add_test(NAME font_manager_test COMMAND font_manager_test)
+  set_tests_properties(font_manager_test PROPERTIES TIMEOUT 20)
+
+  add_executable(system_typography_test system_typography_test.cpp)
+  target_link_libraries(system_typography_test PRIVATE nativeapi)
+  add_test(NAME system_typography_test COMMAND system_typography_test)
+  set_tests_properties(system_typography_test PROPERTIES TIMEOUT 20)
 
   add_executable(window_geometry_test window_geometry_test.cpp)
   target_link_libraries(window_geometry_test PRIVATE nativeapi)
@@ -310,6 +347,16 @@ if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   add_executable(window_shape_macos_test window_shape_macos_test.mm)
   target_link_libraries(window_shape_macos_test PRIVATE nativeapi)
   add_test(NAME window_shape_macos_test COMMAND window_shape_macos_test)
+  add_executable(accessibility_display_preferences_macos_test
+                 accessibility_display_preferences_macos_test.mm)
+  target_link_libraries(accessibility_display_preferences_macos_test PRIVATE nativeapi)
+  add_test(NAME accessibility_display_preferences_macos_test
+           COMMAND accessibility_display_preferences_macos_test)
+  set_tests_properties(accessibility_display_preferences_macos_test PROPERTIES TIMEOUT 10)
+  add_executable(accessibility_announcement_macos_test accessibility_announcement_macos_test.mm)
+  target_link_libraries(accessibility_announcement_macos_test PRIVATE nativeapi)
+  add_test(NAME accessibility_announcement_macos_test COMMAND accessibility_announcement_macos_test)
+  set_tests_properties(accessibility_announcement_macos_test PROPERTIES TIMEOUT 10)
 endif()
 
 # Links the full library because EventEmitter now routes async delivery through
@@ -663,6 +710,13 @@ add_executable(clipboard_validation_test clipboard_validation_test.cpp)
 target_link_libraries(clipboard_validation_test PRIVATE nativeapi)
 add_test(NAME clipboard_validation_test COMMAND clipboard_validation_test)
 
+if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS"))
+  add_executable(clipboard_scope_test clipboard_scope_test.cpp)
+  target_link_libraries(clipboard_scope_test PRIVATE nativeapi)
+  add_test(NAME clipboard_scope_test COMMAND clipboard_scope_test)
+  set_tests_properties(clipboard_scope_test PROPERTIES TIMEOUT 20)
+endif()
+
 if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   # Manually run: snapshots and restores every native pasteboard item/type.
   add_executable(clipboard_macos_test clipboard_macos_test.mm)
@@ -802,6 +856,11 @@ if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   target_compile_options(text_view_macos_test PRIVATE -fobjc-arc)
   target_link_libraries(text_view_macos_test PRIVATE nativeapi "-framework Cocoa")
   add_test(NAME text_view_macos_test COMMAND text_view_macos_test)
+
+  add_executable(view_input_macos_test view_input_macos_test.mm)
+  target_compile_options(view_input_macos_test PRIVATE -fobjc-arc)
+  target_link_libraries(view_input_macos_test PRIVATE nativeapi "-framework Cocoa")
+  add_test(NAME view_input_macos_test COMMAND view_input_macos_test)
 
   add_executable(menu_roles_macos_test menu_roles_macos_test.mm)
   target_compile_options(menu_roles_macos_test PRIVATE -fobjc-arc)

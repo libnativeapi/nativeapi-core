@@ -17,6 +17,10 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
   return MeasureTextFallback(text, options);
 }
 
+FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions&) {
+  return FontMetrics{};
+}
+
 struct View::Impl::Platform {};
 
 View::Impl::Impl(View* owner, void* native, bool owned)
@@ -63,6 +67,7 @@ void View::Impl::SetNativeOpacity(double) {}
 void View::Impl::SetNativeClipToBounds(bool) {}
 void View::Impl::SetNativeHitTestVisible(bool) {}
 void View::Impl::SetNativeCursor(ViewCursor) {}
+void View::Impl::SetNativeInactiveHoverEnabled(bool) {}
 void View::Impl::SetNativeShadow(bool, Color, double, double, double) {}
 void View::Impl::SetNativeTransform(double, double, double) {}
 
