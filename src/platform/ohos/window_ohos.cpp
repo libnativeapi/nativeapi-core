@@ -217,6 +217,18 @@ bool Window::IsFocused() const {
   return ohos::WindowBoolean(pimpl_->state_, "isFocused");
 }
 
+uint32_t Window::GetCurrentModifiers() const {
+  return 0;
+}
+
+bool Window::IsCapsLockOn() const {
+  return false;
+}
+
+void Window::StartModifierObservation() {}
+
+void Window::StopModifierObservation() {}
+
 WindowFocusId Window::SaveFocus() {
   return IdAllocator::kInvalidId;
 }

@@ -69,6 +69,18 @@ bool Window::IsFocused() const {
   return pimpl_->native_window_ != nullptr;
 }
 
+uint32_t Window::GetCurrentModifiers() const {
+  return 0;
+}
+
+bool Window::IsCapsLockOn() const {
+  return false;
+}
+
+void Window::StartModifierObservation() {}
+
+void Window::StopModifierObservation() {}
+
 WindowFocusId Window::SaveFocus() {
   return IdAllocator::kInvalidId;
 }

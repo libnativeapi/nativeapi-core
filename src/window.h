@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <memory>
 #include <string>
 #include "foundation/color.h"
@@ -550,6 +551,52 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
    * @return true if the window has focus, false otherwise
    */
   bool IsFocused() const;
+
+  /**
+   * @brief Gets the modifier key bitmask for the current input event.
+   *
+   * Returns a bitmask of ModifierKey flags captured from the input event
+   * currently being dispatched (such as Shift, Ctrl, Alt, or Meta held at the
+   * moment of a click even if released before the handler completes), falling
+   * back to the live modifier state when no input event is active.
+   *
+   * Does not require global keyboard monitoring permissions.
+   *
+   * @return Bitmask of active ModifierKey flags (0 when none or unsupported)
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Reads `[NSApp currentEvent].modifierFlags`,
+   *   falling back to `[NSEvent modifierFlags]`.
+   * - Windows: ✅ Fully supported - Reads `GetKeyState` for the current
+   *   message queue state (Shift, Ctrl, Alt, Win, Caps Lock, Num Lock, Scroll Lock).
+   * - Linux: ✅ Fully supported - GTK 3 reads `gtk_get_current_event_state()`
+   *   falling back to `GdkKeymap`; GTK 4 reads the default seat keyboard device.
+   * - Android: ❌ Not applicable - Always returns 0.
+   * - iOS: ❌ Not applicable - Always returns 0.
+   * - OpenHarmony: ❌ Not applicable - Always returns 0.
+   */
+  uint32_t GetCurrentModifiers() const;
+
+  /**
+   * @brief Checks if Caps Lock is currently active.
+   *
+   * Reads the live Caps Lock toggle state without requiring global keyboard
+   * monitoring permissions. Subscribe to WindowModifiersChangedEvent on this
+   * window to observe subsequent Caps Lock changes and focus-return refreshes.
+   *
+   * @return true if Caps Lock is currently on, false otherwise
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Reads `NSEventModifierFlagCapsLock` from
+   *   `[NSEvent modifierFlags]`.
+   * - Windows: ✅ Fully supported - Reads the toggle bit of `GetKeyState(VK_CAPITAL)`.
+   * - Linux: ✅ Fully supported - Reads `gdk_device_get_caps_lock_state()` (GTK 4)
+   *   or `gdk_keymap_get_caps_lock_state()` (GTK 3).
+   * - Android: ❌ Not applicable - Always returns false.
+   * - iOS: ❌ Not applicable - Always returns false.
+   * - OpenHarmony: ❌ Not applicable - Always returns false.
+   */
+  bool IsCapsLockOn() const;
 
   /**
    * @brief Saves a weak reference to the currently focused control within this window.
@@ -2595,6 +2642,8 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
   mutable std::shared_ptr<WindowTaskbar> taskbar_;
   std::shared_ptr<detail::WindowEventSubscription> event_subscription_;
   bool DispatchWindowTask(std::function<void()> task);
+  void StartModifierObservation();
+  void StopModifierObservation();
 };
 
 // ---------------------------------------------------------------------------
@@ -3068,6 +3117,43 @@ class WindowDismissRequestedEvent : public WindowEvent {
   explicit WindowDismissRequestedEvent(WindowId window_id) : WindowEvent(window_id) {}
 
   std::string GetTypeName() const override { return "WindowDismissRequestedEvent"; }
+};
+
+/**
+ * @brief Event class emitted when keyboard modifier state changes for a window.
+ *
+ * Emitted on a Window when modifier keys (including Shift, Ctrl, Alt, Meta,
+ * Fn, Caps Lock, Num Lock, and Scroll Lock) change while the window is active,
+ * or when the window regains or loses focus after modifier state changed.
+ * Observation is scoped to the window's listeners, stops immediately when all
+ * listeners are removed, and does not require global keyboard permissions.
+ *
+ * @note Platform availability:
+ * - macOS: ✅ Fully supported - Uses an app-local `NSEventMaskFlagsChanged`
+ *   monitor scoped to this window plus key-window notifications.
+ * - Windows: ✅ Fully supported - Observes modifier key and activation messages
+ *   on this window's message dispatcher.
+ * - Linux: ✅ Fully supported - Observes GTK 4 keyboard device modifier/Caps Lock
+ *   notifications or GTK 3 `GdkKeymap` `state-changed` plus window activation.
+ * - Android: ❌ Not applicable - Never emitted.
+ * - iOS: ❌ Not applicable - Never emitted.
+ * - OpenHarmony: ❌ Not applicable - Never emitted.
+ */
+class WindowModifiersChangedEvent : public WindowEvent {
+ public:
+  WindowModifiersChangedEvent(WindowId window_id, uint32_t modifiers)
+      : WindowEvent(window_id), modifiers_(modifiers) {}
+
+  /**
+   * @brief Gets the current modifier key bitmask (matching ModifierKey values).
+   * @return Bitmask of active ModifierKey flags.
+   */
+  uint32_t GetModifiers() const { return modifiers_; }
+
+  std::string GetTypeName() const override { return "WindowModifiersChangedEvent"; }
+
+ private:
+  uint32_t modifiers_;
 };
 
 }  // namespace nativeapi

@@ -15,6 +15,7 @@
 #include <optional>
 #include <unordered_map>
 #include "../../foundation/id_allocator.h"
+#include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
 #include "../../window.h"
 #include "../../window_close_dispatch.h"
@@ -1303,9 +1304,32 @@ class Window::Impl {
   int aspect_ratio_handler_id_ = 0;
   bool always_on_bottom_ = false;
   int always_on_bottom_handler_id_ = 0;
+  int modifier_handler_id_ = 0;
+  uint32_t last_observed_modifiers_ = 0;
+  bool has_observed_modifiers_ = false;
   std::unordered_map<WindowFocusId, HWND> saved_focus_;
   WindowFocusId next_focus_id_ = 1;
 };
+
+static uint32_t ReadCurrentWindowsModifiers() {
+  uint32_t mods = 0;
+  if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) mods |= static_cast<uint32_t>(ModifierKey::Shift);
+  if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) mods |= static_cast<uint32_t>(ModifierKey::Ctrl);
+  if ((GetKeyState(VK_MENU) & 0x8000) != 0) mods |= static_cast<uint32_t>(ModifierKey::Alt);
+  if ((GetKeyState(VK_LWIN) & 0x8000) != 0 || (GetKeyState(VK_RWIN) & 0x8000) != 0) {
+    mods |= static_cast<uint32_t>(ModifierKey::Meta);
+  }
+  if ((GetKeyState(VK_CAPITAL) & 0x0001) != 0) {
+    mods |= static_cast<uint32_t>(ModifierKey::CapsLock);
+  }
+  if ((GetKeyState(VK_NUMLOCK) & 0x0001) != 0) {
+    mods |= static_cast<uint32_t>(ModifierKey::NumLock);
+  }
+  if ((GetKeyState(VK_SCROLL) & 0x0001) != 0) {
+    mods |= static_cast<uint32_t>(ModifierKey::ScrollLock);
+  }
+  return mods;
+}
 
 // Custom window procedure to handle window messages
 static LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
@@ -1535,6 +1559,7 @@ Window::~Window() {
       WindowMessageDispatcher::GetInstance().UnregisterHandler(
           pimpl_->always_on_bottom_handler_id_);
     }
+    StopModifierObservation();
 
 
   }
@@ -1626,6 +1651,65 @@ bool Window::IsFocused() const {
   info.cbSize = sizeof(info);
   return GetGUIThreadInfo(GetWindowThreadProcessId(pimpl_->hwnd_, nullptr), &info) &&
          info.hwndFocus && GetAncestor(info.hwndFocus, GA_ROOT) == pimpl_->hwnd_;
+}
+
+uint32_t Window::GetCurrentModifiers() const {
+  return ReadCurrentWindowsModifiers();
+}
+
+bool Window::IsCapsLockOn() const {
+  return (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
+}
+
+void Window::StartModifierObservation() {
+  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_) || pimpl_->modifier_handler_id_ != 0) {
+    return;
+  }
+  Impl* impl = pimpl_.get();
+  Window* owner = this;
+  impl->last_observed_modifiers_ = ReadCurrentWindowsModifiers();
+  impl->has_observed_modifiers_ = true;
+  impl->modifier_handler_id_ = WindowMessageDispatcher::GetInstance().RegisterHandler(
+      pimpl_->hwnd_,
+      {WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_ACTIVATE, WM_SETFOCUS, WM_KILLFOCUS},
+      [impl, owner](HWND, UINT msg, WPARAM wparam, LPARAM) -> std::optional<LRESULT> {
+        if (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP) {
+          switch (wparam) {
+            case VK_SHIFT:
+            case VK_LSHIFT:
+            case VK_RSHIFT:
+            case VK_CONTROL:
+            case VK_LCONTROL:
+            case VK_RCONTROL:
+            case VK_MENU:
+            case VK_LMENU:
+            case VK_RMENU:
+            case VK_LWIN:
+            case VK_RWIN:
+            case VK_CAPITAL:
+            case VK_NUMLOCK:
+            case VK_SCROLL:
+              break;
+            default:
+              return std::nullopt;
+          }
+        }
+        const uint32_t mods = ReadCurrentWindowsModifiers();
+        if (!impl->has_observed_modifiers_ || mods != impl->last_observed_modifiers_) {
+          impl->last_observed_modifiers_ = mods;
+          impl->has_observed_modifiers_ = true;
+          owner->Emit(WindowModifiersChangedEvent(impl->window_id_, mods));
+        }
+        return std::nullopt;
+      });
+}
+
+void Window::StopModifierObservation() {
+  if (pimpl_ && pimpl_->modifier_handler_id_ != 0) {
+    WindowMessageDispatcher::GetInstance().UnregisterHandler(pimpl_->modifier_handler_id_);
+    pimpl_->modifier_handler_id_ = 0;
+    pimpl_->has_observed_modifiers_ = false;
+  }
 }
 
 WindowFocusId Window::SaveFocus() {

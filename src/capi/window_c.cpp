@@ -185,6 +185,38 @@ bool native_window_is_focused(native_window_t window) {
   }
 }
 
+unsigned int native_window_get_current_modifiers(native_window_t window) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    return 0;
+  }
+  try {
+    return self->GetCurrentModifiers();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_current_modifiers: unexpected exception: " << e.what());
+    return 0;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_current_modifiers: unexpected exception");
+    return 0;
+  }
+}
+
+bool native_window_is_caps_lock_on(native_window_t window) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->IsCapsLockOn();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_caps_lock_on: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_caps_lock_on: unexpected exception");
+    return false;
+  }
+}
+
 native_window_focus_id_t native_window_save_focus(native_window_t window) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
   if (!self) {
@@ -2680,6 +2712,11 @@ bool to_c_window_event(const nativeapi::WindowEvent& event, native_window_event_
   if (const auto* typed = dynamic_cast<const nativeapi::WindowDismissRequestedEvent*>(&event)) {
     out->type = NATIVE_WINDOW_EVENT_TYPE_DISMISS_REQUESTED;
     (void)typed;
+    return true;
+  }
+  if (const auto* typed = dynamic_cast<const nativeapi::WindowModifiersChangedEvent*>(&event)) {
+    out->type = NATIVE_WINDOW_EVENT_TYPE_MODIFIERS_CHANGED;
+    out->data.modifiers_changed.modifiers = typed->GetModifiers();
     return true;
   }
   return false;

@@ -7,6 +7,7 @@
 #include <mutex>
 #include <unordered_map>
 #include "../../foundation/id_allocator.h"
+#include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
 #include "../../window.h"
 #include "../../window_close_dispatch.h"
@@ -832,6 +833,7 @@ class Window::Impl {
   }
 
   ~Impl() {
+    StopModifierMonitoring();
     for (auto& entry : saved_focus_) {
       if (entry.second && *entry.second) {
         g_object_remove_weak_pointer(G_OBJECT(*entry.second),
@@ -849,6 +851,38 @@ class Window::Impl {
     }
   }
 
+  void StopModifierMonitoring() {
+    if (modifier_keyboard_) {
+      if (modifier_state_handler_id_ &&
+          g_signal_handler_is_connected(modifier_keyboard_, modifier_state_handler_id_)) {
+        g_signal_handler_disconnect(modifier_keyboard_, modifier_state_handler_id_);
+      }
+      if (caps_lock_handler_id_ &&
+          g_signal_handler_is_connected(modifier_keyboard_, caps_lock_handler_id_)) {
+        g_signal_handler_disconnect(modifier_keyboard_, caps_lock_handler_id_);
+      }
+      g_object_remove_weak_pointer(G_OBJECT(modifier_keyboard_),
+                                   reinterpret_cast<gpointer*>(&modifier_keyboard_));
+      modifier_keyboard_ = nullptr;
+    }
+    modifier_state_handler_id_ = 0;
+    caps_lock_handler_id_ = 0;
+    if (widget_ && modifier_active_handler_id_ &&
+        g_signal_handler_is_connected(widget_, modifier_active_handler_id_)) {
+      g_signal_handler_disconnect(widget_, modifier_active_handler_id_);
+    }
+    modifier_active_handler_id_ = 0;
+    modifier_owner_ = nullptr;
+    has_observed_modifiers_ = false;
+  }
+
+  GdkDevice* modifier_keyboard_ = nullptr;
+  gulong modifier_state_handler_id_ = 0;
+  gulong caps_lock_handler_id_ = 0;
+  gulong modifier_active_handler_id_ = 0;
+  Window* modifier_owner_ = nullptr;
+  uint32_t last_observed_modifiers_ = 0;
+  bool has_observed_modifiers_ = false;
   std::unordered_map<WindowFocusId, std::unique_ptr<GtkWidget*>> saved_focus_;
   WindowFocusId next_focus_id_ = 1;
 
@@ -1362,6 +1396,89 @@ void Window::Blur() {
 bool Window::IsFocused() const {
   return pimpl_->widget_ && GTK_IS_WINDOW(pimpl_->widget_) &&
          gtk_window_is_active(GTK_WINDOW(pimpl_->widget_)) != FALSE;
+}
+
+static uint32_t ReadGtk4Modifiers(GtkWidget* widget) {
+  GdkDisplay* display = widget ? gtk_widget_get_display(widget) : gdk_display_get_default();
+  if (!display) {
+    return 0;
+  }
+  GdkSeat* seat = gdk_display_get_default_seat(display);
+  GdkDevice* keyboard = seat ? gdk_seat_get_keyboard(seat) : nullptr;
+  if (!keyboard) {
+    return 0;
+  }
+  const GdkModifierType state = gdk_device_get_modifier_state(keyboard);
+  uint32_t mods = 0;
+  if (state & GDK_SHIFT_MASK) mods |= static_cast<uint32_t>(ModifierKey::Shift);
+  if (state & GDK_CONTROL_MASK) mods |= static_cast<uint32_t>(ModifierKey::Ctrl);
+  if (state & GDK_ALT_MASK) mods |= static_cast<uint32_t>(ModifierKey::Alt);
+  if (state & (GDK_SUPER_MASK | GDK_META_MASK)) mods |= static_cast<uint32_t>(ModifierKey::Meta);
+  if ((state & GDK_LOCK_MASK) || gdk_device_get_caps_lock_state(keyboard)) {
+    mods |= static_cast<uint32_t>(ModifierKey::CapsLock);
+  }
+  if (gdk_device_get_num_lock_state(keyboard)) {
+    mods |= static_cast<uint32_t>(ModifierKey::NumLock);
+  }
+  if (gdk_device_get_scroll_lock_state(keyboard)) {
+    mods |= static_cast<uint32_t>(ModifierKey::ScrollLock);
+  }
+  return mods;
+}
+
+uint32_t Window::GetCurrentModifiers() const {
+  return ReadGtk4Modifiers(pimpl_->widget_);
+}
+
+bool Window::IsCapsLockOn() const {
+  return (ReadGtk4Modifiers(pimpl_->widget_) & static_cast<uint32_t>(ModifierKey::CapsLock)) != 0;
+}
+
+void Window::StartModifierObservation() {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_) || pimpl_->modifier_owner_) {
+    return;
+  }
+  GdkDisplay* display = gtk_widget_get_display(pimpl_->widget_);
+  if (!display) {
+    display = gdk_display_get_default();
+  }
+  GdkSeat* seat = display ? gdk_display_get_default_seat(display) : nullptr;
+  GdkDevice* keyboard = seat ? gdk_seat_get_keyboard(seat) : nullptr;
+  pimpl_->modifier_owner_ = this;
+  pimpl_->last_observed_modifiers_ = ReadGtk4Modifiers(pimpl_->widget_);
+  pimpl_->has_observed_modifiers_ = true;
+
+  auto on_change = +[](GObject*, GParamSpec*, gpointer data) {
+    auto* impl = static_cast<Window::Impl*>(data);
+    if (!impl || !impl->modifier_owner_ || !impl->widget_) {
+      return;
+    }
+    const uint32_t mods = ReadGtk4Modifiers(impl->widget_);
+    if (!impl->has_observed_modifiers_ || mods != impl->last_observed_modifiers_) {
+      impl->last_observed_modifiers_ = mods;
+      impl->has_observed_modifiers_ = true;
+      impl->modifier_owner_->Emit(
+          WindowModifiersChangedEvent(impl->modifier_owner_->GetId(), mods));
+    }
+  };
+
+  if (keyboard) {
+    pimpl_->modifier_keyboard_ = keyboard;
+    g_object_add_weak_pointer(G_OBJECT(keyboard),
+                              reinterpret_cast<gpointer*>(&pimpl_->modifier_keyboard_));
+    pimpl_->modifier_state_handler_id_ =
+        g_signal_connect(keyboard, "notify::modifier-state", G_CALLBACK(on_change), pimpl_.get());
+    pimpl_->caps_lock_handler_id_ =
+        g_signal_connect(keyboard, "notify::caps-lock-state", G_CALLBACK(on_change), pimpl_.get());
+  }
+  pimpl_->modifier_active_handler_id_ =
+      g_signal_connect(pimpl_->widget_, "notify::is-active", G_CALLBACK(on_change), pimpl_.get());
+}
+
+void Window::StopModifierObservation() {
+  if (pimpl_) {
+    pimpl_->StopModifierMonitoring();
+  }
 }
 
 WindowFocusId Window::SaveFocus() {
@@ -3214,6 +3331,7 @@ class Window::Impl {
   }
 
   ~Impl() {
+    StopModifierMonitoring();
     for (auto& entry : saved_focus_) {
       if (entry.second && *entry.second) {
         g_object_remove_weak_pointer(G_OBJECT(*entry.second),
@@ -3235,6 +3353,32 @@ class Window::Impl {
       g_object_remove_weak_pointer(G_OBJECT(widget_), reinterpret_cast<gpointer*>(&widget_));
   }
 
+  void StopModifierMonitoring() {
+    if (modifier_keymap_) {
+      if (keymap_handler_id_ &&
+          g_signal_handler_is_connected(modifier_keymap_, keymap_handler_id_)) {
+        g_signal_handler_disconnect(modifier_keymap_, keymap_handler_id_);
+      }
+      g_object_remove_weak_pointer(G_OBJECT(modifier_keymap_),
+                                   reinterpret_cast<gpointer*>(&modifier_keymap_));
+      modifier_keymap_ = nullptr;
+    }
+    keymap_handler_id_ = 0;
+    if (widget_ && modifier_active_handler_id_ &&
+        g_signal_handler_is_connected(widget_, modifier_active_handler_id_)) {
+      g_signal_handler_disconnect(widget_, modifier_active_handler_id_);
+    }
+    modifier_active_handler_id_ = 0;
+    modifier_owner_ = nullptr;
+    has_observed_modifiers_ = false;
+  }
+
+  GdkKeymap* modifier_keymap_ = nullptr;
+  gulong keymap_handler_id_ = 0;
+  gulong modifier_active_handler_id_ = 0;
+  Window* modifier_owner_ = nullptr;
+  uint32_t last_observed_modifiers_ = 0;
+  bool has_observed_modifiers_ = false;
   std::unordered_map<WindowFocusId, std::unique_ptr<GtkWidget*>> saved_focus_;
   WindowFocusId next_focus_id_ = 1;
 
@@ -3828,6 +3972,104 @@ bool Window::IsFocused() const {
   if (!pimpl_->gdk_window_)
     return false;
   return gdk_window_get_state(pimpl_->gdk_window_) & GDK_WINDOW_STATE_FOCUSED;
+}
+
+static uint32_t FromGtk3ModifierMask(guint state, GdkKeymap* keymap) {
+  uint32_t mods = 0;
+  if (state & GDK_SHIFT_MASK) mods |= static_cast<uint32_t>(ModifierKey::Shift);
+  if (state & GDK_CONTROL_MASK) mods |= static_cast<uint32_t>(ModifierKey::Ctrl);
+  if (state & GDK_MOD1_MASK) mods |= static_cast<uint32_t>(ModifierKey::Alt);
+  if (state & (GDK_SUPER_MASK | GDK_META_MASK)) mods |= static_cast<uint32_t>(ModifierKey::Meta);
+  if ((state & GDK_LOCK_MASK) || (keymap && gdk_keymap_get_caps_lock_state(keymap))) {
+    mods |= static_cast<uint32_t>(ModifierKey::CapsLock);
+  }
+  if (keymap && gdk_keymap_get_num_lock_state(keymap)) {
+    mods |= static_cast<uint32_t>(ModifierKey::NumLock);
+  }
+  if (keymap && gdk_keymap_get_scroll_lock_state(keymap)) {
+    mods |= static_cast<uint32_t>(ModifierKey::ScrollLock);
+  }
+  return mods;
+}
+
+static uint32_t ReadGtk3Modifiers(GtkWidget* widget, bool prefer_current_event) {
+  GdkDisplay* display = widget ? gtk_widget_get_display(widget) : gdk_display_get_default();
+  GdkKeymap* keymap = display ? gdk_keymap_get_for_display(display) : nullptr;
+  GdkModifierType event_state = static_cast<GdkModifierType>(0);
+  if (prefer_current_event && gtk_get_current_event_state(&event_state)) {
+    return FromGtk3ModifierMask(static_cast<guint>(event_state), keymap);
+  }
+  const guint state = keymap ? gdk_keymap_get_modifier_state(keymap) : 0;
+  return FromGtk3ModifierMask(state, keymap);
+}
+
+uint32_t Window::GetCurrentModifiers() const {
+  return ReadGtk3Modifiers(pimpl_->widget_, true);
+}
+
+bool Window::IsCapsLockOn() const {
+  GdkDisplay* display =
+      pimpl_->widget_ ? gtk_widget_get_display(pimpl_->widget_) : gdk_display_get_default();
+  GdkKeymap* keymap = display ? gdk_keymap_get_for_display(display) : nullptr;
+  return keymap && gdk_keymap_get_caps_lock_state(keymap) != FALSE;
+}
+
+void Window::StartModifierObservation() {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_) || pimpl_->modifier_owner_) {
+    return;
+  }
+  GdkDisplay* display = gtk_widget_get_display(pimpl_->widget_);
+  if (!display) {
+    display = gdk_display_get_default();
+  }
+  GdkKeymap* keymap = display ? gdk_keymap_get_for_display(display) : nullptr;
+  pimpl_->modifier_owner_ = this;
+  pimpl_->last_observed_modifiers_ = ReadGtk3Modifiers(pimpl_->widget_, false);
+  pimpl_->has_observed_modifiers_ = true;
+
+  if (keymap) {
+    pimpl_->modifier_keymap_ = keymap;
+    g_object_add_weak_pointer(G_OBJECT(keymap),
+                              reinterpret_cast<gpointer*>(&pimpl_->modifier_keymap_));
+    pimpl_->keymap_handler_id_ = g_signal_connect(
+        keymap, "state-changed",
+        G_CALLBACK(+[](GdkKeymap*, gpointer data) {
+          auto* impl = static_cast<Window::Impl*>(data);
+          if (!impl || !impl->modifier_owner_ || !impl->widget_) {
+            return;
+          }
+          const uint32_t mods = ReadGtk3Modifiers(impl->widget_, false);
+          if (!impl->has_observed_modifiers_ || mods != impl->last_observed_modifiers_) {
+            impl->last_observed_modifiers_ = mods;
+            impl->has_observed_modifiers_ = true;
+            impl->modifier_owner_->Emit(
+                WindowModifiersChangedEvent(impl->modifier_owner_->GetId(), mods));
+          }
+        }),
+        pimpl_.get());
+  }
+  pimpl_->modifier_active_handler_id_ = g_signal_connect(
+      pimpl_->widget_, "notify::is-active",
+      G_CALLBACK(+[](GObject*, GParamSpec*, gpointer data) {
+        auto* impl = static_cast<Window::Impl*>(data);
+        if (!impl || !impl->modifier_owner_ || !impl->widget_) {
+          return;
+        }
+        const uint32_t mods = ReadGtk3Modifiers(impl->widget_, false);
+        if (!impl->has_observed_modifiers_ || mods != impl->last_observed_modifiers_) {
+          impl->last_observed_modifiers_ = mods;
+          impl->has_observed_modifiers_ = true;
+          impl->modifier_owner_->Emit(
+              WindowModifiersChangedEvent(impl->modifier_owner_->GetId(), mods));
+        }
+      }),
+      pimpl_.get());
+}
+
+void Window::StopModifierObservation() {
+  if (pimpl_) {
+    pimpl_->StopModifierMonitoring();
+  }
 }
 
 WindowFocusId Window::SaveFocus() {
