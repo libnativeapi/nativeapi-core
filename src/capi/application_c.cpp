@@ -277,10 +277,10 @@ native_brightness_t native_application_get_system_brightness(void) {
     return to_c_brightness(nativeapi::Application::GetInstance().GetSystemBrightness());
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_application_get_system_brightness: unexpected exception: " << e.what());
-    return (native_brightness_t)NATIVE_BRIGHTNESS_SYSTEM;
+    return (native_brightness_t)0;
   } catch (...) {
     NATIVEAPI_LOG_ERROR("CApi", "native_application_get_system_brightness: unexpected exception");
-    return (native_brightness_t)NATIVE_BRIGHTNESS_SYSTEM;
+    return (native_brightness_t)0;
   }
 }
 

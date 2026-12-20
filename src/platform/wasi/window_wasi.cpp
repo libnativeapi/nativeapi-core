@@ -229,6 +229,19 @@ bool Window::IsCapsLockOn() const {
 }
 void Window::StartModifierObservation() {}
 void Window::StopModifierObservation() {}
+WindowFocusId Window::SaveFocus() {
+  return IdAllocator::kInvalidId;
+}
+void Window::ClearFocus() {}
+bool Window::RestoreFocus(WindowFocusId /*focus_id*/) {
+  return false;
+}
+bool Window::DiscardSavedFocus(WindowFocusId /*focus_id*/) {
+  return false;
+}
+bool Window::IsTextComposing() const {
+  return false;
+}
 void Window::Show() {
   auto id = GetId();
   ShowInactive();
@@ -589,6 +602,18 @@ VisualEffect Window::GetVisualEffect() const {
   return VisualEffect::None;
 }
 bool Window::IsVisualEffectSupported(VisualEffect effect) {
+  return false;
+}
+bool Window::SetBrightness(Brightness /*brightness*/) {
+  return false;
+}
+Brightness Window::GetBrightness() const {
+  return Brightness::System;
+}
+bool Window::IsBrightnessSupported() {
+  return false;
+}
+bool Window::IsStatusBarWindow() const {
   return false;
 }
 void Window::SetBackgroundColor(const Color& color) {}

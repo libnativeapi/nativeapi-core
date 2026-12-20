@@ -1,6 +1,7 @@
 #include <iostream>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <vector>
 #include <mutex>
@@ -833,6 +834,13 @@ class Window::Impl {
 
   ~Impl() {
     StopModifierMonitoring();
+    for (auto& entry : saved_focus_) {
+      if (entry.second && *entry.second) {
+        g_object_remove_weak_pointer(G_OBJECT(*entry.second),
+                                     reinterpret_cast<gpointer*>(entry.second.get()));
+      }
+    }
+    saved_focus_.clear();
     RemoveDisplayProvider(bg_css_provider_, bg_css_display_);
     RemoveDisplayProvider(titlebar_css_provider_, titlebar_css_display_);
     if (widget_) {
@@ -875,6 +883,8 @@ class Window::Impl {
   Window* modifier_owner_ = nullptr;
   uint32_t last_observed_modifiers_ = 0;
   bool has_observed_modifiers_ = false;
+  std::unordered_map<WindowFocusId, std::unique_ptr<GtkWidget*>> saved_focus_;
+  WindowFocusId next_focus_id_ = 1;
 
   void RemoveDisplayProvider(GtkCssProvider*& provider, GdkDisplay*& display) {
     if (provider) {
@@ -1469,6 +1479,71 @@ void Window::StopModifierObservation() {
   if (pimpl_) {
     pimpl_->StopModifierMonitoring();
   }
+}
+
+WindowFocusId Window::SaveFocus() {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
+    return IdAllocator::kInvalidId;
+  }
+  GtkWidget* focused = gtk_window_get_focus(GTK_WINDOW(pimpl_->widget_));
+  if (!focused || focused == pimpl_->widget_) {
+    return IdAllocator::kInvalidId;
+  }
+  WindowFocusId focus_id = pimpl_->next_focus_id_++;
+  if (focus_id == IdAllocator::kInvalidId) {
+    focus_id = pimpl_->next_focus_id_++;
+  }
+  auto slot = std::make_unique<GtkWidget*>(focused);
+  g_object_add_weak_pointer(G_OBJECT(focused), reinterpret_cast<gpointer*>(slot.get()));
+  pimpl_->saved_focus_[focus_id] = std::move(slot);
+  return focus_id;
+}
+
+void Window::ClearFocus() {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
+    return;
+  }
+  gtk_window_set_focus(GTK_WINDOW(pimpl_->widget_), nullptr);
+}
+
+bool Window::RestoreFocus(WindowFocusId focus_id) {
+  auto it = pimpl_->saved_focus_.find(focus_id);
+  if (it == pimpl_->saved_focus_.end()) {
+    return false;
+  }
+  auto slot = std::move(it->second);
+  pimpl_->saved_focus_.erase(it);
+  GtkWidget* target = slot ? *slot : nullptr;
+  if (target) {
+    g_object_remove_weak_pointer(G_OBJECT(target), reinterpret_cast<gpointer*>(slot.get()));
+  }
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_) || !target || !GTK_IS_WIDGET(target)) {
+    return false;
+  }
+  if (GTK_WIDGET(gtk_widget_get_root(target)) != pimpl_->widget_ ||
+      !gtk_widget_is_visible(target) || !gtk_widget_is_sensitive(target) ||
+      !gtk_widget_get_can_focus(target)) {
+    return false;
+  }
+  gtk_window_set_focus(GTK_WINDOW(pimpl_->widget_), target);
+  return gtk_window_get_focus(GTK_WINDOW(pimpl_->widget_)) == target;
+}
+
+bool Window::DiscardSavedFocus(WindowFocusId focus_id) {
+  auto it = pimpl_->saved_focus_.find(focus_id);
+  if (it == pimpl_->saved_focus_.end()) {
+    return false;
+  }
+  if (it->second && *it->second) {
+    g_object_remove_weak_pointer(G_OBJECT(*it->second),
+                                 reinterpret_cast<gpointer*>(it->second.get()));
+  }
+  pimpl_->saved_focus_.erase(it);
+  return true;
+}
+
+bool Window::IsTextComposing() const {
+  return false;
 }
 
 void Window::Show() {
@@ -2165,6 +2240,44 @@ float Window::GetOpacity() const {
 bool Window::SetVisualEffect(VisualEffect effect) { return effect == VisualEffect::None; }
 VisualEffect Window::GetVisualEffect() const { return VisualEffect::None; }
 bool Window::IsVisualEffectSupported(VisualEffect effect) { return effect == VisualEffect::None; }
+
+bool Window::SetBrightness(Brightness brightness) {
+  if (!pimpl_ || !pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
+    return false;
+  }
+  g_object_set_data(G_OBJECT(pimpl_->widget_), "nativeapi-brightness",
+                    GINT_TO_POINTER(static_cast<int>(brightness)));
+  gtk_widget_remove_css_class(pimpl_->widget_, "nativeapi-brightness-light");
+  gtk_widget_remove_css_class(pimpl_->widget_, "nativeapi-brightness-dark");
+  if (brightness == Brightness::Light) {
+    gtk_widget_add_css_class(pimpl_->widget_, "nativeapi-brightness-light");
+  } else if (brightness == Brightness::Dark) {
+    gtk_widget_add_css_class(pimpl_->widget_, "nativeapi-brightness-dark");
+  }
+  return true;
+}
+
+Brightness Window::GetBrightness() const {
+  if (!pimpl_ || !pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
+    return Brightness::System;
+  }
+  int stored = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(pimpl_->widget_), "nativeapi-brightness"));
+  if (stored == static_cast<int>(Brightness::Light)) {
+    return Brightness::Light;
+  }
+  if (stored == static_cast<int>(Brightness::Dark)) {
+    return Brightness::Dark;
+  }
+  return Brightness::System;
+}
+
+bool Window::IsBrightnessSupported() {
+  return true;
+}
+
+bool Window::IsStatusBarWindow() const {
+  return false;
+}
 
 void Window::SetBackgroundColor(const Color& color) {
   pimpl_->background_color_ = color;
@@ -3219,6 +3332,13 @@ class Window::Impl {
 
   ~Impl() {
     StopModifierMonitoring();
+    for (auto& entry : saved_focus_) {
+      if (entry.second && *entry.second) {
+        g_object_remove_weak_pointer(G_OBJECT(*entry.second),
+                                     reinterpret_cast<gpointer*>(entry.second.get()));
+      }
+    }
+    saved_focus_.clear();
     if (hints_refresh_source_) {
       g_source_remove(hints_refresh_source_);
     }
@@ -3259,6 +3379,8 @@ class Window::Impl {
   Window* modifier_owner_ = nullptr;
   uint32_t last_observed_modifiers_ = 0;
   bool has_observed_modifiers_ = false;
+  std::unordered_map<WindowFocusId, std::unique_ptr<GtkWidget*>> saved_focus_;
+  WindowFocusId next_focus_id_ = 1;
 
   void ApplyGeometryHints() {
     if (widget_ && GTK_IS_WINDOW(widget_) && !hints_widget_) {
@@ -3948,6 +4070,85 @@ void Window::StopModifierObservation() {
   if (pimpl_) {
     pimpl_->StopModifierMonitoring();
   }
+}
+
+WindowFocusId Window::SaveFocus() {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
+    return IdAllocator::kInvalidId;
+  }
+  GtkWidget* focused = gtk_window_get_focus(GTK_WINDOW(pimpl_->widget_));
+  if (!focused || focused == pimpl_->widget_) {
+    return IdAllocator::kInvalidId;
+  }
+  WindowFocusId focus_id = pimpl_->next_focus_id_++;
+  if (focus_id == IdAllocator::kInvalidId) {
+    focus_id = pimpl_->next_focus_id_++;
+  }
+  auto slot = std::make_unique<GtkWidget*>(focused);
+  g_object_add_weak_pointer(G_OBJECT(focused), reinterpret_cast<gpointer*>(slot.get()));
+  pimpl_->saved_focus_[focus_id] = std::move(slot);
+  return focus_id;
+}
+
+void Window::ClearFocus() {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
+    return;
+  }
+  gtk_window_set_focus(GTK_WINDOW(pimpl_->widget_), nullptr);
+}
+
+bool Window::RestoreFocus(WindowFocusId focus_id) {
+  auto it = pimpl_->saved_focus_.find(focus_id);
+  if (it == pimpl_->saved_focus_.end()) {
+    return false;
+  }
+  auto slot = std::move(it->second);
+  pimpl_->saved_focus_.erase(it);
+  GtkWidget* target = slot ? *slot : nullptr;
+  if (target) {
+    g_object_remove_weak_pointer(G_OBJECT(target), reinterpret_cast<gpointer*>(slot.get()));
+  }
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_) || !target || !GTK_IS_WIDGET(target)) {
+    return false;
+  }
+  if (gtk_widget_get_toplevel(target) != pimpl_->widget_ ||
+      !gtk_widget_is_visible(target) || !gtk_widget_is_sensitive(target) ||
+      !gtk_widget_get_can_focus(target)) {
+    return false;
+  }
+  gtk_window_set_focus(GTK_WINDOW(pimpl_->widget_), target);
+  return gtk_window_get_focus(GTK_WINDOW(pimpl_->widget_)) == target;
+}
+
+bool Window::DiscardSavedFocus(WindowFocusId focus_id) {
+  auto it = pimpl_->saved_focus_.find(focus_id);
+  if (it == pimpl_->saved_focus_.end()) {
+    return false;
+  }
+  if (it->second && *it->second) {
+    g_object_remove_weak_pointer(G_OBJECT(*it->second),
+                                 reinterpret_cast<gpointer*>(it->second.get()));
+  }
+  pimpl_->saved_focus_.erase(it);
+  return true;
+}
+
+bool Window::IsTextComposing() const {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
+    return false;
+  }
+  GtkWidget* focus = gtk_window_get_focus(GTK_WINDOW(pimpl_->widget_));
+  if (focus && GTK_IS_ENTRY(focus) && gtk_entry_get_visibility(GTK_ENTRY(focus))) {
+    PangoLayout* layout = gtk_entry_get_layout(GTK_ENTRY(focus));
+    if (layout) {
+      const char* layout_text = pango_layout_get_text(layout);
+      const char* entry_text = gtk_entry_get_text(GTK_ENTRY(focus));
+      if (layout_text && entry_text) {
+        return std::strlen(layout_text) != std::strlen(entry_text);
+      }
+    }
+  }
+  return false;
 }
 
 // Present through GTK so both its iconify-on-map bookkeeping and the WM's
@@ -5252,6 +5453,47 @@ VisualEffect Window::GetVisualEffect() const {
 
 bool Window::IsVisualEffectSupported(VisualEffect effect) {
   return effect == VisualEffect::None;
+}
+
+bool Window::SetBrightness(Brightness brightness) {
+  if (!pimpl_ || !pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
+    return false;
+  }
+  g_object_set_data(G_OBJECT(pimpl_->widget_), "nativeapi-brightness",
+                    GINT_TO_POINTER(static_cast<int>(brightness)));
+  GtkStyleContext* ctx = gtk_widget_get_style_context(pimpl_->widget_);
+  if (ctx) {
+    gtk_style_context_remove_class(ctx, "nativeapi-brightness-light");
+    gtk_style_context_remove_class(ctx, "nativeapi-brightness-dark");
+    if (brightness == Brightness::Light) {
+      gtk_style_context_add_class(ctx, "nativeapi-brightness-light");
+    } else if (brightness == Brightness::Dark) {
+      gtk_style_context_add_class(ctx, "nativeapi-brightness-dark");
+    }
+  }
+  return true;
+}
+
+Brightness Window::GetBrightness() const {
+  if (!pimpl_ || !pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
+    return Brightness::System;
+  }
+  int stored = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(pimpl_->widget_), "nativeapi-brightness"));
+  if (stored == static_cast<int>(Brightness::Light)) {
+    return Brightness::Light;
+  }
+  if (stored == static_cast<int>(Brightness::Dark)) {
+    return Brightness::Dark;
+  }
+  return Brightness::System;
+}
+
+bool Window::IsBrightnessSupported() {
+  return true;
+}
+
+bool Window::IsStatusBarWindow() const {
+  return false;
 }
 
 static const char* kBackgroundCssProviderKey = "NativeAPIBackgroundCssProvider";

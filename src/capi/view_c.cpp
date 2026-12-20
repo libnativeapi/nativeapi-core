@@ -43,6 +43,22 @@ void native_text_measure_options_free(native_text_measure_options_t* value) {
   value->font_family = nullptr;
 }
 
+void native_font_metrics_options_free(native_font_metrics_options_t* value) {
+  if (!value) {
+    return;
+  }
+  free_c_str(value->font_family);
+  value->font_family = nullptr;
+}
+
+void native_font_metrics_free(native_font_metrics_t* value) {
+  if (!value) {
+    return;
+  }
+  free_c_str(value->resolved_family);
+  value->resolved_family = nullptr;
+}
+
 void native_view_frame_update_free(native_view_frame_update_t* value) {
   if (!value) {
     return;
@@ -213,6 +229,26 @@ native_size_t native_view_measure_text(const char* text, native_text_measure_opt
   } catch (...) {
     NATIVEAPI_LOG_ERROR("CApi", "native_view_measure_text: unexpected exception");
     native_size_t result = {};
+    return result;
+  }
+}
+
+native_font_metrics_t native_view_measure_font_metrics(native_font_metrics_options_t options) {
+  try {
+    nativeapi::FontMetricsOptions options_cpp = {};
+    if (!try_to_cpp_font_metrics_options(options, options_cpp)) {
+        native_font_metrics_t result = {};
+        return result;
+    }
+    const auto cpp_result = nativeapi::View::MeasureFontMetrics(options_cpp);
+    return to_c_font_metrics(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_measure_font_metrics: unexpected exception: " << e.what());
+    native_font_metrics_t result = {};
+    return result;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_measure_font_metrics: unexpected exception");
+    native_font_metrics_t result = {};
     return result;
   }
 }
@@ -1071,6 +1107,39 @@ bool native_view_is_hit_test_visible(native_view_t view) {
   }
 }
 
+void native_view_set_inactive_hover_enabled(native_view_t view, bool is_inactive_hover_enabled) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+  if (!self) {
+    return;
+  }
+  try {
+    self->SetInactiveHoverEnabled(is_inactive_hover_enabled);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_inactive_hover_enabled: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_inactive_hover_enabled: unexpected exception");
+    return;
+  }
+}
+
+bool native_view_is_inactive_hover_enabled(native_view_t view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->IsInactiveHoverEnabled();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_inactive_hover_enabled: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_inactive_hover_enabled: unexpected exception");
+    return false;
+  }
+}
+
 void native_view_set_shadow(native_view_t view, native_color_t color, double radius, double offset_x, double offset_y) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
   if (!self) {
@@ -1194,6 +1263,39 @@ char* native_view_get_tooltip(native_view_t view) {
   } catch (...) {
     NATIVEAPI_LOG_ERROR("CApi", "native_view_get_tooltip: unexpected exception");
     return nullptr;
+  }
+}
+
+void native_view_set_cursor(native_view_t view, native_view_cursor_t cursor) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+  if (!self) {
+    return;
+  }
+  try {
+    self->SetCursor(to_cpp_view_cursor(cursor));
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_cursor: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_cursor: unexpected exception");
+    return;
+  }
+}
+
+native_view_cursor_t native_view_get_cursor(native_view_t view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+  if (!self) {
+    return (native_view_cursor_t)NATIVE_VIEW_CURSOR_INHERIT;
+  }
+  try {
+    return to_c_view_cursor(self->GetCursor());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_cursor: unexpected exception: " << e.what());
+    return (native_view_cursor_t)NATIVE_VIEW_CURSOR_INHERIT;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_cursor: unexpected exception");
+    return (native_view_cursor_t)NATIVE_VIEW_CURSOR_INHERIT;
   }
 }
 
@@ -1358,6 +1460,7 @@ native_listener_id_t native_view_add_listener_async(native_view_t view, native_v
         [callback, registration](const nativeapi::ViewEvent& event) {
           if (registration->context->holder->revoked()) return;
           std::shared_ptr<nativeapi::EventRequest> request;
+          if (const auto* typed = dynamic_cast<const nativeapi::ViewKeyEvent*>(&event)) request = typed->GetRequest();
           if (const auto* typed = dynamic_cast<const nativeapi::TextViewPasteRequestedEvent*>(&event)) request = typed->GetRequest();
           auto vote = request && request->IsCancelable() ? request->Defer() : nullptr;
           native_event_delivery_t delivery = 0;
@@ -2967,6 +3070,7 @@ bool to_c_view_event(const nativeapi::ViewEvent& event, native_view_event_t* out
     out->data.pointer.root_x = typed->GetRootX();
     out->data.pointer.root_y = typed->GetRootY();
     out->data.pointer.modifiers = typed->GetModifiers();
+    out->data.pointer.click_count = typed->GetClickCount();
     return true;
   }
   if (const auto* typed = dynamic_cast<const nativeapi::ViewScrollEvent*>(&event)) {
@@ -2984,6 +3088,7 @@ bool to_c_view_event(const nativeapi::ViewEvent& event, native_view_event_t* out
     out->data.key.key_down = typed->GetKeyDown();
     out->data.key.modifiers = typed->GetModifiers();
     out->data.key.characters = to_c_str(typed->GetCharacters());
+    out->data.key.request = nativeapi::HandleTable::GetInstance().Insert(typed->GetRequest());
     return true;
   }
   if (const auto* typed = dynamic_cast<const nativeapi::TextViewChangedEvent*>(&event)) {
@@ -3020,6 +3125,8 @@ void free_c_view_event(native_view_event_t* value) {
   if (value->type == NATIVE_VIEW_EVENT_TYPE_KEY) {
     free_c_str(value->data.key.characters);
     value->data.key.characters = nullptr;
+    nativeapi::HandleTable::GetInstance().Release(value->data.key.request);
+    value->data.key.request = 0;
   }
   if (value->type == NATIVE_VIEW_EVENT_TYPE_TEXT_VIEW_CHANGED) {
     free_c_str(value->data.text_view_changed.text);

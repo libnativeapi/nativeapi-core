@@ -22,6 +22,7 @@
 #include "../../window_shape.h"
 #include "../../window_manager.h"
 #include "../../window_registry.h"
+#include "application_theme_windows.h"
 #include "dpi_utils_windows.h"
 #include "string_utils_windows.h"
 #include "window_message_dispatcher.h"
@@ -1306,6 +1307,8 @@ class Window::Impl {
   int modifier_handler_id_ = 0;
   uint32_t last_observed_modifiers_ = 0;
   bool has_observed_modifiers_ = false;
+  std::unordered_map<WindowFocusId, HWND> saved_focus_;
+  WindowFocusId next_focus_id_ = 1;
 };
 
 static uint32_t ReadCurrentWindowsModifiers() {
@@ -1707,6 +1710,98 @@ void Window::StopModifierObservation() {
     pimpl_->modifier_handler_id_ = 0;
     pimpl_->has_observed_modifiers_ = false;
   }
+}
+
+WindowFocusId Window::SaveFocus() {
+  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_)) {
+    return IdAllocator::kInvalidId;
+  }
+  GUITHREADINFO info = {};
+  info.cbSize = sizeof(info);
+  if (!GetGUIThreadInfo(GetWindowThreadProcessId(pimpl_->hwnd_, nullptr), &info) ||
+      !info.hwndFocus || !IsWindow(info.hwndFocus) ||
+      GetAncestor(info.hwndFocus, GA_ROOT) != pimpl_->hwnd_ ||
+      info.hwndFocus == pimpl_->hwnd_) {
+    return IdAllocator::kInvalidId;
+  }
+  WindowFocusId focus_id = pimpl_->next_focus_id_++;
+  if (focus_id == IdAllocator::kInvalidId) {
+    focus_id = pimpl_->next_focus_id_++;
+  }
+  pimpl_->saved_focus_[focus_id] = info.hwndFocus;
+  return focus_id;
+}
+
+void Window::ClearFocus() {
+  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_)) {
+    return;
+  }
+  GUITHREADINFO info = {};
+  info.cbSize = sizeof(info);
+  if (GetGUIThreadInfo(GetWindowThreadProcessId(pimpl_->hwnd_, nullptr), &info) &&
+      info.hwndFocus && GetAncestor(info.hwndFocus, GA_ROOT) == pimpl_->hwnd_) {
+    SetFocus(nullptr);
+  }
+}
+
+bool Window::RestoreFocus(WindowFocusId focus_id) {
+  auto it = pimpl_->saved_focus_.find(focus_id);
+  if (it == pimpl_->saved_focus_.end()) {
+    return false;
+  }
+  HWND target = it->second;
+  pimpl_->saved_focus_.erase(it);
+  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_) || !target || !IsWindow(target)) {
+    return false;
+  }
+  if (GetAncestor(target, GA_ROOT) != pimpl_->hwnd_ || !IsWindowVisible(target) ||
+      !IsWindowEnabled(target)) {
+    return false;
+  }
+  SetFocus(target);
+  GUITHREADINFO info = {};
+  info.cbSize = sizeof(info);
+  return GetGUIThreadInfo(GetWindowThreadProcessId(pimpl_->hwnd_, nullptr), &info) &&
+         info.hwndFocus == target;
+}
+
+bool Window::DiscardSavedFocus(WindowFocusId focus_id) {
+  return pimpl_->saved_focus_.erase(focus_id) > 0;
+}
+
+bool Window::IsTextComposing() const {
+  if (!pimpl_->hwnd_) {
+    return false;
+  }
+  GUITHREADINFO info = {};
+  info.cbSize = sizeof(info);
+  if (!GetGUIThreadInfo(GetWindowThreadProcessId(pimpl_->hwnd_, nullptr), &info) ||
+      !info.hwndFocus || GetAncestor(info.hwndFocus, GA_ROOT) != pimpl_->hwnd_) {
+    return false;
+  }
+  using ImmGetContextFn = HANDLE(WINAPI*)(HWND);
+  using ImmGetCompositionStringWFn = LONG(WINAPI*)(HANDLE, DWORD, LPVOID, DWORD);
+  using ImmReleaseContextFn = BOOL(WINAPI*)(HWND, HANDLE);
+  static HMODULE imm32 = LoadLibraryW(L"imm32.dll");
+  static auto get_ctx =
+      imm32 ? reinterpret_cast<ImmGetContextFn>(GetProcAddress(imm32, "ImmGetContext")) : nullptr;
+  static auto get_comp = imm32 ? reinterpret_cast<ImmGetCompositionStringWFn>(
+                                     GetProcAddress(imm32, "ImmGetCompositionStringW"))
+                               : nullptr;
+  static auto rel_ctx = imm32 ? reinterpret_cast<ImmReleaseContextFn>(
+                                    GetProcAddress(imm32, "ImmReleaseContext"))
+                              : nullptr;
+  if (!get_ctx || !get_comp || !rel_ctx) {
+    return false;
+  }
+  HANDLE himc = get_ctx(info.hwndFocus);
+  if (!himc) {
+    return false;
+  }
+  constexpr DWORD kGcsCompStr = 0x0008;
+  const LONG bytes = get_comp(himc, kGcsCompStr, nullptr, 0);
+  rel_ctx(info.hwndFocus, himc);
+  return bytes > 0;
 }
 
 void Window::Show() {
@@ -3247,6 +3342,28 @@ VisualEffect Window::GetVisualEffect() const {
 
 bool Window::IsVisualEffectSupported(VisualEffect effect) {
   return effect == VisualEffect::None || RecipeFor(effect).IsAvailable();
+}
+
+bool Window::SetBrightness(Brightness brightness) {
+  if (!pimpl_ || !pimpl_->hwnd_) {
+    return false;
+  }
+  return SetWindowBrightnessOverride(pimpl_->hwnd_, brightness);
+}
+
+Brightness Window::GetBrightness() const {
+  if (!pimpl_ || !pimpl_->hwnd_) {
+    return Brightness::System;
+  }
+  return GetWindowBrightnessOverride(pimpl_->hwnd_);
+}
+
+bool Window::IsBrightnessSupported() {
+  return true;
+}
+
+bool Window::IsStatusBarWindow() const {
+  return false;
 }
 
 void Window::SetBackgroundColor(const Color& color) {

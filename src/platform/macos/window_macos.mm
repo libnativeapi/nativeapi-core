@@ -920,10 +920,31 @@ class Window::Impl {
 #if !__has_feature(objc_arc)
     [ns_window_ retain];
 #endif
+    if (ns_window_) {
+      Impl* self = this;
+      close_observer_ = [[NSNotificationCenter defaultCenter]
+          addObserverForName:NSWindowWillCloseNotification
+                      object:ns_window_
+                       queue:nil
+                  usingBlock:^(NSNotification*) {
+                    self->closed_ = true;
+                    [self->saved_focus_ removeAllObjects];
+                  }];
+#if !__has_feature(objc_arc)
+      [close_observer_ retain];
+#endif
+    }
   }
   ~Impl() {
     StopModifierMonitoring();
+    if (close_observer_) {
+      [[NSNotificationCenter defaultCenter] removeObserver:close_observer_];
 #if !__has_feature(objc_arc)
+      [close_observer_ release];
+#endif
+    }
+#if !__has_feature(objc_arc)
+    [saved_focus_ release];
     [ns_window_ release];
 #endif
   }
@@ -962,6 +983,10 @@ class Window::Impl {
   id key_resign_observer_ = nil;
   uint32_t last_observed_modifiers_ = 0;
   bool has_observed_modifiers_ = false;
+  id close_observer_ = nil;
+  bool closed_ = false;
+  NSMapTable<NSNumber*, NSResponder*>* saved_focus_ = nil;
+  WindowFocusId next_focus_id_ = 1;
 };
 
 static uint32_t FromNSEventModifiers(NSEventModifierFlags flags) {
@@ -1106,6 +1131,109 @@ void Window::StopModifierObservation() {
   if (pimpl_) {
     pimpl_->StopModifierMonitoring();
   }
+}
+
+WindowFocusId Window::SaveFocus() {
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window || pimpl_->closed_) {
+    return IdAllocator::kInvalidId;
+  }
+  NSResponder* responder = [window firstResponder];
+  if (!responder || responder == window) {
+    return IdAllocator::kInvalidId;
+  }
+  // When an NSTextField is editing, firstResponder is the window's shared
+  // field editor; unwrap it to the owning delegate view so restoration
+  // re-attaches editing focus to the right control.
+  if ([responder isKindOfClass:[NSTextView class]] && [(NSTextView*)responder isFieldEditor]) {
+    id delegate = [(NSTextView*)responder delegate];
+    if ([delegate isKindOfClass:[NSResponder class]]) {
+      responder = (NSResponder*)delegate;
+    }
+  }
+  if (!pimpl_->saved_focus_) {
+    pimpl_->saved_focus_ = [NSMapTable strongToWeakObjectsMapTable];
+#if !__has_feature(objc_arc)
+    [pimpl_->saved_focus_ retain];
+#endif
+  }
+  WindowFocusId focus_id = pimpl_->next_focus_id_++;
+  if (focus_id == IdAllocator::kInvalidId) {
+    focus_id = pimpl_->next_focus_id_++;
+  }
+  [pimpl_->saved_focus_ setObject:responder forKey:@(focus_id)];
+  return focus_id;
+}
+
+void Window::ClearFocus() {
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window || pimpl_->closed_) {
+    return;
+  }
+  [window makeFirstResponder:nil];
+}
+
+bool Window::RestoreFocus(WindowFocusId focus_id) {
+  if (focus_id == IdAllocator::kInvalidId || !pimpl_->saved_focus_) {
+    return false;
+  }
+  NSNumber* key = @(focus_id);
+  NSResponder* target = [pimpl_->saved_focus_ objectForKey:key];
+  [pimpl_->saved_focus_ removeObjectForKey:key];
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window || pimpl_->closed_ || !target) {
+    return false;
+  }
+  if ([target isKindOfClass:[NSView class]]) {
+    NSView* view = (NSView*)target;
+    if (view.window != window || view.isHiddenOrHasHiddenAncestor) {
+      return false;
+    }
+    if ([view isKindOfClass:[NSControl class]] && ![(NSControl*)view isEnabled]) {
+      return false;
+    }
+    if ([view isKindOfClass:[NSTextView class]]) {
+      NSTextView* text_view = (NSTextView*)view;
+      if (!text_view.isEditable && !text_view.isSelectable) {
+        return false;
+      }
+    }
+  }
+  if (![target acceptsFirstResponder]) {
+    return false;
+  }
+  return [window makeFirstResponder:target] == YES;
+}
+
+bool Window::DiscardSavedFocus(WindowFocusId focus_id) {
+  if (focus_id == IdAllocator::kInvalidId || !pimpl_->saved_focus_) {
+    return false;
+  }
+  NSNumber* key = @(focus_id);
+  const bool existed = [pimpl_->saved_focus_ objectForKey:key] != nil;
+  [pimpl_->saved_focus_ removeObjectForKey:key];
+  return existed;
+}
+
+bool Window::IsTextComposing() const {
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window) {
+    return false;
+  }
+  NSResponder* responder = [window firstResponder];
+  if (!responder) {
+    return false;
+  }
+  if ([responder conformsToProtocol:@protocol(NSTextInputClient)]) {
+    return [(id<NSTextInputClient>)responder hasMarkedText] == YES;
+  }
+  if ([responder isKindOfClass:[NSTextField class]]) {
+    NSText* editor = [(NSTextField*)responder currentEditor];
+    if (editor && [editor conformsToProtocol:@protocol(NSTextInputClient)]) {
+      return [(id<NSTextInputClient>)editor hasMarkedText] == YES;
+    }
+  }
+  return false;
 }
 
 void Window::Show() {
@@ -1970,6 +2098,72 @@ VisualEffect Window::GetVisualEffect() const {
 
 bool Window::IsVisualEffectSupported(VisualEffect effect) {
   return true;
+}
+
+bool Window::IsStatusBarWindow() const {
+  if (!pimpl_ || !pimpl_->ns_window_) {
+    return false;
+  }
+  Class status_bar_cls = NSClassFromString(@"NSStatusBarWindow");
+  if (status_bar_cls && [pimpl_->ns_window_ isKindOfClass:status_bar_cls]) {
+    return true;
+  }
+  return [NSStringFromClass([pimpl_->ns_window_ class]) isEqualToString:@"NSStatusBarWindow"];
+}
+
+bool Window::IsBrightnessSupported() {
+  if (@available(macOS 10.14, *)) {
+    return true;
+  }
+  return false;
+}
+
+bool Window::SetBrightness(Brightness brightness) {
+  if (!pimpl_ || !pimpl_->ns_window_) {
+    return false;
+  }
+  if (IsStatusBarWindow()) {
+    return false;
+  }
+  if (@available(macOS 10.14, *)) {
+    NSAppearance* appearance = nil;
+    switch (brightness) {
+      case Brightness::Light:
+        appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+        break;
+      case Brightness::Dark:
+        appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        break;
+      case Brightness::System:
+      default:
+        appearance = nil;  // Inherit from NSApp.appearance / system.
+        break;
+    }
+    pimpl_->ns_window_.appearance = appearance;
+    return true;
+  }
+  return brightness != Brightness::Dark;
+}
+
+Brightness Window::GetBrightness() const {
+  if (!pimpl_ || !pimpl_->ns_window_) {
+    return Brightness::System;
+  }
+  if (@available(macOS 10.14, *)) {
+    NSAppearance* appearance = pimpl_->ns_window_.appearance;
+    if (!appearance) {
+      return Brightness::System;
+    }
+    NSAppearanceName match =
+        [appearance bestMatchFromAppearancesWithNames:@[
+          NSAppearanceNameAqua, NSAppearanceNameDarkAqua
+        ]];
+    if ([match isEqualToString:NSAppearanceNameDarkAqua]) {
+      return Brightness::Dark;
+    }
+    return Brightness::Light;
+  }
+  return Brightness::System;
 }
 
 void Window::SetBackgroundColor(const Color& color) {

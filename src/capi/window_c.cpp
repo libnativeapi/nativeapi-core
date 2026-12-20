@@ -217,6 +217,87 @@ bool native_window_is_caps_lock_on(native_window_t window) {
   }
 }
 
+native_window_focus_id_t native_window_save_focus(native_window_t window) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    return 0;
+  }
+  try {
+    return self->SaveFocus();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_save_focus: unexpected exception: " << e.what());
+    return 0;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_save_focus: unexpected exception");
+    return 0;
+  }
+}
+
+void native_window_clear_focus(native_window_t window) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    return;
+  }
+  try {
+    self->ClearFocus();
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_clear_focus: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_clear_focus: unexpected exception");
+    return;
+  }
+}
+
+bool native_window_restore_focus(native_window_t window, native_window_focus_id_t focus_id) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->RestoreFocus(focus_id);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_restore_focus: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_restore_focus: unexpected exception");
+    return false;
+  }
+}
+
+bool native_window_discard_saved_focus(native_window_t window, native_window_focus_id_t focus_id) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->DiscardSavedFocus(focus_id);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_discard_saved_focus: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_discard_saved_focus: unexpected exception");
+    return false;
+  }
+}
+
+bool native_window_is_text_composing(native_window_t window) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->IsTextComposing();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_text_composing: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_text_composing: unexpected exception");
+    return false;
+  }
+}
+
 void native_window_show(native_window_t window) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
   if (!self) {
@@ -1824,6 +1905,66 @@ bool native_window_is_visual_effect_supported(native_visual_effect_t effect) {
     return false;
   } catch (...) {
     NATIVEAPI_LOG_ERROR("CApi", "native_window_is_visual_effect_supported: unexpected exception");
+    return false;
+  }
+}
+
+bool native_window_set_brightness(native_window_t window, native_brightness_t brightness) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->SetBrightness(to_cpp_brightness(brightness));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_brightness: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_brightness: unexpected exception");
+    return false;
+  }
+}
+
+native_brightness_t native_window_get_brightness(native_window_t window) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    return (native_brightness_t)NATIVE_BRIGHTNESS_SYSTEM;
+  }
+  try {
+    return to_c_brightness(self->GetBrightness());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_brightness: unexpected exception: " << e.what());
+    return (native_brightness_t)NATIVE_BRIGHTNESS_SYSTEM;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_brightness: unexpected exception");
+    return (native_brightness_t)NATIVE_BRIGHTNESS_SYSTEM;
+  }
+}
+
+bool native_window_is_brightness_supported(void) {
+  try {
+    return nativeapi::Window::IsBrightnessSupported();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_brightness_supported: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_brightness_supported: unexpected exception");
+    return false;
+  }
+}
+
+bool native_window_is_status_bar_window(native_window_t window) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->IsStatusBarWindow();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_status_bar_window: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_status_bar_window: unexpected exception");
     return false;
   }
 }
