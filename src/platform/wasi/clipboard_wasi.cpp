@@ -94,14 +94,16 @@ bool Clipboard::Impl::Write(const ClipboardData&) {
 void Clipboard::Impl::WriteAsync(const ClipboardData& data, std::function<void(bool)> callback) {
   auto& state = State();
   if (!state.host.write_text) {
-    callback(false);
+    if (callback)
+      callback(false);
     return;
   }
   // Browser clipboard bridge currently supports plain UTF-8 text only.
   // Reject packages carrying unsupported formats or missing text rather than
   // silently dropping data or reporting a false positive.
   if (!data.text || data.html || data.rtf || data.image || !data.file_paths.empty()) {
-    callback(false);
+    if (callback)
+      callback(false);
     return;
   }
   const uint64_t request_id = ++state.next_request_id;

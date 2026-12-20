@@ -126,11 +126,20 @@ int main() {
       result = ok;
     });
     CHECK(calls == 1 && !result && g_requests.size() == before);
+    clipboard.WriteAsync(html_only, {});
+    CHECK(g_requests.size() == before);
+
+    // Empty callback still initiates the clipboard write and ignores completion.
+    clipboard.WriteTextAsync("fire-and-forget", {});
+    CHECK(g_requests.size() == before + 1);
+    CHECK(g_requests.back().text == "fire-and-forget");
+    wasi::CompleteClipboardWrite(g_requests.back().id, true);
   }
 
   // 7. Request interrupted by host detach fails all in-flight writes once and
   // ignores late completions.
   {
+    const size_t before = g_requests.size();
     int calls_a = 0, calls_b = 0;
     bool res_a = true, res_b = true;
     clipboard.WriteTextAsync("in-flight-a", [&](bool ok) {
@@ -141,9 +150,9 @@ int main() {
       ++calls_b;
       res_b = ok;
     });
-    CHECK(g_requests.size() == 5);
-    const uint64_t id_a = g_requests[3].id;
-    const uint64_t id_b = g_requests[4].id;
+    CHECK(g_requests.size() == before + 2);
+    const uint64_t id_a = g_requests[before].id;
+    const uint64_t id_b = g_requests[before + 1].id;
     CHECK(calls_a == 0 && calls_b == 0);
 
     wasi::DetachClipboardHost();
