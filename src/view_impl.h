@@ -124,6 +124,13 @@ class View::Impl {
   void Emit(const E& event) {
     owner->EventEmitter<ViewEvent>::Emit(event);
   }
+  /// Emits a ViewKeyEvent with an EventRequest and returns true when a
+  /// synchronous listener cancelled (consumed) it.
+  bool EmitKeyEvent(int key_code,
+                    bool is_key_down,
+                    int modifiers,
+                    std::string characters,
+                    bool cancelable);
 
   std::shared_ptr<TextEditor> editor;
   View* owner;
@@ -168,6 +175,7 @@ class View::Impl {
   double opacity = 1.0;
   bool clip_to_bounds = false;
   bool hit_test_visible = true;
+  bool inactive_hover_enabled = false;
   bool has_shadow = false;
   Color shadow_color{0, 0, 0, 0};
   double shadow_radius = 0.0;
@@ -218,6 +226,7 @@ class View::Impl {
   void SetNativeOpacity(double opacity);
   void SetNativeClipToBounds(bool is_clip_to_bounds);
   void SetNativeHitTestVisible(bool is_hit_test_visible);
+  void SetNativeInactiveHoverEnabled(bool is_inactive_hover_enabled);
   void SetNativeShadow(bool has_shadow, Color color, double radius, double offset_x,
                        double offset_y);
   void SetNativeTransform(double scale_x, double scale_y, double rotation_degrees);

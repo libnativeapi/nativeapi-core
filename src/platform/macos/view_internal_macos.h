@@ -23,6 +23,9 @@ class View;
 @property(nonatomic, assign) nativeapi::ViewInternal::Impl* impl;
 @property(nonatomic, assign) BOOL multiline;
 - (void)buttonClicked:(id)sender;
+- (void)mouseEntered:(NSEvent*)event;
+- (void)mouseExited:(NSEvent*)event;
+- (void)mouseMoved:(NSEvent*)event;
 @end
 
 /// Plain container with a top-left origin, so subview frames need no flipping.
@@ -51,6 +54,8 @@ struct View::Impl::Platform {
   NativeApiViewBridge* bridge = nil;
   NSObject* frame_observer = nil;
   ::id input_monitor = nil;
+  NSTrackingArea* tracking_area = nil;
+  NSTimeInterval last_move_timestamp = -1.0;
   bool pointer_inside = false;
   bool pointer_captured = false;
   bool listening = false;
@@ -79,6 +84,8 @@ struct View::Impl::Platform {
   void UnhookControl();
   void InstallInputMonitor();
   void RemoveInputMonitor();
+  void UpdateTrackingArea();
+  void RemoveTrackingArea();
   void ApplyTransform();
   void ApplyVisualProperties();
 };

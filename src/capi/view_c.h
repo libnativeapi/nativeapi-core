@@ -251,6 +251,7 @@ typedef struct {
       double root_x;
       double root_y;
       int modifiers;
+      int click_count;
     } pointer;
     struct {
       double root_x;
@@ -264,6 +265,7 @@ typedef struct {
       bool key_down;
       int modifiers;
       char* characters;
+      native_event_request_t request;
     } key;
     struct {
       char* text;
@@ -488,6 +490,12 @@ void native_view_set_hit_test_visible(native_view_t view, bool is_hit_test_visib
 
 FFI_PLUGIN_EXPORT
 bool native_view_is_hit_test_visible(native_view_t view);
+
+FFI_PLUGIN_EXPORT
+void native_view_set_inactive_hover_enabled(native_view_t view, bool is_inactive_hover_enabled);
+
+FFI_PLUGIN_EXPORT
+bool native_view_is_inactive_hover_enabled(native_view_t view);
 
 FFI_PLUGIN_EXPORT
 void native_view_set_shadow(native_view_t view, native_color_t color, double radius, double offset_x, double offset_y);

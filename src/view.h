@@ -390,6 +390,8 @@ class ViewResizedEvent : public ViewEvent {
  * Coordinates (`root_x`, `root_y`) are always in logical points relative to
  * the owning window's content view top-left corner (never local to a moving
  * child view). `modifiers` is a bitmask matching ModifierKey values.
+ * `click_count` is 1 for a single click, 2 for a double click, etc. on Down,
+ * SecondaryDown, and Up events, and 0 on Move, Enter, Leave, and Cancel.
  */
 class ViewPointerEvent : public ViewEvent {
  public:
@@ -397,17 +399,20 @@ class ViewPointerEvent : public ViewEvent {
                    ViewPointerEventKind kind,
                    double root_x,
                    double root_y,
-                   int modifiers = 0)
+                   int modifiers = 0,
+                   int click_count = 0)
       : ViewEvent(view_id),
         kind_(kind),
         root_x_(root_x),
         root_y_(root_y),
-        modifiers_(modifiers) {}
+        modifiers_(modifiers),
+        click_count_(click_count) {}
 
   ViewPointerEventKind GetKind() const { return kind_; }
   double GetRootX() const { return root_x_; }
   double GetRootY() const { return root_y_; }
   int GetModifiers() const { return modifiers_; }
+  int GetClickCount() const { return click_count_; }
 
   std::string GetTypeName() const override { return "ViewPointerEvent"; }
 
@@ -416,6 +421,7 @@ class ViewPointerEvent : public ViewEvent {
   double root_x_;
   double root_y_;
   int modifiers_;
+  int click_count_;
 };
 
 /**
@@ -459,6 +465,11 @@ class ViewScrollEvent : public ViewEvent {
 /**
  * @brief A keyboard key-down or key-up event delivered to a listening view.
  *
+ * On a window's root view (Window::GetContentView()), key events are delivered
+ * in capture phase before focused child controls process them. Synchronous
+ * listeners may call GetRequest()->Cancel() when IsCancelable() is true to
+ * intercept and consume the key event.
+ *
  * `modifiers` is a bitmask matching ModifierKey values.
  */
 class ViewKeyEvent : public ViewEvent {
@@ -467,18 +478,21 @@ class ViewKeyEvent : public ViewEvent {
                int key_code,
                bool is_key_down,
                int modifiers = 0,
-               std::string characters = "")
+               std::string characters = "",
+               std::shared_ptr<EventRequest> request = nullptr)
       : ViewEvent(view_id),
         key_code_(key_code),
         is_key_down_(is_key_down),
         modifiers_(modifiers),
-        characters_(std::move(characters)) {}
+        characters_(std::move(characters)),
+        request_(std::move(request)) {}
 
   int GetKeyCode() const { return key_code_; }
   bool GetKeyDown() const { return is_key_down_; }
   bool IsKeyDown() const { return is_key_down_; }
   int GetModifiers() const { return modifiers_; }
   std::string GetCharacters() const { return characters_; }
+  std::shared_ptr<EventRequest> GetRequest() const { return request_; }
 
   std::string GetTypeName() const override { return "ViewKeyEvent"; }
 
@@ -487,6 +501,7 @@ class ViewKeyEvent : public ViewEvent {
   bool is_key_down_;
   int modifiers_;
   std::string characters_;
+  std::shared_ptr<EventRequest> request_;
 };
 
 /** @brief Return key handling outside marked text. */
@@ -1191,6 +1206,33 @@ class View : public EventEmitter<ViewEvent>,
    * @see SetHitTestVisible() for platform availability.
    */
   bool IsHitTestVisible() const;
+
+  /**
+   * @brief Sets whether this view receives hover events while its owning
+   * application or window is inactive.
+   *
+   * Useful for non-activating floating windows (Window::SetNonActivating(true))
+   * that need ViewPointerEventKind::Enter, Leave, and Move while the app is
+   * in the background.
+   *
+   * @param is_inactive_hover_enabled true to track hover even when inactive;
+   *        false by default.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - NSTrackingArea with NSTrackingActiveAlways
+   * - Windows: ✅ Fully supported - Win32/WinUI 3 deliver hover to inactive windows natively
+   * - Linux: ✅ Fully supported - GTK motion controllers deliver hover to inactive windows natively
+   * - Android: ⚠️ Stored only - Views are unsupported
+   * - iOS: ⚠️ Stored only - Views are unsupported
+   * - OpenHarmony: ⚠️ Stored only
+   */
+  void SetInactiveHoverEnabled(bool is_inactive_hover_enabled);
+
+  /**
+   * @brief Checks if this view tracks hover events while inactive.
+   * @see SetInactiveHoverEnabled() for platform availability.
+   */
+  bool IsInactiveHoverEnabled() const;
 
   /**
    * @brief Applies a drop shadow to this view.

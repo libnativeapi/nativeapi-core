@@ -46,6 +46,31 @@ typedef void (*native_clipboard_read_file_paths_callback_t)(bool arg0, const nat
 /// Arguments are borrowed until event_delivery_complete(delivery, ...), which is required exactly once.
 typedef void (*native_clipboard_read_format_base64_callback_t)(bool arg0, const char* arg1, native_event_delivery_t delivery, void* user_data);
 
+typedef void (*native_clipboard_write_async_callback_t)(bool arg0, void* user_data);
+
+typedef void (*native_clipboard_write_text_async_callback_t)(bool arg0, void* user_data);
+
+/// Arguments are borrowed until event_delivery_complete(delivery, ...), which is required exactly once.
+typedef void (*native_clipboard_scope_read_callback_t)(bool arg0, const native_clipboard_data_t* arg1, native_event_delivery_t delivery, void* user_data);
+
+/// Arguments are borrowed until event_delivery_complete(delivery, ...), which is required exactly once.
+typedef void (*native_clipboard_scope_read_text_callback_t)(bool arg0, const char* arg1, native_event_delivery_t delivery, void* user_data);
+
+/// Arguments are borrowed until event_delivery_complete(delivery, ...), which is required exactly once.
+typedef void (*native_clipboard_scope_read_html_callback_t)(bool arg0, const char* arg1, native_event_delivery_t delivery, void* user_data);
+
+/// Arguments are borrowed until event_delivery_complete(delivery, ...), which is required exactly once.
+typedef void (*native_clipboard_scope_read_rtf_callback_t)(bool arg0, const char* arg1, native_event_delivery_t delivery, void* user_data);
+
+/// Arguments are borrowed until event_delivery_complete(delivery, ...), which is required exactly once.
+typedef void (*native_clipboard_scope_read_image_callback_t)(bool arg0, native_image_t arg1, native_event_delivery_t delivery, void* user_data);
+
+/// Arguments are borrowed until event_delivery_complete(delivery, ...), which is required exactly once.
+typedef void (*native_clipboard_scope_read_file_paths_callback_t)(bool arg0, const native_string_list_t* arg1, native_event_delivery_t delivery, void* user_data);
+
+/// Arguments are borrowed until event_delivery_complete(delivery, ...), which is required exactly once.
+typedef void (*native_clipboard_scope_read_format_base64_callback_t)(bool arg0, const char* arg1, native_event_delivery_t delivery, void* user_data);
+
 struct native_clipboard_data_t {
   char* text;
   char* html;
@@ -53,6 +78,17 @@ struct native_clipboard_data_t {
   native_image_t image;
   native_string_list_t file_paths;
 };
+
+/// Opaque ClipboardScope handle.
+///
+/// A generational index into the library's handle table, NOT a pointer:
+/// never dereference it, and compare it against NATIVE_INVALID_CLIPBOARD_SCOPE rather than NULL.
+/// Releasing a handle invalidates it; later calls fail safely instead of
+/// touching freed memory.
+typedef uint64_t native_clipboard_scope_t;
+
+/// Never refers to a live ClipboardScope.
+#define NATIVE_INVALID_CLIPBOARD_SCOPE ((native_clipboard_scope_t)0)
 
 /// Which concrete ClipboardEvent arrived.
 typedef enum {
@@ -106,6 +142,12 @@ bool native_clipboard_write(native_clipboard_data_t data);
 
 FFI_PLUGIN_EXPORT
 bool native_clipboard_write_text(const char* text);
+
+FFI_PLUGIN_EXPORT
+void native_clipboard_write_async(native_clipboard_data_t data, native_clipboard_write_async_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data);
+
+FFI_PLUGIN_EXPORT
+void native_clipboard_write_text_async(const char* text, native_clipboard_write_text_async_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data);
 
 FFI_PLUGIN_EXPORT
 bool native_clipboard_write_html(const char* html);
@@ -166,6 +208,122 @@ native_listener_id_t native_clipboard_add_listener_async(native_clipboard_event_
 /// Unregisters a listener. Returns false if unknown.
 FFI_PLUGIN_EXPORT
 bool native_clipboard_remove_listener(native_listener_id_t listener_id);
+
+FFI_PLUGIN_EXPORT
+bool native_clipboard_scope_is_supported(void);
+
+/// Caller owns the returned handle; release it with native_clipboard_scope_free().
+FFI_PLUGIN_EXPORT
+native_clipboard_scope_t native_clipboard_scope_create_unique(void);
+
+/// Caller owns the returned handle; release it with native_clipboard_scope_free().
+FFI_PLUGIN_EXPORT
+native_clipboard_scope_t native_clipboard_scope_from_name(const char* name);
+
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_clipboard_scope_get_name(native_clipboard_scope_t clipboard_scope);
+
+FFI_PLUGIN_EXPORT
+bool native_clipboard_scope_is_unique(native_clipboard_scope_t clipboard_scope);
+
+FFI_PLUGIN_EXPORT
+bool native_clipboard_scope_is_released(native_clipboard_scope_t clipboard_scope);
+
+FFI_PLUGIN_EXPORT
+void native_clipboard_scope_release(native_clipboard_scope_t clipboard_scope);
+
+FFI_PLUGIN_EXPORT
+void native_clipboard_scope_read(native_clipboard_scope_t clipboard_scope, native_clipboard_scope_read_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data);
+
+FFI_PLUGIN_EXPORT
+void native_clipboard_scope_read_text(native_clipboard_scope_t clipboard_scope, native_clipboard_scope_read_text_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data);
+
+FFI_PLUGIN_EXPORT
+void native_clipboard_scope_read_html(native_clipboard_scope_t clipboard_scope, native_clipboard_scope_read_html_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data);
+
+FFI_PLUGIN_EXPORT
+void native_clipboard_scope_read_rtf(native_clipboard_scope_t clipboard_scope, native_clipboard_scope_read_rtf_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data);
+
+FFI_PLUGIN_EXPORT
+void native_clipboard_scope_read_image(native_clipboard_scope_t clipboard_scope, native_clipboard_scope_read_image_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data);
+
+FFI_PLUGIN_EXPORT
+void native_clipboard_scope_read_file_paths(native_clipboard_scope_t clipboard_scope, native_clipboard_scope_read_file_paths_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data);
+
+FFI_PLUGIN_EXPORT
+void native_clipboard_scope_read_format_base64(native_clipboard_scope_t clipboard_scope, const char* format, native_clipboard_scope_read_format_base64_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data);
+
+FFI_PLUGIN_EXPORT
+bool native_clipboard_scope_write(native_clipboard_scope_t clipboard_scope, native_clipboard_data_t data);
+
+FFI_PLUGIN_EXPORT
+bool native_clipboard_scope_write_text(native_clipboard_scope_t clipboard_scope, const char* text);
+
+FFI_PLUGIN_EXPORT
+bool native_clipboard_scope_write_html(native_clipboard_scope_t clipboard_scope, const char* html);
+
+FFI_PLUGIN_EXPORT
+bool native_clipboard_scope_write_rtf(native_clipboard_scope_t clipboard_scope, const char* rtf);
+
+FFI_PLUGIN_EXPORT
+bool native_clipboard_scope_write_image(native_clipboard_scope_t clipboard_scope, native_image_t image);
+
+FFI_PLUGIN_EXPORT
+bool native_clipboard_scope_write_file_paths(native_clipboard_scope_t clipboard_scope, native_string_list_t file_paths);
+
+FFI_PLUGIN_EXPORT
+bool native_clipboard_scope_write_format_base64(native_clipboard_scope_t clipboard_scope, const char* format, const char* base64_data);
+
+FFI_PLUGIN_EXPORT
+bool native_clipboard_scope_clear(native_clipboard_scope_t clipboard_scope);
+
+FFI_PLUGIN_EXPORT
+long long native_clipboard_scope_get_change_count(native_clipboard_scope_t clipboard_scope);
+
+FFI_PLUGIN_EXPORT
+bool native_clipboard_scope_is_concealed(native_clipboard_scope_t clipboard_scope);
+
+FFI_PLUGIN_EXPORT
+bool native_clipboard_scope_has_text(native_clipboard_scope_t clipboard_scope);
+
+FFI_PLUGIN_EXPORT
+bool native_clipboard_scope_has_html(native_clipboard_scope_t clipboard_scope);
+
+FFI_PLUGIN_EXPORT
+bool native_clipboard_scope_has_rtf(native_clipboard_scope_t clipboard_scope);
+
+FFI_PLUGIN_EXPORT
+bool native_clipboard_scope_has_image(native_clipboard_scope_t clipboard_scope);
+
+FFI_PLUGIN_EXPORT
+bool native_clipboard_scope_has_file_paths(native_clipboard_scope_t clipboard_scope);
+
+FFI_PLUGIN_EXPORT
+bool native_clipboard_scope_has_format(native_clipboard_scope_t clipboard_scope, const char* format);
+
+FFI_PLUGIN_EXPORT
+bool native_clipboard_scope_is_monitoring(native_clipboard_scope_t clipboard_scope);
+
+/// Releases the caller's reference. Safe to call with an invalid or
+/// already-released handle.
+FFI_PLUGIN_EXPORT
+void native_clipboard_scope_free(native_clipboard_scope_t clipboard_scope);
+
+/// Registers @p callback for every ClipboardEvent this ClipboardScope emits.
+/// @return the listener id, or NATIVE_INVALID_LISTENER_ID on failure.
+FFI_PLUGIN_EXPORT
+native_listener_id_t native_clipboard_scope_add_listener(native_clipboard_scope_t clipboard_scope, native_clipboard_event_callback_t callback, void* user_data, native_release_user_data_t release_user_data);
+
+/// Registers an asynchronous callback. Its event, borrowed handles and user_data
+/// remain valid until event_delivery_complete is called, including after removal.
+/// Every delivered payload must be acknowledged. Check is_active before invoking a queued callback.
+FFI_PLUGIN_EXPORT
+native_listener_id_t native_clipboard_scope_add_listener_async(native_clipboard_scope_t clipboard_scope, native_clipboard_event_callback_t_async callback, void* user_data, native_release_user_data_t release_user_data);
+
+/// Unregisters a listener. Returns false if unknown.
+FFI_PLUGIN_EXPORT
+bool native_clipboard_scope_remove_listener(native_clipboard_scope_t clipboard_scope, native_listener_id_t listener_id);
 
 #ifdef __cplusplus
 }

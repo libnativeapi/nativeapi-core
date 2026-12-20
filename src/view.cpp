@@ -150,6 +150,21 @@ void View::Impl::EmitResizedIfNeeded() {
   }
 }
 
+bool View::Impl::EmitKeyEvent(int key_code,
+                              bool is_key_down,
+                              int modifiers,
+                              std::string characters,
+                              bool cancelable) {
+  auto lifetime = owner ? owner->weak_from_this().lock() : nullptr;
+  auto request = detail::EventRequestDispatch::Create(cancelable, [](bool) {});
+  Emit(ViewKeyEvent(id, key_code, is_key_down, modifiers, std::move(characters), request));
+  if (request) {
+    detail::EventRequestDispatch::Finish(request);
+    return cancelable && request->IsCancelled();
+  }
+  return false;
+}
+
 Size View::Impl::IntrinsicSize() const {
   if (g_layout_depth > 0 && measured_pass == g_layout_pass) {
     return measured;
@@ -863,6 +878,18 @@ void View::SetHitTestVisible(bool is_hit_test_visible) {
 
 bool View::IsHitTestVisible() const {
   return pimpl_->hit_test_visible;
+}
+
+void View::SetInactiveHoverEnabled(bool is_inactive_hover_enabled) {
+  if (pimpl_->inactive_hover_enabled == is_inactive_hover_enabled) {
+    return;
+  }
+  pimpl_->inactive_hover_enabled = is_inactive_hover_enabled;
+  pimpl_->SetNativeInactiveHoverEnabled(is_inactive_hover_enabled);
+}
+
+bool View::IsInactiveHoverEnabled() const {
+  return pimpl_->inactive_hover_enabled;
 }
 
 void View::SetShadow(const Color& color, double radius, double offset_x, double offset_y) {
