@@ -1,7 +1,7 @@
 #include "menu.h"
 
 namespace nativeapi {
-#if !defined(_WIN32) && !defined(__OHOS__)
+#if !defined(_WIN32) && !defined(__OHOS__) && !defined(__wasi__)
 bool Menu::SetBackend(MenuBackend backend) {
   return backend == MenuBackend::Native;
 }
