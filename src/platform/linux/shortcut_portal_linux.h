@@ -9,8 +9,10 @@
 
 namespace nativeapi::detail {
 
-// Private transport. All D-Bus work lives in its own GLib context. Each action
-// owns a connection/session, so cancellation also revokes late server resources.
+// Private transport. All D-Bus work lives in its own GLib context on one shared
+// private connection and at most one active GlobalShortcuts session so
+// BindShortcuts always submits the full desired shortcut set instead of
+// overwriting earlier bindings on desktops like GNOME 48+.
 class ShortcutPortalLinux {
  public:
   enum class Signal { Activated, Released, Closed, BindingChanged };
