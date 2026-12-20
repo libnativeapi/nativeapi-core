@@ -556,3 +556,55 @@ void native_progress_bar_free(native_progress_bar_t progress_bar) {
   nativeapi::HandleTable::GetInstance().Release(progress_bar);
 }
 
+native_separator_t native_separator_create(native_separator_orientation_t orientation) {
+  try {
+    return nativeapi::HandleTable::GetInstance().Insert(
+        std::make_shared<nativeapi::Separator>(to_cpp_separator_orientation(orientation)));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_separator_create: unexpected exception: " << e.what());
+    return 0;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_separator_create: unexpected exception");
+    return 0;
+  }
+}
+
+void native_separator_set_orientation(native_separator_t separator, native_separator_orientation_t orientation) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Separator>(separator);
+  if (!self) {
+    return;
+  }
+  try {
+    self->SetOrientation(to_cpp_separator_orientation(orientation));
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_separator_set_orientation: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_separator_set_orientation: unexpected exception");
+    return;
+  }
+}
+
+native_separator_orientation_t native_separator_get_orientation(native_separator_t separator) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Separator>(separator);
+  if (!self) {
+    return (native_separator_orientation_t)NATIVE_SEPARATOR_ORIENTATION_HORIZONTAL;
+  }
+  try {
+    return to_c_separator_orientation(self->GetOrientation());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_separator_get_orientation: unexpected exception: " << e.what());
+    return (native_separator_orientation_t)NATIVE_SEPARATOR_ORIENTATION_HORIZONTAL;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_separator_get_orientation: unexpected exception");
+    return (native_separator_orientation_t)NATIVE_SEPARATOR_ORIENTATION_HORIZONTAL;
+  }
+}
+
+void native_separator_free(native_separator_t separator) {
+  // The table invalidates the handle itself, so releasing an unknown or
+  // already-released one is a no-op rather than a double free.
+  nativeapi::HandleTable::GetInstance().Release(separator);
+}
+

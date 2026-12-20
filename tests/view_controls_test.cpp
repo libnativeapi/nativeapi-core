@@ -17,6 +17,8 @@ using nativeapi::Application;
 using nativeapi::Checkbox;
 using nativeapi::Picker;
 using nativeapi::ProgressBar;
+using nativeapi::Separator;
+using nativeapi::SeparatorOrientation;
 using nativeapi::Size;
 using nativeapi::Slider;
 using nativeapi::Toggle;
@@ -130,6 +132,25 @@ int main(int argc, char** argv) {
     check(std::isfinite(progress_size.width) && progress_size.width >= 0.0 &&
               progress_size.height > 0.0,
           "ProgressBar non-negative width and positive intrinsic height");
+
+    auto h_sep = std::make_shared<Separator>();
+    check(h_sep->GetOrientation() == SeparatorOrientation::Horizontal,
+          "Separator defaults to Horizontal");
+    root->AddSubview(h_sep);
+    const Size h_sep_size = h_sep->GetIntrinsicSize();
+    check(std::isfinite(h_sep_size.width) && h_sep_size.width >= 0.0 && h_sep_size.height > 0.0,
+          "Horizontal Separator non-negative width and positive intrinsic height");
+    h_sep->SetOrientation(SeparatorOrientation::Vertical);
+    check(h_sep->GetOrientation() == SeparatorOrientation::Vertical,
+          "Separator SetOrientation(Vertical)");
+    const Size v_sep_size = h_sep->GetIntrinsicSize();
+    check(v_sep_size.width > 0.0 && std::isfinite(v_sep_size.height) && v_sep_size.height >= 0.0,
+          "Vertical Separator positive intrinsic width and non-negative height");
+
+    auto v_sep = std::make_shared<Separator>(SeparatorOrientation::Vertical);
+    check(v_sep->GetOrientation() == SeparatorOrientation::Vertical,
+          "Separator constructed with Vertical orientation");
+    root->AddSubview(v_sep);
   }
 
   window->Close();

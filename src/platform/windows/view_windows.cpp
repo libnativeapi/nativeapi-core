@@ -183,8 +183,14 @@ ViewKind DetectKind(HWND hwnd) {
     return ViewKind::ImageView;
   }
   if (_wcsicmp(name, L"Static") == 0) {
-    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-    return (style & SS_TYPEMASK) == SS_BITMAP ? ViewKind::ImageView : ViewKind::Label;
+    const LONG_PTR static_type = GetWindowLongPtrW(hwnd, GWL_STYLE) & SS_TYPEMASK;
+    if (static_type == SS_BITMAP) {
+      return ViewKind::ImageView;
+    }
+    if (static_type == SS_ETCHEDHORZ || static_type == SS_ETCHEDVERT) {
+      return ViewKind::Separator;
+    }
+    return ViewKind::Label;
   }
   if (_wcsicmp(name, L"Button") == 0) {
     return ViewKind::Button;
@@ -3058,6 +3064,10 @@ Size View::Impl::GetNativeIntrinsicSize() const {
       return Size{120.0, 24.0};
     case ViewKind::ProgressBar:
       return Size{120.0, 14.0};
+    case ViewKind::Separator: {
+      const LONG_PTR static_type = GetWindowLongPtrW(hwnd, GWL_STYLE) & SS_TYPEMASK;
+      return static_type == SS_ETCHEDVERT ? Size{1.0, 0.0} : Size{0.0, 1.0};
+    }
     case ViewKind::Picker: {
       const int count = static_cast<int>(SendMessageW(hwnd, CB_GETCOUNT, 0, 0));
       int max_text_px = ToPixels(48.0, scale);

@@ -1,4 +1,4 @@
-// Toggle, Checkbox, Slider, Picker, and ProgressBar on GTK 4 / GTK 3.
+// Toggle, Checkbox, Slider, Picker, ProgressBar, and Separator on GTK 4 / GTK 3.
 
 #include "../../view_controls.h"
 
@@ -447,6 +447,28 @@ void ApplyNativeProgressBarIndeterminate(ViewInternal::Impl& impl, bool is_indet
     state->source_id = g_timeout_add(80, PulseProgressBar, state);
     g_object_set_data_full(G_OBJECT(widget), kProgressPulseTimerKey, state,
                            DestroyProgressPulseState);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Separator (GtkSeparator)
+// ---------------------------------------------------------------------------
+
+ViewInternal::NativeControl CreateNativeSeparator(SeparatorOrientation orientation) {
+  const GtkOrientation gtk_orientation = orientation == SeparatorOrientation::Vertical
+                                             ? GTK_ORIENTATION_VERTICAL
+                                             : GTK_ORIENTATION_HORIZONTAL;
+  GtkWidget* sep = gtk_separator_new(gtk_orientation);
+  return Adopt(sep);
+}
+
+void ApplyNativeSeparatorOrientation(ViewInternal::Impl& impl, SeparatorOrientation orientation) {
+  GtkWidget* widget = impl.platform ? impl.platform->widget : nullptr;
+  if (widget && GTK_IS_ORIENTABLE(widget)) {
+    const GtkOrientation gtk_orientation = orientation == SeparatorOrientation::Vertical
+                                               ? GTK_ORIENTATION_VERTICAL
+                                               : GTK_ORIENTATION_HORIZONTAL;
+    gtk_orientable_set_orientation(GTK_ORIENTABLE(widget), gtk_orientation);
   }
 }
 

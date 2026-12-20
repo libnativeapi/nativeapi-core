@@ -43,6 +43,11 @@ ViewInternal::NativeControl CreateNativeProgressBar(double) {
 void ApplyNativeProgressBarValue(ViewInternal::Impl&, double) {}
 void ApplyNativeProgressBarIndeterminate(ViewInternal::Impl&, bool) {}
 
+ViewInternal::NativeControl CreateNativeSeparator(SeparatorOrientation) {
+  return ViewInternal::NativeControl{nullptr};
+}
+void ApplyNativeSeparatorOrientation(ViewInternal::Impl&, SeparatorOrientation) {}
+
 }  // namespace detail
 }  // namespace nativeapi
 

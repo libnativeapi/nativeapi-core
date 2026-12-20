@@ -77,6 +77,8 @@ const wchar_t* const kButtonTag = L"nativeapi.Button";
 const wchar_t* const kTextFieldTag = L"nativeapi.TextField";
 const wchar_t* const kImageViewTag = L"nativeapi.ImageView";
 const wchar_t* const kProgressBarTag = L"nativeapi.ProgressBar";
+const wchar_t* const kSeparatorHorizontalTag = L"nativeapi.Separator.H";
+const wchar_t* const kSeparatorVerticalTag = L"nativeapi.Separator.V";
 
 // Windows.UI.Composition.Compositor requires a system DispatcherQueue on the
 // calling thread (separate from WinUI 3's Microsoft.UI.Dispatching queue).
@@ -651,6 +653,7 @@ ViewKind KindOf(const X::FrameworkElement& element) {
   if (tag == kTextFieldTag) return ViewKind::TextField;
   if (tag == kImageViewTag) return ViewKind::ImageView;
   if (tag == kProgressBarTag) return ViewKind::ProgressBar;
+  if (tag == kSeparatorHorizontalTag || tag == kSeparatorVerticalTag) return ViewKind::Separator;
   if (element.try_as<C::ToggleSwitch>()) return ViewKind::Toggle;
   if (element.try_as<C::CheckBox>()) return ViewKind::Checkbox;
   if (element.try_as<C::Slider>()) return ViewKind::Slider;
@@ -1789,6 +1792,8 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
           s.progress_bar = s.element.try_as<C::ProgressBar>();
         }
         break;
+      case ViewKind::Separator:
+        break;
       case ViewKind::Container:
       default:
         if (!s.canvas) s.canvas = s.element.try_as<C::Canvas>();
@@ -2072,6 +2077,12 @@ Size XamlView::GetIntrinsicSize() const {
         if (size.height <= 0.0) size.height = 6.0;
       }
       break;
+    case ViewKind::Separator: {
+      const auto tag =
+          winrt::unbox_value_or<winrt::hstring>(s.element.Tag(), winrt::hstring());
+      size = (tag == kSeparatorVerticalTag) ? Size{1.0, 0.0} : Size{0.0, 1.0};
+      break;
+    }
     case ViewKind::Button: {
       double text_w = 0.0;
       double text_h = 0.0;

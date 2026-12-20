@@ -1,4 +1,4 @@
-// Toggle, Checkbox, Slider, Picker, and ProgressBar on AppKit.
+// Toggle, Checkbox, Slider, Picker, ProgressBar, and Separator on AppKit.
 
 #include "../../view_controls.h"
 
@@ -36,6 +36,17 @@ ViewInternal::NativeControl Adopt(NSView* view) {
 }  // namespace
 
 }  // namespace nativeapi
+
+@interface NativeApiSeparatorBox : NSBox
+@property(nonatomic) BOOL vertical;
+@end
+
+@implementation NativeApiSeparatorBox
+- (NSSize)intrinsicContentSize {
+  return self.vertical ? NSMakeSize(1.0, NSViewNoIntrinsicMetric)
+                       : NSMakeSize(NSViewNoIntrinsicMetric, 1.0);
+}
+@end
 
 @interface NativeApiExtControlTarget : NSObject {
  @public
@@ -358,6 +369,39 @@ void ApplyNativeProgressBarIndeterminate(ViewInternal::Impl& impl, bool is_indet
     [indicator startAnimation:nil];
   } else {
     [indicator stopAnimation:nil];
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Separator (NSBoxSeparator)
+// ---------------------------------------------------------------------------
+
+ViewInternal::NativeControl CreateNativeSeparator(SeparatorOrientation orientation) {
+  const BOOL vertical = orientation == SeparatorOrientation::Vertical ? YES : NO;
+  const NSRect initial_frame = vertical ? NSMakeRect(0.0, 0.0, 1.0, 100.0)
+                                        : NSMakeRect(0.0, 0.0, 100.0, 1.0);
+  NativeApiSeparatorBox* box = [[NativeApiSeparatorBox alloc] initWithFrame:initial_frame];
+  box.boxType = NSBoxSeparator;
+  box.vertical = vertical;
+  return Adopt(box);
+}
+
+void ApplyNativeSeparatorOrientation(ViewInternal::Impl& impl, SeparatorOrientation orientation) {
+  NSView* view = impl.platform ? impl.platform->view : nil;
+  if (![view isKindOfClass:[NativeApiSeparatorBox class]]) {
+    return;
+  }
+  NativeApiSeparatorBox* box = (NativeApiSeparatorBox*)view;
+  const BOOL vertical = orientation == SeparatorOrientation::Vertical ? YES : NO;
+  box.vertical = vertical;
+  [box invalidateIntrinsicContentSize];
+  const NSRect frame = box.frame;
+  if (vertical && frame.size.width > frame.size.height) {
+    box.frame = NSMakeRect(frame.origin.x, frame.origin.y, 1.0,
+                           frame.size.width > 1.0 ? frame.size.width : 100.0);
+  } else if (!vertical && frame.size.height > frame.size.width) {
+    box.frame = NSMakeRect(frame.origin.x, frame.origin.y,
+                           frame.size.height > 1.0 ? frame.size.height : 100.0, 1.0);
   }
 }
 

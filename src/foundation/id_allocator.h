@@ -101,6 +101,7 @@ class TextView;
 class AudioCapturer;
 class RunningApplication;
 class ClipboardScope;
+class Separator;
 namespace capi { class EventDelivery; }
 
 // ---------------------------------------------------------------------------
@@ -297,6 +298,11 @@ struct IdTypeTag<RunningApplication> {
 template <>
 struct IdTypeTag<ClipboardScope> {
   static constexpr uint32_t value = 43;
+};
+template <>
+struct IdTypeTag<Separator> {
+  static constexpr uint32_t value = 44;
+  using Base = View;
 };
 
 /**

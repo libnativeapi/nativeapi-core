@@ -59,6 +59,7 @@ enum class ViewKind {
   Picker,
   Slider,
   ProgressBar,
+  Separator,
   ScrollView,
   VirtualList,
 };

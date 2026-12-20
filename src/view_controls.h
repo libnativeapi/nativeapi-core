@@ -10,6 +10,14 @@
 
 namespace nativeapi {
 
+/**
+ * @brief Orientation of a visual Separator line.
+ */
+enum class SeparatorOrientation {
+  Horizontal,  ///< Horizontal divider line (default).
+  Vertical     ///< Vertical divider line.
+};
+
 // ---------------------------------------------------------------------------
 // Events
 // ---------------------------------------------------------------------------
@@ -390,6 +398,45 @@ class ProgressBar : public View {
    * @return true when indeterminate, false when determinate.
    */
   bool IsIndeterminate() const;
+
+ private:
+  struct ControlState;
+  std::unique_ptr<ControlState> control_state_;
+};
+
+/**
+ * @class Separator
+ * @brief Visual divider line separating adjacent content sections.
+ *
+ * @note Platform availability:
+ * - macOS: ✅ Fully supported - AppKit NSBox (NSBoxSeparator)
+ * - Windows: ✅ Fully supported - WinUI 3 Border hairline or Win32 STATIC (SS_ETCHEDHORZ /
+ *   SS_ETCHEDVERT)
+ * - Linux: ✅ Fully supported - GTK GtkSeparator
+ * - Android: ❌ Not applicable - Stores state only
+ * - iOS: ❌ Not applicable - Stores state only
+ * - OpenHarmony: ❌ Not supported - Stores state only
+ */
+class Separator : public View {
+ public:
+  /**
+   * @brief Creates a separator line.
+   * @param orientation Horizontal or vertical orientation (Horizontal by default).
+   */
+  explicit Separator(SeparatorOrientation orientation = SeparatorOrientation::Horizontal);
+  virtual ~Separator();
+
+  /**
+   * @brief Sets the separator's orientation.
+   * @param orientation Horizontal or vertical orientation.
+   */
+  void SetOrientation(SeparatorOrientation orientation);
+
+  /**
+   * @brief Gets the separator's current orientation.
+   * @return Current orientation.
+   */
+  SeparatorOrientation GetOrientation() const;
 
  private:
   struct ControlState;
