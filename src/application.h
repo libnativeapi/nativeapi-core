@@ -187,6 +187,117 @@ class ApplicationReopenedEvent : public ApplicationEvent {
 };
 
 /**
+ * @brief Reason the operating system is ending the user session or shutting down.
+ */
+enum class SystemShutdownReason {
+  /** Unknown or unspecified reason. */
+  Unknown,
+  /** System shutdown or restart. */
+  Shutdown,
+  /** Current user is logging off. */
+  Logoff
+};
+
+/**
+ * @brief Event emitted when the operating system initiates shutdown, restart, or logoff.
+ *
+ * On Windows this is emitted when the hidden application monitor window receives
+ * `WM_QUERYENDSESSION`, allowing listeners to flush state before termination.
+ * The monitor window returns `TRUE` so the operating system shutdown is not blocked.
+ *
+ * @note Platform availability:
+ * - macOS: ❌ Not implemented - Never emitted
+ * - Windows: ✅ Fully supported - Emitted on `WM_QUERYENDSESSION`
+ * - Linux: ❌ Not implemented - Never emitted
+ * - Android: ❌ Not implemented - Never emitted
+ * - iOS: ❌ Not implemented - Never emitted
+ * - OpenHarmony: ❌ Not implemented - Never emitted
+ */
+class ApplicationSystemShutdownEvent : public ApplicationEvent {
+ public:
+  explicit ApplicationSystemShutdownEvent(
+      SystemShutdownReason shutdown_reason = SystemShutdownReason::Unknown)
+      : shutdown_reason_(shutdown_reason) {}
+
+  /**
+   * @brief Gets the reason the session or system is ending.
+   * @return SystemShutdownReason::Shutdown, SystemShutdownReason::Logoff, or Unknown.
+   */
+  SystemShutdownReason GetShutdownReason() const { return shutdown_reason_; }
+  std::string GetTypeName() const override { return "ApplicationSystemShutdownEvent"; }
+
+ private:
+  SystemShutdownReason shutdown_reason_;
+};
+
+/**
+ * @brief Reason a user session changed state, such as switching accounts or locking/unlocking.
+ */
+enum class SystemSessionChangeReason {
+  /** Unknown or unrecognized session change. */
+  Unknown,
+  /** Session connected to the console terminal (e.g. switched back to this user account). */
+  ConsoleConnect,
+  /** Session disconnected from the console terminal (e.g. switched away to another user). */
+  ConsoleDisconnect,
+  /** Session connected to a remote terminal (e.g. RDP). */
+  RemoteConnect,
+  /** Session disconnected from a remote terminal. */
+  RemoteDisconnect,
+  /** A user logged on to the session. */
+  SessionLogon,
+  /** A user logged off the session. */
+  SessionLogoff,
+  /** The session was locked. */
+  SessionLock,
+  /** The session was unlocked. */
+  SessionUnlock,
+  /** The session changed its remote-controlled status. */
+  RemoteControl
+};
+
+/**
+ * @brief Event emitted when the user session changes state, such as switching user accounts
+ *        or locking and unlocking the desktop.
+ *
+ * On Windows this is emitted when the hidden application monitor window receives
+ * `WM_WTSSESSION_CHANGE` (registered via `WTSRegisterSessionNotification` for the
+ * current session).
+ *
+ * @note Platform availability:
+ * - macOS: ❌ Not implemented - Never emitted
+ * - Windows: ✅ Fully supported - Emitted on `WM_WTSSESSION_CHANGE`
+ * - Linux: ❌ Not implemented - Never emitted
+ * - Android: ❌ Not implemented - Never emitted
+ * - iOS: ❌ Not implemented - Never emitted
+ * - OpenHarmony: ❌ Not implemented - Never emitted
+ */
+class ApplicationSystemSessionChangedEvent : public ApplicationEvent {
+ public:
+  explicit ApplicationSystemSessionChangedEvent(
+      SystemSessionChangeReason session_change_reason = SystemSessionChangeReason::Unknown,
+      int session_id = -1)
+      : session_change_reason_(session_change_reason), session_id_(session_id) {}
+
+  /**
+   * @brief Gets the reason the user session changed.
+   * @return The session change reason.
+   */
+  SystemSessionChangeReason GetSessionChangeReason() const { return session_change_reason_; }
+
+  /**
+   * @brief Gets the operating system session identifier, or -1 if unavailable.
+   * @return Session ID reported by the platform, or -1.
+   */
+  int GetSessionId() const { return session_id_; }
+  std::string GetTypeName() const override { return "ApplicationSystemSessionChangedEvent"; }
+
+ private:
+  SystemSessionChangeReason session_change_reason_;
+  int session_id_;
+};
+
+/**
  * @brief Application is a singleton class that manages the application lifecycle
  *
  * The Application class provides centralized management of application-wide state,

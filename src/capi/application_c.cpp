@@ -503,6 +503,17 @@ bool to_c_application_event(const nativeapi::ApplicationEvent& event, native_app
     out->data.reopened.has_visible_windows = typed->GetHasVisibleWindows();
     return true;
   }
+  if (const auto* typed = dynamic_cast<const nativeapi::ApplicationSystemShutdownEvent*>(&event)) {
+    out->type = NATIVE_APPLICATION_EVENT_TYPE_SYSTEM_SHUTDOWN;
+    out->data.system_shutdown.shutdown_reason = to_c_system_shutdown_reason(typed->GetShutdownReason());
+    return true;
+  }
+  if (const auto* typed = dynamic_cast<const nativeapi::ApplicationSystemSessionChangedEvent*>(&event)) {
+    out->type = NATIVE_APPLICATION_EVENT_TYPE_SYSTEM_SESSION_CHANGED;
+    out->data.system_session_changed.session_change_reason = to_c_system_session_change_reason(typed->GetSessionChangeReason());
+    out->data.system_session_changed.session_id = typed->GetSessionId();
+    return true;
+  }
   return false;
 }
 
