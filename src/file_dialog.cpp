@@ -85,9 +85,16 @@ bool FileDialog::Open() {
     pimpl_->paths.clear();
     pimpl_->error.clear();
     if (pimpl_->modality != DialogModality::Window || pimpl_->mode < FileDialogMode::OpenFile ||
-        pimpl_->mode > FileDialogMode::SelectFolder) {
+        pimpl_->mode > FileDialogMode::SelectFolders) {
       pimpl_->result = FileDialogResult::Failed;
       pimpl_->error = "Invalid picker mode or modality";
+      return false;
+    }
+    if (!FileDialog::IsModeSupported(pimpl_->mode)) {
+      pimpl_->result = FileDialogResult::Failed;
+      pimpl_->error = FileDialog::IsSupported()
+                          ? "The requested file dialog mode is not supported on this platform"
+                          : "File dialogs are not implemented on this platform";
       return false;
     }
     pimpl_->opening = true;

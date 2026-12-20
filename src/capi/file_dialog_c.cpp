@@ -47,6 +47,18 @@ bool native_file_dialog_is_supported(void) {
   }
 }
 
+bool native_file_dialog_is_mode_supported(native_file_dialog_mode_t mode) {
+  try {
+    return nativeapi::FileDialog::IsModeSupported(to_cpp_file_dialog_mode(mode));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_is_mode_supported: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_is_mode_supported: unexpected exception");
+    return false;
+  }
+}
+
 bool native_file_dialog_set_parent_window(native_file_dialog_t file_dialog, native_window_t window) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::FileDialog>(file_dialog);
   if (!self) {

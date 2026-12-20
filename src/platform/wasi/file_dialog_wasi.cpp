@@ -4,6 +4,9 @@ namespace nativeapi {
 bool FileDialog::IsSupported() {
   return false;
 }
+bool FileDialog::IsModeSupported(FileDialogMode) {
+  return false;
+}
 FileDialog::Impl::~Impl() = default;
 bool FileDialog::Impl::Open() {
   error = "File dialogs are not implemented on this platform";
