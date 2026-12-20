@@ -4,6 +4,7 @@
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <dwmapi.h>
+#include <wtsapi32.h>
 // clang-format on
 #include <cstdint>
 #include <filesystem>
@@ -497,16 +498,20 @@ class Application::Impl {
     wc.hInstance = hinstance_;
     wc.lpszClassName = kClassName;
     RegisterClassExW(&wc);
-    // Top-level hidden window (not HWND_MESSAGE) so it receives broadcast WM_SETTINGCHANGE.
+    // Top-level hidden window (not HWND_MESSAGE) so it receives broadcast
+    // WM_SETTINGCHANGE, WM_QUERYENDSESSION, and WM_WTSSESSION_CHANGE.
     theme_hwnd_ = CreateWindowExW(0, kClassName, L"", WS_OVERLAPPED, 0, 0, 0, 0, nullptr, nullptr,
                                   hinstance_, this);
     if (!theme_hwnd_) {
       NATIVEAPI_LOG_WARN("Application",
                          "CreateWindowExW for theme monitor failed, error=" << GetLastError());
+      return;
     }
+    RegisterSessionNotifications();
   }
 
   void StopEventMonitoring() {
+    UnregisterSessionNotifications();
     if (theme_hwnd_) {
       DestroyWindow(theme_hwnd_);
       theme_hwnd_ = nullptr;
@@ -583,14 +588,101 @@ class Application::Impl {
           self->app_->Emit<ApplicationSystemBrightnessChangedEvent>(current);
         }
       }
+    } else if (self && msg == WM_QUERYENDSESSION) {
+      const SystemShutdownReason reason =
+          (lp & ENDSESSION_LOGOFF) != 0 ? SystemShutdownReason::Logoff
+                                        : SystemShutdownReason::Shutdown;
+      self->app_->Emit<ApplicationSystemShutdownEvent>(reason);
+      return DefWindowProcW(hwnd, msg, wp, lp);
+    } else if (self && msg == WM_WTSSESSION_CHANGE) {
+      SystemSessionChangeReason reason = SystemSessionChangeReason::Unknown;
+      switch (wp) {
+        case WTS_CONSOLE_CONNECT:
+          reason = SystemSessionChangeReason::ConsoleConnect;
+          break;
+        case WTS_CONSOLE_DISCONNECT:
+          reason = SystemSessionChangeReason::ConsoleDisconnect;
+          break;
+        case WTS_REMOTE_CONNECT:
+          reason = SystemSessionChangeReason::RemoteConnect;
+          break;
+        case WTS_REMOTE_DISCONNECT:
+          reason = SystemSessionChangeReason::RemoteDisconnect;
+          break;
+        case WTS_SESSION_LOGON:
+          reason = SystemSessionChangeReason::SessionLogon;
+          break;
+        case WTS_SESSION_LOGOFF:
+          reason = SystemSessionChangeReason::SessionLogoff;
+          break;
+        case WTS_SESSION_LOCK:
+          reason = SystemSessionChangeReason::SessionLock;
+          break;
+        case WTS_SESSION_UNLOCK:
+          reason = SystemSessionChangeReason::SessionUnlock;
+          break;
+        case WTS_SESSION_REMOTE_CONTROL:
+          reason = SystemSessionChangeReason::RemoteControl;
+          break;
+        default:
+          reason = SystemSessionChangeReason::Unknown;
+          break;
+      }
+      self->app_->Emit<ApplicationSystemSessionChangedEvent>(reason, static_cast<int>(lp));
+      return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
+  }
+
+  void RegisterSessionNotifications() {
+    if (!theme_hwnd_ || wts_registered_) {
+      return;
+    }
+    if (!wtsapi32_) {
+      wtsapi32_ = LoadLibraryW(L"wtsapi32.dll");
+    }
+    if (!wtsapi32_) {
+      NATIVEAPI_LOG_WARN("Application",
+                         "LoadLibraryW(wtsapi32.dll) failed, error=" << GetLastError());
+      return;
+    }
+    using RegisterFn = BOOL(WINAPI*)(HWND, DWORD);
+    auto fn = reinterpret_cast<RegisterFn>(
+        GetProcAddress(wtsapi32_, "WTSRegisterSessionNotification"));
+    if (!fn) {
+      NATIVEAPI_LOG_WARN("Application", "WTSRegisterSessionNotification not found in wtsapi32.dll");
+      return;
+    }
+    if (fn(theme_hwnd_, NOTIFY_FOR_THIS_SESSION)) {
+      wts_registered_ = true;
+    } else {
+      NATIVEAPI_LOG_WARN("Application",
+                         "WTSRegisterSessionNotification failed, error=" << GetLastError());
+    }
+  }
+
+  void UnregisterSessionNotifications() {
+    if (wts_registered_ && theme_hwnd_ && wtsapi32_) {
+      using UnregisterFn = BOOL(WINAPI*)(HWND);
+      auto fn = reinterpret_cast<UnregisterFn>(
+          GetProcAddress(wtsapi32_, "WTSUnRegisterSessionNotification"));
+      if (fn) {
+        fn(theme_hwnd_);
+      }
+    }
+    wts_registered_ = false;
+    if (wtsapi32_) {
+      FreeLibrary(wtsapi32_);
+      wtsapi32_ = nullptr;
+    }
   }
 
   Application* app_;
   HINSTANCE hinstance_;
   detail::SingleInstanceWindows single_instance_;
   HWND theme_hwnd_ = nullptr;
+  HMODULE wtsapi32_ = nullptr;
+  bool wts_registered_ = false;
   Brightness last_system_brightness_ = Brightness::System;
   // SetIcon()'s icons, held by the windows they were set on.
   HICON big_icon_ = nullptr;
