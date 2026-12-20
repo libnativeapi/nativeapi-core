@@ -201,14 +201,17 @@ enum class SystemShutdownReason {
 /**
  * @brief Event emitted when the operating system initiates shutdown, restart, or logoff.
  *
- * On Windows this is emitted when the hidden application monitor window receives
- * `WM_QUERYENDSESSION`, allowing listeners to flush state before termination.
- * The monitor window returns `TRUE` so the operating system shutdown is not blocked.
+ * - On macOS, emitted on `NSWorkspaceWillPowerOffNotification` (reports
+ *   `SystemShutdownReason::Shutdown`, as AppKit does not distinguish shutdown/restart from logoff).
+ * - On Windows, emitted when the hidden application monitor window receives `WM_QUERYENDSESSION`,
+ *   returning `TRUE` so the operating system shutdown is not blocked.
+ * - On Linux, emitted on `systemd-logind` `PrepareForShutdown(true)` (`Shutdown`) and when the
+ *   current logind session `State` transitions to `"closing"` (`Logoff`).
  *
  * @note Platform availability:
- * - macOS: ❌ Not implemented - Never emitted
+ * - macOS: ✅ Supported - Emitted on `NSWorkspaceWillPowerOffNotification`
  * - Windows: ✅ Fully supported - Emitted on `WM_QUERYENDSESSION`
- * - Linux: ❌ Not implemented - Never emitted
+ * - Linux: ✅ Supported - Emitted via `systemd-logind` D-Bus signals
  * - Android: ❌ Not implemented - Never emitted
  * - iOS: ❌ Not implemented - Never emitted
  * - OpenHarmony: ❌ Not implemented - Never emitted
@@ -260,14 +263,20 @@ enum class SystemSessionChangeReason {
  * @brief Event emitted when the user session changes state, such as switching user accounts
  *        or locking and unlocking the desktop.
  *
- * On Windows this is emitted when the hidden application monitor window receives
- * `WM_WTSSESSION_CHANGE` (registered via `WTSRegisterSessionNotification` for the
- * current session).
+ * - On macOS, emitted on `NSWorkspaceSessionDidBecomeActiveNotification` (`ConsoleConnect`),
+ *   `NSWorkspaceSessionDidResignActiveNotification` (`ConsoleDisconnect`), and
+ *   `com.apple.screenIsLocked` / `com.apple.screenIsUnlocked` (`SessionLock` / `SessionUnlock`).
+ * - On Windows, emitted when the hidden application monitor window receives
+ *   `WM_WTSSESSION_CHANGE` (registered via `WTSRegisterSessionNotification` for the
+ *   current session).
+ * - On Linux, emitted via `systemd-logind` session `Lock`/`Unlock` signals and `PropertiesChanged`
+ *   (`LockedHint`, `Active`), as well as `org.freedesktop.ScreenSaver` / `org.gnome.ScreenSaver`
+ *   `ActiveChanged` signals on the session bus.
  *
  * @note Platform availability:
- * - macOS: ❌ Not implemented - Never emitted
+ * - macOS: ✅ Supported - Emitted on NSWorkspace session and screen lock/unlock notifications
  * - Windows: ✅ Fully supported - Emitted on `WM_WTSSESSION_CHANGE`
- * - Linux: ❌ Not implemented - Never emitted
+ * - Linux: ✅ Supported - Emitted via `systemd-logind` and ScreenSaver D-Bus signals
  * - Android: ❌ Not implemented - Never emitted
  * - iOS: ❌ Not implemented - Never emitted
  * - OpenHarmony: ❌ Not implemented - Never emitted
