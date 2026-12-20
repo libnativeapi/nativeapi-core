@@ -49,6 +49,9 @@ void OnResponse(GtkNativeDialog*, gint response, gpointer data) {
 }  // namespace
 
 bool FileDialog::IsSupported() { return true; }
+bool FileDialog::IsModeSupported(FileDialogMode mode) {
+  return mode >= FileDialogMode::OpenFile && mode <= FileDialogMode::SelectFolders;
+}
 FileDialog::Impl::~Impl() = default;
 
 bool FileDialog::Impl::Close() { return open && cancel && cancel(); }
@@ -71,11 +74,15 @@ bool FileDialog::Impl::Open() {
   GtkFileDialog* dialog = gtk_file_dialog_new();
   gtk_file_dialog_set_modal(dialog, TRUE);
 
+  const bool is_folder_mode =
+      mode == FileDialogMode::SelectFolder || mode == FileDialogMode::SelectFolders;
   const char* title = mode == FileDialogMode::OpenFiles ? "Open Files" : "Open File";
   if (mode == FileDialogMode::SaveFile) {
     title = "Save File";
   } else if (mode == FileDialogMode::SelectFolder) {
     title = "Select Folder";
+  } else if (mode == FileDialogMode::SelectFolders) {
+    title = "Select Folders";
   }
   gtk_file_dialog_set_title(dialog, title);
   if (!prompt.empty()) gtk_file_dialog_set_accept_label(dialog, prompt.c_str());
@@ -88,7 +95,7 @@ bool FileDialog::Impl::Open() {
     if (!name.empty()) gtk_file_dialog_set_initial_name(dialog, name.c_str());
   }
 
-  if (!extensions.empty() && mode != FileDialogMode::SelectFolder) {
+  if (!extensions.empty() && !is_folder_mode) {
     GtkFileFilter* filter = gtk_file_filter_new();
     std::string label;
     for (const auto& ext : extensions) {
@@ -109,6 +116,7 @@ bool FileDialog::Impl::Open() {
     GCancellable* cancellable = nullptr;
     FileDialogMode mode = FileDialogMode::OpenFile;
     std::vector<std::string> paths;
+    std::string error;
     bool done = false;
   };
   Gtk4Session session;
@@ -120,19 +128,26 @@ bool FileDialog::Impl::Open() {
     auto* s = static_cast<Gtk4Session*>(data);
     auto* dlg = GTK_FILE_DIALOG(source);
     GError* err = nullptr;
-    if (s->mode == FileDialogMode::OpenFiles) {
-      GListModel* files = gtk_file_dialog_open_multiple_finish(dlg, res, &err);
+    const bool directory_only =
+        s->mode == FileDialogMode::SelectFolder || s->mode == FileDialogMode::SelectFolders;
+    auto append_file = [&](GFile* file) {
+      if (!file) return;
+      if (char* p = g_file_get_path(file)) {
+        if (!directory_only || g_file_test(p, G_FILE_TEST_IS_DIR)) {
+          s->paths.emplace_back(p);
+        }
+        g_free(p);
+      }
+      g_object_unref(file);
+    };
+    if (s->mode == FileDialogMode::OpenFiles || s->mode == FileDialogMode::SelectFolders) {
+      GListModel* files = s->mode == FileDialogMode::SelectFolders
+                              ? gtk_file_dialog_select_multiple_folders_finish(dlg, res, &err)
+                              : gtk_file_dialog_open_multiple_finish(dlg, res, &err);
       if (files) {
         const guint n = g_list_model_get_n_items(files);
         for (guint i = 0; i < n; ++i) {
-          GFile* file = G_FILE(g_list_model_get_item(files, i));
-          if (file) {
-            if (char* p = g_file_get_path(file)) {
-              s->paths.emplace_back(p);
-              g_free(p);
-            }
-            g_object_unref(file);
-          }
+          append_file(G_FILE(g_list_model_get_item(files, i)));
         }
         g_object_unref(files);
       }
@@ -145,17 +160,12 @@ bool FileDialog::Impl::Open() {
       } else {
         file = gtk_file_dialog_open_finish(dlg, res, &err);
       }
-      if (file) {
-        if (char* p = g_file_get_path(file)) {
-          s->paths.emplace_back(p);
-          g_free(p);
-        }
-        g_object_unref(file);
-      }
+      append_file(file);
     }
     if (err && !g_error_matches(err, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_DISMISSED) &&
         !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-      NATIVEAPI_LOG_WARN("FileDialog", "GtkFileDialog failed: " << err->message);
+      s->error = err->message ? err->message : "GtkFileDialog failed";
+      NATIVEAPI_LOG_WARN("FileDialog", "GtkFileDialog failed: " << s->error);
     }
     g_clear_error(&err);
     s->done = true;
@@ -178,6 +188,9 @@ bool FileDialog::Impl::Open() {
     gtk_file_dialog_save(dialog, owner, session.cancellable, on_finish, &session);
   } else if (mode == FileDialogMode::SelectFolder) {
     gtk_file_dialog_select_folder(dialog, owner, session.cancellable, on_finish, &session);
+  } else if (mode == FileDialogMode::SelectFolders) {
+    gtk_file_dialog_select_multiple_folders(dialog, owner, session.cancellable, on_finish,
+                                            &session);
   } else {
     gtk_file_dialog_open(dialog, owner, session.cancellable, on_finish, &session);
   }
@@ -186,10 +199,15 @@ bool FileDialog::Impl::Open() {
   cancel = {};
   open = false;
 
-  paths = std::move(session.paths);
   g_object_unref(session.cancellable);
   g_object_unref(dialog);
   g_main_loop_unref(session.loop);
+  if (!session.error.empty()) {
+    error = std::move(session.error);
+    result = FileDialogResult::Failed;
+    return false;
+  }
+  paths = std::move(session.paths);
   result = paths.empty() ? FileDialogResult::Cancelled : FileDialogResult::Accepted;
   return true;
 }
@@ -210,6 +228,10 @@ bool FileDialog::Impl::Open() {
     result = FileDialogResult::Failed;
     return false;
   }
+  const bool is_folder_mode =
+      mode == FileDialogMode::SelectFolder || mode == FileDialogMode::SelectFolders;
+  const bool is_multi_mode =
+      mode == FileDialogMode::OpenFiles || mode == FileDialogMode::SelectFolders;
   GtkFileChooserAction action = GTK_FILE_CHOOSER_ACTION_OPEN;
   const char* accept = "_Open";
   const char* title = mode == FileDialogMode::OpenFiles ? "Open Files" : "Open File";
@@ -217,10 +239,10 @@ bool FileDialog::Impl::Open() {
     action = GTK_FILE_CHOOSER_ACTION_SAVE;
     accept = "_Save";
     title = "Save File";
-  } else if (mode == FileDialogMode::SelectFolder) {
+  } else if (is_folder_mode) {
     action = GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER;
     accept = "_Select";
-    title = "Select Folder";
+    title = mode == FileDialogMode::SelectFolders ? "Select Folders" : "Select Folder";
   }
   GtkWindow* owner = ParentToplevel(parent);
   const char* accept_label = prompt.empty() ? accept : prompt.c_str();
@@ -228,8 +250,8 @@ bool FileDialog::Impl::Open() {
   auto* chooser = GTK_FILE_CHOOSER(dialog);
   gtk_native_dialog_set_modal(GTK_NATIVE_DIALOG(dialog), TRUE);
   gtk_file_chooser_set_local_only(chooser, TRUE);
-  gtk_file_chooser_set_select_multiple(chooser, mode == FileDialogMode::OpenFiles);
-  if (mode == FileDialogMode::SaveFile || mode == FileDialogMode::SelectFolder) {
+  gtk_file_chooser_set_select_multiple(chooser, is_multi_mode ? TRUE : FALSE);
+  if (mode == FileDialogMode::SaveFile || is_folder_mode) {
     gtk_file_chooser_set_create_folders(chooser, can_create_directories ? TRUE : FALSE);
   }
   if (mode == FileDialogMode::SaveFile) {
@@ -240,7 +262,7 @@ bool FileDialog::Impl::Open() {
       name = (name.empty() ? "Untitled" : name) + extensions.front();
     if (!name.empty()) gtk_file_chooser_set_current_name(chooser, name.c_str());
   }
-  if (!extensions.empty() && mode != FileDialogMode::SelectFolder) {
+  if (!extensions.empty() && !is_folder_mode) {
     GtkFileFilter* filter = gtk_file_filter_new();
     std::string label;
     for (const auto& ext : extensions) {
@@ -275,8 +297,11 @@ bool FileDialog::Impl::Open() {
   if (session.response == GTK_RESPONSE_ACCEPT) {
     GSList* files = gtk_file_chooser_get_filenames(chooser);
     for (GSList* item = files; item; item = item->next) {
-      paths.emplace_back(static_cast<char*>(item->data));
-      g_free(item->data);
+      char* path = static_cast<char*>(item->data);
+      if (!is_folder_mode || g_file_test(path, G_FILE_TEST_IS_DIR)) {
+        paths.emplace_back(path);
+      }
+      g_free(path);
     }
     g_slist_free(files);
   }

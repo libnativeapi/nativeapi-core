@@ -9,6 +9,7 @@
 #include "../../window.h"
 #include "view_internal_macos.h"
 
+#import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
 
 // ---------------------------------------------------------------------------
@@ -34,6 +35,13 @@
     return nil;
   }
   return [super hitTest:point];
+}
+
+- (void)resetCursorRects {
+  [super resetCursorRects];
+  if (self.nativeCursor != nil && !self.hidden && self.hitTestVisible) {
+    [self addCursorRect:self.bounds cursor:self.nativeCursor];
+  }
 }
 
 @end
@@ -101,6 +109,13 @@ void ReportFocus(NSTextField* field, bool focused) {
   ReportFocus(self, false);
 }
 
+- (void)resetCursorRects {
+  [super resetCursorRects];
+  if (self.nativeCursor != nil && !self.hidden && self.hitTestVisible) {
+    [self addCursorRect:self.bounds cursor:self.nativeCursor];
+  }
+}
+
 @end
 
 @implementation NativeApiSecureTextField
@@ -131,6 +146,76 @@ void ReportFocus(NSTextField* field, bool focused) {
 - (void)textDidEndEditing:(NSNotification*)notification {
   [super textDidEndEditing:notification];
   ReportFocus(self, false);
+}
+
+- (void)resetCursorRects {
+  [super resetCursorRects];
+  if (self.nativeCursor != nil && !self.hidden && self.hitTestVisible) {
+    [self addCursorRect:self.bounds cursor:self.nativeCursor];
+  }
+}
+
+@end
+
+namespace {
+
+NSCursor* ToNSCursor(nativeapi::ViewCursor cursor) {
+  switch (cursor) {
+    case nativeapi::ViewCursor::Default:
+      return [NSCursor arrowCursor];
+    case nativeapi::ViewCursor::Pointer:
+      return [NSCursor pointingHandCursor];
+    case nativeapi::ViewCursor::Text:
+      return [NSCursor IBeamCursor];
+    case nativeapi::ViewCursor::Crosshair:
+      return [NSCursor crosshairCursor];
+    case nativeapi::ViewCursor::Grab:
+      return [NSCursor openHandCursor];
+    case nativeapi::ViewCursor::Grabbing:
+      return [NSCursor closedHandCursor];
+    case nativeapi::ViewCursor::ResizeHorizontal:
+      return [NSCursor resizeLeftRightCursor];
+    case nativeapi::ViewCursor::ResizeVertical:
+      return [NSCursor resizeUpDownCursor];
+    case nativeapi::ViewCursor::NotAllowed:
+      return [NSCursor operationNotAllowedCursor];
+    case nativeapi::ViewCursor::Inherit:
+    default:
+      return nil;
+  }
+}
+
+void InvalidateWindowCursorRects(NSWindow* window, NSView* view) {
+  if (!window) {
+    return;
+  }
+  if (view && view.window == window) {
+    [window invalidateCursorRectsForView:view];
+  }
+  if (window.contentView && window.contentView != view) {
+    [window invalidateCursorRectsForView:window.contentView];
+  }
+}
+
+}  // namespace
+
+@implementation NativeApiCursorTracker
+
+- (void)cursorUpdate:(NSEvent*)event {
+  (void)event;
+  if (!self.impl || !self.impl->platform || !self.impl->platform->view) {
+    return;
+  }
+  NSView* view = self.impl->platform->view;
+  if (view.hidden || !view.window) {
+    return;
+  }
+  NSCursor* cursor = ToNSCursor(self.impl->EffectiveCursor());
+  if (cursor) {
+    [cursor set];
+  } else {
+    [[NSCursor arrowCursor] set];
+  }
 }
 
 @end
@@ -166,6 +251,108 @@ void ReportFocus(NSTextField* field, bool focused) {
     self.impl->Emit(nativeapi::TextFieldSubmittedEvent(self.impl->id));
   }
   return NO;
+}
+
+static int TrackingModifiersFromNSEvent(NSEventModifierFlags flags) {
+  uint32_t mods = 0;
+  if (flags & NSEventModifierFlagShift) mods |= static_cast<uint32_t>(nativeapi::ModifierKey::Shift);
+  if (flags & NSEventModifierFlagControl) mods |= static_cast<uint32_t>(nativeapi::ModifierKey::Ctrl);
+  if (flags & NSEventModifierFlagOption) mods |= static_cast<uint32_t>(nativeapi::ModifierKey::Alt);
+  if (flags & NSEventModifierFlagCommand) mods |= static_cast<uint32_t>(nativeapi::ModifierKey::Meta);
+  if (flags & NSEventModifierFlagFunction) mods |= static_cast<uint32_t>(nativeapi::ModifierKey::Fn);
+  if (flags & NSEventModifierFlagCapsLock) mods |= static_cast<uint32_t>(nativeapi::ModifierKey::CapsLock);
+  return static_cast<int>(mods);
+}
+
+static void TrackingEventToRoot(NSWindow* win,
+                                NSView* target,
+                                NSEvent* event,
+                                double* root_x,
+                                double* root_y) {
+  NSView* root_view = win.contentView ?: target;
+  const NSPoint loc_in_window =
+      (event && (event.window == win || event.windowNumber == win.windowNumber))
+          ? event.locationInWindow
+          : [win convertPointFromScreen:[NSEvent mouseLocation]];
+  const NSPoint pt_root = [root_view convertPoint:loc_in_window fromView:nil];
+  *root_x = static_cast<double>(pt_root.x);
+  double y = static_cast<double>(pt_root.y);
+  if (!root_view.isFlipped) {
+    y = static_cast<double>(root_view.bounds.size.height) - y;
+  }
+  *root_y = y;
+}
+
+- (void)mouseEntered:(NSEvent*)event {
+  if (!self.impl || !self.impl->platform || !self.impl->platform->view) {
+    return;
+  }
+  NSView* target = self.impl->platform->view;
+  NSWindow* win = target.window;
+  if (!win || !self.impl->hit_test_visible || target.isHiddenOrHasHiddenAncestor) {
+    return;
+  }
+  if (self.impl->platform->pointer_inside) {
+    return;
+  }
+  double root_x = 0.0;
+  double root_y = 0.0;
+  TrackingEventToRoot(win, target, event, &root_x, &root_y);
+  const int mods = TrackingModifiersFromNSEvent(event ? event.modifierFlags : NSEvent.modifierFlags);
+  self.impl->platform->pointer_inside = true;
+  auto keep_alive = self.impl->owner->weak_from_this().lock();
+  self.impl->Emit(nativeapi::ViewPointerEvent(
+      self.impl->id, nativeapi::ViewPointerEventKind::Enter, root_x, root_y, mods, 0));
+}
+
+- (void)mouseExited:(NSEvent*)event {
+  if (!self.impl || !self.impl->platform || !self.impl->platform->view) {
+    return;
+  }
+  if (!self.impl->platform->pointer_inside) {
+    return;
+  }
+  NSView* target = self.impl->platform->view;
+  NSWindow* win = target.window;
+  double root_x = 0.0;
+  double root_y = 0.0;
+  if (win) {
+    TrackingEventToRoot(win, target, event, &root_x, &root_y);
+  }
+  const int mods = TrackingModifiersFromNSEvent(event ? event.modifierFlags : NSEvent.modifierFlags);
+  self.impl->platform->pointer_inside = false;
+  auto keep_alive = self.impl->owner->weak_from_this().lock();
+  self.impl->Emit(nativeapi::ViewPointerEvent(
+      self.impl->id, nativeapi::ViewPointerEventKind::Leave, root_x, root_y, mods, 0));
+}
+
+- (void)mouseMoved:(NSEvent*)event {
+  if (!self.impl || !self.impl->platform || !self.impl->platform->view) {
+    return;
+  }
+  NSView* target = self.impl->platform->view;
+  NSWindow* win = target.window;
+  if (!win || !self.impl->hit_test_visible || target.isHiddenOrHasHiddenAncestor) {
+    return;
+  }
+  if (event && event.timestamp == self.impl->platform->last_move_timestamp) {
+    return;
+  }
+  if (event) {
+    self.impl->platform->last_move_timestamp = event.timestamp;
+  }
+  double root_x = 0.0;
+  double root_y = 0.0;
+  TrackingEventToRoot(win, target, event, &root_x, &root_y);
+  const int mods = TrackingModifiersFromNSEvent(event ? event.modifierFlags : NSEvent.modifierFlags);
+  auto keep_alive = self.impl->owner->weak_from_this().lock();
+  if (!self.impl->platform->pointer_inside) {
+    self.impl->platform->pointer_inside = true;
+    self.impl->Emit(nativeapi::ViewPointerEvent(
+        self.impl->id, nativeapi::ViewPointerEventKind::Enter, root_x, root_y, mods, 0));
+  }
+  self.impl->Emit(nativeapi::ViewPointerEvent(
+      self.impl->id, nativeapi::ViewPointerEventKind::Move, root_x, root_y, mods, 0));
 }
 
 @end
@@ -316,6 +503,94 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
   }
 }
 
+namespace {
+
+bool IsGenericFontFamilyName(const std::string& family) {
+  return family.empty() || family == "system-ui" || family == "sans-serif" ||
+         family == "monospace" || family == "ui-monospace" || family == "serif" ||
+         family == "ui-serif";
+}
+
+bool MacFontFamilyExists(NSString* family_name) {
+  if (!family_name || family_name.length == 0) {
+    return false;
+  }
+  NSDictionary* attrs = @{
+    (__bridge NSString*)kCTFontFamilyNameAttribute : family_name,
+  };
+  CTFontDescriptorRef query =
+      CTFontDescriptorCreateWithAttributes((__bridge CFDictionaryRef)attrs);
+  if (!query) {
+    return false;
+  }
+  const void* keys[] = {kCTFontFamilyNameAttribute};
+  CFSetRef mandatory = CFSetCreate(kCFAllocatorDefault, keys, 1, &kCFTypeSetCallBacks);
+  CTFontDescriptorRef match = CTFontDescriptorCreateMatchingFontDescriptor(query, mandatory);
+  if (mandatory) {
+    CFRelease(mandatory);
+  }
+  CFRelease(query);
+  if (match) {
+    CFRelease(match);
+    return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions& options) {
+  @autoreleasepool {
+    FontMetrics metrics{};
+    const bool is_generic = IsGenericFontFamilyName(options.font_family);
+    bool is_fallback = false;
+
+    if (!is_generic) {
+      NSString* requested = [NSString stringWithUTF8String:options.font_family.c_str()];
+      if (!MacFontFamilyExists(requested)) {
+        is_fallback = true;
+      }
+    }
+
+    TextMeasureOptions measure_opts;
+    measure_opts.font_family = is_fallback ? "" : options.font_family;
+    measure_opts.font_size = options.font_size;
+    measure_opts.font_weight = options.font_weight;
+    measure_opts.italic = options.italic;
+
+    NSFont* font = ResolveMeasureFont(measure_opts);
+    if (!font) {
+      return metrics;
+    }
+
+    CTFontRef ct_font = (__bridge CTFontRef)font;
+    metrics.valid = true;
+    metrics.is_fallback = is_fallback;
+    metrics.font_size = std::max(0.0, static_cast<double>(CTFontGetSize(ct_font)));
+    metrics.ascent = std::max(0.0, static_cast<double>(CTFontGetAscent(ct_font)));
+    metrics.descent = std::max(0.0, static_cast<double>(CTFontGetDescent(ct_font)));
+    metrics.leading = std::max(0.0, static_cast<double>(CTFontGetLeading(ct_font)));
+    metrics.line_height = metrics.ascent + metrics.descent + metrics.leading;
+    metrics.cap_height = std::max(0.0, static_cast<double>(CTFontGetCapHeight(ct_font)));
+    metrics.x_height = std::max(0.0, static_cast<double>(CTFontGetXHeight(ct_font)));
+
+    CFStringRef cf_family = CTFontCopyFamilyName(ct_font);
+    if (cf_family) {
+      NSString* ns_family = (__bridge NSString*)cf_family;
+      if (const char* utf8 = [ns_family UTF8String]) {
+        metrics.resolved_family = utf8;
+      }
+      CFRelease(cf_family);
+    } else if (font.familyName) {
+      if (const char* utf8 = [font.familyName UTF8String]) {
+        metrics.resolved_family = utf8;
+      }
+    }
+
+    return metrics;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Platform state
 // ---------------------------------------------------------------------------
@@ -327,6 +602,7 @@ View::Impl::Platform::Platform(Impl* impl, NSView* view) : impl(impl), view(view
 }
 
 View::Impl::Platform::~Platform() {
+  RemoveCursorTracking();
   RemoveInputMonitor();
   UnhookControl();
   if (frame_observer) {
@@ -359,8 +635,43 @@ int FromNSEventModifiers(NSEventModifierFlags flags) {
 
 }  // namespace
 
+void View::Impl::Platform::UpdateTrackingArea() {
+  RemoveTrackingArea();
+  if (!listening || !view || !bridge) {
+    return;
+  }
+  NSTrackingAreaOptions options =
+      NSTrackingMouseEnteredAndExited | NSTrackingInVisibleRect;
+  if (impl->inactive_hover_enabled) {
+    options |= NSTrackingActiveAlways | NSTrackingMouseMoved;
+  } else {
+    options |= NSTrackingActiveInActiveApp;
+  }
+  tracking_area = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+                                               options:options
+                                                 owner:bridge
+                                              userInfo:nil];
+  [view addTrackingArea:tracking_area];
+}
+
+void View::Impl::Platform::RemoveTrackingArea() {
+  if (tracking_area) {
+    if (view) {
+      [view removeTrackingArea:tracking_area];
+    }
+#if !__has_feature(objc_arc)
+    [tracking_area release];
+#endif
+    tracking_area = nil;
+  }
+}
+
 void View::Impl::Platform::InstallInputMonitor() {
-  if (!listening || input_monitor || !view) {
+  if (!listening || !view) {
+    return;
+  }
+  UpdateTrackingArea();
+  if (input_monitor) {
     return;
   }
   if (view.window) {
@@ -387,13 +698,13 @@ void View::Impl::Platform::InstallInputMonitor() {
                                      const int mods = FromNSEventModifiers(event.modifierFlags);
                                      if (type == NSEventTypeKeyDown || type == NSEventTypeKeyUp) {
                                        if (self->is_root || self->IsNativeFocused()) {
-                                         auto keep_alive = self->owner->weak_from_this().lock();
                                          std::string chars(
                                              event.characters ? [event.characters UTF8String] : "");
-                                         self->Emit(ViewKeyEvent(self->id,
-                                                                 static_cast<int>(event.keyCode),
-                                                                 type == NSEventTypeKeyDown, mods,
-                                                                 std::move(chars)));
+                                         if (self->EmitKeyEvent(static_cast<int>(event.keyCode),
+                                                                type == NSEventTypeKeyDown, mods,
+                                                                std::move(chars), true)) {
+                                           return nil;
+                                         }
                                        }
                                        return event;
                                      }
@@ -422,17 +733,18 @@ void View::Impl::Platform::InstallInputMonitor() {
                                            self->platform->pointer_inside = true;
                                            self->Emit(ViewPointerEvent(
                                                self->id, ViewPointerEventKind::Enter, root_x,
-                                               root_y, mods));
+                                               root_y, mods, 0));
                                          } else if (self->platform->pointer_inside && !inside) {
                                            self->platform->pointer_inside = false;
                                            self->Emit(ViewPointerEvent(
                                                self->id, ViewPointerEventKind::Leave, root_x,
-                                               root_y, mods));
+                                               root_y, mods, 0));
                                          }
                                          if (inside || self->platform->pointer_captured) {
+                                           self->platform->last_move_timestamp = event.timestamp;
                                            self->Emit(ViewPointerEvent(
                                                self->id, ViewPointerEventKind::Move, root_x, root_y,
-                                               mods));
+                                               mods, 0));
                                          }
                                          break;
                                        case NSEventTypeLeftMouseDown:
@@ -440,7 +752,7 @@ void View::Impl::Platform::InstallInputMonitor() {
                                            self->platform->pointer_captured = true;
                                            self->Emit(ViewPointerEvent(
                                                self->id, ViewPointerEventKind::Down, root_x, root_y,
-                                               mods));
+                                               mods, static_cast<int>(event.clickCount)));
                                          }
                                          break;
                                        case NSEventTypeLeftMouseUp:
@@ -448,14 +760,15 @@ void View::Impl::Platform::InstallInputMonitor() {
                                            self->platform->pointer_captured = false;
                                            self->Emit(ViewPointerEvent(
                                                self->id, ViewPointerEventKind::Up, root_x, root_y,
-                                               mods));
+                                               mods, static_cast<int>(event.clickCount)));
                                          }
                                          break;
                                        case NSEventTypeRightMouseDown:
                                          if (inside) {
                                            self->Emit(ViewPointerEvent(
                                                self->id, ViewPointerEventKind::SecondaryDown,
-                                               root_x, root_y, mods));
+                                               root_x, root_y, mods,
+                                               static_cast<int>(event.clickCount)));
                                          }
                                          break;
                                        case NSEventTypeScrollWheel:
@@ -477,6 +790,8 @@ void View::Impl::Platform::InstallInputMonitor() {
 }
 
 void View::Impl::Platform::RemoveInputMonitor() {
+  RemoveTrackingArea();
+  last_move_timestamp = -1.0;
   pointer_inside = false;
   pointer_captured = false;
   if (input_monitor) {
@@ -519,9 +834,25 @@ void View::Impl::Platform::ApplyVisualProperties() {
   impl->SetNativeOpacity(impl->opacity);
   impl->SetNativeClipToBounds(impl->clip_to_bounds);
   impl->SetNativeHitTestVisible(impl->hit_test_visible);
+  impl->SetNativeCursor(impl->cursor);
   impl->SetNativeShadow(impl->has_shadow, impl->shadow_color, impl->shadow_radius,
                         impl->shadow_offset_x, impl->shadow_offset_y);
   ApplyTransform();
+}
+
+void View::Impl::Platform::RemoveCursorTracking() {
+  if (cursor_tracking_area && view) {
+    [view removeTrackingArea:cursor_tracking_area];
+  }
+  if (cursor_tracker) {
+    cursor_tracker.impl = nullptr;
+  }
+#if !__has_feature(objc_arc)
+  [cursor_tracking_area release];
+  [cursor_tracker release];
+#endif
+  cursor_tracking_area = nil;
+  cursor_tracker = nil;
 }
 
 void View::Impl::Platform::HookControl() {
@@ -572,6 +903,7 @@ void View::Impl::Platform::ReplaceView(NSView* replacement) {
 #endif
     frame_observer = nil;
   }
+  RemoveCursorTracking();
   UnhookControl();
   replacement.frame = view.frame;
   replacement.hidden = view.hidden;
@@ -609,9 +941,11 @@ View::Impl::Impl(View* owner, void* native, bool owned)
 
 View::Impl::~Impl() {
   if (owned && platform && platform->view) {
+    NSWindow* win = platform->view.window;
     ++g_views_being_destroyed;
     [platform->view removeFromSuperview];
     --g_views_being_destroyed;
+    InvalidateWindowCursorRects(win, nil);
   }
   platform.reset();
   native = nullptr;
@@ -738,12 +1072,17 @@ void View::Impl::AddNativeSubview(Impl& child, size_t index) {
   } else {
     [view addSubview:child_view];
   }
+  if (child.cursor != ViewCursor::Inherit) {
+    InvalidateWindowCursorRects(child_view.window, child_view);
+  }
 }
 
 void View::Impl::RemoveNativeSubview(Impl& child) {
   NSView* child_view = child.platform->view;
   if (child_view && child_view.superview == platform->view) {
+    NSWindow* win = child_view.window;
     [child_view removeFromSuperview];
+    InvalidateWindowCursorRects(win, nil);
   }
 }
 
@@ -752,6 +1091,7 @@ void View::Impl::SetNativeVisible(bool is_visible) {
     return;
   }
   platform->view.hidden = !is_visible;
+  InvalidateWindowCursorRects(platform->view.window, platform->view);
 }
 
 void View::Impl::SetNativeEnabled(bool is_enabled) {
@@ -841,6 +1181,44 @@ void View::Impl::SetNativeHitTestVisible(bool is_hit_test_visible) {
   } else if ([view isKindOfClass:[NativeApiSecureTextField class]]) {
     ((NativeApiSecureTextField*)view).hitTestVisible = is_hit_test_visible ? YES : NO;
   }
+  if (cursor != ViewCursor::Inherit) {
+    InvalidateWindowCursorRects(view.window, view);
+  }
+}
+
+void View::Impl::SetNativeCursor(ViewCursor cursor) {
+  NSView* view = platform->view;
+  if (!view) {
+    return;
+  }
+  NSCursor* ns_cursor = ToNSCursor(cursor);
+  if ([view isKindOfClass:[NativeApiContainerView class]]) {
+    ((NativeApiContainerView*)view).nativeCursor = ns_cursor;
+  } else if ([view isKindOfClass:[NativeApiTextField class]]) {
+    ((NativeApiTextField*)view).nativeCursor = ns_cursor;
+  } else if ([view isKindOfClass:[NativeApiSecureTextField class]]) {
+    ((NativeApiSecureTextField*)view).nativeCursor = ns_cursor;
+  } else {
+    platform->RemoveCursorTracking();
+    if (cursor != ViewCursor::Inherit) {
+      NativeApiCursorTracker* tracker = [[NativeApiCursorTracker alloc] init];
+      tracker.impl = this;
+      NSTrackingAreaOptions options = NSTrackingCursorUpdate | NSTrackingActiveInActiveApp |
+                                      NSTrackingInVisibleRect;
+      NSTrackingArea* area = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+                                                          options:options
+                                                            owner:tracker
+                                                         userInfo:nil];
+      [view addTrackingArea:area];
+      platform->cursor_tracker = tracker;
+      platform->cursor_tracking_area = area;
+    }
+  }
+  InvalidateWindowCursorRects(view.window, view);
+}
+
+void View::Impl::SetNativeInactiveHoverEnabled(bool) {
+  platform->UpdateTrackingArea();
 }
 
 void View::Impl::SetNativeShadow(bool enabled,

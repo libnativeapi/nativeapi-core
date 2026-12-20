@@ -1200,6 +1200,28 @@ std::string Win32KeyToUtf8(WPARAM wparam, LPARAM lparam) {
   return WStringToString(std::wstring(chars, static_cast<size_t>(count)));
 }
 
+int NextWin32ClickCount(ViewInternal::Impl::Platform& platform,
+                        double rx,
+                        double ry,
+                        bool secondary) {
+  const ULONGLONG now = GetTickCount64();
+  const ULONGLONG max_interval = static_cast<ULONGLONG>(GetDoubleClickTime());
+  const bool within_time =
+      platform.last_click_time != 0 && (now - platform.last_click_time) <= max_interval;
+  const bool within_dist =
+      std::fabs(rx - platform.last_click_x) <= 4.0 && std::fabs(ry - platform.last_click_y) <= 4.0;
+  if (within_time && within_dist && platform.last_click_secondary == secondary) {
+    platform.last_click_count = (std::max)(1, platform.last_click_count) + 1;
+  } else {
+    platform.last_click_count = 1;
+  }
+  platform.last_click_time = now;
+  platform.last_click_x = rx;
+  platform.last_click_y = ry;
+  platform.last_click_secondary = secondary;
+  return platform.last_click_count;
+}
+
 LRESULT CALLBACK InputSubclassProc(HWND hwnd,
                                    UINT msg,
                                    WPARAM wparam,
@@ -1212,6 +1234,44 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
   }
   if (msg == WM_NCHITTEST && !impl->hit_test_visible) {
     return HTTRANSPARENT;
+  }
+  if (msg == WM_SETCURSOR && LOWORD(lparam) == HTCLIENT) {
+    const ViewCursor effective = impl->EffectiveCursor();
+    if (effective != ViewCursor::Inherit) {
+      LPCTSTR idc = IDC_ARROW;
+      switch (effective) {
+        case ViewCursor::Default:
+          idc = IDC_ARROW;
+          break;
+        case ViewCursor::Pointer:
+        case ViewCursor::Grab:
+        case ViewCursor::Grabbing:
+          idc = IDC_HAND;
+          break;
+        case ViewCursor::Text:
+          idc = IDC_IBEAM;
+          break;
+        case ViewCursor::Crosshair:
+          idc = IDC_CROSS;
+          break;
+        case ViewCursor::ResizeHorizontal:
+          idc = IDC_SIZEWE;
+          break;
+        case ViewCursor::ResizeVertical:
+          idc = IDC_SIZENS;
+          break;
+        case ViewCursor::NotAllowed:
+          idc = IDC_NO;
+          break;
+        case ViewCursor::Inherit:
+        default:
+          break;
+      }
+      if (HCURSOR hcursor = LoadCursor(nullptr, idc)) {
+        ::SetCursor(hcursor);
+        return TRUE;
+      }
+    }
   }
 
   // Route mouse wheel to the scrollable ancestor under the cursor even when
@@ -1243,6 +1303,43 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
     return DefSubclassProc(hwnd, msg, wparam, lparam);
   }
 
+  if (msg == WM_CHAR || msg == WM_SYSCHAR) {
+    if (impl->platform->suppress_next_char) {
+      impl->platform->suppress_next_char = false;
+      return 0;
+    }
+    return DefSubclassProc(hwnd, msg, wparam, lparam);
+  }
+
+  if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYUP) {
+    const bool is_down = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN);
+    impl->platform->suppress_next_char = false;
+    const int mods = CurrentWin32Modifiers();
+    const std::string chars = Win32KeyToUtf8(wparam, lparam);
+    // Capture phase: deliver to listening root view before focused child view.
+    View* root_view = impl->Root();
+    if (root_view && root_view != impl->owner) {
+      auto& root_impl = ViewInternal::Of(*root_view);
+      if (root_impl.platform && root_impl.platform->listening) {
+        if (root_impl.EmitKeyEvent(static_cast<int>(wparam), is_down, mods, chars, true)) {
+          if (is_down) {
+            impl->platform->suppress_next_char = true;
+          }
+          return 0;
+        }
+      }
+    }
+    if (impl->platform->listening) {
+      if (impl->EmitKeyEvent(static_cast<int>(wparam), is_down, mods, chars, true)) {
+        if (is_down) {
+          impl->platform->suppress_next_char = true;
+        }
+        return 0;
+      }
+    }
+    return DefSubclassProc(hwnd, msg, wparam, lparam);
+  }
+
   const bool forward_pointer =
       impl->platform->listening || !IsInteractiveNativeControl(impl->platform->kind);
   ViewInternal::Impl* target = forward_pointer ? FindListeningRoot(hwnd, impl) : nullptr;
@@ -1251,13 +1348,16 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
     auto keep_target = target->owner ? target->owner->weak_from_this().lock() : nullptr;
     const int mods = CurrentWin32Modifiers();
     switch (msg) {
-      case WM_LBUTTONDOWN: {
+      case WM_LBUTTONDOWN:
+      case WM_LBUTTONDBLCLK: {
         if (impl->hit_test_visible) {
           double rx = 0.0, ry = 0.0;
           Win32ToRootCoords(target, hwnd, lparam, false, &rx, &ry);
+          const int clicks = NextWin32ClickCount(*target->platform, rx, ry, false);
           impl->platform->pointer_captured = true;
           SetCapture(hwnd);
-          target->Emit(ViewPointerEvent(target->id, ViewPointerEventKind::Down, rx, ry, mods));
+          target->Emit(
+              ViewPointerEvent(target->id, ViewPointerEventKind::Down, rx, ry, mods, clicks));
         }
         break;
       }
@@ -1270,16 +1370,20 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
           if (was_captured && GetCapture() == hwnd) {
             ReleaseCapture();
           }
-          target->Emit(ViewPointerEvent(target->id, ViewPointerEventKind::Up, rx, ry, mods));
+          const int clicks = (std::max)(1, target->platform->last_click_count);
+          target->Emit(
+              ViewPointerEvent(target->id, ViewPointerEventKind::Up, rx, ry, mods, clicks));
         }
         break;
       }
-      case WM_RBUTTONDOWN: {
+      case WM_RBUTTONDOWN:
+      case WM_RBUTTONDBLCLK: {
         if (impl->hit_test_visible) {
           double rx = 0.0, ry = 0.0;
           Win32ToRootCoords(target, hwnd, lparam, false, &rx, &ry);
-          target->Emit(
-              ViewPointerEvent(target->id, ViewPointerEventKind::SecondaryDown, rx, ry, mods));
+          const int clicks = NextWin32ClickCount(*target->platform, rx, ry, true);
+          target->Emit(ViewPointerEvent(target->id, ViewPointerEventKind::SecondaryDown, rx, ry,
+                                        mods, clicks));
         }
         break;
       }
@@ -1333,22 +1437,6 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
         }
         break;
       }
-      case WM_KEYDOWN:
-      case WM_SYSKEYDOWN: {
-        if (impl->platform->listening) {
-          impl->Emit(ViewKeyEvent(impl->id, static_cast<int>(wparam), true, mods,
-                                  Win32KeyToUtf8(wparam, lparam)));
-        }
-        break;
-      }
-      case WM_KEYUP:
-      case WM_SYSKEYUP: {
-        if (impl->platform->listening) {
-          impl->Emit(ViewKeyEvent(impl->id, static_cast<int>(wparam), false, mods,
-                                  Win32KeyToUtf8(wparam, lparam)));
-        }
-        break;
-      }
       default:
         break;
     }
@@ -1359,7 +1447,9 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
 }  // namespace
 
 void View::Impl::Platform::UpdateInputSubclass() {
-  const bool need = hwnd && IsWindow(hwnd) && (listening || impl->owned || !impl->hit_test_visible);
+  const bool need = hwnd && IsWindow(hwnd) &&
+                    (listening || impl->owned || !impl->hit_test_visible ||
+                     impl->cursor != ViewCursor::Inherit);
   if (need && !input_subclassed) {
     input_subclassed = SetWindowSubclass(hwnd, InputSubclassProc, kInputSubclassId,
                                          reinterpret_cast<DWORD_PTR>(impl)) != FALSE;
@@ -2659,6 +2749,105 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
   return MeasureTextFallback(text, options);
 }
 
+FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions& options) {
+  FontMetrics metrics{};
+  IDWriteFactory* factory = GetDirectWriteFactory();
+  if (!factory) {
+    return metrics;
+  }
+
+  IDWriteFontCollection* collection = nullptr;
+  if (FAILED(factory->GetSystemFontCollection(&collection, FALSE)) || !collection) {
+    return metrics;
+  }
+
+  const bool is_generic =
+      options.font_family.empty() || options.font_family == "system-ui" ||
+      options.font_family == "sans-serif" || options.font_family == "monospace" ||
+      options.font_family == "ui-monospace" || options.font_family == "serif" ||
+      options.font_family == "ui-serif";
+  const std::wstring target_family = ResolveWindowsFontFamily(options.font_family);
+
+  UINT32 family_index = 0;
+  BOOL exists = FALSE;
+  bool is_fallback = false;
+  if (FAILED(collection->FindFamilyName(target_family.c_str(), &family_index, &exists)) ||
+      !exists) {
+    if (!is_generic) {
+      is_fallback = true;
+    }
+    const std::wstring fallback_family = ResolveWindowsFontFamily("");
+    if (FAILED(collection->FindFamilyName(fallback_family.c_str(), &family_index, &exists)) ||
+        !exists) {
+      if (FAILED(collection->FindFamilyName(L"Segoe UI", &family_index, &exists)) || !exists) {
+        if (collection->GetFontFamilyCount() == 0) {
+          collection->Release();
+          return metrics;
+        }
+        family_index = 0;
+        exists = TRUE;
+      }
+    }
+  }
+
+  IDWriteFontFamily* dwrite_family = nullptr;
+  if (FAILED(collection->GetFontFamily(family_index, &dwrite_family)) || !dwrite_family) {
+    collection->Release();
+    return metrics;
+  }
+
+  IDWriteLocalizedStrings* family_names = nullptr;
+  if (SUCCEEDED(dwrite_family->GetFamilyNames(&family_names)) && family_names) {
+    UINT32 name_index = 0;
+    BOOL has_en = FALSE;
+    if (FAILED(family_names->FindLocaleName(L"en-US", &name_index, &has_en)) || !has_en) {
+      name_index = 0;
+    }
+    UINT32 length = 0;
+    if (SUCCEEDED(family_names->GetStringLength(name_index, &length)) && length > 0) {
+      std::wstring buffer(length + 1, L'\0');
+      if (SUCCEEDED(family_names->GetString(name_index, buffer.data(), length + 1))) {
+        buffer.resize(length);
+        metrics.resolved_family = WStringToString(buffer);
+      }
+    }
+    family_names->Release();
+  }
+
+  const auto dw_weight = static_cast<DWRITE_FONT_WEIGHT>(options.font_weight);
+  const DWRITE_FONT_STYLE dw_style =
+      options.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
+  IDWriteFont* dwrite_font = nullptr;
+  const HRESULT font_hr = dwrite_family->GetFirstMatchingFont(
+      dw_weight, DWRITE_FONT_STRETCH_NORMAL, dw_style, &dwrite_font);
+  dwrite_family->Release();
+  collection->Release();
+  if (FAILED(font_hr) || !dwrite_font) {
+    return metrics;
+  }
+
+  DWRITE_FONT_METRICS dw_metrics = {};
+  dwrite_font->GetMetrics(&dw_metrics);
+  dwrite_font->Release();
+  if (dw_metrics.designUnitsPerEm == 0) {
+    return metrics;
+  }
+
+  const double font_size = static_cast<double>(ResolveWindowsFontSizeDips(options.font_size));
+  const double scale = font_size / static_cast<double>(dw_metrics.designUnitsPerEm);
+
+  metrics.valid = true;
+  metrics.is_fallback = is_fallback;
+  metrics.font_size = font_size;
+  metrics.ascent = (std::max)(0.0, static_cast<double>(dw_metrics.ascent) * scale);
+  metrics.descent = (std::max)(0.0, static_cast<double>(dw_metrics.descent) * scale);
+  metrics.leading = (std::max)(0.0, static_cast<double>(dw_metrics.lineGap) * scale);
+  metrics.line_height = metrics.ascent + metrics.descent + metrics.leading;
+  metrics.cap_height = (std::max)(0.0, static_cast<double>(dw_metrics.capHeight) * scale);
+  metrics.x_height = (std::max)(0.0, static_cast<double>(dw_metrics.xHeight) * scale);
+  return metrics;
+}
+
 void View::Impl::EndNativeUpdates(bool redraw) {
   // A transaction must not send synchronous erase/paint work to other windows
   // while publishing geometry. Leave it to the final invalidation boundary.
@@ -3095,6 +3284,32 @@ void View::Impl::SetNativeHitTestVisible(bool is_hit_test_visible) {
   NATIVEAPI_VIEW_XAML(*this, SetHitTestVisible(is_hit_test_visible))
   platform->UpdateInputSubclass();
 }
+
+void View::Impl::SetNativeCursor(ViewCursor cursor) {
+  NATIVEAPI_VIEW_XAML(*this, SetCursor(cursor))
+  platform->UpdateInputSubclass();
+  HWND hwnd = platform->hwnd;
+  if (!hwnd || !IsWindow(hwnd)) {
+    return;
+  }
+  POINT pt{};
+  if (!GetCursorPos(&pt)) {
+    return;
+  }
+  HWND under = WindowFromPoint(pt);
+  if (!under || !IsWindow(under)) {
+    return;
+  }
+  DWORD under_pid = 0;
+  GetWindowThreadProcessId(under, &under_pid);
+  if (under_pid == GetCurrentProcessId() &&
+      GetAncestor(under, GA_ROOT) == GetAncestor(hwnd, GA_ROOT)) {
+    SendMessageW(under, WM_SETCURSOR, reinterpret_cast<WPARAM>(under),
+                 MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+  }
+}
+
+void View::Impl::SetNativeInactiveHoverEnabled(bool) {}
 
 void View::Impl::SetNativeShadow(bool enabled,
                                  Color color,

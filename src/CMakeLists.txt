@@ -133,7 +133,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(nativeapi PUBLIC PkgConfig::GTK PkgConfig::X11 PkgConfig::XI pthread)
 elseif(APPLE)
-    target_link_libraries(nativeapi PUBLIC "-framework Cocoa")
+    target_link_libraries(nativeapi PUBLIC "-framework Cocoa" "-framework CoreServices")
     target_link_libraries(nativeapi PUBLIC "-weak_framework ScreenCaptureKit" "-framework AVFoundation"
       "-framework CoreMedia" "-framework CoreVideo" "-framework VideoToolbox")
     target_link_libraries(nativeapi PUBLIC "-framework QuartzCore")

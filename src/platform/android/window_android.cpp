@@ -83,6 +83,10 @@ bool Window::DiscardSavedFocus(WindowFocusId /*focus_id*/) {
   return false;
 }
 
+bool Window::IsTextComposing() const {
+  return false;
+}
+
 void Window::Show() {
   if (pimpl_->native_window_) {
     // On Android, visibility is managed by the Activity lifecycle

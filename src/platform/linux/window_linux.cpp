@@ -1,6 +1,7 @@
 #include <iostream>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <vector>
 #include <mutex>
@@ -1422,6 +1423,10 @@ bool Window::DiscardSavedFocus(WindowFocusId focus_id) {
   }
   pimpl_->saved_focus_.erase(it);
   return true;
+}
+
+bool Window::IsTextComposing() const {
+  return false;
 }
 
 void Window::Show() {
@@ -3846,6 +3851,24 @@ bool Window::DiscardSavedFocus(WindowFocusId focus_id) {
   }
   pimpl_->saved_focus_.erase(it);
   return true;
+}
+
+bool Window::IsTextComposing() const {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_)) {
+    return false;
+  }
+  GtkWidget* focus = gtk_window_get_focus(GTK_WINDOW(pimpl_->widget_));
+  if (focus && GTK_IS_ENTRY(focus) && gtk_entry_get_visibility(GTK_ENTRY(focus))) {
+    PangoLayout* layout = gtk_entry_get_layout(GTK_ENTRY(focus));
+    if (layout) {
+      const char* layout_text = pango_layout_get_text(layout);
+      const char* entry_text = gtk_entry_get_text(GTK_ENTRY(focus));
+      if (layout_text && entry_text) {
+        return std::strlen(layout_text) != std::strlen(entry_text);
+      }
+    }
+  }
+  return false;
 }
 
 // Present through GTK so both its iconify-on-map bookkeeping and the WM's

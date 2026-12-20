@@ -81,6 +81,10 @@ bool Window::DiscardSavedFocus(WindowFocusId /*focus_id*/) {
   return false;
 }
 
+bool Window::IsTextComposing() const {
+  return false;
+}
+
 void Window::Show() {
   if (pimpl_->ui_window_) {
     // On iOS, windows are typically shown through view controllers

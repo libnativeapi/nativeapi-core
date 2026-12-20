@@ -98,6 +98,20 @@ MenuId Menu::GetId() const {
   return IdAllocator::kInvalidId;
 }
 
+bool Menu::SetBackend(MenuBackend backend) {
+  (void)backend;
+  return false;
+}
+
+MenuBackend Menu::GetBackend() const {
+  return MenuBackend::Native;
+}
+
+bool Menu::IsBackendSupported(MenuBackend backend) {
+  (void)backend;
+  return false;
+}
+
 void Menu::AddItem(std::shared_ptr<MenuItem> item) {}
 
 void Menu::InsertItem(size_t index, std::shared_ptr<MenuItem> item) {}

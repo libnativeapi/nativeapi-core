@@ -47,6 +47,18 @@ bool native_file_dialog_is_supported(void) {
   }
 }
 
+bool native_file_dialog_is_mode_supported(native_file_dialog_mode_t mode) {
+  try {
+    return nativeapi::FileDialog::IsModeSupported(to_cpp_file_dialog_mode(mode));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_is_mode_supported: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_is_mode_supported: unexpected exception");
+    return false;
+  }
+}
+
 bool native_file_dialog_set_parent_window(native_file_dialog_t file_dialog, native_window_t window) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::FileDialog>(file_dialog);
   if (!self) {
@@ -245,6 +257,28 @@ bool native_file_dialog_open(native_file_dialog_t file_dialog) {
   }
 }
 
+void native_file_dialog_open_async(native_file_dialog_t file_dialog, native_file_dialog_open_async_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
+  auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::FileDialog>(file_dialog);
+  if (!self) {
+    return;
+  }
+  try {
+    std::function<void(bool)> callback_cpp;
+    if (callback) {
+      callback_cpp = [callback, callback_holder](bool arg0) { if (!callback_holder->revoked()) callback(arg0, callback_holder->get()); };
+    }
+    self->OpenAsync(callback_cpp);
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_open_async: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_open_async: unexpected exception");
+    return;
+  }
+}
+
 bool native_file_dialog_close(native_file_dialog_t file_dialog) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::FileDialog>(file_dialog);
   if (!self) {
@@ -293,6 +327,87 @@ native_string_list_t native_file_dialog_get_paths(native_file_dialog_t file_dial
     NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_get_paths: unexpected exception");
     native_string_list_t empty = {};
     return empty;
+  }
+}
+
+unsigned long native_file_dialog_get_selected_file_count(native_file_dialog_t file_dialog) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::FileDialog>(file_dialog);
+  if (!self) {
+    return 0;
+  }
+  try {
+    return self->GetSelectedFileCount();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_get_selected_file_count: unexpected exception: " << e.what());
+    return 0;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_get_selected_file_count: unexpected exception");
+    return 0;
+  }
+}
+
+char* native_file_dialog_get_selected_file_name(native_file_dialog_t file_dialog, unsigned long index) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::FileDialog>(file_dialog);
+  if (!self) {
+    return nullptr;
+  }
+  try {
+    return to_c_str(self->GetSelectedFileName(index));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_get_selected_file_name: unexpected exception: " << e.what());
+    return nullptr;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_get_selected_file_name: unexpected exception");
+    return nullptr;
+  }
+}
+
+char* native_file_dialog_get_selected_file_mime_type(native_file_dialog_t file_dialog, unsigned long index) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::FileDialog>(file_dialog);
+  if (!self) {
+    return nullptr;
+  }
+  try {
+    return to_c_str(self->GetSelectedFileMimeType(index));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_get_selected_file_mime_type: unexpected exception: " << e.what());
+    return nullptr;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_get_selected_file_mime_type: unexpected exception");
+    return nullptr;
+  }
+}
+
+char* native_file_dialog_get_selected_file_data_base64(native_file_dialog_t file_dialog, unsigned long index) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::FileDialog>(file_dialog);
+  if (!self) {
+    return nullptr;
+  }
+  try {
+    return to_c_str(self->GetSelectedFileDataBase64(index));
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_get_selected_file_data_base64: unexpected exception: " << e.what());
+    return nullptr;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_get_selected_file_data_base64: unexpected exception");
+    return nullptr;
+  }
+}
+
+void native_file_dialog_clear_selected_files(native_file_dialog_t file_dialog) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::FileDialog>(file_dialog);
+  if (!self) {
+    return;
+  }
+  try {
+    self->ClearSelectedFiles();
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_clear_selected_files: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_dialog_clear_selected_files: unexpected exception");
+    return;
   }
 }
 

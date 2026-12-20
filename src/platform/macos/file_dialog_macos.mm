@@ -36,10 +36,18 @@ void PostWakeupEvent() {
   }
 }
 
+bool IsDirectoryMode(FileDialogMode mode) {
+  return mode == FileDialogMode::SelectFolder || mode == FileDialogMode::SelectFolders;
+}
+
+bool IsMultipleMode(FileDialogMode mode) {
+  return mode == FileDialogMode::OpenFiles || mode == FileDialogMode::SelectFolders;
+}
+
 void ApplyFileTypes(NSSavePanel* panel,
                     FileDialogMode mode,
                     const std::vector<std::string>& extensions) {
-  if (mode == FileDialogMode::SelectFolder || extensions.empty()) {
+  if (IsDirectoryMode(mode) || extensions.empty()) {
     return;
   }
   for (const auto& ext : extensions) {
@@ -98,31 +106,46 @@ void ApplyFileTypes(NSSavePanel* panel,
 void CollectSelectedPaths(NSSavePanel* panel,
                           FileDialogMode mode,
                           std::vector<std::string>& out) {
-  if (mode == FileDialogMode::OpenFiles) {
+  const bool directory_only = IsDirectoryMode(mode);
+  auto append_url = [&](NSURL* url) {
+    if (!url || ![url isFileURL]) {
+      return;
+    }
+    NSString* ns_path = [url path];
+    if (!ns_path || [ns_path length] == 0) {
+      return;
+    }
+    if (directory_only) {
+      BOOL is_dir = NO;
+      if (![[NSFileManager defaultManager] fileExistsAtPath:ns_path isDirectory:&is_dir] ||
+          !is_dir) {
+        return;
+      }
+    }
+    std::string path = ToStdString(ns_path);
+    if (!path.empty()) {
+      out.push_back(std::move(path));
+    }
+  };
+
+  if (IsMultipleMode(mode)) {
     NSOpenPanel* open_panel = static_cast<NSOpenPanel*>(panel);
     for (NSURL* url in [open_panel URLs]) {
-      if (url && [url isFileURL]) {
-        std::string path = ToStdString([url path]);
-        if (!path.empty()) {
-          out.push_back(std::move(path));
-        }
-      }
+      append_url(url);
     }
     return;
   }
 
-  NSURL* url = [panel URL];
-  if (url && [url isFileURL]) {
-    std::string path = ToStdString([url path]);
-    if (!path.empty()) {
-      out.push_back(std::move(path));
-    }
-  }
+  append_url([panel URL]);
 }
 
 }  // namespace
 
 bool FileDialog::IsSupported() { return true; }
+
+bool FileDialog::IsModeSupported(FileDialogMode mode) {
+  return mode >= FileDialogMode::OpenFile && mode <= FileDialogMode::SelectFolders;
+}
 
 FileDialog::Impl::~Impl() = default;
 
@@ -166,10 +189,10 @@ bool FileDialog::Impl::Open() {
       panel = [NSSavePanel savePanel];
     } else {
       NSOpenPanel* open_panel = [NSOpenPanel openPanel];
-      const BOOL select_folder = (mode == FileDialogMode::SelectFolder);
+      const BOOL select_folder = IsDirectoryMode(mode) ? YES : NO;
       [open_panel setCanChooseFiles:(select_folder ? NO : YES)];
       [open_panel setCanChooseDirectories:(select_folder ? YES : NO)];
-      [open_panel setAllowsMultipleSelection:(mode == FileDialogMode::OpenFiles ? YES : NO)];
+      [open_panel setAllowsMultipleSelection:(IsMultipleMode(mode) ? YES : NO)];
       panel = open_panel;
     }
     if (!panel) {

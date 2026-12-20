@@ -61,11 +61,14 @@ static int CheckViews(int argc, char** argv) {
             resize_ev.GetNewSize().height == 240 && resize_ev.GetTypeName() == "ViewResizedEvent",
         "ViewResizedEvent payload");
 
-  ViewPointerEvent ptr_ev(9, ViewPointerEventKind::SecondaryDown, 125.5, 48.25, 3);
+  ViewPointerEvent ptr_ev(9, ViewPointerEventKind::SecondaryDown, 125.5, 48.25, 3, 2);
   check(ptr_ev.GetViewId() == 9 && ptr_ev.GetKind() == ViewPointerEventKind::SecondaryDown &&
             ptr_ev.GetRootX() == 125.5 && ptr_ev.GetRootY() == 48.25 && ptr_ev.GetModifiers() == 3 &&
-            ptr_ev.GetTypeName() == "ViewPointerEvent",
+            ptr_ev.GetClickCount() == 2 && ptr_ev.GetTypeName() == "ViewPointerEvent",
         "ViewPointerEvent payload");
+
+  ViewPointerEvent move_ev(9, ViewPointerEventKind::Move, 10.0, 20.0, 0);
+  check(move_ev.GetClickCount() == 0, "ViewPointerEvent default click_count is 0");
 
   ViewScrollEvent scroll_ev(11, 80.0, 90.0, -2.5, 12.0, 1);
   check(scroll_ev.GetViewId() == 11 && scroll_ev.GetRootX() == 80.0 &&
@@ -77,7 +80,7 @@ static int CheckViews(int argc, char** argv) {
   ViewKeyEvent key_ev(13, 36, true, 8, "a");
   check(key_ev.GetViewId() == 13 && key_ev.GetKeyCode() == 36 && key_ev.IsKeyDown() &&
             key_ev.GetKeyDown() && key_ev.GetModifiers() == 8 && key_ev.GetCharacters() == "a" &&
-            key_ev.GetTypeName() == "ViewKeyEvent",
+            key_ev.GetRequest() == nullptr && key_ev.GetTypeName() == "ViewKeyEvent",
         "ViewKeyEvent payload");
 
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -574,6 +577,42 @@ static int CheckViews(int argc, char** argv) {
     check(native_multiline->GetText().empty(), "Native multiline TextField clear roundtrip");
 
     View::SetDefaultBackend(previous_backend);
+  }
+
+  // Inactive hover flag + synchronous key interception via EventRequest.
+  {
+    auto input_view = std::make_shared<View>();
+    check(!input_view->IsInactiveHoverEnabled(), "IsInactiveHoverEnabled defaults to false");
+    input_view->SetInactiveHoverEnabled(true);
+    check(input_view->IsInactiveHoverEnabled(), "SetInactiveHoverEnabled(true) persists");
+    input_view->SetInactiveHoverEnabled(false);
+    check(!input_view->IsInactiveHoverEnabled(), "SetInactiveHoverEnabled(false) persists");
+
+    bool cancel_next = false;
+    int seen_keys = 0;
+    bool last_cancelable = false;
+    auto lid = input_view->AddListener<ViewKeyEvent>([&](const ViewKeyEvent& ev) {
+      ++seen_keys;
+      auto req = ev.GetRequest();
+      last_cancelable = req && req->IsCancelable();
+      if (cancel_next && req) {
+        req->Cancel();
+      }
+    });
+    auto& impl = nativeapi::ViewInternal::Of(*input_view);
+    check(!impl.EmitKeyEvent(27, true, 0, "", true),
+          "EmitKeyEvent returns false when not cancelled");
+    check(seen_keys == 1 && last_cancelable, "ViewKeyEvent delivers cancelable EventRequest");
+
+    cancel_next = true;
+    check(impl.EmitKeyEvent(27, true, 0, "", true),
+          "EmitKeyEvent returns true when listener cancels request");
+    check(seen_keys == 2, "second ViewKeyEvent delivered");
+
+    check(!impl.EmitKeyEvent(27, false, 0, "", false),
+          "non-cancelable ViewKeyEvent cannot be consumed");
+    check(seen_keys == 3 && !last_cancelable, "non-cancelable request reports IsCancelable=false");
+    input_view->RemoveListener(lid);
   }
 
   if (failures == 0) {

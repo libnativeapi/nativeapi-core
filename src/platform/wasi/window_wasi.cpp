@@ -231,6 +231,9 @@ bool Window::RestoreFocus(WindowFocusId /*focus_id*/) {
 bool Window::DiscardSavedFocus(WindowFocusId /*focus_id*/) {
   return false;
 }
+bool Window::IsTextComposing() const {
+  return false;
+}
 void Window::Show() {
   auto id = GetId();
   ShowInactive();

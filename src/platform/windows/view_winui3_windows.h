@@ -90,6 +90,7 @@ class XamlView {
   void SetOpacity(double opacity);
   void SetClipToBounds(bool is_clip_to_bounds);
   void SetHitTestVisible(bool is_hit_test_visible);
+  void SetCursor(ViewCursor cursor);
   void SetShadow(bool has_shadow, Color color, double radius, double offset_x, double offset_y);
   void SetTransform(double scale_x, double scale_y, double rotation_degrees);
   void SetTooltip(const std::optional<std::string>& tooltip);

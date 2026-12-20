@@ -227,6 +227,9 @@ FFI_PLUGIN_EXPORT
 bool native_window_discard_saved_focus(native_window_t window, native_window_focus_id_t focus_id);
 
 FFI_PLUGIN_EXPORT
+bool native_window_is_text_composing(native_window_t window);
+
+FFI_PLUGIN_EXPORT
 void native_window_show(native_window_t window);
 
 FFI_PLUGIN_EXPORT

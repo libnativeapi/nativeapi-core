@@ -250,6 +250,22 @@ bool native_window_discard_saved_focus(native_window_t window, native_window_foc
   }
 }
 
+bool native_window_is_text_composing(native_window_t window) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+  if (!self) {
+    return false;
+  }
+  try {
+    return self->IsTextComposing();
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_text_composing: unexpected exception: " << e.what());
+    return false;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_text_composing: unexpected exception");
+    return false;
+  }
+}
+
 void native_window_show(native_window_t window) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
   if (!self) {

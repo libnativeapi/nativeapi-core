@@ -1099,6 +1099,27 @@ bool Window::DiscardSavedFocus(WindowFocusId focus_id) {
   return existed;
 }
 
+bool Window::IsTextComposing() const {
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window) {
+    return false;
+  }
+  NSResponder* responder = [window firstResponder];
+  if (!responder) {
+    return false;
+  }
+  if ([responder conformsToProtocol:@protocol(NSTextInputClient)]) {
+    return [(id<NSTextInputClient>)responder hasMarkedText] == YES;
+  }
+  if ([responder isKindOfClass:[NSTextField class]]) {
+    NSText* editor = [(NSTextField*)responder currentEditor];
+    if (editor && [editor conformsToProtocol:@protocol(NSTextInputClient)]) {
+      return [(id<NSTextInputClient>)editor hasMarkedText] == YES;
+    }
+  }
+  return false;
+}
+
 void Window::Show() {
   NSWindow* window = pimpl_->ns_window_;
   if (!window) return;

@@ -116,6 +116,8 @@ class View::Impl {
   /// Accumulates native frames along the parent chain up to `root`. Used as a
   /// fallback when a native widget is not yet realized or has pending moves.
   Rectangle AccumulateBoundsInRoot(const Impl& root) const;
+  /// Walks from this view up through ancestors to find the first non-Inherit cursor.
+  ViewCursor EffectiveCursor() const;
   /// Called by a platform that replaced the native view: keeps `native` and
   /// the tree's z-order bookkeeping consistent.
   void NativeReplaced(void* replacement) { native = replacement; }
@@ -124,6 +126,13 @@ class View::Impl {
   void Emit(const E& event) {
     owner->EventEmitter<ViewEvent>::Emit(event);
   }
+  /// Emits a ViewKeyEvent with an EventRequest and returns true when a
+  /// synchronous listener cancelled (consumed) it.
+  bool EmitKeyEvent(int key_code,
+                    bool is_key_down,
+                    int modifiers,
+                    std::string characters,
+                    bool cancelable);
 
   std::shared_ptr<TextEditor> editor;
   View* owner;
@@ -168,6 +177,7 @@ class View::Impl {
   double opacity = 1.0;
   bool clip_to_bounds = false;
   bool hit_test_visible = true;
+  bool inactive_hover_enabled = false;
   bool has_shadow = false;
   Color shadow_color{0, 0, 0, 0};
   double shadow_radius = 0.0;
@@ -177,6 +187,7 @@ class View::Impl {
   double scale_y = 1.0;
   double rotation_degrees = 0.0;
   std::optional<std::string> tooltip;
+  ViewCursor cursor = ViewCursor::Inherit;
   std::optional<std::string> accessibility_label;
   bool listening_events = false;
   Size last_emitted_size{-1.0, -1.0};
@@ -188,6 +199,7 @@ class View::Impl {
   bool RequestNativeUpdate();
   /// Measures formatted UTF-8 text with the platform's native text engine.
   static Size MeasureNativeText(const std::string& text, const TextMeasureOptions& options);
+  static FontMetrics MeasureNativeFontMetrics(const FontMetricsOptions& options);
 
   /// Creates the native container for a plain View.
   static void* CreateNativeContainer();
@@ -217,10 +229,12 @@ class View::Impl {
   void SetNativeOpacity(double opacity);
   void SetNativeClipToBounds(bool is_clip_to_bounds);
   void SetNativeHitTestVisible(bool is_hit_test_visible);
+  void SetNativeInactiveHoverEnabled(bool is_inactive_hover_enabled);
   void SetNativeShadow(bool has_shadow, Color color, double radius, double offset_x,
                        double offset_y);
   void SetNativeTransform(double scale_x, double scale_y, double rotation_degrees);
   void SetNativeTooltip(const std::optional<std::string>& tooltip);
+  void SetNativeCursor(ViewCursor cursor);
   void SetNativeAccessibilityLabel(const std::optional<std::string>& label);
   void NativeFocus();
   void NativeBlur();

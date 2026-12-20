@@ -231,6 +231,10 @@ bool Window::DiscardSavedFocus(WindowFocusId /*focus_id*/) {
   return false;
 }
 
+bool Window::IsTextComposing() const {
+  return false;
+}
+
 void Window::Show() {
   ohos::ShowWindow(pimpl_->state_, !Cached(pimpl_->state_, &ohos::WindowState::non_activating));
 }
