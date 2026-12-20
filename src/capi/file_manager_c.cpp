@@ -18,6 +18,14 @@
 #include "../foundation/handle_table.h"
 #include "../file_manager.h"
 
+void native_file_read_text_result_free(native_file_read_text_result_t* value) {
+  if (!value) {
+    return;
+  }
+  free_c_str(value->content);
+  value->content = nullptr;
+}
+
 bool native_file_manager_is_supported(void) {
   try {
     return nativeapi::FileManager::GetInstance().IsSupported();
@@ -51,6 +59,21 @@ bool native_file_manager_open_path(const char* path) {
   } catch (...) {
     NATIVEAPI_LOG_ERROR("CApi", "native_file_manager_open_path: unexpected exception");
     return false;
+  }
+}
+
+native_file_read_text_result_t native_file_manager_read_utf8_text_file(const char* path, unsigned long max_bytes) {
+  try {
+    const auto cpp_result = nativeapi::FileManager::GetInstance().ReadUtf8TextFile(std::string(path ? path : ""), max_bytes);
+    return to_c_file_read_text_result(cpp_result);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_manager_read_utf8_text_file: unexpected exception: " << e.what());
+    native_file_read_text_result_t result = {};
+    return result;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_file_manager_read_utf8_text_file: unexpected exception");
+    native_file_read_text_result_t result = {};
+    return result;
   }
 }
 

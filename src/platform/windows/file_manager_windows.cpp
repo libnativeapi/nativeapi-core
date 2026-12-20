@@ -3,6 +3,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 
+#include <cstdint>
 #include <string>
 
 #include "../../file_manager.h"
@@ -101,6 +102,79 @@ class WindowsFileManagerImpl final : public FileManager::Impl {
       return false;
     }
     return true;
+  }
+
+  FileReadTextResult ReadUtf8TextFile(const std::string& path,
+                                      size_t max_bytes) const override {
+    const std::wstring wide = Utf8ToWide(path);
+    if (wide.empty()) {
+      return {FileReadTextStatus::InvalidPath, {}};
+    }
+    HANDLE handle = CreateFileW(
+        wide.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+      const DWORD err = GetLastError();
+      switch (err) {
+        case ERROR_FILE_NOT_FOUND:
+        case ERROR_PATH_NOT_FOUND:
+        case ERROR_INVALID_NAME:
+          return {FileReadTextStatus::NotFound, {}};
+        case ERROR_DIRECTORY:
+          return {FileReadTextStatus::NotAFile, {}};
+        case ERROR_ACCESS_DENIED: {
+          const DWORD attrs = GetFileAttributesW(wide.c_str());
+          if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            return {FileReadTextStatus::NotAFile, {}};
+          }
+          return {FileReadTextStatus::PermissionDenied, {}};
+        }
+        case ERROR_SHARING_VIOLATION:
+          return {FileReadTextStatus::PermissionDenied, {}};
+        default:
+          return {FileReadTextStatus::IoError, {}};
+      }
+    }
+
+    struct HandleGuard {
+      HANDLE h;
+      ~HandleGuard() {
+        if (h != INVALID_HANDLE_VALUE) {
+          CloseHandle(h);
+        }
+      }
+    } guard{handle};
+
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(handle, &info)) {
+      return {FileReadTextStatus::IoError, {}};
+    }
+    if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+      return {FileReadTextStatus::NotAFile, {}};
+    }
+    const uint64_t file_size =
+        (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | static_cast<uint64_t>(info.nFileSizeLow);
+    if (file_size > static_cast<uint64_t>(max_bytes)) {
+      return {FileReadTextStatus::TooLarge, {}};
+    }
+
+    std::string content;
+    content.reserve(static_cast<size_t>(file_size));
+    char buffer[8192];
+    while (true) {
+      DWORD bytes_read = 0;
+      if (!ReadFile(handle, buffer, static_cast<DWORD>(sizeof(buffer)), &bytes_read, nullptr)) {
+        return {FileReadTextStatus::IoError, {}};
+      }
+      if (bytes_read == 0) {
+        break;
+      }
+      if (static_cast<size_t>(bytes_read) > max_bytes - content.size()) {
+        return {FileReadTextStatus::TooLarge, {}};
+      }
+      content.append(buffer, static_cast<size_t>(bytes_read));
+    }
+    return {FileReadTextStatus::Ok, std::move(content)};
   }
 
   std::string GetUserConfigDirectory() const override {
