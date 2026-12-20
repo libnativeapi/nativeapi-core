@@ -89,6 +89,11 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NA
   add_test(NAME view_api_test COMMAND view_api_test)
   set_tests_properties(view_api_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
 
+  add_executable(font_manager_test font_manager_test.cpp)
+  target_link_libraries(font_manager_test PRIVATE nativeapi)
+  add_test(NAME font_manager_test COMMAND font_manager_test)
+  set_tests_properties(font_manager_test PROPERTIES TIMEOUT 20)
+
   add_executable(system_typography_test system_typography_test.cpp)
   target_link_libraries(system_typography_test PRIVATE nativeapi)
   add_test(NAME system_typography_test COMMAND system_typography_test)
