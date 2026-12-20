@@ -52,6 +52,19 @@ typedef enum {
 } native_text_alignment_t;
 
 typedef enum {
+  NATIVE_VIEW_CURSOR_INHERIT = 0,
+  NATIVE_VIEW_CURSOR_DEFAULT = 1,
+  NATIVE_VIEW_CURSOR_POINTER = 2,
+  NATIVE_VIEW_CURSOR_TEXT = 3,
+  NATIVE_VIEW_CURSOR_CROSSHAIR = 4,
+  NATIVE_VIEW_CURSOR_GRAB = 5,
+  NATIVE_VIEW_CURSOR_GRABBING = 6,
+  NATIVE_VIEW_CURSOR_RESIZE_HORIZONTAL = 7,
+  NATIVE_VIEW_CURSOR_RESIZE_VERTICAL = 8,
+  NATIVE_VIEW_CURSOR_NOT_ALLOWED = 9,
+} native_view_cursor_t;
+
+typedef enum {
   NATIVE_VIEW_BACKEND_NATIVE = 0,
   NATIVE_VIEW_BACKEND_WIN_UI3 = 1,
 } native_view_backend_t;
@@ -520,6 +533,12 @@ FFI_PLUGIN_EXPORT
 char* native_view_get_tooltip(native_view_t view);
 
 FFI_PLUGIN_EXPORT
+void native_view_set_cursor(native_view_t view, native_view_cursor_t cursor);
+
+FFI_PLUGIN_EXPORT
+native_view_cursor_t native_view_get_cursor(native_view_t view);
+
+FFI_PLUGIN_EXPORT
 void native_view_set_accessibility_label(native_view_t view, const char* label);
 
 /// Caller owns the returned string; free it with free_c_str().
@@ -899,6 +918,8 @@ inline native_view_alignment_t to_c_view_alignment(nativeapi::ViewAlignment valu
 inline nativeapi::ViewAlignment to_cpp_view_alignment(native_view_alignment_t value);
 inline native_text_alignment_t to_c_text_alignment(nativeapi::TextAlignment value);
 inline nativeapi::TextAlignment to_cpp_text_alignment(native_text_alignment_t value);
+inline native_view_cursor_t to_c_view_cursor(nativeapi::ViewCursor value);
+inline nativeapi::ViewCursor to_cpp_view_cursor(native_view_cursor_t value);
 inline native_view_backend_t to_c_view_backend(nativeapi::ViewBackend value);
 inline nativeapi::ViewBackend to_cpp_view_backend(native_view_backend_t value);
 inline native_view_pointer_event_kind_t to_c_view_pointer_event_kind(nativeapi::ViewPointerEventKind value);
@@ -997,6 +1018,60 @@ inline nativeapi::TextAlignment to_cpp_text_alignment(native_text_alignment_t va
       return nativeapi::TextAlignment::End;
     default:
       return static_cast<nativeapi::TextAlignment>(value);
+  }
+}
+
+inline native_view_cursor_t to_c_view_cursor(nativeapi::ViewCursor value) {
+  switch (value) {
+    case nativeapi::ViewCursor::Inherit:
+      return NATIVE_VIEW_CURSOR_INHERIT;
+    case nativeapi::ViewCursor::Default:
+      return NATIVE_VIEW_CURSOR_DEFAULT;
+    case nativeapi::ViewCursor::Pointer:
+      return NATIVE_VIEW_CURSOR_POINTER;
+    case nativeapi::ViewCursor::Text:
+      return NATIVE_VIEW_CURSOR_TEXT;
+    case nativeapi::ViewCursor::Crosshair:
+      return NATIVE_VIEW_CURSOR_CROSSHAIR;
+    case nativeapi::ViewCursor::Grab:
+      return NATIVE_VIEW_CURSOR_GRAB;
+    case nativeapi::ViewCursor::Grabbing:
+      return NATIVE_VIEW_CURSOR_GRABBING;
+    case nativeapi::ViewCursor::ResizeHorizontal:
+      return NATIVE_VIEW_CURSOR_RESIZE_HORIZONTAL;
+    case nativeapi::ViewCursor::ResizeVertical:
+      return NATIVE_VIEW_CURSOR_RESIZE_VERTICAL;
+    case nativeapi::ViewCursor::NotAllowed:
+      return NATIVE_VIEW_CURSOR_NOT_ALLOWED;
+    default:
+      return NATIVE_VIEW_CURSOR_INHERIT;
+  }
+}
+
+inline nativeapi::ViewCursor to_cpp_view_cursor(native_view_cursor_t value) {
+  switch (value) {
+    case NATIVE_VIEW_CURSOR_INHERIT:
+      return nativeapi::ViewCursor::Inherit;
+    case NATIVE_VIEW_CURSOR_DEFAULT:
+      return nativeapi::ViewCursor::Default;
+    case NATIVE_VIEW_CURSOR_POINTER:
+      return nativeapi::ViewCursor::Pointer;
+    case NATIVE_VIEW_CURSOR_TEXT:
+      return nativeapi::ViewCursor::Text;
+    case NATIVE_VIEW_CURSOR_CROSSHAIR:
+      return nativeapi::ViewCursor::Crosshair;
+    case NATIVE_VIEW_CURSOR_GRAB:
+      return nativeapi::ViewCursor::Grab;
+    case NATIVE_VIEW_CURSOR_GRABBING:
+      return nativeapi::ViewCursor::Grabbing;
+    case NATIVE_VIEW_CURSOR_RESIZE_HORIZONTAL:
+      return nativeapi::ViewCursor::ResizeHorizontal;
+    case NATIVE_VIEW_CURSOR_RESIZE_VERTICAL:
+      return nativeapi::ViewCursor::ResizeVertical;
+    case NATIVE_VIEW_CURSOR_NOT_ALLOWED:
+      return nativeapi::ViewCursor::NotAllowed;
+    default:
+      return static_cast<nativeapi::ViewCursor>(value);
   }
 }
 

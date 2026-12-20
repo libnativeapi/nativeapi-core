@@ -116,6 +116,8 @@ class View::Impl {
   /// Accumulates native frames along the parent chain up to `root`. Used as a
   /// fallback when a native widget is not yet realized or has pending moves.
   Rectangle AccumulateBoundsInRoot(const Impl& root) const;
+  /// Walks from this view up through ancestors to find the first non-Inherit cursor.
+  ViewCursor EffectiveCursor() const;
   /// Called by a platform that replaced the native view: keeps `native` and
   /// the tree's z-order bookkeeping consistent.
   void NativeReplaced(void* replacement) { native = replacement; }
@@ -185,6 +187,7 @@ class View::Impl {
   double scale_y = 1.0;
   double rotation_degrees = 0.0;
   std::optional<std::string> tooltip;
+  ViewCursor cursor = ViewCursor::Inherit;
   std::optional<std::string> accessibility_label;
   bool listening_events = false;
   Size last_emitted_size{-1.0, -1.0};
@@ -231,6 +234,7 @@ class View::Impl {
                        double offset_y);
   void SetNativeTransform(double scale_x, double scale_y, double rotation_degrees);
   void SetNativeTooltip(const std::optional<std::string>& tooltip);
+  void SetNativeCursor(ViewCursor cursor);
   void SetNativeAccessibilityLabel(const std::optional<std::string>& label);
   void NativeFocus();
   void NativeBlur();

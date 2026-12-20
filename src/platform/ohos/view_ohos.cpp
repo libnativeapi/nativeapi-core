@@ -574,6 +574,7 @@ void View::Impl::SetNativeHitTestVisible(bool is_hit_test_visible) {
 }
 void View::Impl::SetNativeInactiveHoverEnabled(bool) {}
 void View::Impl::SetNativeShadow(bool, Color, double, double, double) {}
+void View::Impl::SetNativeCursor(ViewCursor) {}
 void View::Impl::SetNativeTransform(double sx, double sy, double deg) {
   if (!Main() || !native)
     return;

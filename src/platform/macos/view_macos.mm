@@ -37,6 +37,13 @@
   return [super hitTest:point];
 }
 
+- (void)resetCursorRects {
+  [super resetCursorRects];
+  if (self.nativeCursor != nil && !self.hidden && self.hitTestVisible) {
+    [self addCursorRect:self.bounds cursor:self.nativeCursor];
+  }
+}
+
 @end
 
 namespace {
@@ -102,6 +109,13 @@ void ReportFocus(NSTextField* field, bool focused) {
   ReportFocus(self, false);
 }
 
+- (void)resetCursorRects {
+  [super resetCursorRects];
+  if (self.nativeCursor != nil && !self.hidden && self.hitTestVisible) {
+    [self addCursorRect:self.bounds cursor:self.nativeCursor];
+  }
+}
+
 @end
 
 @implementation NativeApiSecureTextField
@@ -132,6 +146,76 @@ void ReportFocus(NSTextField* field, bool focused) {
 - (void)textDidEndEditing:(NSNotification*)notification {
   [super textDidEndEditing:notification];
   ReportFocus(self, false);
+}
+
+- (void)resetCursorRects {
+  [super resetCursorRects];
+  if (self.nativeCursor != nil && !self.hidden && self.hitTestVisible) {
+    [self addCursorRect:self.bounds cursor:self.nativeCursor];
+  }
+}
+
+@end
+
+namespace {
+
+NSCursor* ToNSCursor(nativeapi::ViewCursor cursor) {
+  switch (cursor) {
+    case nativeapi::ViewCursor::Default:
+      return [NSCursor arrowCursor];
+    case nativeapi::ViewCursor::Pointer:
+      return [NSCursor pointingHandCursor];
+    case nativeapi::ViewCursor::Text:
+      return [NSCursor IBeamCursor];
+    case nativeapi::ViewCursor::Crosshair:
+      return [NSCursor crosshairCursor];
+    case nativeapi::ViewCursor::Grab:
+      return [NSCursor openHandCursor];
+    case nativeapi::ViewCursor::Grabbing:
+      return [NSCursor closedHandCursor];
+    case nativeapi::ViewCursor::ResizeHorizontal:
+      return [NSCursor resizeLeftRightCursor];
+    case nativeapi::ViewCursor::ResizeVertical:
+      return [NSCursor resizeUpDownCursor];
+    case nativeapi::ViewCursor::NotAllowed:
+      return [NSCursor operationNotAllowedCursor];
+    case nativeapi::ViewCursor::Inherit:
+    default:
+      return nil;
+  }
+}
+
+void InvalidateWindowCursorRects(NSWindow* window, NSView* view) {
+  if (!window) {
+    return;
+  }
+  if (view && view.window == window) {
+    [window invalidateCursorRectsForView:view];
+  }
+  if (window.contentView && window.contentView != view) {
+    [window invalidateCursorRectsForView:window.contentView];
+  }
+}
+
+}  // namespace
+
+@implementation NativeApiCursorTracker
+
+- (void)cursorUpdate:(NSEvent*)event {
+  (void)event;
+  if (!self.impl || !self.impl->platform || !self.impl->platform->view) {
+    return;
+  }
+  NSView* view = self.impl->platform->view;
+  if (view.hidden || !view.window) {
+    return;
+  }
+  NSCursor* cursor = ToNSCursor(self.impl->EffectiveCursor());
+  if (cursor) {
+    [cursor set];
+  } else {
+    [[NSCursor arrowCursor] set];
+  }
 }
 
 @end
@@ -518,6 +602,7 @@ View::Impl::Platform::Platform(Impl* impl, NSView* view) : impl(impl), view(view
 }
 
 View::Impl::Platform::~Platform() {
+  RemoveCursorTracking();
   RemoveInputMonitor();
   UnhookControl();
   if (frame_observer) {
@@ -749,9 +834,25 @@ void View::Impl::Platform::ApplyVisualProperties() {
   impl->SetNativeOpacity(impl->opacity);
   impl->SetNativeClipToBounds(impl->clip_to_bounds);
   impl->SetNativeHitTestVisible(impl->hit_test_visible);
+  impl->SetNativeCursor(impl->cursor);
   impl->SetNativeShadow(impl->has_shadow, impl->shadow_color, impl->shadow_radius,
                         impl->shadow_offset_x, impl->shadow_offset_y);
   ApplyTransform();
+}
+
+void View::Impl::Platform::RemoveCursorTracking() {
+  if (cursor_tracking_area && view) {
+    [view removeTrackingArea:cursor_tracking_area];
+  }
+  if (cursor_tracker) {
+    cursor_tracker.impl = nullptr;
+  }
+#if !__has_feature(objc_arc)
+  [cursor_tracking_area release];
+  [cursor_tracker release];
+#endif
+  cursor_tracking_area = nil;
+  cursor_tracker = nil;
 }
 
 void View::Impl::Platform::HookControl() {
@@ -802,6 +903,7 @@ void View::Impl::Platform::ReplaceView(NSView* replacement) {
 #endif
     frame_observer = nil;
   }
+  RemoveCursorTracking();
   UnhookControl();
   replacement.frame = view.frame;
   replacement.hidden = view.hidden;
@@ -839,9 +941,11 @@ View::Impl::Impl(View* owner, void* native, bool owned)
 
 View::Impl::~Impl() {
   if (owned && platform && platform->view) {
+    NSWindow* win = platform->view.window;
     ++g_views_being_destroyed;
     [platform->view removeFromSuperview];
     --g_views_being_destroyed;
+    InvalidateWindowCursorRects(win, nil);
   }
   platform.reset();
   native = nullptr;
@@ -968,12 +1072,17 @@ void View::Impl::AddNativeSubview(Impl& child, size_t index) {
   } else {
     [view addSubview:child_view];
   }
+  if (child.cursor != ViewCursor::Inherit) {
+    InvalidateWindowCursorRects(child_view.window, child_view);
+  }
 }
 
 void View::Impl::RemoveNativeSubview(Impl& child) {
   NSView* child_view = child.platform->view;
   if (child_view && child_view.superview == platform->view) {
+    NSWindow* win = child_view.window;
     [child_view removeFromSuperview];
+    InvalidateWindowCursorRects(win, nil);
   }
 }
 
@@ -982,6 +1091,7 @@ void View::Impl::SetNativeVisible(bool is_visible) {
     return;
   }
   platform->view.hidden = !is_visible;
+  InvalidateWindowCursorRects(platform->view.window, platform->view);
 }
 
 void View::Impl::SetNativeEnabled(bool is_enabled) {
@@ -1071,6 +1181,40 @@ void View::Impl::SetNativeHitTestVisible(bool is_hit_test_visible) {
   } else if ([view isKindOfClass:[NativeApiSecureTextField class]]) {
     ((NativeApiSecureTextField*)view).hitTestVisible = is_hit_test_visible ? YES : NO;
   }
+  if (cursor != ViewCursor::Inherit) {
+    InvalidateWindowCursorRects(view.window, view);
+  }
+}
+
+void View::Impl::SetNativeCursor(ViewCursor cursor) {
+  NSView* view = platform->view;
+  if (!view) {
+    return;
+  }
+  NSCursor* ns_cursor = ToNSCursor(cursor);
+  if ([view isKindOfClass:[NativeApiContainerView class]]) {
+    ((NativeApiContainerView*)view).nativeCursor = ns_cursor;
+  } else if ([view isKindOfClass:[NativeApiTextField class]]) {
+    ((NativeApiTextField*)view).nativeCursor = ns_cursor;
+  } else if ([view isKindOfClass:[NativeApiSecureTextField class]]) {
+    ((NativeApiSecureTextField*)view).nativeCursor = ns_cursor;
+  } else {
+    platform->RemoveCursorTracking();
+    if (cursor != ViewCursor::Inherit) {
+      NativeApiCursorTracker* tracker = [[NativeApiCursorTracker alloc] init];
+      tracker.impl = this;
+      NSTrackingAreaOptions options = NSTrackingCursorUpdate | NSTrackingActiveInActiveApp |
+                                      NSTrackingInVisibleRect;
+      NSTrackingArea* area = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+                                                          options:options
+                                                            owner:tracker
+                                                         userInfo:nil];
+      [view addTrackingArea:area];
+      platform->cursor_tracker = tracker;
+      platform->cursor_tracking_area = area;
+    }
+  }
+  InvalidateWindowCursorRects(view.window, view);
 }
 
 void View::Impl::SetNativeInactiveHoverEnabled(bool) {

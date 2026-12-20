@@ -2668,6 +2668,88 @@ void View::Impl::SetNativeTooltip(const std::optional<std::string>& tooltip) {
   }
 }
 
+namespace {
+
+const char* GtkCursorName(ViewCursor cursor) {
+  switch (cursor) {
+    case ViewCursor::Default:
+      return "default";
+    case ViewCursor::Pointer:
+      return "pointer";
+    case ViewCursor::Text:
+      return "text";
+    case ViewCursor::Crosshair:
+      return "crosshair";
+    case ViewCursor::Grab:
+      return "grab";
+    case ViewCursor::Grabbing:
+      return "grabbing";
+    case ViewCursor::ResizeHorizontal:
+      return "ew-resize";
+    case ViewCursor::ResizeVertical:
+      return "ns-resize";
+    case ViewCursor::NotAllowed:
+      return "not-allowed";
+    case ViewCursor::Inherit:
+    default:
+      return nullptr;
+  }
+}
+
+#if !NATIVEAPI_GTK4
+void ApplyGtk3Cursor(GtkWidget* widget, ViewCursor cursor) {
+  if (!widget || !gtk_widget_get_realized(widget)) {
+    return;
+  }
+  GdkWindow* gdk_window = gtk_widget_get_window(widget);
+  if (!gdk_window) {
+    return;
+  }
+  const char* name = GtkCursorName(cursor);
+  if (!name) {
+    gdk_window_set_cursor(gdk_window, nullptr);
+    return;
+  }
+  GdkDisplay* display = gdk_window_get_display(gdk_window);
+  GdkCursor* gdk_cursor = display ? gdk_cursor_new_from_name(display, name) : nullptr;
+  gdk_window_set_cursor(gdk_window, gdk_cursor);
+  if (gdk_cursor) {
+    g_object_unref(gdk_cursor);
+  }
+}
+
+void OnGtk3CursorRealize(GtkWidget* widget, gpointer user_data) {
+  auto* impl = static_cast<ViewInternal::Impl*>(user_data);
+  if (impl) {
+    ApplyGtk3Cursor(widget, impl->cursor);
+  }
+}
+#endif
+
+}  // namespace
+
+void View::Impl::SetNativeCursor(ViewCursor cursor) {
+  if (!platform->widget) {
+    return;
+  }
+#if NATIVEAPI_GTK4
+  const char* name = GtkCursorName(cursor);
+  if (name) {
+    gtk_widget_set_cursor_from_name(platform->widget, name);
+  } else {
+    gtk_widget_set_cursor(platform->widget, nullptr);
+  }
+#else
+  g_signal_handlers_disconnect_by_func(platform->widget,
+                                       reinterpret_cast<gpointer>(OnGtk3CursorRealize), this);
+  if (gtk_widget_get_realized(platform->widget)) {
+    ApplyGtk3Cursor(platform->widget, cursor);
+  } else if (cursor != ViewCursor::Inherit) {
+    g_signal_connect(platform->widget, "realize", G_CALLBACK(OnGtk3CursorRealize), this);
+  }
+#endif
+}
+
 void View::Impl::SetNativeAccessibilityLabel(const std::optional<std::string>& label) {
   GtkWidget* target = platform->FocusWidget();
   if (!target) {

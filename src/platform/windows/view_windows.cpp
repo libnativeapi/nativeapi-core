@@ -1235,6 +1235,44 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
   if (msg == WM_NCHITTEST && !impl->hit_test_visible) {
     return HTTRANSPARENT;
   }
+  if (msg == WM_SETCURSOR && LOWORD(lparam) == HTCLIENT) {
+    const ViewCursor effective = impl->EffectiveCursor();
+    if (effective != ViewCursor::Inherit) {
+      LPCTSTR idc = IDC_ARROW;
+      switch (effective) {
+        case ViewCursor::Default:
+          idc = IDC_ARROW;
+          break;
+        case ViewCursor::Pointer:
+        case ViewCursor::Grab:
+        case ViewCursor::Grabbing:
+          idc = IDC_HAND;
+          break;
+        case ViewCursor::Text:
+          idc = IDC_IBEAM;
+          break;
+        case ViewCursor::Crosshair:
+          idc = IDC_CROSS;
+          break;
+        case ViewCursor::ResizeHorizontal:
+          idc = IDC_SIZEWE;
+          break;
+        case ViewCursor::ResizeVertical:
+          idc = IDC_SIZENS;
+          break;
+        case ViewCursor::NotAllowed:
+          idc = IDC_NO;
+          break;
+        case ViewCursor::Inherit:
+        default:
+          break;
+      }
+      if (HCURSOR hcursor = LoadCursor(nullptr, idc)) {
+        ::SetCursor(hcursor);
+        return TRUE;
+      }
+    }
+  }
 
   // Route mouse wheel to the scrollable ancestor under the cursor even when
   // focus sits on the top-level window or a non-scrollable child control.
@@ -1409,7 +1447,9 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
 }  // namespace
 
 void View::Impl::Platform::UpdateInputSubclass() {
-  const bool need = hwnd && IsWindow(hwnd) && (listening || impl->owned || !impl->hit_test_visible);
+  const bool need = hwnd && IsWindow(hwnd) &&
+                    (listening || impl->owned || !impl->hit_test_visible ||
+                     impl->cursor != ViewCursor::Inherit);
   if (need && !input_subclassed) {
     input_subclassed = SetWindowSubclass(hwnd, InputSubclassProc, kInputSubclassId,
                                          reinterpret_cast<DWORD_PTR>(impl)) != FALSE;
@@ -3243,6 +3283,30 @@ void View::Impl::SetNativeClipToBounds(bool is_clip_to_bounds) {
 void View::Impl::SetNativeHitTestVisible(bool is_hit_test_visible) {
   NATIVEAPI_VIEW_XAML(*this, SetHitTestVisible(is_hit_test_visible))
   platform->UpdateInputSubclass();
+}
+
+void View::Impl::SetNativeCursor(ViewCursor cursor) {
+  NATIVEAPI_VIEW_XAML(*this, SetCursor(cursor))
+  platform->UpdateInputSubclass();
+  HWND hwnd = platform->hwnd;
+  if (!hwnd || !IsWindow(hwnd)) {
+    return;
+  }
+  POINT pt{};
+  if (!GetCursorPos(&pt)) {
+    return;
+  }
+  HWND under = WindowFromPoint(pt);
+  if (!under || !IsWindow(under)) {
+    return;
+  }
+  DWORD under_pid = 0;
+  GetWindowThreadProcessId(under, &under_pid);
+  if (under_pid == GetCurrentProcessId() &&
+      GetAncestor(under, GA_ROOT) == GetAncestor(hwnd, GA_ROOT)) {
+    SendMessageW(under, WM_SETCURSOR, reinterpret_cast<WPARAM>(under),
+                 MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+  }
 }
 
 void View::Impl::SetNativeInactiveHoverEnabled(bool) {}

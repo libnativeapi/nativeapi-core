@@ -960,6 +960,29 @@ std::optional<std::string> View::GetTooltip() const {
   return pimpl_->tooltip;
 }
 
+ViewCursor View::Impl::EffectiveCursor() const {
+  const View::Impl* cur = this;
+  while (cur) {
+    if (cur->cursor != ViewCursor::Inherit) {
+      return cur->cursor;
+    }
+    auto p = cur->parent.lock();
+    cur = p ? p->pimpl_.get() : nullptr;
+  }
+  return ViewCursor::Inherit;
+}
+
+void View::SetCursor(ViewCursor cursor) {
+  if (pimpl_->cursor == cursor)
+    return;
+  pimpl_->cursor = cursor;
+  pimpl_->SetNativeCursor(cursor);
+}
+
+ViewCursor View::GetCursor() const {
+  return pimpl_->cursor;
+}
+
 void View::SetAccessibilityLabel(const std::optional<std::string>& label) {
   if (pimpl_->accessibility_label == label)
     return;

@@ -1266,6 +1266,39 @@ char* native_view_get_tooltip(native_view_t view) {
   }
 }
 
+void native_view_set_cursor(native_view_t view, native_view_cursor_t cursor) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+  if (!self) {
+    return;
+  }
+  try {
+    self->SetCursor(to_cpp_view_cursor(cursor));
+    return;
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_cursor: unexpected exception: " << e.what());
+    return;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_cursor: unexpected exception");
+    return;
+  }
+}
+
+native_view_cursor_t native_view_get_cursor(native_view_t view) {
+  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+  if (!self) {
+    return (native_view_cursor_t)NATIVE_VIEW_CURSOR_INHERIT;
+  }
+  try {
+    return to_c_view_cursor(self->GetCursor());
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_cursor: unexpected exception: " << e.what());
+    return (native_view_cursor_t)NATIVE_VIEW_CURSOR_INHERIT;
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_cursor: unexpected exception");
+    return (native_view_cursor_t)NATIVE_VIEW_CURSOR_INHERIT;
+  }
+}
+
 void native_view_set_accessibility_label(native_view_t view, const char* label) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
   if (!self) {
