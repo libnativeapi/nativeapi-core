@@ -198,7 +198,8 @@ std::string FileDialog::GetSelectedFileName(size_t index) const {
     return index < pimpl_->selected_files.size() ? pimpl_->selected_files[index].name : std::string{};
   if (index >= pimpl_->paths.size())
     return {};
-  return std::filesystem::u8path(pimpl_->paths[index]).filename().u8string();
+  const auto utf8 = std::filesystem::u8path(pimpl_->paths[index]).filename().u8string();
+  return std::string(reinterpret_cast<const char*>(utf8.data()), utf8.size());
 }
 std::string FileDialog::GetSelectedFileMimeType(size_t index) const {
   std::lock_guard<std::mutex> lock(pimpl_->state_mutex);
