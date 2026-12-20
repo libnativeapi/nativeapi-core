@@ -1,6 +1,111 @@
 #pragma once
 
+#include <memory>
+#include <string>
+
+#include "foundation/event.h"
+#include "foundation/event_emitter.h"
+
 namespace nativeapi {
+
+/**
+ * @brief Availability and enabled state of a boolean accessibility preference.
+ *
+ * Distinguishes a preference that is explicitly disabled from one that cannot
+ * be queried on the current platform or environment.
+ */
+enum class AccessibilityPreferenceState {
+  /** The preference cannot be queried on this platform or environment. */
+  Unavailable,
+  /** The preference was queried and is currently disabled. */
+  Disabled,
+  /** The preference was queried and is currently enabled. */
+  Enabled
+};
+
+/**
+ * @brief Snapshot of system display accessibility preferences.
+ *
+ * Boolean preferences use AccessibilityPreferenceState so callers can
+ * distinguish Disabled from Unavailable. Text scale is reported via
+ * has_text_scale together with text_scale (1.0 = 100% baseline scale).
+ */
+struct AccessibilityDisplayPreferences {
+  /** Whether increased contrast / high contrast is enabled. */
+  AccessibilityPreferenceState increase_contrast =
+      AccessibilityPreferenceState::Unavailable;
+  /** Whether reduced transparency is enabled. */
+  AccessibilityPreferenceState reduce_transparency =
+      AccessibilityPreferenceState::Unavailable;
+  /** Whether reduced motion / disabled animations is enabled. */
+  AccessibilityPreferenceState reduce_motion =
+      AccessibilityPreferenceState::Unavailable;
+  /** Whether text_scale was successfully queried from the system. */
+  bool has_text_scale = false;
+  /** System text scale multiplier (1.0 = 100%), or 0.0 when has_text_scale is false. */
+  double text_scale = 0.0;
+};
+
+/**
+ * @brief Base class for accessibility manager events.
+ */
+class AccessibilityEvent : public Event {
+ public:
+  AccessibilityEvent() = default;
+  virtual ~AccessibilityEvent() = default;
+  std::string GetTypeName() const override { return "AccessibilityEvent"; }
+};
+
+/**
+ * @brief Event emitted when system display accessibility preferences change.
+ *
+ * Delivered on the main/UI thread in listener registration order. Multiple
+ * observers can subscribe and independently unsubscribe through
+ * AccessibilityManager::AddListener() and AccessibilityManager::RemoveListener().
+ */
+class AccessibilityDisplayPreferencesChangedEvent : public AccessibilityEvent {
+ public:
+  explicit AccessibilityDisplayPreferencesChangedEvent(
+      AccessibilityDisplayPreferences preferences)
+      : preferences_(preferences) {}
+
+  /**
+   * @brief Gets the updated snapshot of display accessibility preferences.
+   * @return Current AccessibilityDisplayPreferences snapshot.
+   */
+  AccessibilityDisplayPreferences GetPreferences() const { return preferences_; }
+
+  std::string GetTypeName() const override {
+    return "AccessibilityDisplayPreferencesChangedEvent";
+  }
+
+ private:
+  AccessibilityDisplayPreferences preferences_;
+};
+
+/**
+ * @brief Priority level for an accessibility announcement.
+ *
+ * Controls how assistive technologies schedule spoken or braille output
+ * relative to ongoing speech.
+ */
+enum class AccessibilityAnnouncementPriority {
+  /**
+   * Normal (polite) priority; queued after current speech where supported.
+   * - macOS: NSAccessibilityPriorityMedium
+   * - Windows: NotificationProcessing_All
+   * - Linux: GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM (GTK 4.14+)
+   */
+  Normal,
+
+  /**
+   * High (assertive) priority; interrupts current speech where supported.
+   * - macOS: NSAccessibilityPriorityHigh
+   * - Windows: NotificationProcessing_ImportantMostRecent
+   * - Linux: GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_HIGH (GTK 4.14+)
+   */
+  High
+};
 
 /**
  * @class AccessibilityManager
@@ -32,7 +137,7 @@ namespace nativeapi {
  * - OpenHarmony: ⚠️ Queries enabled system accessibility extensions; Enable is
  *   unavailable to normal applications and is a no-op.
  */
-class AccessibilityManager {
+class AccessibilityManager : public EventEmitter<AccessibilityEvent> {
  public:
   /**
    * @brief Gets the singleton instance of AccessibilityManager
@@ -52,6 +157,12 @@ class AccessibilityManager {
    * shutdown.
    */
   virtual ~AccessibilityManager();
+
+  // Delete copy and move operations to prevent copies
+  AccessibilityManager(const AccessibilityManager&) = delete;
+  AccessibilityManager& operator=(const AccessibilityManager&) = delete;
+  AccessibilityManager(AccessibilityManager&&) = delete;
+  AccessibilityManager& operator=(AccessibilityManager&&) = delete;
 
   /**
    * @brief Enables system accessibility features
@@ -83,9 +194,91 @@ class AccessibilityManager {
    */
   bool IsEnabled();
 
-  // Delete copy constructor and assignment operator to prevent copies
-  AccessibilityManager(const AccessibilityManager&) = delete;
-  AccessibilityManager& operator=(const AccessibilityManager&) = delete;
+  /**
+   * @brief Checks whether reading system display accessibility preferences is
+   * supported on this platform and environment.
+   * @return true if at least one display accessibility preference can be
+   *         queried on the current platform; false otherwise.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Reads NSWorkspace accessibility display properties and observes NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
+   * - Windows: ✅ Fully supported - Reads SystemParametersInfo (High Contrast, Client Area Animation) and registry settings (EnableTransparency, TextScaleFactor) with registry change notifications
+   * - Linux: ⚠️ Conditional - Reads and observes GNOME GSettings (high-contrast, enable-animations, text-scaling-factor) with GtkSettings fallback
+   * - Android: ❌ Not applicable - Always returns false
+   * - iOS: ❌ Not applicable - Always returns false
+   * - OpenHarmony: ❌ Not applicable - Always returns false
+   */
+  static bool IsDisplayPreferencesSupported();
+
+  /**
+   * @brief Reads the current system display accessibility preferences.
+   * @return Snapshot of increase_contrast, reduce_transparency, reduce_motion,
+   *         and text_scale. Fields that cannot be queried on the current
+   *         platform report AccessibilityPreferenceState::Unavailable (or
+   *         has_text_scale = false with text_scale = 0.0).
+   *
+   * Subscribe to AccessibilityDisplayPreferencesChangedEvent via AddListener()
+   * to observe live changes. Notifications are delivered on the main/UI thread
+   * in listener registration order and can be independently unsubscribed via
+   * RemoveListener().
+   *
+   * @see IsDisplayPreferencesSupported() for platform availability.
+   */
+  AccessibilityDisplayPreferences GetDisplayPreferences() const;
+
+  /**
+   * @brief Checks whether accessibility announcements are supported on this
+   * platform and backend.
+   * @return true if Announce() can dispatch announcements on the current
+   * platform/backend; false otherwise.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Uses AppKit NSAccessibilityAnnouncementRequestedNotification
+   * - Windows: ✅ Fully supported - Uses UI Automation UiaRaiseNotificationEvent (Windows 10 1709+)
+   * - Linux: ⚠️ Conditional - Uses gtk_accessible_announce on GTK 4.14+ (or ATK notification signal on GTK 3)
+   * - Android: ❌ Not applicable - Always returns false
+   * - iOS: ❌ Not applicable - Always returns false
+   * - OpenHarmony: ❌ Not applicable - Always returns false
+   */
+  static bool IsAnnouncementSupported();
+
+  /**
+   * @brief Posts a text announcement to active assistive technologies without
+   * moving input focus.
+   *
+   * Use this method for transient status updates such as save confirmation,
+   * copy feedback, or urgent validation errors.
+   *
+   * @param message Non-empty UTF-8 text to announce. Empty strings are rejected
+   *                and return false.
+   * @param priority Scheduling priority relative to ongoing speech. Defaults to
+   *                 AccessibilityAnnouncementPriority::Normal.
+   * @return true if the announcement was accepted and dispatched to the
+   *         platform accessibility subsystem; false if @p message is empty,
+   *         announcements are unsupported on the current platform/backend, or
+   *         no accessible host window is available to dispatch from.
+   *
+   * When no assistive technology (such as VoiceOver, Narrator, or Orca) is
+   * currently active, supported backends silently ignore the dispatched
+   * announcement without moving focus or blocking, and Announce() still returns
+   * true. Callers that want to degrade when no assistive technology is active
+   * can combine this with IsEnabled() and IsAnnouncementSupported().
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Posts NSAccessibilityAnnouncementRequestedNotification on the main thread (Normal -> Medium, High -> High) without moving focus
+   * - Windows: ✅ Fully supported - Raises a UI Automation notification event on an existing process window (Normal -> All, High -> ImportantMostRecent); returns false if no process window exists or UIA notifications are unavailable
+   * - Linux: ⚠️ Conditional - Calls gtk_accessible_announce on GTK 4.14+ (Normal -> Medium, High -> High) or emits ATK notification on GTK 3 for an existing top-level window; returns false if unavailable or no window exists
+   * - Android: ❌ Not applicable - Always returns false
+   * - iOS: ❌ Not applicable - Always returns false
+   * - OpenHarmony: ❌ Not applicable - Always returns false
+   */
+  bool Announce(const std::string& message,
+                AccessibilityAnnouncementPriority priority =
+                    AccessibilityAnnouncementPriority::Normal);
+
+ protected:
+  void StartEventListening() override;
+  void StopEventListening() override;
 
  private:
   /**
@@ -95,6 +288,9 @@ class AccessibilityManager {
    * private to prevent direct instantiation - use GetInstance() instead.
    */
   AccessibilityManager();
+
+  class Impl;
+  std::unique_ptr<Impl> pimpl_;
 
   /**
    * @brief Internal flag tracking accessibility state

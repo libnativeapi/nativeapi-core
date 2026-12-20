@@ -15,7 +15,7 @@ if(WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
   add_test(NAME wasi_clipboard_test COMMAND wasi_clipboard_test)
 
   # These tests exercise shared arithmetic without desktop APIs or threads.
-  foreach(test window_shape view_layout screen_layout positioning_strategy ohos_window_mask window_shadow_blur)
+  foreach(test window_shape view_layout screen_layout positioning_strategy ohos_window_mask window_shadow_blur menu_backend_support)
     add_executable(${test}_test ${test}_test.cpp)
     target_link_libraries(${test}_test PRIVATE nativeapi)
     add_test(NAME ${test}_test COMMAND ${test}_test)
@@ -61,6 +61,10 @@ add_executable(window_shape_test window_shape_test.cpp)
 target_link_libraries(window_shape_test PRIVATE nativeapi)
 add_test(NAME window_shape_test COMMAND window_shape_test)
 
+add_executable(menu_backend_support_test menu_backend_support_test.cpp)
+target_link_libraries(menu_backend_support_test PRIVATE nativeapi)
+add_test(NAME menu_backend_support_test COMMAND menu_backend_support_test)
+
 # SDK-independent polygon/raster math; no window/input or OHOS headers required.
 add_executable(ohos_window_mask_test ohos_window_mask_test.cpp)
 target_link_libraries(ohos_window_mask_test PRIVATE nativeapi)
@@ -88,6 +92,16 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NA
   endif()
   add_test(NAME view_api_test COMMAND view_api_test)
   set_tests_properties(view_api_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
+
+  add_executable(font_manager_test font_manager_test.cpp)
+  target_link_libraries(font_manager_test PRIVATE nativeapi)
+  add_test(NAME font_manager_test COMMAND font_manager_test)
+  set_tests_properties(font_manager_test PROPERTIES TIMEOUT 20)
+
+  add_executable(system_typography_test system_typography_test.cpp)
+  target_link_libraries(system_typography_test PRIVATE nativeapi)
+  add_test(NAME system_typography_test COMMAND system_typography_test)
+  set_tests_properties(system_typography_test PROPERTIES TIMEOUT 20)
 
   add_executable(window_geometry_test window_geometry_test.cpp)
   target_link_libraries(window_geometry_test PRIVATE nativeapi)
@@ -309,6 +323,16 @@ if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   add_executable(window_shape_macos_test window_shape_macos_test.mm)
   target_link_libraries(window_shape_macos_test PRIVATE nativeapi)
   add_test(NAME window_shape_macos_test COMMAND window_shape_macos_test)
+  add_executable(accessibility_display_preferences_macos_test
+                 accessibility_display_preferences_macos_test.mm)
+  target_link_libraries(accessibility_display_preferences_macos_test PRIVATE nativeapi)
+  add_test(NAME accessibility_display_preferences_macos_test
+           COMMAND accessibility_display_preferences_macos_test)
+  set_tests_properties(accessibility_display_preferences_macos_test PROPERTIES TIMEOUT 10)
+  add_executable(accessibility_announcement_macos_test accessibility_announcement_macos_test.mm)
+  target_link_libraries(accessibility_announcement_macos_test PRIVATE nativeapi)
+  add_test(NAME accessibility_announcement_macos_test COMMAND accessibility_announcement_macos_test)
+  set_tests_properties(accessibility_announcement_macos_test PROPERTIES TIMEOUT 10)
 endif()
 
 # Links the full library because EventEmitter now routes async delivery through
@@ -661,6 +685,13 @@ endif()
 add_executable(clipboard_validation_test clipboard_validation_test.cpp)
 target_link_libraries(clipboard_validation_test PRIVATE nativeapi)
 add_test(NAME clipboard_validation_test COMMAND clipboard_validation_test)
+
+if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS"))
+  add_executable(clipboard_scope_test clipboard_scope_test.cpp)
+  target_link_libraries(clipboard_scope_test PRIVATE nativeapi)
+  add_test(NAME clipboard_scope_test COMMAND clipboard_scope_test)
+  set_tests_properties(clipboard_scope_test PROPERTIES TIMEOUT 20)
+endif()
 
 if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   # Manually run: snapshots and restores every native pasteboard item/type.

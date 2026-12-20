@@ -8,6 +8,9 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
+#include <mutex>
+#include <unordered_map>
 #include <utility>
 
 namespace nativeapi {
@@ -44,7 +47,47 @@ class Clipboard::Impl {
   std::unique_ptr<Platform> platform;
 };
 
+class ClipboardScope::Impl {
+ public:
+  Impl();
+  ~Impl();
+  static std::unique_ptr<Impl> CreateUnique();
+  static std::unique_ptr<Impl> FromName(const std::string& name);
+
+  void AttachOwner(ClipboardScope* scope) { owner = scope; }
+  std::string GetName() const;
+  bool IsUnique() const;
+  bool IsReleased() const;
+  void Release();
+
+  void Read(unsigned mask, std::function<void(bool, ClipboardData)> callback);
+  void ReadCustomFormatBase64(const std::string& format,
+                              std::function<void(bool, std::optional<std::string>)> callback);
+  bool Write(const ClipboardData& data);
+  bool WriteCustomFormatBase64(const std::string& format, const std::string& base64_data);
+  int64_t GetChangeCount() const;
+  bool IsConcealed() const;
+  bool HasFormat(ClipboardReadFormat format) const;
+  bool HasCustomFormat(const std::string& format) const;
+  bool Start();
+  void Stop();
+  void Changed() {
+    if (owner)
+      owner->EmitAsync<ClipboardChangedEvent>();
+  }
+
+  ClipboardScope* owner = nullptr;
+  bool monitoring = false;
+  struct Platform;
+  std::unique_ptr<Platform> platform;
+};
+
 namespace clipboard_internal {
+
+constexpr unsigned FormatBit(ClipboardReadFormat format) {
+  return 1u << static_cast<unsigned>(format);
+}
+constexpr unsigned kAllFormats = 62;
 
 // Validate Unicode scalar values, rejecting overlong encodings and embedded NUL.
 inline bool ValidString(const std::string& text) {
@@ -136,6 +179,45 @@ inline std::vector<unsigned char> DecodeBase64(const std::string& input) {
   }
   return result;
 }
+
+// In-process isolated clipboard store used by desktop platforms (Windows, Linux)
+// whose native clipboard API does not expose named system pasteboards.
+struct MemoryScopeStore {
+  mutable std::mutex mutex;
+  ClipboardData data;
+  std::map<std::string, std::string> custom_formats;
+  int64_t change_count = 0;
+  std::vector<std::pair<void*, std::function<void()>>> listeners;
+};
+
+struct MemoryScopeState {
+  std::string name;
+  bool is_unique = false;
+  bool released = false;
+  std::shared_ptr<MemoryScopeStore> store;
+};
+
+std::unique_ptr<MemoryScopeState> CreateUniqueMemoryScope();
+std::unique_ptr<MemoryScopeState> OpenNamedMemoryScope(const std::string& name);
+void ReleaseMemoryScope(MemoryScopeState* state, void* listener_token);
+void ReadMemoryScope(MemoryScopeState* state,
+                     unsigned mask,
+                     std::function<void(bool, ClipboardData)> callback);
+void ReadMemoryScopeCustomFormatBase64(
+    MemoryScopeState* state,
+    const std::string& format,
+    std::function<void(bool, std::optional<std::string>)> callback);
+bool WriteMemoryScope(MemoryScopeState* state, const ClipboardData& data);
+bool WriteMemoryScopeCustomFormatBase64(MemoryScopeState* state,
+                                        const std::string& format,
+                                        const std::string& base64_data);
+int64_t GetMemoryScopeChangeCount(const MemoryScopeState* state);
+bool HasMemoryScopeFormat(const MemoryScopeState* state, ClipboardReadFormat format);
+bool HasMemoryScopeCustomFormat(const MemoryScopeState* state, const std::string& format);
+bool StartMemoryScopeMonitoring(MemoryScopeState* state,
+                                void* listener_token,
+                                std::function<void()> on_changed);
+void StopMemoryScopeMonitoring(MemoryScopeState* state, void* listener_token);
 
 }  // namespace clipboard_internal
 }  // namespace nativeapi

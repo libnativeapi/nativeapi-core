@@ -34,5 +34,7 @@ int wasi_c_smoke_test(void) {
   int write_called = 0;
   native_clipboard_write_text_async("hello", write_text_callback, &write_called, NULL);
   return ok && called && write_called && !native_clipboard_is_supported() &&
-         !native_tray_manager_is_supported();
+         !native_tray_manager_is_supported() &&
+         !native_menu_is_backend_supported(NATIVE_MENU_BACKEND_NATIVE) &&
+         !native_menu_is_backend_supported(NATIVE_MENU_BACKEND_WIN_UI3);
 }
