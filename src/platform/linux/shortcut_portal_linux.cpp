@@ -100,6 +100,8 @@ struct ShortcutPortalLinux::State : std::enable_shared_from_this<State> {
   std::string application_id;
   std::string active_session_path;
   guint active_session_sub = 0;
+  // Approved IDs in registration order, independent of later local removals.
+  std::vector<ShortcutId> bound_ids;
   std::shared_ptr<SyncOp> sync;
   bool sync_scheduled = false;
   uint64_t next_order = 1;
@@ -303,6 +305,7 @@ struct ShortcutPortalLinux::State : std::enable_shared_from_this<State> {
 
   void CloseActiveSession() {
     Unsubscribe(active_session_sub);
+    bound_ids.clear();
     if (!active_session_path.empty()) {
       IgnoreClose(connection, active_session_path, kSession);
       active_session_path.clear();
@@ -405,6 +408,7 @@ struct ShortcutPortalLinux::State : std::enable_shared_from_this<State> {
 
   void OnActiveSessionClosed(const std::string& reason) {
     Unsubscribe(active_session_sub);
+    bound_ids.clear();
     active_session_path.clear();
     std::vector<std::shared_ptr<Entry>> active_list;
     {
@@ -443,25 +447,23 @@ struct ShortcutPortalLinux::State : std::enable_shared_from_this<State> {
     }
   }
 
-  void ScheduleSync() {
-    if (stopping.load() || sync_scheduled || sync) return;
+  bool NeedsSync() {
     PruneCancelledPending();
-    auto live = SnapshotLiveEntries();
+    const auto live = SnapshotLiveEntries();
     if (live.empty()) {
       MaybeCleanupConnection();
-      return;
+      return false;
     }
-    bool has_pending = false;
-    bool has_active = false;
-    for (const auto& entry : live) {
-      if (entry->active.load())
-        has_active = true;
-      else
-        has_pending = true;
-    }
-    if (!has_pending && (!has_active || !active_session_path.empty())) {
-      return;
-    }
+    // A session cannot drop individual grabs. Rebind on removals as well as
+    // additions, even if all surviving entries are already locally active.
+    return !std::equal(live.begin(), live.end(), bound_ids.begin(), bound_ids.end(),
+                       [](const auto& entry, ShortcutId id) {
+                         return entry->shortcut->GetId() == id;
+                       });
+  }
+
+  void ScheduleSync() {
+    if (stopping.load() || sync_scheduled || sync || !NeedsSync()) return;
     sync_scheduled = true;
     // Lower priority than Request/Cancel/Unregister posts so burst
     // registrations queued in the same tick coalesce into one BindShortcuts.
@@ -474,24 +476,7 @@ struct ShortcutPortalLinux::State : std::enable_shared_from_this<State> {
   }
 
   void RunSync() {
-    if (stopping.load() || sync) return;
-    PruneCancelledPending();
-    auto live = SnapshotLiveEntries();
-    if (live.empty()) {
-      MaybeCleanupConnection();
-      return;
-    }
-    bool has_pending = false;
-    bool has_active = false;
-    for (const auto& entry : live) {
-      if (entry->active.load())
-        has_active = true;
-      else
-        has_pending = true;
-    }
-    if (!has_pending && (!has_active || !active_session_path.empty())) {
-      return;
-    }
+    if (stopping.load() || sync || !NeedsSync()) return;
     if (conn_state == ConnState::Disconnected) {
       Connect();
       return;
@@ -914,11 +899,13 @@ struct ShortcutPortalLinux::State : std::enable_shared_from_this<State> {
             std::lock_guard<std::mutex> lock(self.mutex);
             for (const auto& entry : current->batch) {
               const ShortcutId id = entry->shortcut->GetId();
+              // The portal can approve a key removed while the response was in flight.
+              const auto found = approved.find(entry->shortcut->GetRegistrationKey());
+              if (found != approved.end()) self.bound_ids.push_back(id);
               auto it = self.entries.find(id);
               if (it == self.entries.end() || it->second != entry || entry->dead) {
                 continue;
               }
-              const auto found = approved.find(entry->shortcut->GetRegistrationKey());
               const bool was_active = entry->active.load();
               if (found == approved.end()) {
                 if (was_active) {
@@ -1067,18 +1054,7 @@ struct ShortcutPortalLinux::State : std::enable_shared_from_this<State> {
       entries.erase(it);
     }
     Finish(entry, false, "Registration cancelled");
-    if (!HasLiveEntries()) {
-      TeardownConnection();
-      return;
-    }
-    if (sync && sync->bind_sent) {
-      const bool in_batch =
-          std::find(sync->batch.begin(), sync->batch.end(), entry) != sync->batch.end();
-      if (in_batch) {
-        AbortSync();
-        ScheduleSync();
-      }
-    }
+    OnUnregistered(entry);
   }
 
   void OnUnregistered(const std::shared_ptr<Entry>& entry) {
@@ -1086,14 +1062,11 @@ struct ShortcutPortalLinux::State : std::enable_shared_from_this<State> {
       TeardownConnection();
       return;
     }
-    if (sync && sync->bind_sent) {
-      const bool in_batch =
-          std::find(sync->batch.begin(), sync->batch.end(), entry) != sync->batch.end();
-      if (in_batch) {
-        AbortSync();
-        ScheduleSync();
-      }
+    if (sync && sync->bind_sent &&
+        std::find(sync->batch.begin(), sync->batch.end(), entry) != sync->batch.end()) {
+      AbortSync();
     }
+    ScheduleSync();
   }
 };
 

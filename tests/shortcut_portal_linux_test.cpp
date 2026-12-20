@@ -528,32 +528,29 @@ int main() {
     std::cout << "PASS: burst multi-shortcut coalescing and routing" << std::endl;
 
     // 2. Sequential await-style registration accumulates the full set without overwriting.
-    std::atomic<int> seq_callbacks[3]{};
-    const char* seq_keys[3] = {"seq_one", "seq_two", "seq_three"};
-    const char* seq_accels[3] = {"Ctrl+Shift+1", "Ctrl+Shift+2", "Ctrl+Shift+3"};
-    nativeapi::ShortcutId seq_ids[3]{};
+    std::atomic<int> seq_callbacks[5]{};
+    const int keysyms[] = {112, 65363, 65361, 65362, 65364};
+    std::vector<std::string> seq_keys;
+    nativeapi::ShortcutId seq_ids[5]{};
     server.max_concurrent_sessions.store(0);
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 5; ++i) {
       const int prev_binds = server.bind_count.load();
       const int prev_reg = registered.load();
       nativeapi::ShortcutOptions opt;
-      opt.accelerator = seq_accels[i];
-      opt.description = std::string("Seq ") + seq_keys[i];
+      opt.accelerator = "Alt+Ctrl+NativeKey" + std::to_string(keysyms[i]);
+      opt.description = burst_keys[i];
       opt.callback = [&seq_callbacks, i] { ++seq_callbacks[i]; };
-      seq_ids[i] = manager.RequestRegistration(opt, seq_keys[i]);
+      seq_keys.push_back("hotkey_manager:" + opt.accelerator);
+      seq_ids[i] = manager.RequestRegistration(opt, seq_keys.back());
       assert(seq_ids[i] != 0);
       Wait([&] { return server.bind_count.load() == prev_binds + 1; });
       assert(server.max_concurrent_sessions.load() == 1);
-      const auto sent = server.LastBindKeys();
-      assert(sent.size() == static_cast<size_t>(i + 1));
-      for (int j = 0; j <= i; ++j) assert(sent[j] == seq_keys[j]);
+      assert(server.LastBindKeys() == seq_keys);
       server.ApproveAll();
       Wait([&] { return registered.load() == prev_reg + 1; });
+      assert(server.PersistedKeys() == seq_keys);
     }
-    const auto persisted = server.PersistedKeys();
-    assert(persisted.size() == 3 && persisted[0] == "seq_one" && persisted[1] == "seq_two" &&
-           persisted[2] == "seq_three");
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 5; ++i) {
       server.Activate(false, true, seq_keys[i]);
       Wait([&] { return seq_callbacks[i].load() == 1; });
     }
@@ -570,16 +567,17 @@ int main() {
       auto denied_id = manager.RequestRegistration(opt, "seq_denied");
       assert(denied_id != 0);
       Wait([&] { return rejected.load() == prev_rejected + 1; });
-      // Recovery rebind for the 3 existing shortcuts must be issued automatically.
+      // Recovery rebind for the 5 existing shortcuts must be issued automatically.
       Wait([&] { return server.bind_count.load() == prev_binds + 2; });
-      assert(server.LastBindKeys().size() == 3);
+      assert(server.LastBindKeys() == seq_keys);
       server.ApproveAll();
-      Wait([&] { return server.PersistedKeys().size() == 3; });
-      server.Activate(false, true, "seq_one");
+      Wait([&] { return server.PersistedKeys() == seq_keys; });
+      server.Activate(false, true, seq_keys[0]);
       Wait([&] { return seq_callbacks[0].load() == 2; });
     }
     std::cout << "PASS: denied addition preserves and recovers active shortcuts" << std::endl;
 
+    std::atomic<int> ok_cb{0};
     // 4. Partial approval approves granted keys and rejects only omitted ones.
     {
       const int prev_reg = registered.load();
@@ -589,7 +587,6 @@ int main() {
       nativeapi::ShortcutOptions opt_ok;
       opt_ok.accelerator = "Ctrl+Shift+5";
       opt_ok.description = "Partial ok";
-      std::atomic<int> ok_cb{0};
       opt_ok.callback = [&] { ++ok_cb; };
       nativeapi::ShortcutOptions opt_no;
       opt_no.accelerator = "Ctrl+Shift+6";
@@ -607,21 +604,47 @@ int main() {
     }
     std::cout << "PASS: partial approval updates active set accurately" << std::endl;
 
-    // 5. Unregistering one shortcut keeps remaining shortcuts active without re-prompting;
-    //    unregistering the rest closes the session cleanly.
+    // 5. Removing one key must release its desktop grab and preserve the others.
     {
       const int binds_before = server.bind_count.load();
+      const int closes_before = server.explicit_session_closes.load();
+      const int reg_before = registered.load();
       assert(manager.Unregister(seq_ids[0]));
-      assert(server.bind_count.load() == binds_before);
-      server.Activate(false, true, "seq_one");
-      std::this_thread::sleep_for(std::chrono::milliseconds(40));
-      assert(seq_callbacks[0].load() == 2);  // No longer fires after Unregister.
-      server.Activate(false, true, "seq_two");
-      Wait([&] { return seq_callbacks[1].load() == 2; });
+      assert(!manager.Get(seq_ids[0]));
+      Wait([&] { return server.bind_count.load() == binds_before + 1; });
+      assert(server.explicit_session_closes.load() == closes_before + 1);
+      assert(server.sessions_count.load() == 1 && server.max_concurrent_sessions.load() == 1);
+      std::vector<std::string> remaining(seq_keys.begin() + 1, seq_keys.end());
+      remaining.push_back("partial_ok");
+      assert(server.LastBindKeys() == remaining);
+      server.ApproveAll();
+      Wait([&] { return server.PersistedKeys() == remaining; });
+      for (int i = 1; i < 5; ++i) {
+        assert(manager.Get(seq_ids[i]));
+        server.Activate(false, true, seq_keys[i]);
+        Wait([&] { return seq_callbacks[i].load() == 2; });
+      }
+      server.Activate(false, true, "partial_ok");
+      Wait([&] { return ok_cb.load() == 2; });
+      assert(registered.load() == reg_before);
+
+      // Remove another key while a replacement BindShortcuts is awaiting approval.
+      assert(manager.Unregister(seq_ids[1]));
+      Wait([&] { return server.bind_count.load() == binds_before + 2; });
+      assert(manager.Unregister(seq_ids[2]));
+      Wait([&] { return server.bind_count.load() == binds_before + 3; });
+      assert(server.explicit_session_closes.load() == closes_before + 3);
+      assert(server.sessions_count.load() == 1 && server.max_concurrent_sessions.load() == 1);
+      remaining.erase(remaining.begin(), remaining.begin() + 2);
+      assert(server.LastBindKeys() == remaining);
+      server.ApproveAll();
+      Wait([&] { return server.PersistedKeys() == remaining; });
+      server.Activate(false, true, seq_keys[3]);
+      Wait([&] { return seq_callbacks[3].load() == 3; });
       assert(manager.UnregisterAll() == 3);
       Wait([&] { return server.sessions_count.load() == 0; });
     }
-    std::cout << "PASS: partial unregister keeps siblings active and final cleanup closes session"
+    std::cout << "PASS: partial unregister releases the removed key and rebinds only siblings"
               << std::endl;
 
     manager.RemoveListener(listener);
