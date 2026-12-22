@@ -73,6 +73,27 @@ class VirtualListTeardownSlotEvent : public ViewEvent {
 };
 
 /**
+ * @brief Event emitted when a VirtualList's scroll offset changes.
+ */
+class VirtualListScrolledEvent : public ViewEvent {
+ public:
+  VirtualListScrolledEvent(ViewId view_id, double offset_x, double offset_y)
+      : ViewEvent(view_id), offset_x_(offset_x), offset_y_(offset_y) {}
+
+  /** @brief Gets the horizontal scroll offset in logical points. */
+  double GetOffsetX() const { return offset_x_; }
+
+  /** @brief Gets the vertical scroll offset in logical points. */
+  double GetOffsetY() const { return offset_y_; }
+
+  std::string GetTypeName() const override { return "VirtualListScrolledEvent"; }
+
+ private:
+  double offset_x_;
+  double offset_y_;
+};
+
+/**
  * @brief A pull-based, viewport-virtualized scrolling list subclassing View.
  *
  * VirtualList maintains only `O(viewport)` live slots regardless of total item
@@ -192,6 +213,42 @@ class VirtualList : public View {
   void SetSlotExtent(int64_t slot_id, double extent);
 
   /**
+   * @brief Returns the current visual frame of an active slot relative to the
+   *        VirtualList viewport's top-left corner in logical points.
+   *
+   * The returned origin already accounts for the list's current scroll offset.
+   * Returns an empty zero rectangle (`{0, 0, 0, 0}`) when `slot_id` is not
+   * currently active or has not been laid out yet.
+   *
+   * @param slot_id Identifier of an active bound slot.
+   * @return Viewport-relative frame in logical points, or `{0, 0, 0, 0}` if unavailable.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Derived from live AppKit scroll offset and row layout.
+   * - Windows: ✅ Fully supported - Live WinUI 3 visual transform relative to ScrollViewer (or Win32 viewport frame).
+   * - Linux: ✅ Fully supported - Live GTK 4 widget bounds relative to GtkScrolledWindow (or GTK 3 adjustment-relative frame).
+   * - Android: ❌ Not applicable - Always returns `{0, 0, 0, 0}`.
+   * - iOS: ❌ Not applicable - Always returns `{0, 0, 0, 0}`.
+   * - OpenHarmony: ❌ Not applicable - Always returns `{0, 0, 0, 0}`.
+   */
+  Rectangle GetSlotFrame(int64_t slot_id) const;
+
+  /**
+   * @brief Gets the current scroll offset from the content top-left in logical points.
+   *
+   * @return Current scroll offset (`x >= 0`, `y >= 0`) in logical points.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Live `NSScrollView` document visible rect origin.
+   * - Windows: ✅ Fully supported - Live WinUI 3 `ScrollViewer` offset (or Win32 scroll offset).
+   * - Linux: ✅ Fully supported - Live GTK `GtkScrolledWindow` adjustment values.
+   * - Android: ❌ Not applicable - Returns `{0, 0}`.
+   * - iOS: ❌ Not applicable - Returns `{0, 0}`.
+   * - OpenHarmony: ❌ Not applicable - Returns `{0, 0}`.
+   */
+  Point GetScrollOffset() const;
+
+  /**
    * @brief Scrolls the viewport so that the item at `index` is brought into view.
    *
    * Out-of-range indices are clamped to `[0, GetItemCount() - 1]`.
@@ -227,6 +284,16 @@ class VirtualList : public View {
    */
   void SetTeardownSlotHandler(std::optional<std::function<void(int64_t)>> handler);
 
+  /**
+   * @brief Sets or clears the handler invoked when the list's scroll offset changes.
+   *
+   * @param handler Callback receiving `(offset_x, offset_y)` in logical points,
+   *                or `std::nullopt` to clear.
+   *
+   * @see GetScrollOffset() for platform availability.
+   */
+  void SetScrolledHandler(std::optional<std::function<void(double, double)>> handler);
+
  private:
   struct SlotRecord {
     int64_t slot_id = 0;
@@ -242,6 +309,9 @@ class VirtualList : public View {
     double spacing = 0.0;
     double estimated_extent = 44.0;
     double scroll_offset = 0.0;
+    Point scroll_offset_point{0.0, 0.0};
+    Point last_notified_scroll_offset{0.0, 0.0};
+    bool has_notified_scroll = false;
     double viewport_main = 0.0;
     double viewport_cross = 0.0;
 
@@ -253,6 +323,7 @@ class VirtualList : public View {
     std::optional<std::function<void(int64_t, int)>> bind_handler;
     std::optional<std::function<void(int64_t)>> recycle_handler;
     std::optional<std::function<void(int64_t)>> teardown_handler;
+    std::optional<std::function<void(double, double)>> scrolled_handler;
 
     void* platform_data = nullptr;
   };
@@ -265,6 +336,7 @@ class VirtualList : public View {
   void NotifyBindSlot(int64_t slot_id, int row_index);
   void NotifyRecycleSlot(int64_t slot_id);
   void NotifyTeardownSlot(int64_t slot_id);
+  void NotifyScrolled(double offset_x, double offset_y);
 
   /// Updates the active viewport window `[first, last]` + overscan, recycling
   /// off-screen slots, binding newly visible rows, and positioning slot views.
@@ -279,6 +351,8 @@ class VirtualList : public View {
   void NativeDetachSlotView(int64_t slot_id, const std::shared_ptr<View>& content_view);
   void NativePositionSlotView(int64_t slot_id, Rectangle frame, bool visible);
   void NativeScrollToIndex(int index, double target_offset, bool animated);
+  Point NativeGetScrollOffset() const;
+  Rectangle NativeGetSlotFrame(int64_t slot_id) const;
 
   std::unique_ptr<State> state_;
 };

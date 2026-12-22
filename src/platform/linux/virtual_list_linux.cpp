@@ -32,6 +32,7 @@ struct VirtualListLinuxHost {
   bool needs_resync = false;
   std::unordered_map<int64_t, GtkWidget*> slot_containers;
   void (*viewport_fn)(VirtualList*) = nullptr;
+  void (*scroll_notify_fn)(VirtualList*, double, double) = nullptr;
 };
 
 bool IsWidgetAllocated(GtkWidget* widget) {
@@ -162,6 +163,11 @@ void OnViewportChanged(gpointer, gpointer user_data) {
   if (!host || !host->owner || !host->viewport_fn) {
     return;
   }
+  if (host->scroll_notify_fn) {
+    const double ox = host->hadj ? std::max(0.0, gtk_adjustment_get_value(host->hadj)) : 0.0;
+    const double oy = host->vadj ? std::max(0.0, gtk_adjustment_get_value(host->vadj)) : 0.0;
+    host->scroll_notify_fn(host->owner, ox, oy);
+  }
 #if NATIVEAPI_GTK4
   // GtkViewport::size_allocate may adjust scroll values synchronously during
   // allocation; defer slot creation/repositioning out of GTK 4's allocate pass.
@@ -241,6 +247,11 @@ void VirtualList::AttachNativeList() {
 #endif
   host->vadj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(host->scrolled));
   host->hadj = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(host->scrolled));
+  host->scroll_notify_fn = [](VirtualList* self, double ox, double oy) {
+    if (self) {
+      self->NotifyScrolled(ox, oy);
+    }
+  };
   host->viewport_fn = [](VirtualList* self) {
     if (!self || !self->state_) {
       return;
@@ -532,6 +543,49 @@ void VirtualList::NativeScrollToIndex(int index, double target_offset, bool anim
   if (host->viewport_fn) {
     host->viewport_fn(this);
   }
+}
+
+Point VirtualList::NativeGetScrollOffset() const {
+  auto* host = static_cast<VirtualListLinuxHost*>(state_ ? state_->platform_data : nullptr);
+  if (host && (host->hadj || host->vadj)) {
+    const double ox = host->hadj ? std::max(0.0, gtk_adjustment_get_value(host->hadj)) : 0.0;
+    const double oy = host->vadj ? std::max(0.0, gtk_adjustment_get_value(host->vadj)) : 0.0;
+    return Point{ox, oy};
+  }
+  return state_ ? state_->scroll_offset_point : Point{0.0, 0.0};
+}
+
+Rectangle VirtualList::NativeGetSlotFrame(int64_t slot_id) const {
+  auto* host = static_cast<VirtualListLinuxHost*>(state_ ? state_->platform_data : nullptr);
+  if (!host || !state_) {
+    return Rectangle{0.0, 0.0, 0.0, 0.0};
+  }
+  auto slot_it = state_->slots.find(slot_id);
+  if (slot_it == state_->slots.end() || !slot_it->second.active || slot_it->second.row_index < 0) {
+    return Rectangle{0.0, 0.0, 0.0, 0.0};
+  }
+#if NATIVEAPI_GTK4
+  auto box_it = host->slot_containers.find(slot_id);
+  if (box_it != host->slot_containers.end() && box_it->second &&
+      GTK_IS_WIDGET(box_it->second) && host->scrolled && GTK_IS_WIDGET(host->scrolled)) {
+    graphene_rect_t bounds{};
+    if (gtk_widget_compute_bounds(box_it->second, host->scrolled, &bounds) &&
+        (bounds.size.width > 0.0f || bounds.size.height > 0.0f)) {
+      return Rectangle{
+          static_cast<double>(bounds.origin.x),
+          static_cast<double>(bounds.origin.y),
+          static_cast<double>(bounds.size.width),
+          static_cast<double>(bounds.size.height),
+      };
+    }
+  }
+#endif
+  const Point scroll = NativeGetScrollOffset();
+  const double pos = OffsetForRow(slot_it->second.row_index);
+  const double extent = ExtentForRow(slot_it->second.row_index);
+  return state_->vertical
+             ? Rectangle{-scroll.x, pos - scroll.y, state_->viewport_cross, extent}
+             : Rectangle{pos - scroll.x, -scroll.y, extent, state_->viewport_cross};
 }
 
 }  // namespace nativeapi

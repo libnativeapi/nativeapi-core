@@ -9,6 +9,7 @@
 #include "common_c.h"
 typedef uint64_t native_view_t;
 
+#include "geometry_c.h"
 #include "view_c.h"
 
 #if _WIN32
@@ -28,6 +29,8 @@ typedef void (*native_virtual_list_set_bind_slot_handler_callback_t)(long long a
 typedef void (*native_virtual_list_set_recycle_slot_handler_callback_t)(long long arg0, void* user_data);
 
 typedef void (*native_virtual_list_set_teardown_slot_handler_callback_t)(long long arg0, void* user_data);
+
+typedef void (*native_virtual_list_set_scrolled_handler_callback_t)(double arg0, double arg1, void* user_data);
 
 /// Opaque VirtualList handle.
 ///
@@ -78,6 +81,12 @@ FFI_PLUGIN_EXPORT
 void native_virtual_list_set_slot_extent(native_virtual_list_t virtual_list, long long slot_id, double extent);
 
 FFI_PLUGIN_EXPORT
+native_rectangle_t native_virtual_list_get_slot_frame(native_virtual_list_t virtual_list, long long slot_id);
+
+FFI_PLUGIN_EXPORT
+native_point_t native_virtual_list_get_scroll_offset(native_virtual_list_t virtual_list);
+
+FFI_PLUGIN_EXPORT
 void native_virtual_list_scroll_to_index(native_virtual_list_t virtual_list, int index, bool animated);
 
 FFI_PLUGIN_EXPORT
@@ -91,6 +100,9 @@ void native_virtual_list_set_recycle_slot_handler(native_virtual_list_t virtual_
 
 FFI_PLUGIN_EXPORT
 void native_virtual_list_set_teardown_slot_handler(native_virtual_list_t virtual_list, native_virtual_list_set_teardown_slot_handler_callback_t handler, void* handler_user_data, native_release_user_data_t handler_release_user_data);
+
+FFI_PLUGIN_EXPORT
+void native_virtual_list_set_scrolled_handler(native_virtual_list_t virtual_list, native_virtual_list_set_scrolled_handler_callback_t handler, void* handler_user_data, native_release_user_data_t handler_release_user_data);
 
 /// Releases the caller's reference. Safe to call with an invalid or
 /// already-released handle.

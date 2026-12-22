@@ -23,4 +23,12 @@ void VirtualList::NativePositionSlotView(int64_t, Rectangle, bool) {}
 
 void VirtualList::NativeScrollToIndex(int, double, bool) {}
 
+Point VirtualList::NativeGetScrollOffset() const {
+  return state_ ? state_->scroll_offset_point : Point{0.0, 0.0};
+}
+
+Rectangle VirtualList::NativeGetSlotFrame(int64_t) const {
+  return Rectangle{0.0, 0.0, 0.0, 0.0};
+}
+
 }  // namespace nativeapi

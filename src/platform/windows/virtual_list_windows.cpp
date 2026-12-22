@@ -170,6 +170,7 @@ struct VirtualListWinHost {
   bool xaml_vertical = true;
   winrt::event_token prepared_token{};
   winrt::event_token clearing_token{};
+  winrt::event_token view_changed_token{};
 #endif
 };
 
@@ -388,6 +389,13 @@ void VirtualList::AttachNativeList() {
                 }
               }
             });
+        host->view_changed_token = scroll.ViewChanged(
+            [this](auto const& sender, auto const&) {
+              if (auto sv = sender.template try_as<C::ScrollViewer>()) {
+                NotifyScrolled((std::max)(0.0, sv.HorizontalOffset()),
+                               (std::max)(0.0, sv.VerticalOffset()));
+              }
+            });
         scroll.Content(host->xaml_repeater);
       }
     } catch (...) {
@@ -445,6 +453,13 @@ void VirtualList::DetachNativeList() {
       SetWindowLongPtrW(host->hwnd, GWLP_USERDATA, 0);
     }
 #ifdef NATIVEAPI_ENABLE_WINUI3
+    if (host->xaml_scroll && host->view_changed_token.value != 0) {
+      try {
+        host->xaml_scroll.ViewChanged(host->view_changed_token);
+      } catch (...) {
+      }
+      host->view_changed_token = {};
+    }
     if (host->xaml_repeater) {
       try {
         host->xaml_repeater.ElementPrepared(host->prepared_token);
@@ -695,6 +710,67 @@ void VirtualList::NativeScrollToIndex(int index, double target_offset, bool anim
       host->viewport_fn(this);
     }
   }
+}
+
+Point VirtualList::NativeGetScrollOffset() const {
+  auto* host = static_cast<VirtualListWinHost*>(state_ ? state_->platform_data : nullptr);
+  if (!host || !state_) {
+    return Point{0.0, 0.0};
+  }
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  if (host->xaml_scroll) {
+    try {
+      return Point{(std::max)(0.0, host->xaml_scroll.HorizontalOffset()),
+                   (std::max)(0.0, host->xaml_scroll.VerticalOffset())};
+    } catch (...) {
+      return state_->scroll_offset_point;
+    }
+  }
+#endif
+  if (host->hwnd) {
+    const double scale = ScaleFor(host->hwnd);
+    const double offset = (std::max)(0.0, host->scroll_px / scale);
+    return state_->vertical ? Point{0.0, offset} : Point{offset, 0.0};
+  }
+  return state_->scroll_offset_point;
+}
+
+Rectangle VirtualList::NativeGetSlotFrame(int64_t slot_id) const {
+  auto* host = static_cast<VirtualListWinHost*>(state_ ? state_->platform_data : nullptr);
+  if (!host || !state_) {
+    return Rectangle{0.0, 0.0, 0.0, 0.0};
+  }
+  auto slot_it = state_->slots.find(slot_id);
+  if (slot_it == state_->slots.end() || !slot_it->second.active || slot_it->second.row_index < 0) {
+    return Rectangle{0.0, 0.0, 0.0, 0.0};
+  }
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  if (host->xaml_scroll && host->xaml_repeater) {
+    auto it = host->xaml_slot_hosts.find(slot_id);
+    if (it != host->xaml_slot_hosts.end()) {
+      try {
+        auto border = it->second;
+        const double w = border.ActualWidth();
+        const double h = border.ActualHeight();
+        if (w > 0.0 || h > 0.0) {
+          auto transform = border.TransformToVisual(host->xaml_scroll);
+          auto pt = transform.TransformPoint(winrt::Windows::Foundation::Point{0.0f, 0.0f});
+          if (std::isfinite(pt.X) && std::isfinite(pt.Y)) {
+            return Rectangle{static_cast<double>(pt.X), static_cast<double>(pt.Y), w, h};
+          }
+        }
+      } catch (...) {
+      }
+    }
+    return Rectangle{0.0, 0.0, 0.0, 0.0};
+  }
+#endif
+  const Point scroll = NativeGetScrollOffset();
+  const double pos = OffsetForRow(slot_it->second.row_index);
+  const double extent = ExtentForRow(slot_it->second.row_index);
+  return state_->vertical
+             ? Rectangle{-scroll.x, pos - scroll.y, state_->viewport_cross, extent}
+             : Rectangle{pos - scroll.x, -scroll.y, extent, state_->viewport_cross};
 }
 
 }  // namespace nativeapi

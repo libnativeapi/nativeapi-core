@@ -175,6 +175,14 @@ void VirtualList::SetSlotExtent(int64_t slot_id, double extent) {
   }
 }
 
+Rectangle VirtualList::GetSlotFrame(int64_t slot_id) const {
+  return NativeGetSlotFrame(slot_id);
+}
+
+Point VirtualList::GetScrollOffset() const {
+  return NativeGetScrollOffset();
+}
+
 void VirtualList::ScrollToIndex(int index, bool animated) {
   if (state_->item_count <= 0) {
     return;
@@ -199,6 +207,10 @@ void VirtualList::SetRecycleSlotHandler(std::optional<std::function<void(int64_t
 
 void VirtualList::SetTeardownSlotHandler(std::optional<std::function<void(int64_t)>> handler) {
   state_->teardown_handler = std::move(handler);
+}
+
+void VirtualList::SetScrolledHandler(std::optional<std::function<void(double, double)>> handler) {
+  state_->scrolled_handler = std::move(handler);
 }
 
 double VirtualList::ExtentForRow(int row_index) const {
@@ -268,6 +280,29 @@ void VirtualList::NotifyTeardownSlot(int64_t slot_id) {
   }
 }
 
+void VirtualList::NotifyScrolled(double offset_x, double offset_y) {
+  if (!state_) {
+    return;
+  }
+  const double x = SanitizeNonNegative(offset_x, 0.0);
+  const double y = SanitizeNonNegative(offset_y, 0.0);
+  state_->scroll_offset_point = Point{x, y};
+  state_->scroll_offset = state_->vertical ? y : x;
+  if (state_->has_notified_scroll &&
+      std::fabs(state_->last_notified_scroll_offset.x - x) <= 1e-4 &&
+      std::fabs(state_->last_notified_scroll_offset.y - y) <= 1e-4) {
+    return;
+  }
+  state_->has_notified_scroll = true;
+  state_->last_notified_scroll_offset = Point{x, y};
+  auto& impl = ViewInternal::Of(*this);
+  impl.Emit(VirtualListScrolledEvent(GetId(), x, y));
+  if (state_->scrolled_handler && *state_->scrolled_handler) {
+    auto cb = *state_->scrolled_handler;
+    cb(x, y);
+  }
+}
+
 void VirtualList::SyncViewportSlots(double scroll_offset,
                                     double viewport_main,
                                     double viewport_cross) {
@@ -290,6 +325,9 @@ void VirtualList::SyncViewportSlots(double scroll_offset,
     auto& active_guard = ActiveSyncGuards()[this];
     active_guard.needs_resync = false;
     state_->scroll_offset = std::max(0.0, SanitizeNonNegative(active_guard.scroll_offset, 0.0));
+    state_->scroll_offset_point =
+        state_->vertical ? Point{0.0, state_->scroll_offset} : Point{state_->scroll_offset, 0.0};
+    NotifyScrolled(state_->scroll_offset_point.x, state_->scroll_offset_point.y);
     state_->viewport_main = std::max(0.0, SanitizeNonNegative(active_guard.viewport_main, 0.0));
     state_->viewport_cross = std::max(0.0, SanitizeNonNegative(active_guard.viewport_cross, 0.0));
 

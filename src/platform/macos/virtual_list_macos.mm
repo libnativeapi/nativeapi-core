@@ -112,9 +112,12 @@ void VirtualList::AttachNativeList() {
     }
     h->syncing = true;
     const NSRect vis = h->scroll_view.contentView.documentVisibleRect;
-    const double offset = self->state_->vertical ? vis.origin.y : vis.origin.x;
+    const double ox = std::max<double>(0.0, vis.origin.x);
+    const double oy = std::max<double>(0.0, vis.origin.y);
+    const double offset = self->state_->vertical ? oy : ox;
     const double vp_main = self->state_->vertical ? vis.size.height : vis.size.width;
     const double vp_cross = self->state_->vertical ? vis.size.width : vis.size.height;
+    self->NotifyScrolled(ox, oy);
     self->SyncViewportSlots(offset, vp_main, vp_cross);
     h->syncing = false;
   };
@@ -270,6 +273,31 @@ void VirtualList::NativeScrollToIndex(int index, double target_offset, bool anim
     [host->scroll_view reflectScrolledClipView:host->scroll_view.contentView];
   }
   RefreshNativeList(/*reload_all=*/false);
+}
+
+Point VirtualList::NativeGetScrollOffset() const {
+  auto* host = static_cast<VirtualListMacHost*>(state_ ? state_->platform_data : nullptr);
+  if (host && host->scroll_view) {
+    const NSRect vis = host->scroll_view.contentView.documentVisibleRect;
+    return Point{std::max<double>(0.0, vis.origin.x), std::max<double>(0.0, vis.origin.y)};
+  }
+  return state_ ? state_->scroll_offset_point : Point{0.0, 0.0};
+}
+
+Rectangle VirtualList::NativeGetSlotFrame(int64_t slot_id) const {
+  if (!state_) {
+    return Rectangle{0.0, 0.0, 0.0, 0.0};
+  }
+  auto it = state_->slots.find(slot_id);
+  if (it == state_->slots.end() || !it->second.active || it->second.row_index < 0) {
+    return Rectangle{0.0, 0.0, 0.0, 0.0};
+  }
+  const Point scroll = NativeGetScrollOffset();
+  const double pos = OffsetForRow(it->second.row_index);
+  const double extent = ExtentForRow(it->second.row_index);
+  return state_->vertical
+             ? Rectangle{-scroll.x, pos - scroll.y, state_->viewport_cross, extent}
+             : Rectangle{pos - scroll.x, -scroll.y, extent, state_->viewport_cross};
 }
 
 }  // namespace nativeapi
