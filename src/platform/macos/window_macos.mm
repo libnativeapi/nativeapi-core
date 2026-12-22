@@ -132,12 +132,10 @@ static bool NativeApiPointInWindowOrDescendants(NSWindow* root, NSPoint screen_p
   __unsafe_unretained NSWindow* window;
   BOOL enabled;
   id localMonitor;
-  id globalMonitor;
 }
 - (void)startMonitoring;
 - (void)stopMonitoring;
 - (BOOL)handleLocalEvent:(NSEvent*)event;
-- (void)handleGlobalKeyEvent:(NSEvent*)event;
 - (void)emitDismiss;
 - (void)windowWillClose:(NSNotification*)notification;
 - (void)applicationDidResignActive:(NSNotification*)notification;
@@ -189,25 +187,11 @@ static bool NativeApiHasVisibleLightDismissDescendant(NSWindow* root, int depth 
     [localMonitor retain];
 #endif
   }
-  if (globalMonitor == nil) {
-    globalMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskKeyDown
-                                                           handler:^(NSEvent* event) {
-      NativeApiLightDismissController* active = weakSelf;
-      if (!active || !active->enabled) {
-        return;
-      }
-#if !__has_feature(objc_arc)
-      [active retain];
-#endif
-      [active handleGlobalKeyEvent:event];
-#if !__has_feature(objc_arc)
-      [active release];
-#endif
-    }];
-#if !__has_feature(objc_arc)
-    [globalMonitor retain];
-#endif
-  }
+  // Intentionally do not install a global NSEventMaskKeyDown monitor here:
+  // macOS gates global key monitors behind Input Monitoring (kTCCServiceListenEvent),
+  // which pops a system TCC authorization dialog on first light-dismiss use even in
+  // apps that do not need Input Monitoring. Local key/mouse monitoring plus
+  // applicationDidResignActive: cover in-app Escape, outside clicks, and deactivation.
 }
 
 - (void)stopMonitoring {
@@ -217,13 +201,6 @@ static bool NativeApiHasVisibleLightDismissDescendant(NSWindow* root, int depth 
     [localMonitor release];
 #endif
     localMonitor = nil;
-  }
-  if (globalMonitor != nil) {
-    [NSEvent removeMonitor:globalMonitor];
-#if !__has_feature(objc_arc)
-    [globalMonitor release];
-#endif
-    globalMonitor = nil;
   }
 }
 
@@ -277,18 +254,6 @@ static bool NativeApiHasVisibleLightDismissDescendant(NSWindow* root, int depth 
   return NO;
 }
 
-- (void)handleGlobalKeyEvent:(NSEvent*)event {
-  NSWindow* active_window = window;
-  if (!enabled || !active_window || ![active_window isVisible] || !event) {
-    return;
-  }
-  constexpr unsigned short kEscapeKeyCode = 53;
-  if ([event keyCode] == kEscapeKeyCode &&
-      !NativeApiHasVisibleLightDismissDescendant(active_window)) {
-    [self emitDismiss];
-  }
-}
-
 - (void)windowWillClose:(NSNotification*)notification {
   (void)notification;
   [self stopMonitoring];
@@ -322,7 +287,6 @@ static NativeApiLightDismissController* NativeApiGetLightDismissController(NSWin
     controller->window = window;
     controller->enabled = NO;
     controller->localMonitor = nil;
-    controller->globalMonitor = nil;
     objc_setAssociatedObject(window, kWindowLightDismissKey, controller,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
