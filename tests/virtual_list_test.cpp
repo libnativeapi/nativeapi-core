@@ -17,12 +17,14 @@
 
 using nativeapi::Application;
 using nativeapi::Label;
+using nativeapi::Point;
 using nativeapi::Rectangle;
 using nativeapi::Size;
 using nativeapi::View;
 using nativeapi::VirtualList;
 using nativeapi::VirtualListBindSlotEvent;
 using nativeapi::VirtualListRecycleSlotEvent;
+using nativeapi::VirtualListScrolledEvent;
 using nativeapi::VirtualListTeardownSlotEvent;
 using nativeapi::Window;
 
@@ -58,6 +60,12 @@ int main(int argc, char** argv) {
             teardown_ev.GetTypeName() == "VirtualListTeardownSlotEvent",
         "VirtualListTeardownSlotEvent payload");
 
+  VirtualListScrolledEvent scrolled_ev(31, 12.5, 340.0);
+  check(scrolled_ev.GetViewId() == 31 && ApproxEqual(scrolled_ev.GetOffsetX(), 12.5) &&
+            ApproxEqual(scrolled_ev.GetOffsetY(), 340.0) &&
+            scrolled_ev.GetTypeName() == "VirtualListScrolledEvent",
+        "VirtualListScrolledEvent payload");
+
 #if defined(__linux__) && !defined(__ANDROID__)
   if (!GtkTestInit(&argc, &argv)) {
     return failures == 0 ? 77 : 1;
@@ -82,11 +90,15 @@ int main(int argc, char** argv) {
 
   if (root) {
     std::unordered_map<int64_t, std::shared_ptr<Label>> slot_views;
+    std::unordered_map<int64_t, int> active_slot_rows;
     std::unordered_set<int64_t> active_slots;
     std::unordered_set<int64_t> all_seen_slots;
     int bind_count = 0;
     int recycle_count = 0;
     int teardown_count = 0;
+    int scroll_event_count = 0;
+    double last_scroll_x = -1.0;
+    double last_scroll_y = -1.0;
 
     {
       auto list = std::make_shared<VirtualList>();
@@ -100,6 +112,7 @@ int main(int argc, char** argv) {
       list->SetBindSlotHandler([&](int64_t slot_id, int index) {
         ++bind_count;
         active_slots.insert(slot_id);
+        active_slot_rows[slot_id] = index;
         all_seen_slots.insert(slot_id);
         auto locked = weak_list.lock();
         if (!locked) {
@@ -118,11 +131,18 @@ int main(int argc, char** argv) {
       list->SetRecycleSlotHandler([&](int64_t slot_id) {
         ++recycle_count;
         active_slots.erase(slot_id);
+        active_slot_rows.erase(slot_id);
       });
       list->SetTeardownSlotHandler([&](int64_t slot_id) {
         ++teardown_count;
         active_slots.erase(slot_id);
+        active_slot_rows.erase(slot_id);
         slot_views.erase(slot_id);
+      });
+      list->SetScrolledHandler([&](double ox, double oy) {
+        ++scroll_event_count;
+        last_scroll_x = ox;
+        last_scroll_y = oy;
       });
 
       list->SetItemCount(1000);
@@ -140,10 +160,28 @@ int main(int argc, char** argv) {
       check(recycle_count > 0 && !active_slots.empty() && active_slots.size() <= 40 &&
                 all_seen_slots.size() <= 64,
             "VirtualList ScrollToIndex(500) recycles slots and keeps pool O(viewport)");
+      const Point scrolled_offset = list->GetScrollOffset();
+      check(scrolled_offset.y > 1000.0 && scroll_event_count > 0 &&
+                ApproxEqual(last_scroll_y, scrolled_offset.y, 1.0) &&
+                ApproxEqual(last_scroll_x, 0.0, 1.0),
+            "VirtualList GetScrollOffset and SetScrolledHandler report scrolled offset");
+
+      bool found_visible_slot_frame = false;
+      for (const auto& [slot_id, row_index] : active_slot_rows) {
+        if (row_index == 500) {
+          const Rectangle sf = list->GetSlotFrame(slot_id);
+          found_visible_slot_frame = sf.height > 0.0 && sf.y >= -60.0 && sf.y <= 400.0;
+          break;
+        }
+      }
+      check(found_visible_slot_frame,
+            "VirtualList GetSlotFrame returns viewport-relative frame for scrolled row 500");
 
       list->ScrollToIndex(0, false);
       check(!active_slots.empty() && active_slots.size() <= 40 && all_seen_slots.size() <= 64,
             "VirtualList ScrollToIndex(0) reuses bounded slot pool");
+      check(ApproxEqual(list->GetScrollOffset().y, 0.0, 1.0),
+            "VirtualList GetScrollOffset returns to 0 after ScrollToIndex(0)");
 
       root->RemoveSubview(list);
     }
