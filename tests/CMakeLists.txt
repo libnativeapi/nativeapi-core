@@ -233,6 +233,11 @@ if(WIN32)
   target_link_libraries(window_popup_caption_windows_test PRIVATE nativeapi)
   add_test(NAME window_popup_caption_windows_test COMMAND window_popup_caption_windows_test)
   set_tests_properties(window_popup_caption_windows_test PROPERTIES TIMEOUT 20)
+  add_executable(window_frameless_shadow_and_activate_windows_test window_frameless_shadow_and_activate_windows_test.cpp)
+  target_link_libraries(window_frameless_shadow_and_activate_windows_test PRIVATE nativeapi)
+  target_compile_options(window_frameless_shadow_and_activate_windows_test PRIVATE /utf-8)
+  add_test(NAME window_frameless_shadow_and_activate_windows_test COMMAND window_frameless_shadow_and_activate_windows_test)
+  set_tests_properties(window_frameless_shadow_and_activate_windows_test PROPERTIES TIMEOUT 20)
 endif()
 
 # SetMaximizeButtonBounds (#70): Windows hit testing and forwarding; unsupported elsewhere.

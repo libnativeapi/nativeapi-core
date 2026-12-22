@@ -18,10 +18,12 @@ constexpr wchar_t kConfig[] = L"NativeAPICustomShadow";
 constexpr wchar_t kState[] = L"NativeAPIShapeShadow";
 constexpr wchar_t kClass[] = L"NativeAPIShapeShadowWindow";
 constexpr UINT_PTR kRasterTimer = 1;
+constexpr UINT kRasterReadyMessage = WM_APP + 1;
 
 // Jobs contain owned snapshots only. Workers never access HWNDs or State; closing
 // a window can discard its job without waiting for the raster or dangling data.
 struct RasterJob {
+  HWND layer = nullptr;
   HRGN region = nullptr;
   int width = 0, height = 0, margin = 0;
   double scale = 1;
@@ -106,6 +108,8 @@ inline DWORD WINAPI RasterWorker(void* data) {
     job.pixels.clear();
   }
   job.ready.store(true, std::memory_order_release);
+  if (job.layer)
+    PostMessageW(job.layer, kRasterReadyMessage, 0, 0);
   return 0;
 }
 
@@ -173,7 +177,7 @@ inline LRESULT CALLBACK LayerProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
     return HTTRANSPARENT;
   if (message == WM_MOUSEACTIVATE)
     return MA_NOACTIVATE;
-  if (message == WM_TIMER && wp == kRasterTimer) {
+  if (message == kRasterReadyMessage || (message == WM_TIMER && wp == kRasterTimer)) {
     if (auto* state = reinterpret_cast<State*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA)))
       Pump(state);
     return 0;
@@ -208,8 +212,10 @@ Follow(HWND hwnd, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR dat
     return result;
   if ((message == WM_SIZE || message == WM_DPICHANGED) && !IsIconic(hwnd))
     Refresh(hwnd);
-  else if (message == WM_WINDOWPOSCHANGED || message == WM_SHOWWINDOW)
+  else if (message == WM_WINDOWPOSCHANGED || message == WM_SHOWWINDOW) {
     Position(hwnd, state);
+    Pump(state);
+  }
   return result;
 }
 
@@ -267,6 +273,7 @@ inline void Update(HWND hwnd, HRGN region, double scale) {
     SetWindowLongPtrW(layer, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
   }
   auto job = std::make_shared<RasterJob>();
+  job->layer = state->layer;
   job->region = CreateRectRgn(0, 0, 0, 0);
   if (!job->region || CombineRgn(job->region, region, nullptr, RGN_COPY) == ERROR)
     return;
@@ -277,9 +284,12 @@ inline void Update(HWND hwnd, HRGN region, double scale) {
   job->options = options;
   // WM_SIZE and SetShape can both arrive in the same frame. Only the newest
   // snapshot waits behind the active raster; the UI never performs the blur.
+  // Kick off the worker immediately instead of waiting for WM_TIMER, which is
+  // starved during Win32's modal resize loop (WM_ENTERSIZEMOVE..WM_EXITSIZEMOVE).
   state->pending = std::move(job);
-  if (!state->timer_running) {
-    state->timer_running = SetTimer(state->layer, kRasterTimer, 8, nullptr) != 0;
+  Pump(state);
+  if ((state->running || state->pending) && !state->timer_running) {
+    state->timer_running = SetTimer(state->layer, kRasterTimer, 16, nullptr) != 0;
   }
 }
 }  // namespace nativeapi::shape_shadow
