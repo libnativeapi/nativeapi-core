@@ -912,8 +912,15 @@ static std::optional<LRESULT> HandleHiddenTitleBarFrame(HWND hwnd, UINT message,
   }
   if (message == WM_NCPAINT)
     return 0;
-  // lParam -1 keeps the activation handling but skips the repaint.
-  if (message == WM_NCACTIVATE) return DefSubclassProc(hwnd, message, wp, -1);
+  // A frameless window has no non-client area to repaint. On Windows 10 with
+  // DWM non-client rendering disabled, DefWindowProc(WM_NCACTIVATE, wp, -1)
+  // can still briefly paint the classic caption and border on activation;
+  // returning TRUE lets activation proceed without non-client painting.
+  if (message == WM_NCACTIVATE) {
+    if (IsIconic(hwnd))
+      return DefSubclassProc(hwnd, message, wp, lp);
+    return TRUE;
+  }
   if (message == WM_SETTEXT || message == WM_SETICON) {
     // These paint the caption right away. Taking WS_VISIBLE off for the call keeps the
     // paint off the screen without hiding the window (what Chromium does as well).
