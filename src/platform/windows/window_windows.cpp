@@ -2,6 +2,7 @@
 #include "window_winui3_windows.h"
 #ifndef NATIVEAPI_EXCLUDE_VIEW
 #include "../../view.h"
+#include "view_winui3_windows.h"
 #endif
 #endif
 #include <dwmapi.h>
@@ -3273,6 +3274,9 @@ void Window::SetBackgroundColor(const Color& color) {
     // While a visual effect is active the accent is its; the color waits in the property.
     if (!GetPropW(pimpl_->hwnd_, kVisualEffectProperty))
       ApplyBackgroundAccent(pimpl_->hwnd_);
+#if defined(NATIVEAPI_ENABLE_WINUI3) && !defined(NATIVEAPI_EXCLUDE_VIEW)
+    XamlView::SyncWindowBackground(pimpl_->hwnd_, color);
+#endif
     InvalidateRect(pimpl_->hwnd_, nullptr, TRUE);
     return;
   }
@@ -3282,6 +3286,9 @@ void Window::SetBackgroundColor(const Color& color) {
       ApplyBackgroundAccent(pimpl_->hwnd_);
     UpdateFrameExtent(pimpl_->hwnd_);
   }
+#if defined(NATIVEAPI_ENABLE_WINUI3) && !defined(NATIVEAPI_EXCLUDE_VIEW)
+  XamlView::SyncWindowBackground(pimpl_->hwnd_, color);
+#endif
 
   // A window of the library's own class is painted by WindowProc, one color per window.
   if (reinterpret_cast<WNDPROC>(GetClassLongPtrW(pimpl_->hwnd_, GCLP_WNDPROC)) == WindowProc) {

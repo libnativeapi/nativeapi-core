@@ -384,8 +384,12 @@ static std::string EncodeBase64(const unsigned char* data, size_t length) {
     return "";
   }
 
-  // Remove trailing null characters
-  result.resize(dwOutLen - 1);
+  // The second CryptBinaryToStringA call returns the character count excluding
+  // the NUL terminator, whereas the initial sizing call includes it.
+  result.resize(dwOutLen);
+  while (!result.empty() && result.back() == '\0') {
+    result.pop_back();
+  }
   return result;
 }
 

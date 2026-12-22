@@ -3688,6 +3688,7 @@ bool XamlView::IsActive() {
   return false;
 }
 void XamlView::FlushRoots() {}
+void XamlView::SyncWindowBackground(void*, Color) {}
 void* XamlView::CreateControl(ViewKind, const std::string&) {
   return nullptr;
 }
