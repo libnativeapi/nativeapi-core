@@ -30,6 +30,16 @@ GdkDragAction ToGdkAction(DragOperation operation) {
 enum TargetInfo : guint { kUriList = 0, kText = 1 };
 #endif
 
+// Adds a dropped URI that names no local file, such as the web link a browser
+// drags along with an image, to the dropped text, one per line, as the other
+// platforms deliver it.
+void AppendUri(std::string& text, const char* uri) {
+  if (!text.empty()) {
+    text += '\n';
+  }
+  text += uri;
+}
+
 }  // namespace
 
 struct DropTarget::Impl::Platform {
@@ -115,6 +125,9 @@ struct DropTarget::Impl::Platform {
               if (char* p = g_file_get_path(file)) {
                 file_paths.emplace_back(p);
                 g_free(p);
+              } else if (char* uri = g_file_get_uri(file)) {
+                AppendUri(text, uri);
+                g_free(uri);
               }
             }
           }
@@ -257,6 +270,8 @@ struct DropTarget::Impl::Platform {
         if (gchar* path = g_filename_from_uri(*uri, nullptr, nullptr)) {
           file_paths.emplace_back(path);
           g_free(path);
+        } else {
+          AppendUri(text, *uri);
         }
       }
       g_strfreev(uris);
