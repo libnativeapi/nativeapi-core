@@ -9,7 +9,7 @@ HandleTable& HandleTable::GetInstance() {
 
 HandleValue HandleTable::InsertErased(std::shared_ptr<void> object, const TypeTags& type_tags,
                                       uint8_t depth) {
-  std::unique_lock<std::shared_mutex> lock(mutex_);
+  WriteLock lock(mutex_);
   return InsertErasedLocked(std::move(object), type_tags, depth);
 }
 
@@ -53,7 +53,7 @@ const HandleTable::Slot* HandleTable::FindLiveSlotLocked(HandleValue handle) con
 }
 
 std::shared_ptr<void> HandleTable::ResolveErased(HandleValue handle, uint32_t type_tag) const {
-  std::shared_lock<std::shared_mutex> lock(mutex_);
+  ReadLock lock(mutex_);
 
   const Slot* slot = FindLiveSlotLocked(handle);
   if (!slot) {
@@ -75,7 +75,7 @@ bool HandleTable::Release(HandleValue handle) {
   std::shared_ptr<void> doomed;
 
   {
-    std::unique_lock<std::shared_mutex> lock(mutex_);
+    WriteLock lock(mutex_);
 
     if (!FindLiveSlotLocked(handle)) {
       return false;
@@ -103,12 +103,12 @@ bool HandleTable::Release(HandleValue handle) {
 }
 
 bool HandleTable::Contains(HandleValue handle) const {
-  std::shared_lock<std::shared_mutex> lock(mutex_);
+  ReadLock lock(mutex_);
   return FindLiveSlotLocked(handle) != nullptr;
 }
 
 HandleValue HandleTable::Retain(HandleValue handle) {
-  std::unique_lock<std::shared_mutex> lock(mutex_);
+  WriteLock lock(mutex_);
   const Slot* slot = FindLiveSlotLocked(handle);
   if (!slot) {
     return kInvalidHandle;
@@ -121,13 +121,13 @@ HandleValue HandleTable::Retain(HandleValue handle) {
 }
 
 uint32_t HandleTable::GetTypeTag(HandleValue handle) const {
-  std::shared_lock<std::shared_mutex> lock(mutex_);
+  ReadLock lock(mutex_);
   const Slot* slot = FindLiveSlotLocked(handle);
   return slot ? slot->type_tag() : 0u;
 }
 
 size_t HandleTable::LiveCount() const {
-  std::shared_lock<std::shared_mutex> lock(mutex_);
+  ReadLock lock(mutex_);
   return slots_.size() - free_slots_.size();
 }
 

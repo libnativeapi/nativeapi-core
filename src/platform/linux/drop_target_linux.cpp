@@ -26,17 +26,6 @@ GdkDragAction ToGdkAction(DragOperation operation) {
   return static_cast<GdkDragAction>(0);
 }
 
-unsigned SourceOperationsFromActions(GdkDragAction actions) {
-  unsigned result = 0;
-  for (DragOperation operation :
-       {DragOperation::Copy, DragOperation::Move, DragOperation::Link}) {
-    if (actions & ToGdkAction(operation)) {
-      result |= DropTarget::Impl::OperationBit(operation);
-    }
-  }
-  return result;
-}
-
 #if !NATIVEAPI_GTK4
 enum TargetInfo : guint { kUriList = 0, kText = 1 };
 #endif
@@ -45,6 +34,17 @@ enum TargetInfo : guint { kUriList = 0, kText = 1 };
 
 struct DropTarget::Impl::Platform {
   explicit Platform(Impl* impl) : impl(impl) {}
+
+  static unsigned SourceOperationsFromActions(GdkDragAction actions) {
+    unsigned result = 0;
+    for (DragOperation operation :
+         {DragOperation::Copy, DragOperation::Move, DragOperation::Link}) {
+      if (actions & ToGdkAction(operation)) {
+        result |= DropTarget::Impl::OperationBit(operation);
+      }
+    }
+    return result;
+  }
 
 #if NATIVEAPI_GTK4
   static bool HasFiles(GdkDrop* drop) {
