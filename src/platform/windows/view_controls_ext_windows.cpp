@@ -190,6 +190,26 @@ std::unordered_map<const ViewInternal::Impl*, XamlControlTokens>& XamlTokens() {
   static auto* map = new std::unordered_map<const ViewInternal::Impl*, XamlControlTokens>();
   return *map;
 }
+
+template <typename Fn>
+ViewInternal::NativeControl CreateXamlControl(Fn&& make_elem) {
+  try {
+    return ViewInternal::NativeControl{winrt::detach_abi(make_elem().template as<IInspectable>())};
+  } catch (...) {
+    return ViewInternal::NativeControl{nullptr};
+  }
+}
+
+template <typename T, typename Fn>
+bool WithXaml(const ViewInternal::Impl& impl, Fn&& fn) {
+  auto elem = BorrowXamlElement(impl).try_as<T>();
+  if (!elem) return false;
+  try {
+    fn(elem);
+  } catch (...) {
+  }
+  return true;
+}
 #endif
 
 struct Win32SliderMeta {
@@ -320,9 +340,7 @@ Win32ControlHook* EnsureWin32Hook(HWND hwnd) {
 
 void RemoveWin32Hook(HWND hwnd) {
   auto it = Win32HookMap().find(hwnd);
-  if (it == Win32HookMap().end()) {
-    return;
-  }
+  if (it == Win32HookMap().end()) return;
   Win32ControlHook* hook = it->second;
   UnhookWin32Parent(hook);
   Win32HookMap().erase(it);
@@ -330,6 +348,24 @@ void RemoveWin32Hook(HWND hwnd) {
     RemoveWindowSubclass(hwnd, Win32ExtControlSubclass, reinterpret_cast<UINT_PTR>(hook));
   }
   delete hook;
+}
+
+template <typename Cb>
+void SetWin32HookCallback(ViewInternal::Impl& impl, Cb Win32ControlHook::*field, Cb on_change) {
+  HWND hwnd = impl.platform ? impl.platform->hwnd : nullptr;
+  if (!hwnd) return;
+  if (!on_change) {
+    RemoveWin32Hook(hwnd);
+    return;
+  }
+  if (auto* hook = EnsureWin32Hook(hwnd)) {
+    hook->*field = std::move(on_change);
+  }
+}
+
+HWND LiveHwnd(const ViewInternal::Impl& impl) {
+  HWND hwnd = impl.platform ? impl.platform->hwnd : nullptr;
+  return (hwnd && IsWindow(hwnd)) ? hwnd : nullptr;
 }
 
 int SliderValueToWin32Pos(double value, double min_val, double max_val) {
@@ -351,17 +387,15 @@ namespace detail {
 ViewInternal::NativeControl CreateNativeToggle(bool is_checked) {
 #ifdef NATIVEAPI_ENABLE_WINUI3
   if (XamlView::IsActive()) {
-    try {
+    return CreateXamlControl([&] {
       C::ToggleSwitch sw;
       sw.OnContent(IInspectable{nullptr});
       sw.OffContent(IInspectable{nullptr});
       sw.MinWidth(0.0);
       sw.Padding(X::Thickness{0, 0, 0, 0});
       sw.IsOn(is_checked);
-      return ViewInternal::NativeControl{winrt::detach_abi(sw.as<IInspectable>())};
-    } catch (...) {
-      return ViewInternal::NativeControl{nullptr};
-    }
+      return sw;
+    });
   }
 #endif
   HWND hwnd = CreateWin32Control(L"BUTTON", WS_TABSTOP | BS_AUTOCHECKBOX | BS_NOTIFY, 0);
@@ -375,54 +409,33 @@ ViewInternal::NativeControl CreateNativeToggle(bool is_checked) {
 
 void ApplyNativeToggleChecked(ViewInternal::Impl& impl, bool is_checked) {
 #ifdef NATIVEAPI_ENABLE_WINUI3
-  if (auto sw = BorrowXamlElement(impl).try_as<C::ToggleSwitch>()) {
-    try {
-      sw.IsOn(is_checked);
-    } catch (...) {
-    }
-    return;
-  }
+  if (WithXaml<C::ToggleSwitch>(impl, [&](C::ToggleSwitch& sw) { sw.IsOn(is_checked); })) return;
 #endif
-  HWND hwnd = impl.platform ? impl.platform->hwnd : nullptr;
-  if (hwnd && IsWindow(hwnd)) {
+  if (HWND hwnd = LiveHwnd(impl)) {
     SendMessageW(hwnd, BM_SETCHECK, is_checked ? BST_CHECKED : BST_UNCHECKED, 0);
   }
 }
 
 void HookNativeToggle(ViewInternal::Impl& impl, std::function<void(bool)> on_change) {
 #ifdef NATIVEAPI_ENABLE_WINUI3
-  if (auto sw = BorrowXamlElement(impl).try_as<C::ToggleSwitch>()) {
-    try {
-      auto& tokens = XamlTokens()[&impl];
-      if (tokens.toggled) {
-        sw.Toggled(tokens.toggled);
-        tokens.toggled = {};
-      }
-      if (on_change) {
-        tokens.toggled = sw.Toggled([cb = std::move(on_change)](auto const& sender, auto const&) {
-          if (auto s = sender.template try_as<C::ToggleSwitch>()) {
-            cb(s.IsOn());
-          }
-        });
-      } else {
-        XamlTokens().erase(&impl);
-      }
-    } catch (...) {
-    }
+  if (WithXaml<C::ToggleSwitch>(impl, [&](C::ToggleSwitch& sw) {
+        auto& tokens = XamlTokens()[&impl];
+        if (tokens.toggled) {
+          sw.Toggled(tokens.toggled);
+          tokens.toggled = {};
+        }
+        if (on_change) {
+          tokens.toggled = sw.Toggled([cb = std::move(on_change)](auto const& sender, auto const&) {
+            if (auto s = sender.template try_as<C::ToggleSwitch>()) cb(s.IsOn());
+          });
+        } else {
+          XamlTokens().erase(&impl);
+        }
+      })) {
     return;
   }
 #endif
-  HWND hwnd = impl.platform ? impl.platform->hwnd : nullptr;
-  if (!hwnd) {
-    return;
-  }
-  if (!on_change) {
-    RemoveWin32Hook(hwnd);
-    return;
-  }
-  if (auto* hook = EnsureWin32Hook(hwnd)) {
-    hook->bool_cb = std::move(on_change);
-  }
+  SetWin32HookCallback(impl, &Win32ControlHook::bool_cb, std::move(on_change));
 }
 
 // ---------------------------------------------------------------------------
@@ -432,16 +445,14 @@ void HookNativeToggle(ViewInternal::Impl& impl, std::function<void(bool)> on_cha
 ViewInternal::NativeControl CreateNativeCheckbox(const std::string& text, bool is_checked) {
 #ifdef NATIVEAPI_ENABLE_WINUI3
   if (XamlView::IsActive()) {
-    try {
+    return CreateXamlControl([&] {
       C::CheckBox cb;
       cb.MinWidth(0.0);
       cb.MinHeight(0.0);
       cb.Content(winrt::box_value(winrt::to_hstring(text)));
       cb.IsChecked(is_checked);
-      return ViewInternal::NativeControl{winrt::detach_abi(cb.as<IInspectable>())};
-    } catch (...) {
-      return ViewInternal::NativeControl{nullptr};
-    }
+      return cb;
+    });
   }
 #endif
   HWND hwnd = CreateWin32Control(L"BUTTON", WS_TABSTOP | BS_AUTOCHECKBOX | BS_NOTIFY, 0);
@@ -454,73 +465,49 @@ ViewInternal::NativeControl CreateNativeCheckbox(const std::string& text, bool i
 
 void ApplyNativeCheckboxText(ViewInternal::Impl& impl, const std::string& text) {
 #ifdef NATIVEAPI_ENABLE_WINUI3
-  if (auto cb = BorrowXamlElement(impl).try_as<C::CheckBox>()) {
-    try {
-      cb.Content(winrt::box_value(winrt::to_hstring(text)));
-    } catch (...) {
-    }
+  if (WithXaml<C::CheckBox>(impl, [&](C::CheckBox& cb) {
+        cb.Content(winrt::box_value(winrt::to_hstring(text)));
+      })) {
     return;
   }
 #endif
-  HWND hwnd = impl.platform ? impl.platform->hwnd : nullptr;
-  if (hwnd && IsWindow(hwnd)) {
-    SetWindowTextUtf8(hwnd, text);
-  }
+  if (HWND hwnd = LiveHwnd(impl)) SetWindowTextUtf8(hwnd, text);
 }
 
 void ApplyNativeCheckboxChecked(ViewInternal::Impl& impl, bool is_checked) {
 #ifdef NATIVEAPI_ENABLE_WINUI3
-  if (auto cb = BorrowXamlElement(impl).try_as<C::CheckBox>()) {
-    try {
-      cb.IsChecked(is_checked);
-    } catch (...) {
-    }
-    return;
-  }
+  if (WithXaml<C::CheckBox>(impl, [&](C::CheckBox& cb) { cb.IsChecked(is_checked); })) return;
 #endif
-  HWND hwnd = impl.platform ? impl.platform->hwnd : nullptr;
-  if (hwnd && IsWindow(hwnd)) {
+  if (HWND hwnd = LiveHwnd(impl)) {
     SendMessageW(hwnd, BM_SETCHECK, is_checked ? BST_CHECKED : BST_UNCHECKED, 0);
   }
 }
 
 void HookNativeCheckbox(ViewInternal::Impl& impl, std::function<void(bool)> on_change) {
 #ifdef NATIVEAPI_ENABLE_WINUI3
-  if (auto cb = BorrowXamlElement(impl).try_as<C::CheckBox>()) {
-    try {
-      auto& tokens = XamlTokens()[&impl];
-      if (tokens.checked) {
-        cb.Checked(tokens.checked);
-        tokens.checked = {};
-      }
-      if (tokens.unchecked) {
-        cb.Unchecked(tokens.unchecked);
-        tokens.unchecked = {};
-      }
-      if (on_change) {
-        auto shared_cb = std::make_shared<std::function<void(bool)>>(std::move(on_change));
-        tokens.checked = cb.Checked([shared_cb](auto const&, auto const&) { (*shared_cb)(true); });
-        tokens.unchecked =
-            cb.Unchecked([shared_cb](auto const&, auto const&) { (*shared_cb)(false); });
-      } else {
-        XamlTokens().erase(&impl);
-      }
-    } catch (...) {
-    }
+  if (WithXaml<C::CheckBox>(impl, [&](C::CheckBox& cb) {
+        auto& tokens = XamlTokens()[&impl];
+        if (tokens.checked) {
+          cb.Checked(tokens.checked);
+          tokens.checked = {};
+        }
+        if (tokens.unchecked) {
+          cb.Unchecked(tokens.unchecked);
+          tokens.unchecked = {};
+        }
+        if (on_change) {
+          auto shared_cb = std::make_shared<std::function<void(bool)>>(std::move(on_change));
+          tokens.checked = cb.Checked([shared_cb](auto const&, auto const&) { (*shared_cb)(true); });
+          tokens.unchecked =
+              cb.Unchecked([shared_cb](auto const&, auto const&) { (*shared_cb)(false); });
+        } else {
+          XamlTokens().erase(&impl);
+        }
+      })) {
     return;
   }
 #endif
-  HWND hwnd = impl.platform ? impl.platform->hwnd : nullptr;
-  if (!hwnd) {
-    return;
-  }
-  if (!on_change) {
-    RemoveWin32Hook(hwnd);
-    return;
-  }
-  if (auto* hook = EnsureWin32Hook(hwnd)) {
-    hook->bool_cb = std::move(on_change);
-  }
+  SetWin32HookCallback(impl, &Win32ControlHook::bool_cb, std::move(on_change));
 }
 
 // ---------------------------------------------------------------------------
@@ -530,15 +517,13 @@ void HookNativeCheckbox(ViewInternal::Impl& impl, std::function<void(bool)> on_c
 ViewInternal::NativeControl CreateNativeSlider(double min_value, double max_value, double value) {
 #ifdef NATIVEAPI_ENABLE_WINUI3
   if (XamlView::IsActive()) {
-    try {
+    return CreateXamlControl([&] {
       C::Slider slider;
       slider.Minimum(min_value);
       slider.Maximum(max_value);
       slider.Value(value);
-      return ViewInternal::NativeControl{winrt::detach_abi(slider.as<IInspectable>())};
-    } catch (...) {
-      return ViewInternal::NativeControl{nullptr};
-    }
+      return slider;
+    });
   }
 #endif
   HWND hwnd = CreateWin32Control(TRACKBAR_CLASSW, WS_TABSTOP | TBS_HORZ | TBS_BOTH, 0);
@@ -553,17 +538,14 @@ ViewInternal::NativeControl CreateNativeSlider(double min_value, double max_valu
 
 void ApplyNativeSliderRange(ViewInternal::Impl& impl, double min_value, double max_value) {
 #ifdef NATIVEAPI_ENABLE_WINUI3
-  if (auto slider = BorrowXamlElement(impl).try_as<C::Slider>()) {
-    try {
-      slider.Minimum(min_value);
-      slider.Maximum(max_value);
-    } catch (...) {
-    }
+  if (WithXaml<C::Slider>(impl, [&](C::Slider& slider) {
+        slider.Minimum(min_value);
+        slider.Maximum(max_value);
+      })) {
     return;
   }
 #endif
-  HWND hwnd = impl.platform ? impl.platform->hwnd : nullptr;
-  if (hwnd && IsWindow(hwnd)) {
+  if (HWND hwnd = LiveHwnd(impl)) {
     auto& meta = Win32SliderMetaMap()[hwnd];
     meta.min_value = min_value;
     meta.max_value = max_value;
@@ -572,16 +554,9 @@ void ApplyNativeSliderRange(ViewInternal::Impl& impl, double min_value, double m
 
 void ApplyNativeSliderValue(ViewInternal::Impl& impl, double value) {
 #ifdef NATIVEAPI_ENABLE_WINUI3
-  if (auto slider = BorrowXamlElement(impl).try_as<C::Slider>()) {
-    try {
-      slider.Value(value);
-    } catch (...) {
-    }
-    return;
-  }
+  if (WithXaml<C::Slider>(impl, [&](C::Slider& slider) { slider.Value(value); })) return;
 #endif
-  HWND hwnd = impl.platform ? impl.platform->hwnd : nullptr;
-  if (hwnd && IsWindow(hwnd)) {
+  if (HWND hwnd = LiveHwnd(impl)) {
     const auto it = Win32SliderMetaMap().find(hwnd);
     const double min_v = it != Win32SliderMetaMap().end() ? it->second.min_value : 0.0;
     const double max_v = it != Win32SliderMetaMap().end() ? it->second.max_value : 1.0;
@@ -594,16 +569,15 @@ void ApplyNativeSliderStep(ViewInternal::Impl& impl,
                            double min_value,
                            double max_value) {
 #ifdef NATIVEAPI_ENABLE_WINUI3
-  if (auto slider = BorrowXamlElement(impl).try_as<C::Slider>()) {
-    try {
-      slider.StepFrequency(step > 0.0 ? step : (max_value > min_value ? (max_value - min_value) / 100.0 : 1.0));
-    } catch (...) {
-    }
+  if (WithXaml<C::Slider>(impl, [&](C::Slider& slider) {
+        slider.StepFrequency(step > 0.0
+                                 ? step
+                                 : (max_value > min_value ? (max_value - min_value) / 100.0 : 1.0));
+      })) {
     return;
   }
 #endif
-  HWND hwnd = impl.platform ? impl.platform->hwnd : nullptr;
-  if (hwnd && IsWindow(hwnd)) {
+  if (HWND hwnd = LiveHwnd(impl)) {
     auto& meta = Win32SliderMetaMap()[hwnd];
     meta.min_value = min_value;
     meta.max_value = max_value;
@@ -613,35 +587,23 @@ void ApplyNativeSliderStep(ViewInternal::Impl& impl,
 
 void HookNativeSlider(ViewInternal::Impl& impl, std::function<void(double)> on_change) {
 #ifdef NATIVEAPI_ENABLE_WINUI3
-  if (auto slider = BorrowXamlElement(impl).try_as<C::Slider>()) {
-    try {
-      auto& tokens = XamlTokens()[&impl];
-      if (tokens.value_changed) {
-        slider.ValueChanged(tokens.value_changed);
-        tokens.value_changed = {};
-      }
-      if (on_change) {
-        tokens.value_changed = slider.ValueChanged(
-            [cb = std::move(on_change)](auto const&, auto const& args) { cb(args.NewValue()); });
-      } else {
-        XamlTokens().erase(&impl);
-      }
-    } catch (...) {
-    }
+  if (WithXaml<C::Slider>(impl, [&](C::Slider& slider) {
+        auto& tokens = XamlTokens()[&impl];
+        if (tokens.value_changed) {
+          slider.ValueChanged(tokens.value_changed);
+          tokens.value_changed = {};
+        }
+        if (on_change) {
+          tokens.value_changed = slider.ValueChanged(
+              [cb = std::move(on_change)](auto const&, auto const& args) { cb(args.NewValue()); });
+        } else {
+          XamlTokens().erase(&impl);
+        }
+      })) {
     return;
   }
 #endif
-  HWND hwnd = impl.platform ? impl.platform->hwnd : nullptr;
-  if (!hwnd) {
-    return;
-  }
-  if (!on_change) {
-    RemoveWin32Hook(hwnd);
-    return;
-  }
-  if (auto* hook = EnsureWin32Hook(hwnd)) {
-    hook->double_cb = std::move(on_change);
-  }
+  SetWin32HookCallback(impl, &Win32ControlHook::double_cb, std::move(on_change));
 }
 
 // ---------------------------------------------------------------------------
@@ -651,40 +613,34 @@ void HookNativeSlider(ViewInternal::Impl& impl, std::function<void(double)> on_c
 ViewInternal::NativeControl CreateNativePicker() {
 #ifdef NATIVEAPI_ENABLE_WINUI3
   if (XamlView::IsActive()) {
-    try {
+    return CreateXamlControl([] {
       C::ComboBox combo;
       combo.MinWidth(0.0);
-      return ViewInternal::NativeControl{winrt::detach_abi(combo.as<IInspectable>())};
-    } catch (...) {
-      return ViewInternal::NativeControl{nullptr};
-    }
+      return combo;
+    });
   }
 #endif
-  HWND hwnd = CreateWin32Control(WC_COMBOBOXW, WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, 0);
-  return ViewInternal::NativeControl{hwnd};
+  return ViewInternal::NativeControl{
+      CreateWin32Control(WC_COMBOBOXW, WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, 0)};
 }
 
 void ApplyNativePickerItems(ViewInternal::Impl& impl,
                             const std::vector<std::string>& items,
                             int selected_index) {
 #ifdef NATIVEAPI_ENABLE_WINUI3
-  if (auto combo = BorrowXamlElement(impl).try_as<C::ComboBox>()) {
-    try {
-      combo.Items().Clear();
-      for (const auto& item : items) {
-        combo.Items().Append(winrt::box_value(winrt::to_hstring(item)));
-      }
-      combo.SelectedIndex(selected_index);
-      impl.InvalidateIntrinsicSize();
-    } catch (...) {
-    }
+  if (WithXaml<C::ComboBox>(impl, [&](C::ComboBox& combo) {
+        combo.Items().Clear();
+        for (const auto& item : items) {
+          combo.Items().Append(winrt::box_value(winrt::to_hstring(item)));
+        }
+        combo.SelectedIndex(selected_index);
+        impl.InvalidateIntrinsicSize();
+      })) {
     return;
   }
 #endif
-  HWND hwnd = impl.platform ? impl.platform->hwnd : nullptr;
-  if (!hwnd || !IsWindow(hwnd)) {
-    return;
-  }
+  HWND hwnd = LiveHwnd(impl);
+  if (!hwnd) return;
   SendMessageW(hwnd, CB_RESETCONTENT, 0, 0);
   for (const auto& item : items) {
     const std::wstring wide = StringToWString(item);
@@ -695,56 +651,39 @@ void ApplyNativePickerItems(ViewInternal::Impl& impl,
 
 void ApplyNativePickerSelectedIndex(ViewInternal::Impl& impl, int selected_index) {
 #ifdef NATIVEAPI_ENABLE_WINUI3
-  if (auto combo = BorrowXamlElement(impl).try_as<C::ComboBox>()) {
-    try {
-      combo.SelectedIndex(selected_index);
-      impl.InvalidateIntrinsicSize();
-    } catch (...) {
-    }
+  if (WithXaml<C::ComboBox>(impl, [&](C::ComboBox& combo) {
+        combo.SelectedIndex(selected_index);
+        impl.InvalidateIntrinsicSize();
+      })) {
     return;
   }
 #endif
-  HWND hwnd = impl.platform ? impl.platform->hwnd : nullptr;
-  if (hwnd && IsWindow(hwnd)) {
+  if (HWND hwnd = LiveHwnd(impl)) {
     SendMessageW(hwnd, CB_SETCURSEL, static_cast<WPARAM>(selected_index), 0);
   }
 }
 
 void HookNativePicker(ViewInternal::Impl& impl, std::function<void(int)> on_change) {
 #ifdef NATIVEAPI_ENABLE_WINUI3
-  if (auto combo = BorrowXamlElement(impl).try_as<C::ComboBox>()) {
-    try {
-      auto& tokens = XamlTokens()[&impl];
-      if (tokens.selection_changed) {
-        combo.SelectionChanged(tokens.selection_changed);
-        tokens.selection_changed = {};
-      }
-      if (on_change) {
-        tokens.selection_changed = combo.SelectionChanged(
-            [cb = std::move(on_change)](auto const& sender, auto const&) {
-              if (auto c = sender.template try_as<C::ComboBox>()) {
-                cb(c.SelectedIndex());
-              }
-            });
-      } else {
-        XamlTokens().erase(&impl);
-      }
-    } catch (...) {
-    }
+  if (WithXaml<C::ComboBox>(impl, [&](C::ComboBox& combo) {
+        auto& tokens = XamlTokens()[&impl];
+        if (tokens.selection_changed) {
+          combo.SelectionChanged(tokens.selection_changed);
+          tokens.selection_changed = {};
+        }
+        if (on_change) {
+          tokens.selection_changed = combo.SelectionChanged(
+              [cb = std::move(on_change)](auto const& sender, auto const&) {
+                if (auto c = sender.template try_as<C::ComboBox>()) cb(c.SelectedIndex());
+              });
+        } else {
+          XamlTokens().erase(&impl);
+        }
+      })) {
     return;
   }
 #endif
-  HWND hwnd = impl.platform ? impl.platform->hwnd : nullptr;
-  if (!hwnd) {
-    return;
-  }
-  if (!on_change) {
-    RemoveWin32Hook(hwnd);
-    return;
-  }
-  if (auto* hook = EnsureWin32Hook(hwnd)) {
-    hook->int_cb = std::move(on_change);
-  }
+  SetWin32HookCallback(impl, &Win32ControlHook::int_cb, std::move(on_change));
 }
 
 // ---------------------------------------------------------------------------
@@ -754,7 +693,7 @@ void HookNativePicker(ViewInternal::Impl& impl, std::function<void(int)> on_chan
 ViewInternal::NativeControl CreateNativeProgressBar(double value) {
 #ifdef NATIVEAPI_ENABLE_WINUI3
   if (XamlView::IsActive()) {
-    try {
+    return CreateXamlControl([&] {
       C::ProgressBar bar;
       bar.Minimum(0.0);
       bar.Maximum(1.0);
@@ -775,10 +714,8 @@ ViewInternal::NativeControl CreateNativeProgressBar(double value) {
       host.Tag(winrt::box_value(L"nativeapi.ProgressBar"));
       host.Children().Append(bar);
       host.Children().Append(ring);
-      return ViewInternal::NativeControl{winrt::detach_abi(host.as<IInspectable>())};
-    } catch (...) {
-      return ViewInternal::NativeControl{nullptr};
-    }
+      return host;
+    });
   }
 #endif
   HWND hwnd = CreateWin32Control(PROGRESS_CLASSW, PBS_SMOOTH, 0);
@@ -793,24 +730,22 @@ ViewInternal::NativeControl CreateNativeProgressBar(double value) {
 
 void ApplyNativeProgressBarValue(ViewInternal::Impl& impl, double value) {
 #ifdef NATIVEAPI_ENABLE_WINUI3
-  if (auto elem = BorrowXamlElement(impl)) {
-    try {
-      C::ProgressBar bar{nullptr};
-      if (auto grid = elem.try_as<C::Grid>(); grid && grid.Children().Size() >= 1) {
-        bar = grid.Children().GetAt(0).try_as<C::ProgressBar>();
-      } else {
-        bar = elem.try_as<C::ProgressBar>();
-      }
-      if (bar) {
-        bar.Value(value);
-        return;
-      }
-    } catch (...) {
+  bool handled = false;
+  WithXaml<IInspectable>(impl, [&](IInspectable& elem) {
+    C::ProgressBar bar{nullptr};
+    if (auto grid = elem.try_as<C::Grid>(); grid && grid.Children().Size() >= 1) {
+      bar = grid.Children().GetAt(0).try_as<C::ProgressBar>();
+    } else {
+      bar = elem.try_as<C::ProgressBar>();
     }
-  }
+    if (bar) {
+      bar.Value(value);
+      handled = true;
+    }
+  });
+  if (handled) return;
 #endif
-  HWND hwnd = impl.platform ? impl.platform->hwnd : nullptr;
-  if (hwnd && IsWindow(hwnd)) {
+  if (HWND hwnd = LiveHwnd(impl)) {
     SendMessageW(hwnd, PBM_SETPOS,
                  static_cast<WPARAM>(std::lround(value * static_cast<double>(kWin32ProgressScale))),
                  0);
@@ -819,40 +754,30 @@ void ApplyNativeProgressBarValue(ViewInternal::Impl& impl, double value) {
 
 void ApplyNativeProgressBarIndeterminate(ViewInternal::Impl& impl, bool is_indeterminate) {
 #ifdef NATIVEAPI_ENABLE_WINUI3
-  if (auto elem = BorrowXamlElement(impl)) {
-    try {
-      if (auto grid = elem.try_as<C::Grid>(); grid && grid.Children().Size() >= 2) {
-        auto bar = grid.Children().GetAt(0).try_as<C::ProgressBar>();
-        auto ring = grid.Children().GetAt(1).try_as<C::ProgressRing>();
-        if (bar) {
-          bar.IsIndeterminate(false);
-          bar.Visibility(is_indeterminate ? X::Visibility::Collapsed : X::Visibility::Visible);
-        }
-        if (ring) {
-          ring.Visibility(is_indeterminate ? X::Visibility::Visible : X::Visibility::Collapsed);
-          ring.IsActive(is_indeterminate);
-        }
-        impl.InvalidateIntrinsicSize();
-        return;
+  bool handled = false;
+  WithXaml<IInspectable>(impl, [&](IInspectable& elem) {
+    if (auto grid = elem.try_as<C::Grid>(); grid && grid.Children().Size() >= 2) {
+      if (auto bar = grid.Children().GetAt(0).try_as<C::ProgressBar>()) {
+        bar.IsIndeterminate(false);
+        bar.Visibility(is_indeterminate ? X::Visibility::Collapsed : X::Visibility::Visible);
       }
-      if (auto bar = elem.try_as<C::ProgressBar>()) {
-        bar.IsIndeterminate(is_indeterminate);
-        return;
+      if (auto ring = grid.Children().GetAt(1).try_as<C::ProgressRing>()) {
+        ring.Visibility(is_indeterminate ? X::Visibility::Visible : X::Visibility::Collapsed);
+        ring.IsActive(is_indeterminate);
       }
-    } catch (...) {
+      impl.InvalidateIntrinsicSize();
+      handled = true;
+    } else if (auto bar = elem.try_as<C::ProgressBar>()) {
+      bar.IsIndeterminate(is_indeterminate);
+      handled = true;
     }
-  }
+  });
+  if (handled) return;
 #endif
-  HWND hwnd = impl.platform ? impl.platform->hwnd : nullptr;
-  if (!hwnd || !IsWindow(hwnd)) {
-    return;
-  }
+  HWND hwnd = LiveHwnd(impl);
+  if (!hwnd) return;
   LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-  if (is_indeterminate) {
-    style |= PBS_MARQUEE;
-  } else {
-    style &= ~PBS_MARQUEE;
-  }
+  style = is_indeterminate ? (style | PBS_MARQUEE) : (style & ~PBS_MARQUEE);
   SetWindowLongPtrW(hwnd, GWL_STYLE, style);
   SendMessageW(hwnd, PBM_SETMARQUEE, is_indeterminate ? TRUE : FALSE, 30);
 }
@@ -865,40 +790,35 @@ ViewInternal::NativeControl CreateNativeSeparator(SeparatorOrientation orientati
   const bool vertical = orientation == SeparatorOrientation::Vertical;
 #ifdef NATIVEAPI_ENABLE_WINUI3
   if (XamlView::IsActive()) {
-    try {
+    return CreateXamlControl([&] {
       C::Border border;
       border.Tag(winrt::box_value(vertical ? L"nativeapi.Separator.V" : L"nativeapi.Separator.H"));
       border.Background(X::Media::SolidColorBrush(winrt::Windows::UI::Color{40, 128, 128, 128}));
       border.IsHitTestVisible(false);
       border.MinWidth(vertical ? 1.0 : 0.0);
       border.MinHeight(vertical ? 0.0 : 1.0);
-      return ViewInternal::NativeControl{winrt::detach_abi(border.as<IInspectable>())};
-    } catch (...) {
-      return ViewInternal::NativeControl{nullptr};
-    }
+      return border;
+    });
   }
 #endif
-  HWND hwnd = CreateWin32Control(L"STATIC", vertical ? SS_ETCHEDVERT : SS_ETCHEDHORZ, 0);
-  return ViewInternal::NativeControl{hwnd};
+  return ViewInternal::NativeControl{
+      CreateWin32Control(L"STATIC", vertical ? SS_ETCHEDVERT : SS_ETCHEDHORZ, 0)};
 }
 
 void ApplyNativeSeparatorOrientation(ViewInternal::Impl& impl, SeparatorOrientation orientation) {
   const bool vertical = orientation == SeparatorOrientation::Vertical;
 #ifdef NATIVEAPI_ENABLE_WINUI3
-  if (auto border = BorrowXamlElement(impl).try_as<C::Border>()) {
-    try {
-      border.Tag(winrt::box_value(vertical ? L"nativeapi.Separator.V" : L"nativeapi.Separator.H"));
-      border.MinWidth(vertical ? 1.0 : 0.0);
-      border.MinHeight(vertical ? 0.0 : 1.0);
-    } catch (...) {
-    }
+  if (WithXaml<C::Border>(impl, [&](C::Border& border) {
+        border.Tag(
+            winrt::box_value(vertical ? L"nativeapi.Separator.V" : L"nativeapi.Separator.H"));
+        border.MinWidth(vertical ? 1.0 : 0.0);
+        border.MinHeight(vertical ? 0.0 : 1.0);
+      })) {
     return;
   }
 #endif
-  HWND hwnd = impl.platform ? impl.platform->hwnd : nullptr;
-  if (!hwnd || !IsWindow(hwnd)) {
-    return;
-  }
+  HWND hwnd = LiveHwnd(impl);
+  if (!hwnd) return;
   LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
   style = (style & ~static_cast<LONG_PTR>(SS_TYPEMASK)) |
           static_cast<LONG_PTR>(vertical ? SS_ETCHEDVERT : SS_ETCHEDHORZ);

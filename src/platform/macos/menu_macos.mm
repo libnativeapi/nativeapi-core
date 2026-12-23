@@ -7,6 +7,7 @@
 #include "../../image.h"
 #include "../../menu.h"
 #include "coordinate_utils_macos.h"
+#include "string_utils_macos.h"
 
 // Import Cocoa headers
 #import <Cocoa/Cocoa.h>
@@ -53,50 +54,25 @@ std::pair<NSString*, NSUInteger> ConvertAccelerator(const KeyboardAccelerator& a
       char c = std::tolower(accelerator.key[0]);
       key_equivalent = [NSString stringWithFormat:@"%c", c];
     } else {
-      // Special keys
-      std::string key = accelerator.key;
-      if (key == "F1")
-        key_equivalent = [NSString stringWithFormat:@"%C", (unichar)NSF1FunctionKey];
-      else if (key == "F2")
-        key_equivalent = [NSString stringWithFormat:@"%C", (unichar)NSF2FunctionKey];
-      else if (key == "F3")
-        key_equivalent = [NSString stringWithFormat:@"%C", (unichar)NSF3FunctionKey];
-      else if (key == "F4")
-        key_equivalent = [NSString stringWithFormat:@"%C", (unichar)NSF4FunctionKey];
-      else if (key == "F5")
-        key_equivalent = [NSString stringWithFormat:@"%C", (unichar)NSF5FunctionKey];
-      else if (key == "F6")
-        key_equivalent = [NSString stringWithFormat:@"%C", (unichar)NSF6FunctionKey];
-      else if (key == "F7")
-        key_equivalent = [NSString stringWithFormat:@"%C", (unichar)NSF7FunctionKey];
-      else if (key == "F8")
-        key_equivalent = [NSString stringWithFormat:@"%C", (unichar)NSF8FunctionKey];
-      else if (key == "F9")
-        key_equivalent = [NSString stringWithFormat:@"%C", (unichar)NSF9FunctionKey];
-      else if (key == "F10")
-        key_equivalent = [NSString stringWithFormat:@"%C", (unichar)NSF10FunctionKey];
-      else if (key == "F11")
-        key_equivalent = [NSString stringWithFormat:@"%C", (unichar)NSF11FunctionKey];
-      else if (key == "F12")
-        key_equivalent = [NSString stringWithFormat:@"%C", (unichar)NSF12FunctionKey];
-      else if (key == "Enter" || key == "Return")
-        key_equivalent = @"\r";
-      else if (key == "Tab")
-        key_equivalent = @"\t";
-      else if (key == "Space")
-        key_equivalent = @" ";
-      else if (key == "Escape")
-        key_equivalent = [NSString stringWithFormat:@"%C", (unichar)0x1B];
-      else if (key == "Delete" || key == "Backspace")
-        key_equivalent = @"\b";
-      else if (key == "ArrowUp")
-        key_equivalent = [NSString stringWithFormat:@"%C", (unichar)NSUpArrowFunctionKey];
-      else if (key == "ArrowDown")
-        key_equivalent = [NSString stringWithFormat:@"%C", (unichar)NSDownArrowFunctionKey];
-      else if (key == "ArrowLeft")
-        key_equivalent = [NSString stringWithFormat:@"%C", (unichar)NSLeftArrowFunctionKey];
-      else if (key == "ArrowRight")
-        key_equivalent = [NSString stringWithFormat:@"%C", (unichar)NSRightArrowFunctionKey];
+      static const std::unordered_map<std::string, unichar> kSpecialKeyChars = {
+          {"F1", NSF1FunctionKey},       {"F2", NSF2FunctionKey},
+          {"F3", NSF3FunctionKey},       {"F4", NSF4FunctionKey},
+          {"F5", NSF5FunctionKey},       {"F6", NSF6FunctionKey},
+          {"F7", NSF7FunctionKey},       {"F8", NSF8FunctionKey},
+          {"F9", NSF9FunctionKey},       {"F10", NSF10FunctionKey},
+          {"F11", NSF11FunctionKey},     {"F12", NSF12FunctionKey},
+          {"Enter", '\r'},               {"Return", '\r'},
+          {"Tab", '\t'},                 {"Space", ' '},
+          {"Escape", 0x1B},              {"Delete", '\b'},
+          {"Backspace", '\b'},           {"ArrowUp", NSUpArrowFunctionKey},
+          {"ArrowDown", NSDownArrowFunctionKey},
+          {"ArrowLeft", NSLeftArrowFunctionKey},
+          {"ArrowRight", NSRightArrowFunctionKey},
+      };
+      auto it = kSpecialKeyChars.find(accelerator.key);
+      if (it != kSpecialKeyChars.end()) {
+        key_equivalent = [NSString stringWithFormat:@"%C", it->second];
+      }
     }
   }
 
@@ -406,62 +382,37 @@ class MenuItem::Impl {
       ns_menu_item_target_ = nil;
     }
   }
+  void BindOwner(MenuItem* owner) {
+    objc_setAssociatedObject(ns_menu_item_, kMenuItemIdKey, [NSNumber numberWithUnsignedInt:id_],
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    std::weak_ptr<bool> enabled = enabled_;
+    ns_menu_item_target_.validateBlock = ^BOOL {
+      owner->Emit(MenuItemValidatingEvent(owner->GetId()));
+      auto state = enabled.lock();
+      return state && *state;
+    };
+    ns_menu_item_target_.clickedBlock = ^(MenuItemId item_id) {
+      owner->Emit(MenuItemClickedEvent(item_id));
+    };
+  }
 };
 
 // MenuItem implementation
 MenuItem::MenuItem(const std::string& label, MenuItemType type) {
   MenuItemId id = IdAllocator::Allocate<MenuItem>();
-  NSMenuItem* ns_item = nullptr;
-
-  switch (type) {
-    case MenuItemType::Separator:
-      ns_item = [NSMenuItem separatorItem];
-      break;
-    case MenuItemType::Normal:
-    case MenuItemType::Checkbox:
-    case MenuItemType::Radio:
-    case MenuItemType::Submenu:
-    default:
-      ns_item = [[NSMenuItem alloc] initWithTitle:[NSString stringWithUTF8String:label.c_str()]
-                                           action:nil
-                                    keyEquivalent:@""];
-      break;
-  }
-
+  NSMenuItem* ns_item =
+      (type == MenuItemType::Separator)
+          ? [NSMenuItem separatorItem]
+          : [[NSMenuItem alloc] initWithTitle:ToNSString(label) action:nil keyEquivalent:@""];
   pimpl_ = std::make_unique<Impl>(id, ns_item, type);
-  objc_setAssociatedObject(ns_item, kMenuItemIdKey, [NSNumber numberWithUnsignedInt:id],
-                           OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   pimpl_->label_ = label.empty() ? std::nullopt : std::optional<std::string>(label);
-
-  // 设置默认的 Block 处理器，直接发送事件
-  std::weak_ptr<bool> enabled = pimpl_->enabled_;
-  pimpl_->ns_menu_item_target_.validateBlock = ^BOOL {
-    Emit<MenuItemValidatingEvent>(GetId());
-    auto state = enabled.lock();
-    return state && *state;
-  };
-  pimpl_->ns_menu_item_target_.clickedBlock = ^(MenuItemId item_id) {
-    Emit<MenuItemClickedEvent>(item_id);
-  };
+  pimpl_->BindOwner(this);
 }
 
 MenuItem::MenuItem(void* native_item) {
   MenuItemId id = IdAllocator::Allocate<MenuItem>();
-  NSMenuItem* ns_item = (__bridge NSMenuItem*)native_item;
   pimpl_ = std::make_unique<Impl>(id, (__bridge NSMenuItem*)native_item, MenuItemType::Normal);
-  objc_setAssociatedObject(ns_item, kMenuItemIdKey, [NSNumber numberWithUnsignedInt:id],
-                           OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-  // 设置默认的 Block 处理器，直接发送事件
-  std::weak_ptr<bool> enabled = pimpl_->enabled_;
-  pimpl_->ns_menu_item_target_.validateBlock = ^BOOL {
-    Emit<MenuItemValidatingEvent>(GetId());
-    auto state = enabled.lock();
-    return state && *state;
-  };
-  pimpl_->ns_menu_item_target_.clickedBlock = ^(MenuItemId item_id) {
-    Emit<MenuItemClickedEvent>(item_id);
-  };
+  pimpl_->BindOwner(this);
 }
 
 MenuItem::~MenuItem() { SetSystemMenu(pimpl_->role_, pimpl_->ns_menu_item_.submenu, false); }
@@ -476,11 +427,7 @@ MenuItemType MenuItem::GetType() const {
 
 void MenuItem::SetLabel(const std::optional<std::string>& label) {
   pimpl_->label_ = label;
-  if (label.has_value()) {
-    [pimpl_->ns_menu_item_ setTitle:[NSString stringWithUTF8String:label->c_str()]];
-  } else {
-    [pimpl_->ns_menu_item_ setTitle:@""];
-  }
+  [pimpl_->ns_menu_item_ setTitle:(label.has_value() ? ToNSString(*label) : @"")];
 }
 
 std::optional<std::string> MenuItem::GetLabel() const {
@@ -513,11 +460,7 @@ std::shared_ptr<Image> MenuItem::GetIcon() const {
 
 void MenuItem::SetTooltip(const std::optional<std::string>& tooltip) {
   pimpl_->tooltip_ = tooltip;
-  if (tooltip.has_value()) {
-    [pimpl_->ns_menu_item_ setToolTip:[NSString stringWithUTF8String:tooltip->c_str()]];
-  } else {
-    [pimpl_->ns_menu_item_ setToolTip:nil];
-  }
+  [pimpl_->ns_menu_item_ setToolTip:(tooltip.has_value() ? ToNSString(*tooltip) : nil)];
 }
 
 std::optional<std::string> MenuItem::GetTooltip() const {
@@ -778,24 +721,12 @@ bool Menu::RemoveItem(std::shared_ptr<MenuItem> item) {
 }
 
 bool Menu::RemoveItemById(MenuItemId item_id) {
-  for (auto it = pimpl_->items_.begin(); it != pimpl_->items_.end(); ++it) {
-    if ((*it)->GetId() == item_id) {
-      [pimpl_->ns_menu_ removeItem:(__bridge NSMenuItem*)(*it)->GetNativeObject()];
-      pimpl_->items_.erase(it);
-      return true;
-    }
-  }
-  return false;
+  auto item = GetItemById(item_id);
+  return item && RemoveItem(item);
 }
 
 bool Menu::RemoveItemAt(size_t index) {
-  if (index >= pimpl_->items_.size())
-    return false;
-
-  auto item = pimpl_->items_[index];
-  [pimpl_->ns_menu_ removeItem:(__bridge NSMenuItem*)item->GetNativeObject()];
-  pimpl_->items_.erase(pimpl_->items_.begin() + index);
-  return true;
+  return index < pimpl_->items_.size() && RemoveItem(pimpl_->items_[index]);
 }
 
 void Menu::Clear() {

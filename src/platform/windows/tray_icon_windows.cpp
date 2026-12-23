@@ -25,15 +25,11 @@
 #include "../../tray_icon.h"
 #include "../../view.h"
 #include "dpi_utils_windows.h"
+#include "image_windows.h"
 #include "string_utils_windows.h"
 #include "window_message_dispatcher.h"
 
 namespace nativeapi {
-
-// Forward declaration for Windows-specific helper function from
-// image_windows.cpp
-HICON ImageToHICON(const Image* image, int width, int height);
-HICON ImageToTemplateHICON(const Image* image, int width, int height, COLORREF foreground);
 
 namespace {
 
@@ -105,43 +101,36 @@ class TaskbarRestartWatcher {
   int Add(Callback callback) {
     EnsureStarted();
     int id = 0;
-    HWND hwnd = nullptr;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       id = next_id_++;
       callbacks_[id] = std::move(callback);
-      hwnd = hwnd_;
     }
-    if (hwnd) {
-      PostMessageW(hwnd, kSyncTimersMessage, 0, 0);
-    }
+    PostWatcherMessage(kSyncTimersMessage);
     return id;
   }
 
   void Remove(int id) {
-    HWND hwnd = nullptr;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       callbacks_.erase(id);
-      hwnd = hwnd_;
     }
-    if (hwnd) {
-      PostMessageW(hwnd, kSyncTimersMessage, 0, 0);
-    }
+    PostWatcherMessage(kSyncTimersMessage);
   }
 
-  void RequestRetry() {
+  void RequestRetry() { PostWatcherMessage(kRequestRetryMessage); }
+
+ private:
+  void PostWatcherMessage(UINT message) {
     HWND hwnd = nullptr;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       hwnd = hwnd_;
     }
     if (hwnd) {
-      PostMessageW(hwnd, kRequestRetryMessage, 0, 0);
+      PostMessageW(hwnd, message, 0, 0);
     }
   }
-
- private:
   static constexpr UINT kSyncTimersMessage = WM_APP + 1;
   static constexpr UINT kRequestRetryMessage = WM_APP + 2;
   static constexpr UINT_PTR kRetryTimerId = 1;
@@ -719,6 +708,17 @@ struct WindowsTrayState {
       return AddOrVerifyLocked("Shell_NotifyIconW(NIM_ADD after taskbar restart)");
     }
 
+    bool QueryIconRect(RECT& rect) const {
+      if (!hwnd) {
+        return false;
+      }
+      NOTIFYICONIDENTIFIER niid = {};
+      niid.cbSize = sizeof(NOTIFYICONIDENTIFIER);
+      niid.hWnd = hwnd;
+      niid.uID = static_cast<UINT>(tray_icon_id);
+      return Shell_NotifyIconGetRect(&niid, &rect) == S_OK;
+    }
+
     bool OnWatcherEvent(bool restarted) {
       std::lock_guard<std::mutex> lock(mutex);
       if (destroyed || !hwnd) {
@@ -1097,25 +1097,12 @@ std::shared_ptr<Menu> TrayIcon::GetContextMenu() {
 }
 
 Rectangle TrayIcon::GetBounds() {
-  Rectangle bounds = {0, 0, 0, 0};
-
-  if (pimpl_->state_->hwnd && IsVisible()) {
-    RECT rect;
-    NOTIFYICONIDENTIFIER niid = {};
-    niid.cbSize = sizeof(NOTIFYICONIDENTIFIER);
-    niid.hWnd = pimpl_->state_->hwnd;
-    niid.uID = static_cast<UINT>(pimpl_->state_->tray_icon_id);
-
-    // Get the rectangle of the notification icon
-    if (Shell_NotifyIconGetRect(&niid, &rect) == S_OK) {
-      // In the screen coordinates windows are placed with, so that a popup
-      // window can be put next to the icon.
-      bounds = PhysicalToLogicalRect(
-          rect, GetScaleFactorForMonitor(MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST)));
-    }
+  RECT rect{};
+  if (!pimpl_->state_->QueryIconRect(rect)) {
+    return {0, 0, 0, 0};
   }
-
-  return bounds;
+  return PhysicalToLogicalRect(
+      rect, GetScaleFactorForMonitor(MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST)));
 }
 
 bool TrayIcon::SetVisible(bool visible) {
@@ -1143,45 +1130,18 @@ bool TrayIcon::SetVisible(bool visible) {
 }
 
 bool TrayIcon::IsVisible() {
-  if (!pimpl_->state_->hwnd) {
-    return false;
-  }
-
-  // Check if the tray icon is visible by querying its bounds
-  NOTIFYICONIDENTIFIER niid = {};
-  niid.cbSize = sizeof(NOTIFYICONIDENTIFIER);
-  niid.hWnd = pimpl_->state_->hwnd;
-  niid.uID = static_cast<UINT>(pimpl_->state_->tray_icon_id);
-
-  RECT rect;
-  return Shell_NotifyIconGetRect(&niid, &rect) == S_OK;
+  RECT rect{};
+  return pimpl_->state_->QueryIconRect(rect);
 }
 
 bool TrayIcon::OpenContextMenu() {
-  std::shared_ptr<Menu> menu;
-  {
-    std::lock_guard<std::mutex> lock(pimpl_->state_->mutex);
-    menu = pimpl_->state_->context_menu;
-  }
-  if (!menu) {
-    return false;
-  }
-
-  return menu->Open(PositioningStrategy::CursorPosition());
+  auto menu = GetContextMenu();
+  return menu ? menu->Open(PositioningStrategy::CursorPosition()) : false;
 }
 
 bool TrayIcon::CloseContextMenu() {
-  std::shared_ptr<Menu> menu;
-  {
-    std::lock_guard<std::mutex> lock(pimpl_->state_->mutex);
-    menu = pimpl_->state_->context_menu;
-  }
-  if (!menu) {
-    return true;  // No menu to close, consider success
-  }
-
-  // Close the context menu
-  return menu->Close();
+  auto menu = GetContextMenu();
+  return menu ? menu->Close() : true;
 }
 
 void TrayIcon::SetContextMenuTrigger(ContextMenuTrigger trigger) {

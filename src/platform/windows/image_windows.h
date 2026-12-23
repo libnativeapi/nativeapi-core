@@ -1,5 +1,7 @@
 #pragma once
 
+#include <windows.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -8,7 +10,12 @@
 
 #include "../../image.h"
 
-namespace nativeapi::detail {
+namespace nativeapi {
+
+HICON ImageToHICON(const Image* image, int width, int height);
+HICON ImageToTemplateHICON(const Image* image, int width, int height, COLORREF foreground);
+
+namespace detail {
 
 // Creates an Image directly from top-down 32-bit BGRA pixels (e.g. WGC capture
 // frames) without PNG or Base64 encoding/decoding round-trips.
@@ -28,4 +35,5 @@ std::shared_ptr<Image> CreateImageFromEncodedBytes(const uint8_t* bytes,
 // Base64 encoding/decoding round-trips.
 bool EncodeImageToPngBytes(const Image& image, std::vector<uint8_t>& out);
 
-}  // namespace nativeapi::detail
+}  // namespace detail
+}  // namespace nativeapi

@@ -7,6 +7,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include "../../window.h"
 #include "../../window_manager.h"
@@ -14,10 +15,8 @@
 #include "../../window_registry.h"
 #include "coordinate_utils_macos.h"
 
-// Forward declaration for the delegate
 @class NativeAPIWindowManagerDelegate;
 
-// External declaration of kWindowIdKey (defined in window_macos.mm)
 extern const void* kWindowIdKey;
 
 // Set on an NSWindow once it has closed. Handles to it stay valid, but it is
@@ -33,10 +32,31 @@ void NativeApiAttachPendingParentWindow(NSWindow* window);
 
 namespace nativeapi {
 
-// Private implementation to hide Objective-C details
+struct WindowNotificationBinding {
+  NSNotificationName name;
+  const char* event_type;
+};
+
+static const std::vector<WindowNotificationBinding>& WindowNotificationBindings() {
+  static const std::vector<WindowNotificationBinding> kBindings = {
+      {NSWindowDidBecomeKeyNotification, "focused"},
+      {NSWindowDidResignKeyNotification, "blurred"},
+      {NSWindowDidMiniaturizeNotification, "minimized"},
+      {NSWindowDidDeminiaturizeNotification, "restored"},
+      {NSWindowDidResizeNotification, "resized"},
+      {NSWindowDidMoveNotification, "moved"},
+      {NSWindowDidChangeBackingPropertiesNotification, "scale_factor_changed"},
+      {NSWindowDidEnterFullScreenNotification, "entered_full_screen"},
+      {NSWindowDidExitFullScreenNotification, "exited_full_screen"},
+      {NSWindowDidChangeOcclusionStateNotification, "occlusion"},
+      {NSWindowWillCloseNotification, "closing"},
+  };
+  return kBindings;
+}
+
 class WindowManager::Impl {
  public:
-  Impl(WindowManager* manager);
+  explicit Impl(WindowManager* manager);
   ~Impl();
   void StartEventListening();
   void StopEventListening();
@@ -46,39 +66,38 @@ class WindowManager::Impl {
   WindowManager* manager_;
   NativeAPIWindowManagerDelegate* delegate_;
 
-  // Last zoom state reported per window, to turn resizes into maximized/restored
   std::unordered_map<WindowId, bool> maximized_;
-  // Last top-left corner seen per window, to notice moves that come as resizes
   std::unordered_map<WindowId, Point> positions_;
-  // Last backing scale factor reported per window
   std::unordered_map<WindowId, double> scale_factors_;
-  // Windows seen on screen, which is what WindowCreatedEvent and
-  // WindowClosedEvent are about
   std::unordered_set<WindowId> shown_;
-
-  // Optional pre-show/hide hooks
-  // Held by shared_ptr so HandleWillShow/Hide can keep a hook alive while it
-  // replaces or clears itself, without copying it.
   std::shared_ptr<WindowManager::WindowWillShowHook> will_show_hook_;
   std::shared_ptr<WindowManager::WindowWillHideHook> will_hide_hook_;
 
   friend class WindowManager;
 };
 
-// The Objective-C notification delegate lives outside the class and cannot name
-// the private WindowManager::Impl, so it dispatches through this trampoline.
-// Impl::StartEventListening() installs it alongside the delegate.
 using WindowEventTrampoline = void (*)(void* impl, NSWindow* window, const char* event_type);
 static WindowEventTrampoline g_window_event_trampoline = nullptr;
 
 static WindowId ResolveWindowId(NSWindow* ns_window);
 static WindowId LookupExistingWindowId(NSWindow* ns_window);
 
+static WindowId ResolveSwizzledHookWindowId(NSWindow* ns_window) {
+  if (NativeApiWindowIsClosed(ns_window)) {
+    return IdAllocator::kInvalidId;
+  }
+  WindowId window_id = LookupExistingWindowId(ns_window);
+  if (window_id == IdAllocator::kInvalidId &&
+      [[[NSApplication sharedApplication] windows] containsObject:ns_window]) {
+    window_id = ResolveWindowId(ns_window);
+  }
+  return window_id;
+}
+
 }  // namespace nativeapi
 
 // MARK: - NSWindow Swizzling
 
-// Swizzled implementations call into WindowManager hooks, then forward to original implementations
 @interface NSWindow (NativeAPISwizzle)
 - (void)na_swizzled_makeKeyAndOrderFront:(id)sender;
 - (void)na_swizzled_orderOut:(id)sender;
@@ -87,77 +106,59 @@ static WindowId LookupExistingWindowId(NSWindow* ns_window);
 @implementation NSWindow (NativeAPISwizzle)
 
 - (void)na_swizzled_makeKeyAndOrderFront:(id)sender {
-  // Resolve window id in O(1) via associated object + WindowRegistry without
-  // scanning or re-wrapping every NSWindow in [NSApp windows].
   auto& manager = nativeapi::WindowManager::GetInstance();
-  if (manager.HasWillShowHook() && !NativeApiWindowIsClosed(self)) {
-    nativeapi::WindowId window_id = nativeapi::LookupExistingWindowId(self);
-    if (window_id == nativeapi::IdAllocator::kInvalidId &&
-        [[[NSApplication sharedApplication] windows] containsObject:self]) {
-      window_id = nativeapi::ResolveWindowId(self);
-    }
+  if (manager.HasWillShowHook()) {
+    const nativeapi::WindowId window_id = nativeapi::ResolveSwizzledHookWindowId(self);
     if (window_id != nativeapi::IdAllocator::kInvalidId) {
       manager.HandleWillShow(window_id);
-      // Hook handles all logic; never call original here
       return;
     }
   }
-  // No window found in registry, call original implementation (swapped)
   [self na_swizzled_makeKeyAndOrderFront:sender];
 }
 
 - (void)na_swizzled_orderOut:(id)sender {
-  // Resolve window id in O(1) via associated object + WindowRegistry.
   auto& manager = nativeapi::WindowManager::GetInstance();
-  if (manager.HasWillHideHook() && !NativeApiWindowIsClosed(self)) {
-    nativeapi::WindowId window_id = nativeapi::LookupExistingWindowId(self);
-    if (window_id == nativeapi::IdAllocator::kInvalidId &&
-        [[[NSApplication sharedApplication] windows] containsObject:self]) {
-      window_id = nativeapi::ResolveWindowId(self);
-    }
+  if (manager.HasWillHideHook()) {
+    const nativeapi::WindowId window_id = nativeapi::ResolveSwizzledHookWindowId(self);
     if (window_id != nativeapi::IdAllocator::kInvalidId) {
       manager.HandleWillHide(window_id);
       return;
     }
   }
-  // No window found in registry, call original implementation (swapped)
   [self na_swizzled_orderOut:sender];
 }
 
 @end
 
+static void NativeAPISwizzleNSWindowMethod(SEL original_sel, SEL swizzled_sel) {
+  Class cls = [NSWindow class];
+  Method original = class_getInstanceMethod(cls, original_sel);
+  Method swizzled = class_getInstanceMethod(cls, swizzled_sel);
+  if (original && swizzled) {
+    method_exchangeImplementations(original, swizzled);
+  }
+}
+
 static void NativeAPIInstallNSWindowWillShowSwizzleOnce() {
-  static dispatch_once_t onceTokenShow;
-  dispatch_once(&onceTokenShow, ^{
-    Class cls = [NSWindow class];
-    SEL originalSel = @selector(makeKeyAndOrderFront:);
-    SEL swizzledSel = @selector(na_swizzled_makeKeyAndOrderFront:);
-    Method original = class_getInstanceMethod(cls, originalSel);
-    Method swizzled = class_getInstanceMethod(cls, swizzledSel);
-    if (original && swizzled) {
-      method_exchangeImplementations(original, swizzled);
-    }
+  static dispatch_once_t once_token;
+  dispatch_once(&once_token, ^{
+    NativeAPISwizzleNSWindowMethod(@selector(makeKeyAndOrderFront:),
+                                   @selector(na_swizzled_makeKeyAndOrderFront:));
   });
 }
 
 static void NativeAPIInstallNSWindowWillHideSwizzleOnce() {
-  static dispatch_once_t onceTokenHide;
-  dispatch_once(&onceTokenHide, ^{
-    Class cls = [NSWindow class];
-    SEL originalSel = @selector(orderOut:);
-    SEL swizzledSel = @selector(na_swizzled_orderOut:);
-    Method original = class_getInstanceMethod(cls, originalSel);
-    Method swizzled = class_getInstanceMethod(cls, swizzledSel);
-    if (original && swizzled) {
-      method_exchangeImplementations(original, swizzled);
-    }
+  static dispatch_once_t once_token;
+  dispatch_once(&once_token, ^{
+    NativeAPISwizzleNSWindowMethod(@selector(orderOut:), @selector(na_swizzled_orderOut:));
   });
 }
 
-// Objective-C delegate class to handle NSWindow notifications
 @interface NativeAPIWindowManagerDelegate : NSObject
-@property(nonatomic, assign) void* impl;  // Use void* instead of private class
+@property(nonatomic, assign) void* impl;
 - (instancetype)initWithImpl:(void*)impl;
+- (void)handleWindowNotification:(NSNotification*)notification;
 @end
 
 @implementation NativeAPIWindowManagerDelegate
@@ -169,82 +170,17 @@ static void NativeAPIInstallNSWindowWillHideSwizzleOnce() {
   return self;
 }
 
-- (void)windowDidBecomeKey:(NSNotification*)notification {
+- (void)handleWindowNotification:(NSNotification*)notification {
   NSWindow* window = [notification object];
-  if (_impl && window && nativeapi::g_window_event_trampoline) {
-    nativeapi::g_window_event_trampoline(_impl, window, "focused");
+  if (!_impl || !window || !nativeapi::g_window_event_trampoline) {
+    return;
   }
-}
-
-- (void)windowDidResignKey:(NSNotification*)notification {
-  NSWindow* window = [notification object];
-  if (_impl && window && nativeapi::g_window_event_trampoline) {
-    nativeapi::g_window_event_trampoline(_impl, window, "blurred");
-  }
-}
-
-- (void)windowDidMiniaturize:(NSNotification*)notification {
-  NSWindow* window = [notification object];
-  if (_impl && window && nativeapi::g_window_event_trampoline) {
-    nativeapi::g_window_event_trampoline(_impl, window, "minimized");
-  }
-}
-
-- (void)windowDidDeminiaturize:(NSNotification*)notification {
-  NSWindow* window = [notification object];
-  if (_impl && window && nativeapi::g_window_event_trampoline) {
-    nativeapi::g_window_event_trampoline(_impl, window, "restored");
-  }
-}
-
-- (void)windowDidResize:(NSNotification*)notification {
-  NSWindow* window = [notification object];
-  if (_impl && window && nativeapi::g_window_event_trampoline) {
-    nativeapi::g_window_event_trampoline(_impl, window, "resized");
-  }
-}
-
-- (void)windowDidMove:(NSNotification*)notification {
-  NSWindow* window = [notification object];
-  if (_impl && window && nativeapi::g_window_event_trampoline) {
-    nativeapi::g_window_event_trampoline(_impl, window, "moved");
-  }
-}
-
-- (void)windowDidChangeBackingProperties:(NSNotification*)notification {
-  NSWindow* window = [notification object];
-  if (_impl && window && nativeapi::g_window_event_trampoline) {
-    nativeapi::g_window_event_trampoline(_impl, window, "scale_factor_changed");
-  }
-}
-
-- (void)windowDidEnterFullScreen:(NSNotification*)notification {
-  NSWindow* window = [notification object];
-  if (_impl && window && nativeapi::g_window_event_trampoline) {
-    nativeapi::g_window_event_trampoline(_impl, window, "entered_full_screen");
-  }
-}
-
-- (void)windowDidExitFullScreen:(NSNotification*)notification {
-  NSWindow* window = [notification object];
-  if (_impl && window && nativeapi::g_window_event_trampoline) {
-    nativeapi::g_window_event_trampoline(_impl, window, "exited_full_screen");
-  }
-}
-
-- (void)windowDidChangeOcclusionState:(NSNotification*)notification {
-  // Posted when a window comes on screen, for which AppKit has no notification
-  // of its own
-  NSWindow* window = notification.object;
-  if (_impl && window && nativeapi::g_window_event_trampoline) {
-    nativeapi::g_window_event_trampoline(_impl, window, "occlusion");
-  }
-}
-
-- (void)windowWillClose:(NSNotification*)notification {
-  NSWindow* window = [notification object];
-  if (_impl && window && nativeapi::g_window_event_trampoline) {
-    nativeapi::g_window_event_trampoline(_impl, window, "closing");
+  NSNotificationName name = [notification name];
+  for (const auto& binding : nativeapi::WindowNotificationBindings()) {
+    if ([binding.name isEqualToString:name]) {
+      nativeapi::g_window_event_trampoline(_impl, window, binding.event_type);
+      return;
+    }
   }
 }
 
@@ -274,140 +210,95 @@ static WindowId LookupExistingWindowId(NSWindow* ns_window) {
   return IdAllocator::kInvalidId;
 }
 
-// Resolve the WindowId of an NSWindow the same way Window's constructor does:
-// reuse the id stored as an associated object, otherwise wrap the NSWindow so
-// an id is allocated and attached. Newly seen windows are added to the registry
-// so listeners can call WindowManager::Get() straight from the callback.
-static WindowId ResolveWindowId(NSWindow* ns_window) {
+static std::shared_ptr<Window> GetOrRegisterWindow(NSWindow* ns_window) {
   if (ns_window == nil || IsShadowHelperWindow(ns_window)) {
-    return IdAllocator::kInvalidId;
+    return nullptr;
   }
+  if (NSNumber* existing_id = objc_getAssociatedObject(ns_window, kWindowIdKey)) {
+    if (auto existing = WindowRegistry::GetInstance().Get([existing_id unsignedLongLongValue])) {
+      return existing;
+    }
+  }
+  auto window = std::make_shared<Window>((__bridge void*)ns_window);
+  const WindowId window_id = window->GetId();
+  if (window_id != IdAllocator::kInvalidId && !WindowRegistry::GetInstance().Get(window_id)) {
+    WindowRegistry::GetInstance().Add(window_id, window);
+  }
+  return window;
+}
 
+static WindowId ResolveWindowId(NSWindow* ns_window) {
   WindowId existing = LookupExistingWindowId(ns_window);
   if (existing != IdAllocator::kInvalidId) {
     return existing;
   }
-
-  auto window = std::make_shared<Window>((__bridge void*)ns_window);
-  WindowId window_id = window->GetId();
-  if (window_id != IdAllocator::kInvalidId && !WindowRegistry::GetInstance().Get(window_id)) {
-    WindowRegistry::GetInstance().Add(window_id, window);
-  }
-  return window_id;
+  auto window = GetOrRegisterWindow(ns_window);
+  return window ? window->GetId() : IdAllocator::kInvalidId;
 }
 
 WindowManager::Impl::Impl(WindowManager* manager) : manager_(manager), delegate_(nullptr) {}
 
-WindowManager::Impl::~Impl() {
-  StopEventListening();
-}
+WindowManager::Impl::~Impl() { StopEventListening(); }
 
 void WindowManager::Impl::StartEventListening() {
-  if (!delegate_) {
-    g_window_event_trampoline = [](void* impl, NSWindow* window, const char* event_type) {
-      static_cast<Impl*>(impl)->OnWindowEvent(window, event_type);
-    };
-    delegate_ = [[NativeAPIWindowManagerDelegate alloc] initWithImpl:this];
+  if (delegate_) {
+    return;
+  }
+  g_window_event_trampoline = [](void* impl, NSWindow* window, const char* event_type) {
+    static_cast<Impl*>(impl)->OnWindowEvent(window, event_type);
+  };
+  delegate_ = [[NativeAPIWindowManagerDelegate alloc] initWithImpl:this];
 
-    NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
+  NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
+  for (const auto& binding : WindowNotificationBindings()) {
     [center addObserver:delegate_
-               selector:@selector(windowDidBecomeKey:)
-                   name:NSWindowDidBecomeKeyNotification
+               selector:@selector(handleWindowNotification:)
+                   name:binding.name
                  object:nil];
-    [center addObserver:delegate_
-               selector:@selector(windowDidResignKey:)
-                   name:NSWindowDidResignKeyNotification
-                 object:nil];
-    [center addObserver:delegate_
-               selector:@selector(windowDidMiniaturize:)
-                   name:NSWindowDidMiniaturizeNotification
-                 object:nil];
-    [center addObserver:delegate_
-               selector:@selector(windowDidDeminiaturize:)
-                   name:NSWindowDidDeminiaturizeNotification
-                 object:nil];
-    [center addObserver:delegate_
-               selector:@selector(windowDidResize:)
-                   name:NSWindowDidResizeNotification
-                 object:nil];
-    [center addObserver:delegate_
-               selector:@selector(windowDidMove:)
-                   name:NSWindowDidMoveNotification
-                 object:nil];
-    [center addObserver:delegate_
-               selector:@selector(windowDidChangeBackingProperties:)
-                   name:NSWindowDidChangeBackingPropertiesNotification
-                 object:nil];
-    [center addObserver:delegate_
-               selector:@selector(windowDidEnterFullScreen:)
-                   name:NSWindowDidEnterFullScreenNotification
-                 object:nil];
-    [center addObserver:delegate_
-               selector:@selector(windowDidExitFullScreen:)
-                   name:NSWindowDidExitFullScreenNotification
-                 object:nil];
-    [center addObserver:delegate_
-               selector:@selector(windowDidChangeOcclusionState:)
-                   name:NSWindowDidChangeOcclusionStateNotification
-                 object:nil];
-    [center addObserver:delegate_
-               selector:@selector(windowWillClose:)
-                   name:NSWindowWillCloseNotification
-                 object:nil];
+  }
 
-    // Windows already on screen were not created under our eyes: they emit no
-    // WindowCreatedEvent, only the WindowClosedEvent.
-    for (NSWindow* window in [[NSApplication sharedApplication] windows]) {
-      // Observation may have been stopped while windows changed. Seed live
-      // state on every subscription, otherwise the next unzoom compares with
-      // a stale false and its restored event disappears.
-      if (!NativeApiWindowIsClosed(window)) {
-        const auto id = ResolveWindowId(window);
-        if (id != IdAllocator::kInvalidId) {
-          maximized_[id] = [window isZoomed] && ![window isMiniaturized] &&
-                          !([window styleMask] & NSWindowStyleMaskFullScreen);
-          const auto top_left = NSRectExt::topLeft([window frame]);
-          positions_[id] = {top_left.x, top_left.y};
-          const double scale = [window backingScaleFactor];
-          scale_factors_[id] = scale > 0.0 ? scale : 1.0;
-        }
-      }
-      if ([window isVisible]) {
-        WindowId window_id = ResolveWindowId(window);
-        if (window_id != IdAllocator::kInvalidId) {
-          shown_.insert(window_id);
-        }
-      }
+  for (NSWindow* window in [[NSApplication sharedApplication] windows]) {
+    const bool closed = NativeApiWindowIsClosed(window);
+    const bool visible = [window isVisible];
+    if (closed && !visible) {
+      continue;
+    }
+    const WindowId id = ResolveWindowId(window);
+    if (id == IdAllocator::kInvalidId) {
+      continue;
+    }
+    if (!closed) {
+      maximized_[id] = [window isZoomed] && ![window isMiniaturized] &&
+                       !([window styleMask] & NSWindowStyleMaskFullScreen);
+      const auto top_left = NSRectExt::topLeft([window frame]);
+      positions_[id] = {top_left.x, top_left.y};
+      const double scale = [window backingScaleFactor];
+      scale_factors_[id] = scale > 0.0 ? scale : 1.0;
+    }
+    if (visible) {
+      shown_.insert(id);
     }
   }
 }
 
 void WindowManager::Impl::StopEventListening() {
   if (delegate_) {
-    NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
-    [center removeObserver:delegate_];
+    [[NSNotificationCenter defaultCenter] removeObserver:delegate_];
     delegate_ = nil;
   }
 }
 
 void WindowManager::Impl::OnWindowEvent(NSWindow* window, const std::string& event_type) {
   if (event_type == "closing") {
-    // A closing window must not be wrapped and registered just to be told
-    // apart: a window that was shown already has its ID.
     NSNumber* existing_id = objc_getAssociatedObject(window, kWindowIdKey);
     if (existing_id) {
-      WindowId closing_id = [existing_id unsignedLongLongValue];
+      const WindowId closing_id = [existing_id unsignedLongLongValue];
       maximized_.erase(closing_id);
       positions_.erase(closing_id);
       scale_factors_.erase(closing_id);
       if (shown_.erase(closing_id) > 0) {
-        WindowClosedEvent event(closing_id);
-        manager_->DispatchWindowEvent(event);
+        manager_->DispatchWindowEvent(WindowClosedEvent(closing_id));
       }
-      // After the event, so its listeners can still look the window up. The
-      // registry is a cache of wrappers, not an owner: from here on the
-      // window is gone for WindowManager::Get() and GetAll(), while handles
-      // that callers still hold keep working on the closed window.
       WindowRegistry::GetInstance().Remove(closing_id);
     }
     objc_setAssociatedObject(window, kWindowClosedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -422,39 +313,27 @@ void WindowManager::Impl::OnWindowEvent(NSWindow* window, const std::string& eve
     window_id = LookupExistingWindowId(window);
   }
   if (window_id == IdAllocator::kInvalidId) {
-    // The notifications are observed process-wide and AppKit posts them for its
-    // own helper windows too (NSMenuBarReplicantWindow resizes on every launch).
-    // Report only what WindowManager::GetAll() would return.
     if (IsShadowHelperWindow(window) ||
         ![[[NSApplication sharedApplication] windows] containsObject:window]) {
       return;
     }
-
-    // A closed window that is shown again is back among the application's.
     if ([window isVisible] && NativeApiWindowIsClosed(window)) {
       objc_setAssociatedObject(window, kWindowClosedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-      // A reopened window has a new lifetime, not the old wrappers/decisions.
       objc_setAssociatedObject(window, kWindowIdKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-
     window_id = ResolveWindowId(window);
     if (window_id == IdAllocator::kInvalidId) {
       return;
     }
   }
 
-  // A child window that someone else shows (the embedding framework) still has
-  // to be attached to the parent it was given while hidden.
   NativeApiAttachPendingParentWindow(window);
 
-  // Whichever notification arrives first for a window on screen announces it.
   if ([window isVisible] && shown_.insert(window_id).second) {
-    WindowCreatedEvent created_event(window_id);
-    manager_->DispatchWindowEvent(created_event);
+    manager_->DispatchWindowEvent(WindowCreatedEvent(window_id));
   }
 
   if (event_type != "resized" && event_type != "moved") {
-    // Seed the corner while the frame is still the old one; see "resized".
     CGPoint top_left = NSRectExt::topLeft([window frame]);
     positions_.try_emplace(window_id, Point{top_left.x, top_left.y});
   }
@@ -464,56 +343,39 @@ void WindowManager::Impl::OnWindowEvent(NSWindow* window, const std::string& eve
   }
 
   if (event_type == "focused") {
-    WindowFocusedEvent event(window_id);
-    manager_->DispatchWindowEvent(event);
+    manager_->DispatchWindowEvent(WindowFocusedEvent(window_id));
   } else if (event_type == "blurred") {
-    WindowBlurredEvent event(window_id);
-    manager_->DispatchWindowEvent(event);
+    manager_->DispatchWindowEvent(WindowBlurredEvent(window_id));
   } else if (event_type == "minimized") {
-    WindowMinimizedEvent event(window_id);
-    manager_->DispatchWindowEvent(event);
+    manager_->DispatchWindowEvent(WindowMinimizedEvent(window_id));
   } else if (event_type == "restored") {
-    WindowRestoredEvent event(window_id);
-    manager_->DispatchWindowEvent(event);
+    manager_->DispatchWindowEvent(WindowRestoredEvent(window_id));
   } else if (event_type == "entered_full_screen") {
-    WindowEnteredFullScreenEvent event(window_id);
-    manager_->DispatchWindowEvent(event);
+    manager_->DispatchWindowEvent(WindowEnteredFullScreenEvent(window_id));
   } else if (event_type == "exited_full_screen") {
-    WindowExitedFullScreenEvent event(window_id);
-    manager_->DispatchWindowEvent(event);
+    manager_->DispatchWindowEvent(WindowExitedFullScreenEvent(window_id));
   } else if (event_type == "resized") {
-    // The frame size, which is what Window::GetSize() returns
     NSRect frame = [window frame];
-    Size new_size = {frame.size.width, frame.size.height};
-    WindowResizedEvent event(window_id, new_size);
-    manager_->DispatchWindowEvent(event);
+    manager_->DispatchWindowEvent(WindowResizedEvent(window_id, {frame.size.width, frame.size.height}));
 
-    // NSWindowDidMoveNotification is not posted when a frame change that
-    // resizes also moves the top-left corner (zooming, resizing from the top or
-    // left edge), so the move is derived here.
     CGPoint top_left = NSRectExt::topLeft(frame);
     auto position = positions_.find(window_id);
     if (position != positions_.end() &&
         (position->second.x != top_left.x || position->second.y != top_left.y)) {
-      WindowMovedEvent moved_event(window_id, {top_left.x, top_left.y});
-      manager_->DispatchWindowEvent(moved_event);
+      manager_->DispatchWindowEvent(WindowMovedEvent(window_id, {top_left.x, top_left.y}));
     }
     positions_[window_id] = {top_left.x, top_left.y};
 
-    // AppKit has no zoom notification: a zoom is a resize that ends zoomed.
-    // Windows being miniaturized or in full screen are not "maximized".
-    bool maximized = [window isZoomed] && ![window isMiniaturized] &&
-                     !([window styleMask] & NSWindowStyleMaskFullScreen);
+    const bool maximized = [window isZoomed] && ![window isMiniaturized] &&
+                           !([window styleMask] & NSWindowStyleMaskFullScreen);
     auto it = maximized_.find(window_id);
-    bool was_maximized = it != maximized_.end() && it->second;
+    const bool was_maximized = it != maximized_.end() && it->second;
     if (maximized != was_maximized) {
       maximized_[window_id] = maximized;
       if (maximized) {
-        WindowMaximizedEvent maximized_event(window_id);
-        manager_->DispatchWindowEvent(maximized_event);
+        manager_->DispatchWindowEvent(WindowMaximizedEvent(window_id));
       } else {
-        WindowRestoredEvent restored_event(window_id);
-        manager_->DispatchWindowEvent(restored_event);
+        manager_->DispatchWindowEvent(WindowRestoredEvent(window_id));
       }
     }
   } else if (event_type == "occlusion") {
@@ -524,27 +386,22 @@ void WindowManager::Impl::OnWindowEvent(NSWindow* window, const std::string& eve
       detail::WindowPropertyDispatch::RefreshOcclusion(wrapper);
     }
   } else if (event_type == "moved") {
-    // Same top-left origin as Window::GetPosition()
     CGPoint top_left = NSRectExt::topLeft([window frame]);
-    Point new_position = {top_left.x, top_left.y};
+    const Point new_position = {top_left.x, top_left.y};
     positions_[window_id] = new_position;
-    WindowMovedEvent event(window_id, new_position);
-    manager_->DispatchWindowEvent(event);
+    manager_->DispatchWindowEvent(WindowMovedEvent(window_id, new_position));
   } else if (event_type == "scale_factor_changed") {
     const double raw_scale = [window backingScaleFactor];
     const double scale = raw_scale > 0.0 ? raw_scale : 1.0;
     auto it = scale_factors_.find(window_id);
     if (it == scale_factors_.end() || std::abs(it->second - scale) > 1e-6) {
       scale_factors_[window_id] = scale;
-      WindowScaleFactorChangedEvent event(window_id, scale);
-      manager_->DispatchWindowEvent(event);
+      manager_->DispatchWindowEvent(WindowScaleFactorChangedEvent(window_id, scale));
     }
   }
 }
 
-WindowManager::WindowManager() : pimpl_(std::make_unique<Impl>(this)) {
-  StartEventListening();
-}
+WindowManager::WindowManager() : pimpl_(std::make_unique<Impl>(this)) { StartEventListening(); }
 
 WindowManager::~WindowManager() {
   ShutdownEmitter();
@@ -552,40 +409,22 @@ WindowManager::~WindowManager() {
 }
 
 std::shared_ptr<Window> WindowManager::Get(WindowId id) {
-  // First check if it's already in the registry
-  auto window = WindowRegistry::GetInstance().Get(id);
-  if (window) {
+  if (auto window = WindowRegistry::GetInstance().Get(id)) {
     return window;
   }
-
-  // If not found, ensure all NSWindows are registered and try again
   GetAll();
   return WindowRegistry::GetInstance().Get(id);
 }
 
 std::vector<std::shared_ptr<Window>> WindowManager::GetAll() {
   NSArray<NSWindow*>* ns_windows = [[NSApplication sharedApplication] windows];
-
   std::vector<std::shared_ptr<Window>> windows;
   windows.reserve([ns_windows count]);
-
   for (NSWindow* ns_window in ns_windows) {
-    if (IsShadowHelperWindow(ns_window) || NativeApiWindowIsClosed(ns_window)) {
+    if (NativeApiWindowIsClosed(ns_window)) {
       continue;
     }
-    std::shared_ptr<Window> window;
-    NSNumber* existing_id = objc_getAssociatedObject(ns_window, kWindowIdKey);
-    if (existing_id) {
-      window = WindowRegistry::GetInstance().Get([existing_id unsignedLongLongValue]);
-    }
-    if (!window) {
-      window = std::make_shared<Window>((__bridge void*)ns_window);
-      WindowId window_id = window->GetId();
-      if (window_id != IdAllocator::kInvalidId) {
-        WindowRegistry::GetInstance().Add(window_id, window);
-      }
-    }
-    if (window) {
+    if (auto window = GetOrRegisterWindow(ns_window)) {
       windows.push_back(std::move(window));
     }
   }
@@ -594,33 +433,14 @@ std::vector<std::shared_ptr<Window>> WindowManager::GetAll() {
 
 std::shared_ptr<Window> WindowManager::GetCurrent() {
   NSApplication* app = [NSApplication sharedApplication];
-  NSArray* ns_windows = [[NSApplication sharedApplication] windows];
   NSWindow* ns_window = [app mainWindow];
-  if (ns_window == nil && [ns_windows count] > 0) {
-    ns_window = [ns_windows objectAtIndex:0];
-  }
-  if (ns_window != nil) {
-    // First, try to get the window ID from the associated object
-    NSNumber* existingIdNumber = objc_getAssociatedObject(ns_window, kWindowIdKey);
-    if (existingIdNumber) {
-      WindowId window_id = [existingIdNumber unsignedLongLongValue];
-
-      // Try to get the existing Window from registry
-      auto existing_window = WindowRegistry::GetInstance().Get(window_id);
-      if (existing_window) {
-        return existing_window;
-      }
+  if (ns_window == nil) {
+    NSArray* ns_windows = [app windows];
+    if ([ns_windows count] > 0) {
+      ns_window = [ns_windows objectAtIndex:0];
     }
-
-    // If not found in registry, create a new Window wrapper
-    auto window = std::make_shared<Window>((__bridge void*)ns_window);
-    WindowId window_id = window->GetId();
-
-    // Add to registry (temporary solution)
-    WindowRegistry::GetInstance().Add(window_id, window);
-    return window;
   }
-  return nullptr;
+  return GetOrRegisterWindow(ns_window);
 }
 
 std::shared_ptr<Window> WindowManager::GetWindowAtPoint(Point point, WindowId excluded_window_id) {
@@ -630,23 +450,20 @@ std::shared_ptr<Window> WindowManager::GetWindowAtPoint(Point point, WindowId ex
   NSPoint location = NSPointExt::bottomLeft(CGPointMake(point.x, point.y));
   NSApplication* app = [NSApplication sharedApplication];
 
-  // Walk the window server's stack downwards from the top. The walk only
-  // continues past windows of this application that are excluded or
-  // transparent to the query; anything else ends it.
   NSInteger below = 0;
   for (NSUInteger guard = 0; guard <= app.windows.count; ++guard) {
-    NSInteger number = [NSWindow windowNumberAtPoint:location belowWindowWithWindowNumber:below];
+    const NSInteger number = [NSWindow windowNumberAtPoint:location
+                               belowWindowWithWindowNumber:below];
     if (number <= 0) {
       return nullptr;
     }
     NSWindow* ns_window = [app windowWithWindowNumber:number];
     if (ns_window == nil) {
-      // Another application's window is on top here.
       return nullptr;
     }
-    WindowId window_id = ResolveWindowId(ns_window);
-    bool skip = window_id == excluded_window_id || !ns_window.isVisible ||
-                ns_window.ignoresMouseEvents || ns_window.alphaValue <= 0.0;
+    const WindowId window_id = ResolveWindowId(ns_window);
+    const bool skip = window_id == excluded_window_id || !ns_window.isVisible ||
+                      ns_window.ignoresMouseEvents || ns_window.alphaValue <= 0.0;
     if (!skip) {
       return Get(window_id);
     }
@@ -671,65 +488,37 @@ void WindowManager::SetWillHideHook(std::optional<WindowWillHideHook> hook) {
   }
 }
 
-bool WindowManager::HasWillShowHook() const {
-  return pimpl_->will_show_hook_ != nullptr;
-}
-
-bool WindowManager::HasWillHideHook() const {
-  return pimpl_->will_hide_hook_ != nullptr;
-}
+bool WindowManager::HasWillShowHook() const { return pimpl_->will_show_hook_ != nullptr; }
+bool WindowManager::HasWillHideHook() const { return pimpl_->will_hide_hook_ != nullptr; }
 
 void WindowManager::HandleWillShow(WindowId id) {
-  // The hook may replace or clear itself. Keep this invocation alive.
   auto hook = pimpl_->will_show_hook_;
-  if (hook) {
-    (*hook)(id);
-  }
+  if (hook) (*hook)(id);
 }
 
 void WindowManager::HandleWillHide(WindowId id) {
-  // The hook may replace or clear itself. Keep this invocation alive.
   auto hook = pimpl_->will_hide_hook_;
-  if (hook) {
-    (*hook)(id);
-  }
+  if (hook) (*hook)(id);
 }
 
 bool WindowManager::CallOriginalShow(WindowId id) {
   auto window = Get(id);
-  if (!window) {
-    return false;
-  }
-  void* native = window->GetNativeObject();
-  if (!native) {
-    return false;
-  }
-  NSWindow* ns_window = (__bridge NSWindow*)native;
-  [ns_window na_swizzled_makeKeyAndOrderFront:nil];
+  void* native = window ? window->GetNativeObject() : nullptr;
+  if (!native) return false;
+  [(__bridge NSWindow*)native na_swizzled_makeKeyAndOrderFront:nil];
   return true;
 }
 
 bool WindowManager::CallOriginalHide(WindowId id) {
   auto window = Get(id);
-  if (!window) {
-    return false;
-  }
-  void* native = window->GetNativeObject();
-  if (!native) {
-    return false;
-  }
-  NSWindow* ns_window = (__bridge NSWindow*)native;
-  [ns_window na_swizzled_orderOut:nil];
+  void* native = window ? window->GetNativeObject() : nullptr;
+  if (!native) return false;
+  [(__bridge NSWindow*)native na_swizzled_orderOut:nil];
   return true;
 }
 
-void WindowManager::StartEventListening() {
-  pimpl_->StartEventListening();
-}
-
-void WindowManager::StopEventListening() {
-  pimpl_->StopEventListening();
-}
+void WindowManager::StartEventListening() { pimpl_->StartEventListening(); }
+void WindowManager::StopEventListening() { pimpl_->StopEventListening(); }
 
 void WindowManager::DispatchWindowEvent(const WindowEvent& event) {
   detail::EmitObservedWindowEvent(event);

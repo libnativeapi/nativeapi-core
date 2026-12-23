@@ -60,43 +60,61 @@ double SnapAndClampSlider(double value, double min_value, double max_value, doub
   return clamped;
 }
 
+template <typename Owner,
+          typename Value,
+          typename Event,
+          void (*HookFn)(ViewInternal::Impl&, std::function<void(Value)>)>
+struct ControlHook {
+  bool listening = false;
+  bool hooked = false;
+  bool suppress_events = false;
+  std::function<void(Value)> handler;
+
+  template <typename ApplyFn>
+  void Sync(Owner& owner, ApplyFn&& apply_fn) {
+    const bool want = listening || static_cast<bool>(handler);
+    if (want == hooked) return;
+    hooked = want;
+    if (want) {
+      HookFn(ViewInternal::Of(owner),
+             [this, &owner, apply = std::forward<ApplyFn>(apply_fn)](Value raw) {
+               if (suppress_events) return;
+               const Value next = apply(raw);
+               auto keep_alive = owner.weak_from_this().lock();
+               auto cb = handler;
+               if (listening) ViewInternal::Of(owner).Emit(Event(owner.GetId(), next));
+               if (cb) cb(next);
+             });
+    } else {
+      HookFn(ViewInternal::Of(owner), {});
+    }
+  }
+
+  void Unhook(Owner& owner) {
+    if (!hooked) return;
+    hooked = false;
+    HookFn(ViewInternal::Of(owner), {});
+  }
+
+  template <typename Fn>
+  void Suppress(Fn&& fn) {
+    suppress_events = true;
+    fn();
+    suppress_events = false;
+  }
+};
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
 // Toggle
 // ---------------------------------------------------------------------------
 
-struct Toggle::ControlState {
+struct Toggle::ControlState
+    : ControlHook<Toggle, bool, ToggleChangedEvent, detail::HookNativeToggle> {
   bool checked = false;
-  bool listening = false;
-  bool hooked = false;
-  bool suppress_events = false;
-  std::function<void(bool)> handler;
-
   void UpdateHook(Toggle& owner) {
-    const bool want = listening || static_cast<bool>(handler);
-    if (want == hooked) {
-      return;
-    }
-    hooked = want;
-    if (want) {
-      detail::HookNativeToggle(ViewInternal::Of(owner), [this, &owner](bool next) {
-        if (suppress_events) {
-          return;
-        }
-        checked = next;
-        auto keep_alive = owner.weak_from_this().lock();
-        auto cb = handler;
-        if (listening) {
-          ViewInternal::Of(owner).Emit(ToggleChangedEvent(owner.GetId(), next));
-        }
-        if (cb) {
-          cb(next);
-        }
-      });
-    } else {
-      detail::HookNativeToggle(ViewInternal::Of(owner), {});
-    }
+    Sync(owner, [this](bool next) { return checked = next; });
   }
 };
 
@@ -107,22 +125,17 @@ Toggle::Toggle(bool is_checked)
 }
 
 Toggle::~Toggle() {
-  if (control_state_ && control_state_->hooked) {
-    control_state_->hooked = false;
-    detail::HookNativeToggle(ViewInternal::Of(*this), {});
-  }
+  if (control_state_) control_state_->Unhook(*this);
 }
 
 void Toggle::SetChecked(bool is_checked) {
   control_state_->checked = is_checked;
-  control_state_->suppress_events = true;
-  detail::ApplyNativeToggleChecked(ViewInternal::Of(*this), is_checked);
-  control_state_->suppress_events = false;
+  control_state_->Suppress([&] {
+    detail::ApplyNativeToggleChecked(ViewInternal::Of(*this), is_checked);
+  });
 }
 
-bool Toggle::IsChecked() const {
-  return control_state_->checked;
-}
+bool Toggle::IsChecked() const { return control_state_->checked; }
 
 void Toggle::SetChangedHandler(std::optional<std::function<void(bool)>> handler) {
   control_state_->handler = handler ? std::move(*handler) : std::function<void(bool)>{};
@@ -145,38 +158,12 @@ void Toggle::StopEventListening() {
 // Checkbox
 // ---------------------------------------------------------------------------
 
-struct Checkbox::ControlState {
+struct Checkbox::ControlState
+    : ControlHook<Checkbox, bool, CheckboxChangedEvent, detail::HookNativeCheckbox> {
   std::string text;
   bool checked = false;
-  bool listening = false;
-  bool hooked = false;
-  bool suppress_events = false;
-  std::function<void(bool)> handler;
-
   void UpdateHook(Checkbox& owner) {
-    const bool want = listening || static_cast<bool>(handler);
-    if (want == hooked) {
-      return;
-    }
-    hooked = want;
-    if (want) {
-      detail::HookNativeCheckbox(ViewInternal::Of(owner), [this, &owner](bool next) {
-        if (suppress_events) {
-          return;
-        }
-        checked = next;
-        auto keep_alive = owner.weak_from_this().lock();
-        auto cb = handler;
-        if (listening) {
-          ViewInternal::Of(owner).Emit(CheckboxChangedEvent(owner.GetId(), next));
-        }
-        if (cb) {
-          cb(next);
-        }
-      });
-    } else {
-      detail::HookNativeCheckbox(ViewInternal::Of(owner), {});
-    }
+    Sync(owner, [this](bool next) { return checked = next; });
   }
 };
 
@@ -188,35 +175,26 @@ Checkbox::Checkbox(const std::string& text, bool is_checked)
 }
 
 Checkbox::~Checkbox() {
-  if (control_state_ && control_state_->hooked) {
-    control_state_->hooked = false;
-    detail::HookNativeCheckbox(ViewInternal::Of(*this), {});
-  }
+  if (control_state_) control_state_->Unhook(*this);
 }
 
 void Checkbox::SetText(const std::string& text) {
-  if (control_state_->text == text) {
-    return;
-  }
+  if (control_state_->text == text) return;
   control_state_->text = text;
   detail::ApplyNativeCheckboxText(ViewInternal::Of(*this), text);
   ViewInternal::Of(*this).InvalidateIntrinsicSize();
 }
 
-std::string Checkbox::GetText() const {
-  return control_state_->text;
-}
+std::string Checkbox::GetText() const { return control_state_->text; }
 
 void Checkbox::SetChecked(bool is_checked) {
   control_state_->checked = is_checked;
-  control_state_->suppress_events = true;
-  detail::ApplyNativeCheckboxChecked(ViewInternal::Of(*this), is_checked);
-  control_state_->suppress_events = false;
+  control_state_->Suppress([&] {
+    detail::ApplyNativeCheckboxChecked(ViewInternal::Of(*this), is_checked);
+  });
 }
 
-bool Checkbox::IsChecked() const {
-  return control_state_->checked;
-}
+bool Checkbox::IsChecked() const { return control_state_->checked; }
 
 void Checkbox::SetChangedHandler(std::optional<std::function<void(bool)>> handler) {
   control_state_->handler = handler ? std::move(*handler) : std::function<void(bool)>{};
@@ -239,41 +217,16 @@ void Checkbox::StopEventListening() {
 // Slider
 // ---------------------------------------------------------------------------
 
-struct Slider::ControlState {
+struct Slider::ControlState
+    : ControlHook<Slider, double, SliderValueChangedEvent, detail::HookNativeSlider> {
   double min_value = 0.0;
   double max_value = 1.0;
   double value = 0.0;
   double step = 0.0;
-  bool listening = false;
-  bool hooked = false;
-  bool suppress_events = false;
-  std::function<void(double)> handler;
-
   void UpdateHook(Slider& owner) {
-    const bool want = listening || static_cast<bool>(handler);
-    if (want == hooked) {
-      return;
-    }
-    hooked = want;
-    if (want) {
-      detail::HookNativeSlider(ViewInternal::Of(owner), [this, &owner](double raw_next) {
-        if (suppress_events) {
-          return;
-        }
-        const double next = SnapAndClampSlider(raw_next, min_value, max_value, step);
-        value = next;
-        auto keep_alive = owner.weak_from_this().lock();
-        auto cb = handler;
-        if (listening) {
-          ViewInternal::Of(owner).Emit(SliderValueChangedEvent(owner.GetId(), next));
-        }
-        if (cb) {
-          cb(next);
-        }
-      });
-    } else {
-      detail::HookNativeSlider(ViewInternal::Of(owner), {});
-    }
+    Sync(owner, [this](double raw) {
+      return value = SnapAndClampSlider(raw, min_value, max_value, step);
+    });
   }
 };
 
@@ -293,24 +246,19 @@ Slider::Slider(double min_value, double max_value, double value)
 }
 
 Slider::~Slider() {
-  if (control_state_ && control_state_->hooked) {
-    control_state_->hooked = false;
-    detail::HookNativeSlider(ViewInternal::Of(*this), {});
-  }
+  if (control_state_) control_state_->Unhook(*this);
 }
 
 void Slider::SetValue(double value) {
   const double next = SnapAndClampSlider(value, control_state_->min_value,
                                          control_state_->max_value, control_state_->step);
   control_state_->value = next;
-  control_state_->suppress_events = true;
-  detail::ApplyNativeSliderValue(ViewInternal::Of(*this), next);
-  control_state_->suppress_events = false;
+  control_state_->Suppress([&] {
+    detail::ApplyNativeSliderValue(ViewInternal::Of(*this), next);
+  });
 }
 
-double Slider::GetValue() const {
-  return control_state_->value;
-}
+double Slider::GetValue() const { return control_state_->value; }
 
 void Slider::SetRange(double min_value, double max_value) {
   const double safe_min = SanitizeFinite(min_value, 0.0);
@@ -319,36 +267,29 @@ void Slider::SetRange(double min_value, double max_value) {
   control_state_->max_value = safe_max;
   control_state_->value =
       SnapAndClampSlider(control_state_->value, safe_min, safe_max, control_state_->step);
-  control_state_->suppress_events = true;
-  detail::ApplyNativeSliderRange(ViewInternal::Of(*this), safe_min, safe_max);
-  detail::ApplyNativeSliderStep(ViewInternal::Of(*this), control_state_->step, safe_min, safe_max);
-  detail::ApplyNativeSliderValue(ViewInternal::Of(*this), control_state_->value);
-  control_state_->suppress_events = false;
+  control_state_->Suppress([&] {
+    detail::ApplyNativeSliderRange(ViewInternal::Of(*this), safe_min, safe_max);
+    detail::ApplyNativeSliderStep(ViewInternal::Of(*this), control_state_->step, safe_min, safe_max);
+    detail::ApplyNativeSliderValue(ViewInternal::Of(*this), control_state_->value);
+  });
 }
 
-double Slider::GetMinimumValue() const {
-  return control_state_->min_value;
-}
-
-double Slider::GetMaximumValue() const {
-  return control_state_->max_value;
-}
+double Slider::GetMinimumValue() const { return control_state_->min_value; }
+double Slider::GetMaximumValue() const { return control_state_->max_value; }
 
 void Slider::SetStep(double step) {
   const double safe_step = (std::isfinite(step) && step > 0.0) ? step : 0.0;
   control_state_->step = safe_step;
   control_state_->value = SnapAndClampSlider(control_state_->value, control_state_->min_value,
                                              control_state_->max_value, safe_step);
-  control_state_->suppress_events = true;
-  detail::ApplyNativeSliderStep(ViewInternal::Of(*this), safe_step, control_state_->min_value,
-                                control_state_->max_value);
-  detail::ApplyNativeSliderValue(ViewInternal::Of(*this), control_state_->value);
-  control_state_->suppress_events = false;
+  control_state_->Suppress([&] {
+    detail::ApplyNativeSliderStep(ViewInternal::Of(*this), safe_step, control_state_->min_value,
+                                  control_state_->max_value);
+    detail::ApplyNativeSliderValue(ViewInternal::Of(*this), control_state_->value);
+  });
 }
 
-double Slider::GetStep() const {
-  return control_state_->step;
-}
+double Slider::GetStep() const { return control_state_->step; }
 
 void Slider::SetValueChangedHandler(std::optional<std::function<void(double)>> handler) {
   control_state_->handler = handler ? std::move(*handler) : std::function<void(double)>{};
@@ -371,40 +312,14 @@ void Slider::StopEventListening() {
 // Picker
 // ---------------------------------------------------------------------------
 
-struct Picker::ControlState {
+struct Picker::ControlState
+    : ControlHook<Picker, int, PickerSelectionChangedEvent, detail::HookNativePicker> {
   std::vector<std::string> items;
   int selected_index = -1;
-  bool listening = false;
-  bool hooked = false;
-  bool suppress_events = false;
-  std::function<void(int)> handler;
-
   void UpdateHook(Picker& owner) {
-    const bool want = listening || static_cast<bool>(handler);
-    if (want == hooked) {
-      return;
-    }
-    hooked = want;
-    if (want) {
-      detail::HookNativePicker(ViewInternal::Of(owner), [this, &owner](int next) {
-        if (suppress_events) {
-          return;
-        }
-        const int clamped =
-            (next >= 0 && next < static_cast<int>(items.size())) ? next : -1;
-        selected_index = clamped;
-        auto keep_alive = owner.weak_from_this().lock();
-        auto cb = handler;
-        if (listening) {
-          ViewInternal::Of(owner).Emit(PickerSelectionChangedEvent(owner.GetId(), clamped));
-        }
-        if (cb) {
-          cb(clamped);
-        }
-      });
-    } else {
-      detail::HookNativePicker(ViewInternal::Of(owner), {});
-    }
+    Sync(owner, [this](int next) {
+      return selected_index = (next >= 0 && next < static_cast<int>(items.size())) ? next : -1;
+    });
   }
 };
 
@@ -412,10 +327,7 @@ Picker::Picker()
     : View(detail::CreateNativePicker()), control_state_(std::make_unique<ControlState>()) {}
 
 Picker::~Picker() {
-  if (control_state_ && control_state_->hooked) {
-    control_state_->hooked = false;
-    detail::HookNativePicker(ViewInternal::Of(*this), {});
-  }
+  if (control_state_) control_state_->Unhook(*this);
 }
 
 void Picker::SetItems(const std::vector<std::string>& items) {
@@ -423,29 +335,25 @@ void Picker::SetItems(const std::vector<std::string>& items) {
   if (control_state_->selected_index >= static_cast<int>(items.size())) {
     control_state_->selected_index = items.empty() ? -1 : static_cast<int>(items.size()) - 1;
   }
-  control_state_->suppress_events = true;
-  detail::ApplyNativePickerItems(ViewInternal::Of(*this), control_state_->items,
-                                 control_state_->selected_index);
-  control_state_->suppress_events = false;
+  control_state_->Suppress([&] {
+    detail::ApplyNativePickerItems(ViewInternal::Of(*this), control_state_->items,
+                                   control_state_->selected_index);
+  });
   ViewInternal::Of(*this).InvalidateIntrinsicSize();
 }
 
-std::vector<std::string> Picker::GetItems() const {
-  return control_state_->items;
-}
+std::vector<std::string> Picker::GetItems() const { return control_state_->items; }
 
 void Picker::SetSelectedIndex(int index) {
   const int count = static_cast<int>(control_state_->items.size());
   const int next = (index >= 0 && index < count) ? index : -1;
   control_state_->selected_index = next;
-  control_state_->suppress_events = true;
-  detail::ApplyNativePickerSelectedIndex(ViewInternal::Of(*this), next);
-  control_state_->suppress_events = false;
+  control_state_->Suppress([&] {
+    detail::ApplyNativePickerSelectedIndex(ViewInternal::Of(*this), next);
+  });
 }
 
-int Picker::GetSelectedIndex() const {
-  return control_state_->selected_index;
-}
+int Picker::GetSelectedIndex() const { return control_state_->selected_index; }
 
 void Picker::SetSelectionChangedHandler(std::optional<std::function<void(int)>> handler) {
   control_state_->handler = handler ? std::move(*handler) : std::function<void(int)>{};
@@ -487,18 +395,14 @@ void ProgressBar::SetValue(double value) {
   detail::ApplyNativeProgressBarValue(ViewInternal::Of(*this), clamped);
 }
 
-double ProgressBar::GetValue() const {
-  return control_state_->value;
-}
+double ProgressBar::GetValue() const { return control_state_->value; }
 
 void ProgressBar::SetIndeterminate(bool is_indeterminate) {
   control_state_->indeterminate = is_indeterminate;
   detail::ApplyNativeProgressBarIndeterminate(ViewInternal::Of(*this), is_indeterminate);
 }
 
-bool ProgressBar::IsIndeterminate() const {
-  return control_state_->indeterminate;
-}
+bool ProgressBar::IsIndeterminate() const { return control_state_->indeterminate; }
 
 // ---------------------------------------------------------------------------
 // Separator
@@ -517,16 +421,12 @@ Separator::Separator(SeparatorOrientation orientation)
 Separator::~Separator() = default;
 
 void Separator::SetOrientation(SeparatorOrientation orientation) {
-  if (control_state_->orientation == orientation) {
-    return;
-  }
+  if (control_state_->orientation == orientation) return;
   control_state_->orientation = orientation;
   detail::ApplyNativeSeparatorOrientation(ViewInternal::Of(*this), orientation);
   ViewInternal::Of(*this).InvalidateIntrinsicSize();
 }
 
-SeparatorOrientation Separator::GetOrientation() const {
-  return control_state_->orientation;
-}
+SeparatorOrientation Separator::GetOrientation() const { return control_state_->orientation; }
 
 }  // namespace nativeapi

@@ -2,21 +2,9 @@
 // Any manual changes WILL BE LOST when this file is regenerated.
 
 #include "screen_capturer_c.h"
-
-#include <cstdio>
-#include <exception>
-#include <memory>
-#include <new>
-#include <optional>
-#include <string>
-#include <utility>
-#include <vector>
-
-#include "string_utils_c.h"
-#include "user_data.h"
-#include "../foundation/log.h"
 #include "event_delivery.h"
-#include "../foundation/handle_table.h"
+#define NATIVEAPI_CAPI_HAS_EVENT_DELIVERY 1
+#include "capi_helpers.h"
 #include "../foundation/geometry.h"
 #include "geometry_c.h"
 #include "../image.h"
@@ -28,94 +16,42 @@
 #include "../screen_capturer.h"
 
 void native_capture_source_selection_options_free(native_capture_source_selection_options_t* value) {
-  if (!value) {
-    return;
-  }
+  if (!value) return;
   nativeapi::HandleTable::GetInstance().Release(value->parent_window); value->parent_window = 0;
 }
 
 void native_screen_capture_options_free(native_screen_capture_options_t* value) {
-  if (!value) {
-    return;
-  }
+  if (!value) return;
   native_rectangle_free(&value->crop);
 }
 
 bool native_screen_capturer_is_supported(void) {
-  try {
-    return nativeapi::ScreenCapturer::IsSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_is_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_is_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_screen_capturer_is_supported", false, [&]() -> bool { return nativeapi::ScreenCapturer::IsSupported(); });
 }
 
 bool native_screen_capturer_has_permission(void) {
-  try {
-    return nativeapi::ScreenCapturer::HasPermission();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_has_permission: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_has_permission: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_screen_capturer_has_permission", false, [&]() -> bool { return nativeapi::ScreenCapturer::HasPermission(); });
 }
 
 bool native_screen_capturer_request_permission(void) {
-  try {
-    return nativeapi::ScreenCapturer::RequestPermission();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_request_permission: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_request_permission: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_screen_capturer_request_permission", false, [&]() -> bool { return nativeapi::ScreenCapturer::RequestPermission(); });
 }
 
 bool native_screen_capturer_open_permission_settings(void) {
-  try {
-    return nativeapi::ScreenCapturer::OpenPermissionSettings();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_open_permission_settings: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_open_permission_settings: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_screen_capturer_open_permission_settings", false, [&]() -> bool { return nativeapi::ScreenCapturer::OpenPermissionSettings(); });
 }
 
 bool native_screen_capturer_is_source_selection_supported(void) {
-  try {
-    return nativeapi::ScreenCapturer::IsSourceSelectionSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_is_source_selection_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_is_source_selection_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_screen_capturer_is_source_selection_supported", false, [&]() -> bool { return nativeapi::ScreenCapturer::IsSourceSelectionSupported(); });
 }
 
 bool native_screen_capturer_is_direct_capture_supported(native_capture_source_type_t type) {
-  try {
-    return nativeapi::ScreenCapturer::IsDirectCaptureSupported(to_cpp_capture_source_type(type));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_is_direct_capture_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_is_direct_capture_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_screen_capturer_is_direct_capture_supported", false, [&]() -> bool { return nativeapi::ScreenCapturer::IsDirectCaptureSupported(to_cpp_capture_source_type(type)); });
 }
 
 void native_screen_capturer_select_source(native_capture_source_selection_options_t options, native_screen_capturer_select_source_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
   auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
-  try {
+  nativeapi::capi::CallVoid("native_screen_capturer_select_source", [&]() {
     nativeapi::CaptureSourceSelectionOptions options_cpp = {};
     if (!try_to_cpp_capture_source_selection_options(options, options_cpp)) {
         return;
@@ -146,19 +82,12 @@ void native_screen_capturer_select_source(native_capture_source_selection_option
       };
     }
     nativeapi::ScreenCapturer::SelectSource(options_cpp, callback_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_select_source: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_select_source: unexpected exception");
-    return;
-  }
+  });
 }
 
 void native_screen_capturer_capture(native_capture_source_t source, native_screen_capture_options_t options, native_screen_capturer_capture_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
   auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
-  try {
+  nativeapi::capi::CallVoid("native_screen_capturer_capture", [&]() {
     auto source_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::CaptureSource>(source);
     nativeapi::ScreenCaptureOptions options_cpp = {};
     if (!try_to_cpp_screen_capture_options(options, options_cpp)) {
@@ -190,13 +119,6 @@ void native_screen_capturer_capture(native_capture_source_t source, native_scree
       };
     }
     nativeapi::ScreenCapturer::Capture(source_cpp, options_cpp, callback_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_capture: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_capturer_capture: unexpected exception");
-    return;
-  }
+  });
 }
 

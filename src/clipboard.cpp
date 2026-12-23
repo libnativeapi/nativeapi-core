@@ -18,6 +18,22 @@ void DispatchOrRunInline(Fn&& fn) {
   }
 }
 
+template <typename Target, typename Field>
+bool WriteClipboardField(Target* target, Field ClipboardData::* member, Field value) {
+  ClipboardData data;
+  data.*member = std::move(value);
+  return target->Write(data);
+}
+
+template <typename Field>
+std::function<void(bool, ClipboardData)> ProjectClipboardField(
+    Field ClipboardData::* member,
+    std::function<void(bool, Field)> callback) {
+  return [member, callback = std::move(callback)](bool ok, ClipboardData data) {
+    callback(ok, std::move(data.*member));
+  };
+}
+
 }  // namespace
 
 Clipboard& Clipboard::GetInstance() {
@@ -37,42 +53,27 @@ void Clipboard::Read(std::function<void(bool, ClipboardData)> callback) {
 void Clipboard::ReadText(std::function<void(bool, std::optional<std::string>)> callback) {
   if (callback)
     pimpl_->Read(Impl::Bit(ClipboardReadFormat::Text),
-                 CreateGuardedCallback(std::function<void(bool, ClipboardData)>(
-                     [callback = std::move(callback)](bool ok, ClipboardData data) {
-                       callback(ok, std::move(data.text));
-                     })));
+                 CreateGuardedCallback(ProjectClipboardField(&ClipboardData::text, std::move(callback))));
 }
 void Clipboard::ReadHtml(std::function<void(bool, std::optional<std::string>)> callback) {
   if (callback)
     pimpl_->Read(Impl::Bit(ClipboardReadFormat::Html),
-                 CreateGuardedCallback(std::function<void(bool, ClipboardData)>(
-                     [callback = std::move(callback)](bool ok, ClipboardData data) {
-                       callback(ok, std::move(data.html));
-                     })));
+                 CreateGuardedCallback(ProjectClipboardField(&ClipboardData::html, std::move(callback))));
 }
 void Clipboard::ReadRtf(std::function<void(bool, std::optional<std::string>)> callback) {
   if (callback)
     pimpl_->Read(Impl::Bit(ClipboardReadFormat::Rtf),
-                 CreateGuardedCallback(std::function<void(bool, ClipboardData)>(
-                     [callback = std::move(callback)](bool ok, ClipboardData data) {
-                       callback(ok, std::move(data.rtf));
-                     })));
+                 CreateGuardedCallback(ProjectClipboardField(&ClipboardData::rtf, std::move(callback))));
 }
 void Clipboard::ReadImage(std::function<void(bool, std::shared_ptr<Image>)> callback) {
   if (callback)
     pimpl_->Read(Impl::Bit(ClipboardReadFormat::Image),
-                 CreateGuardedCallback(std::function<void(bool, ClipboardData)>(
-                     [callback = std::move(callback)](bool ok, ClipboardData data) {
-                       callback(ok, std::move(data.image));
-                     })));
+                 CreateGuardedCallback(ProjectClipboardField(&ClipboardData::image, std::move(callback))));
 }
 void Clipboard::ReadFilePaths(std::function<void(bool, std::vector<std::string>)> callback) {
   if (callback)
     pimpl_->Read(Impl::Bit(ClipboardReadFormat::FilePaths),
-                 CreateGuardedCallback(std::function<void(bool, ClipboardData)>(
-                     [callback = std::move(callback)](bool ok, ClipboardData data) {
-                       callback(ok, std::move(data.file_paths));
-                     })));
+                 CreateGuardedCallback(ProjectClipboardField(&ClipboardData::file_paths, std::move(callback))));
 }
 void Clipboard::ReadFormatBase64(const std::string& format,
                                  std::function<void(bool, std::optional<std::string>)> callback) {
@@ -94,9 +95,7 @@ bool Clipboard::Write(const ClipboardData& data) {
   }
 }
 bool Clipboard::WriteText(const std::string& text) {
-  ClipboardData data;
-  data.text = text;
-  return Write(data);
+  return WriteClipboardField(this, &ClipboardData::text, std::optional<std::string>(text));
 }
 void Clipboard::WriteAsync(const ClipboardData& data, std::function<void(bool)> callback) {
   std::function<void(bool)> guarded;
@@ -126,24 +125,16 @@ void Clipboard::WriteTextAsync(const std::string& text, std::function<void(bool)
   WriteAsync(data, std::move(callback));
 }
 bool Clipboard::WriteHtml(const std::string& html) {
-  ClipboardData data;
-  data.html = html;
-  return Write(data);
+  return WriteClipboardField(this, &ClipboardData::html, std::optional<std::string>(html));
 }
 bool Clipboard::WriteRtf(const std::string& rtf) {
-  ClipboardData data;
-  data.rtf = rtf;
-  return Write(data);
+  return WriteClipboardField(this, &ClipboardData::rtf, std::optional<std::string>(rtf));
 }
 bool Clipboard::WriteImage(std::shared_ptr<Image> image) {
-  ClipboardData data;
-  data.image = std::move(image);
-  return Write(data);
+  return WriteClipboardField(this, &ClipboardData::image, std::move(image));
 }
 bool Clipboard::WriteFilePaths(const std::vector<std::string>& paths) {
-  ClipboardData data;
-  data.file_paths = paths;
-  return Write(data);
+  return WriteClipboardField(this, &ClipboardData::file_paths, paths);
 }
 bool Clipboard::WriteFormatBase64(const std::string& format, const std::string& base64_data) {
   try {
@@ -264,81 +255,26 @@ void ClipboardScope::Read(std::function<void(bool, ClipboardData)> callback) {
   pimpl_->Read(clipboard_internal::kAllFormats, CreateGuardedCallback(std::move(callback)));
 }
 
-void ClipboardScope::ReadText(std::function<void(bool, std::optional<std::string>)> callback) {
-  if (!callback)
-    return;
-  if (!IsSupported() || IsReleased()) {
-    auto guarded = CreateGuardedCallback(std::move(callback));
-    DispatchOrRunInline([guarded = std::move(guarded)] { guarded(false, std::nullopt); });
-    return;
+#define NATIVEAPI_CLIPBOARD_SCOPE_READ(Method, Format, FieldType, Member)                 \
+  void ClipboardScope::Method(std::function<void(bool, FieldType)> callback) {            \
+    if (!callback)                                                                        \
+      return;                                                                             \
+    if (!IsSupported() || IsReleased()) {                                                 \
+      auto guarded = CreateGuardedCallback(std::move(callback));                          \
+      DispatchOrRunInline([guarded = std::move(guarded)] { guarded(false, FieldType{}); }); \
+      return;                                                                             \
+    }                                                                                     \
+    pimpl_->Read(clipboard_internal::FormatBit(ClipboardReadFormat::Format),              \
+                 CreateGuardedCallback(                                                   \
+                     ProjectClipboardField(&ClipboardData::Member, std::move(callback)))); \
   }
-  pimpl_->Read(clipboard_internal::FormatBit(ClipboardReadFormat::Text),
-               CreateGuardedCallback(std::function<void(bool, ClipboardData)>(
-                   [callback = std::move(callback)](bool ok, ClipboardData data) {
-                     callback(ok, std::move(data.text));
-                   })));
-}
 
-void ClipboardScope::ReadHtml(std::function<void(bool, std::optional<std::string>)> callback) {
-  if (!callback)
-    return;
-  if (!IsSupported() || IsReleased()) {
-    auto guarded = CreateGuardedCallback(std::move(callback));
-    DispatchOrRunInline([guarded = std::move(guarded)] { guarded(false, std::nullopt); });
-    return;
-  }
-  pimpl_->Read(clipboard_internal::FormatBit(ClipboardReadFormat::Html),
-               CreateGuardedCallback(std::function<void(bool, ClipboardData)>(
-                   [callback = std::move(callback)](bool ok, ClipboardData data) {
-                     callback(ok, std::move(data.html));
-                   })));
-}
-
-void ClipboardScope::ReadRtf(std::function<void(bool, std::optional<std::string>)> callback) {
-  if (!callback)
-    return;
-  if (!IsSupported() || IsReleased()) {
-    auto guarded = CreateGuardedCallback(std::move(callback));
-    DispatchOrRunInline([guarded = std::move(guarded)] { guarded(false, std::nullopt); });
-    return;
-  }
-  pimpl_->Read(clipboard_internal::FormatBit(ClipboardReadFormat::Rtf),
-               CreateGuardedCallback(std::function<void(bool, ClipboardData)>(
-                   [callback = std::move(callback)](bool ok, ClipboardData data) {
-                     callback(ok, std::move(data.rtf));
-                   })));
-}
-
-void ClipboardScope::ReadImage(std::function<void(bool, std::shared_ptr<Image>)> callback) {
-  if (!callback)
-    return;
-  if (!IsSupported() || IsReleased()) {
-    auto guarded = CreateGuardedCallback(std::move(callback));
-    DispatchOrRunInline([guarded = std::move(guarded)] { guarded(false, nullptr); });
-    return;
-  }
-  pimpl_->Read(clipboard_internal::FormatBit(ClipboardReadFormat::Image),
-               CreateGuardedCallback(std::function<void(bool, ClipboardData)>(
-                   [callback = std::move(callback)](bool ok, ClipboardData data) {
-                     callback(ok, std::move(data.image));
-                   })));
-}
-
-void ClipboardScope::ReadFilePaths(std::function<void(bool, std::vector<std::string>)> callback) {
-  if (!callback)
-    return;
-  if (!IsSupported() || IsReleased()) {
-    auto guarded = CreateGuardedCallback(std::move(callback));
-    DispatchOrRunInline([guarded = std::move(guarded)] { guarded(false, {}); });
-    return;
-  }
-  pimpl_->Read(clipboard_internal::FormatBit(ClipboardReadFormat::FilePaths),
-               CreateGuardedCallback(std::function<void(bool, ClipboardData)>(
-                   [callback = std::move(callback)](bool ok, ClipboardData data) {
-                     callback(ok, std::move(data.file_paths));
-                   })));
-}
-
+NATIVEAPI_CLIPBOARD_SCOPE_READ(ReadText, Text, std::optional<std::string>, text)
+NATIVEAPI_CLIPBOARD_SCOPE_READ(ReadHtml, Html, std::optional<std::string>, html)
+NATIVEAPI_CLIPBOARD_SCOPE_READ(ReadRtf, Rtf, std::optional<std::string>, rtf)
+NATIVEAPI_CLIPBOARD_SCOPE_READ(ReadImage, Image, std::shared_ptr<Image>, image)
+NATIVEAPI_CLIPBOARD_SCOPE_READ(ReadFilePaths, FilePaths, std::vector<std::string>, file_paths)
+#undef NATIVEAPI_CLIPBOARD_SCOPE_READ
 void ClipboardScope::ReadFormatBase64(
     const std::string& format,
     std::function<void(bool, std::optional<std::string>)> callback) {
@@ -362,33 +298,19 @@ bool ClipboardScope::Write(const ClipboardData& data) {
 }
 
 bool ClipboardScope::WriteText(const std::string& text) {
-  ClipboardData data;
-  data.text = text;
-  return Write(data);
+  return WriteClipboardField(this, &ClipboardData::text, std::optional<std::string>(text));
 }
-
 bool ClipboardScope::WriteHtml(const std::string& html) {
-  ClipboardData data;
-  data.html = html;
-  return Write(data);
+  return WriteClipboardField(this, &ClipboardData::html, std::optional<std::string>(html));
 }
-
 bool ClipboardScope::WriteRtf(const std::string& rtf) {
-  ClipboardData data;
-  data.rtf = rtf;
-  return Write(data);
+  return WriteClipboardField(this, &ClipboardData::rtf, std::optional<std::string>(rtf));
 }
-
 bool ClipboardScope::WriteImage(std::shared_ptr<Image> image) {
-  ClipboardData data;
-  data.image = std::move(image);
-  return Write(data);
+  return WriteClipboardField(this, &ClipboardData::image, std::move(image));
 }
-
 bool ClipboardScope::WriteFilePaths(const std::vector<std::string>& paths) {
-  ClipboardData data;
-  data.file_paths = paths;
-  return Write(data);
+  return WriteClipboardField(this, &ClipboardData::file_paths, paths);
 }
 
 bool ClipboardScope::WriteFormatBase64(const std::string& format, const std::string& base64_data) {
@@ -533,11 +455,13 @@ void ReleaseMemoryScope(MemoryScopeState* state, void* listener_token) {
   }
 }
 
-void ReadMemoryScope(MemoryScopeState* state,
-                     unsigned mask,
-                     std::function<void(bool, ClipboardData)> callback) {
+namespace {
+template <typename Result, typename ReadFn>
+void ReadMemoryScopeSnapshot(MemoryScopeState* state,
+                             std::function<void(bool, Result)> callback,
+                             ReadFn&& read_fn) {
   if (!state || state->released || !state->store) {
-    DispatchOrRunInline([callback = std::move(callback)] { callback(false, ClipboardData{}); });
+    DispatchOrRunInline([callback = std::move(callback)] { callback(false, Result{}); });
     return;
   }
   auto store = state->store;
@@ -546,57 +470,51 @@ void ReadMemoryScope(MemoryScopeState* state,
     std::lock_guard<std::mutex> lock(store->mutex);
     revision = store->change_count;
   }
-  DispatchOrRunInline([store = std::move(store), mask, revision, callback = std::move(callback)] {
-    ClipboardData result;
+  DispatchOrRunInline([store = std::move(store), revision, callback = std::move(callback),
+                       read_fn = std::forward<ReadFn>(read_fn)] {
+    Result result{};
     bool ok = false;
     {
       std::lock_guard<std::mutex> lock(store->mutex);
       if (store->change_count == revision) {
-        if (mask & FormatBit(ClipboardReadFormat::Text))
-          result.text = store->data.text;
-        if (mask & FormatBit(ClipboardReadFormat::Html))
-          result.html = store->data.html;
-        if (mask & FormatBit(ClipboardReadFormat::Rtf))
-          result.rtf = store->data.rtf;
-        if (mask & FormatBit(ClipboardReadFormat::Image))
-          result.image = store->data.image;
-        if (mask & FormatBit(ClipboardReadFormat::FilePaths))
-          result.file_paths = store->data.file_paths;
+        read_fn(*store, result);
         ok = true;
       }
     }
-    callback(ok, ok ? std::move(result) : ClipboardData{});
+    callback(ok, ok ? std::move(result) : Result{});
   });
+}
+}  // namespace
+
+void ReadMemoryScope(MemoryScopeState* state,
+                     unsigned mask,
+                     std::function<void(bool, ClipboardData)> callback) {
+  ReadMemoryScopeSnapshot<ClipboardData>(
+      state, std::move(callback), [mask](const MemoryScopeStore& store, ClipboardData& result) {
+        if (mask & FormatBit(ClipboardReadFormat::Text))
+          result.text = store.data.text;
+        if (mask & FormatBit(ClipboardReadFormat::Html))
+          result.html = store.data.html;
+        if (mask & FormatBit(ClipboardReadFormat::Rtf))
+          result.rtf = store.data.rtf;
+        if (mask & FormatBit(ClipboardReadFormat::Image))
+          result.image = store.data.image;
+        if (mask & FormatBit(ClipboardReadFormat::FilePaths))
+          result.file_paths = store.data.file_paths;
+      });
 }
 
 void ReadMemoryScopeCustomFormatBase64(
     MemoryScopeState* state,
     const std::string& format,
     std::function<void(bool, std::optional<std::string>)> callback) {
-  if (!state || state->released || !state->store) {
-    DispatchOrRunInline([callback = std::move(callback)] { callback(false, std::nullopt); });
-    return;
-  }
-  auto store = state->store;
-  int64_t revision = 0;
-  {
-    std::lock_guard<std::mutex> lock(store->mutex);
-    revision = store->change_count;
-  }
-  DispatchOrRunInline([store = std::move(store), format, revision, callback = std::move(callback)] {
-    std::optional<std::string> result;
-    bool ok = false;
-    {
-      std::lock_guard<std::mutex> lock(store->mutex);
-      if (store->change_count == revision) {
-        auto it = store->custom_formats.find(format);
-        if (it != store->custom_formats.end())
+  ReadMemoryScopeSnapshot<std::optional<std::string>>(
+      state, std::move(callback),
+      [format](const MemoryScopeStore& store, std::optional<std::string>& result) {
+        auto it = store.custom_formats.find(format);
+        if (it != store.custom_formats.end())
           result = it->second;
-        ok = true;
-      }
-    }
-    callback(ok, ok ? std::move(result) : std::nullopt);
-  });
+      });
 }
 
 bool WriteMemoryScope(MemoryScopeState* state, const ClipboardData& data) {

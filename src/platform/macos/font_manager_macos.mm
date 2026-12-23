@@ -2,20 +2,9 @@
 
 #import <Cocoa/Cocoa.h>
 #import <CoreText/CoreText.h>
+#include "string_utils_macos.h"
 
 namespace nativeapi {
-
-namespace {
-
-std::string NSStringToStdString(NSString* str) {
-  if (!str) {
-    return {};
-  }
-  const char* utf8 = [str UTF8String];
-  return utf8 ? std::string(utf8) : std::string();
-}
-
-}  // namespace
 
 struct FontManager::Impl::Platform {
   bool registered = false;
@@ -71,14 +60,14 @@ bool FontManager::Impl::EnumerateNativeFontFamilies(std::vector<FontFamilyInfo>&
         continue;
       }
       NSString* ns_name = (__bridge NSString*)cf_name;
-      const std::string canonical = NSStringToStdString(ns_name);
+      const std::string canonical = ToStdString(ns_name);
       if (canonical.empty()) {
         continue;
       }
 
       NSString* ns_display =
           font_manager ? [font_manager localizedNameForFamily:ns_name face:nil] : nil;
-      std::string display = NSStringToStdString(ns_display);
+      std::string display = ToStdString(ns_display);
       if (display.empty()) {
         display = canonical;
       }

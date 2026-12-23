@@ -1128,29 +1128,34 @@ static LRESULT WindowLifetimeMessage(HWND hwnd, UINT message, WPARAM wp, LPARAM 
   if (message == WM_NCDESTROY) {
     detail::RemoveDockOnDestroy(hwnd);
     delete static_cast<ControlButtonPolicy*>(RemovePropW(hwnd, kControlPolicyProperty));
-    RemoveWindowSubclass(hwnd, WindowLifetimeProc, subclass_id);
-    RemovePropW(hwnd, kWindowIdProperty);
-    RemovePropW(hwnd, kTitleBarHiddenProperty);
-    RemovePropW(hwnd, kNoShadowProperty);
-    RemovePropW(hwnd, kFramelessClientProperty);
-    RemovePropW(hwnd, kExplicitFramelessProperty);
-    RemovePropW(hwnd, kShapedProperty);
     delete static_cast<WindowShadow*>(RemovePropW(hwnd, shape_shadow::kConfig));
-    RemovePropW(hwnd, kHiddenFromTaskbarProperty);
-    RemovePropW(hwnd, kNonFocusableProperty);
-    RemovePropW(hwnd, kNonActivatingProperty);
-    RemovePropW(hwnd, kFocusReturnWindowProperty);
-    RemovePropW(hwnd, kBlurReturnWindowProperty);
-    RemovePropW(hwnd, kShowMaximizedProperty);
     delete static_cast<MaximizeButtonArea*>(RemovePropW(hwnd, kMaximizeButtonProperty));
-    RemovePropW(hwnd, kVisualEffectProperty);
-    RemovePropW(hwnd, kCornerPreferenceProperty);
-    RemovePropW(hwnd, kBackgroundColorProperty);
     ClearCachedBackgroundBrush(hwnd);
-    RemovePropW(hwnd, kTranslucentBackgroundProperty);
-    RemovePropW(hwnd, kDwmNcDisabledProperty);
-    RemovePropW(hwnd, kFullScreenSyncPendingProperty);
-    RemovePropW(hwnd, kFullScreenDwmSyncProperty);
+    RemoveWindowSubclass(hwnd, WindowLifetimeProc, subclass_id);
+    static const wchar_t* const kDestroyProps[] = {
+        kWindowIdProperty,
+        kTitleBarHiddenProperty,
+        kNoShadowProperty,
+        kFramelessClientProperty,
+        kExplicitFramelessProperty,
+        kShapedProperty,
+        kHiddenFromTaskbarProperty,
+        kNonFocusableProperty,
+        kNonActivatingProperty,
+        kFocusReturnWindowProperty,
+        kBlurReturnWindowProperty,
+        kShowMaximizedProperty,
+        kVisualEffectProperty,
+        kCornerPreferenceProperty,
+        kBackgroundColorProperty,
+        kTranslucentBackgroundProperty,
+        kDwmNcDisabledProperty,
+        kFullScreenSyncPendingProperty,
+        kFullScreenDwmSyncProperty,
+    };
+    for (const wchar_t* prop : kDestroyProps) {
+      RemovePropW(hwnd, prop);
+    }
     g_pending_full_screen_target.erase(hwnd);
     g_full_screen_windows.erase(hwnd);
     const auto result = DefSubclassProc(hwnd, message, wp, lp);
@@ -1318,11 +1323,89 @@ static bool TrackWindowLifetime(HWND hwnd, WindowId id) {
 // Forward declaration
 static LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 
+static double SafeScaleFactor(HWND hwnd) {
+  const double scale = GetScaleFactorForWindow(hwnd);
+  return scale > 0.0 ? scale : 1.0;
+}
+
+static void SetFlagProp(HWND hwnd, const wchar_t* prop, bool enabled) {
+  if (enabled) {
+    SetPropW(hwnd, prop, reinterpret_cast<HANDLE>(1));
+  } else {
+    RemovePropW(hwnd, prop);
+  }
+}
+
+static UINT PositionFlags(HWND hwnd, UINT base, bool check_exstyle = false) {
+  if (!IsWindowVisible(hwnd) || GetPropW(hwnd, kLightDismissProperty) != nullptr ||
+      GetPropW(hwnd, kNonActivatingProperty) != nullptr ||
+      (check_exstyle && (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE))) {
+    base |= SWP_NOACTIVATE;
+  }
+  return base;
+}
+
+static HWND FocusedHwndForThread(HWND hwnd) {
+  GUITHREADINFO info = {sizeof(info)};
+  return (hwnd && GetGUIThreadInfo(GetWindowThreadProcessId(hwnd, nullptr), &info))
+             ? info.hwndFocus
+             : nullptr;
+}
+
+static bool NeedsOwnerThreadMarshal(HWND hwnd) {
+  return hwnd && GetWindowThreadProcessId(hwnd, nullptr) != GetCurrentThreadId();
+}
+
+template <typename R, typename Fn>
+static R RunOnOwnerThread(HWND hwnd, WindowId id, R fallback, Fn&& fn) {
+  return detail::OnWindowThread(hwnd, id, fallback,
+                                [hwnd, fn = std::forward<Fn>(fn)]() {
+                                  Window window(hwnd);
+                                  return fn(window);
+                                });
+}
+
+template <typename Fn>
+static void RunOnOwnerThreadVoid(HWND hwnd, WindowId id, Fn&& fn) {
+  (void)detail::OnWindowThread(hwnd, id, false, [hwnd, fn = std::forward<Fn>(fn)]() {
+    Window window(hwnd);
+    fn(window);
+    return true;
+  });
+}
+
+template <typename PolicyT>
+static bool AttachPolicySubclass(HWND window,
+                                 const wchar_t* prop,
+                                 SUBCLASSPROC proc,
+                                 PolicyT* policy) {
+  const UINT_PTR id = reinterpret_cast<UINT_PTR>(policy);
+  if (!SetWindowSubclass(window, proc, id, reinterpret_cast<DWORD_PTR>(policy))) {
+    delete policy;
+    return false;
+  }
+  if (!SetPropW(window, prop, policy)) {
+    RemoveWindowSubclass(window, proc, id);
+    delete policy;
+    return false;
+  }
+  return true;
+}
+
 // Private implementation class
 class Window::Impl {
  public:
-  Impl(HWND hwnd, WindowId id)
-      : hwnd_(hwnd), window_id_(id) {}
+  Impl(HWND hwnd, WindowId id) : hwnd_(hwnd), window_id_(id) {}
+
+  void AttachTracking(Window& owner) const {
+    if (hwnd_ && TrackWindowLifetime(hwnd_, window_id_)) {
+      detail::WindowPropertyDispatch::Refresh(owner);
+      detail::WindowPropertyDispatch::RefreshOcclusion(owner);
+    }
+  }
+
+  void RefreshMinMaxConstraints();
+
   HWND hwnd_;
   WindowId window_id_;
   Size min_size_{0, 0};
@@ -1526,80 +1609,46 @@ Window::Window() {
   // Store window ID as a custom property in HWND for easy retrieval in WindowProc
   SetPropW(hwnd, kWindowIdProperty, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(id)));
   detail::InvalidateUiThreadCache();
-
-  // Create the instance with allocated ID
   pimpl_ = std::make_unique<Impl>(hwnd, id);
-  if (TrackWindowLifetime(hwnd, id)) {
-    // The values later changes are compared with.
-    detail::WindowPropertyDispatch::Refresh(*this);
-    detail::WindowPropertyDispatch::RefreshOcclusion(*this);
-  }
-
-  // Note: Window registration in WindowRegistry is now handled by WindowManager::GetAll()
-  // which uses EnumWindows to discover and register all windows dynamically
+  pimpl_->AttachTracking(*this);
 }
 
 Window::Window(void* native_window) {
   HWND hwnd = static_cast<HWND>(native_window);
-
   if (!hwnd) {
-    // Allocate ID even for null window to maintain consistency
-    WindowId id = IdAllocator::Allocate<Window>();
-    pimpl_ = std::make_unique<Impl>(nullptr, id);
+    pimpl_ = std::make_unique<Impl>(nullptr, IdAllocator::Allocate<Window>());
     return;
   }
 
-  // Check if window already has an ID stored as a custom property
   HANDLE prop_handle = GetPropW(hwnd, kWindowIdProperty);
-  WindowId id = IdAllocator::kInvalidId;
-
-  if (prop_handle) {
-    id = static_cast<WindowId>(reinterpret_cast<uintptr_t>(prop_handle));
-  }
-
+  WindowId id = prop_handle ? static_cast<WindowId>(reinterpret_cast<uintptr_t>(prop_handle))
+                            : IdAllocator::kInvalidId;
   if (id == IdAllocator::kInvalidId || id == 0) {
-    // Allocate new ID if window doesn't have one
     id = IdAllocator::Allocate<Window>();
     if (id == IdAllocator::kInvalidId) {
       NATIVEAPI_LOG_ERROR("Window", "Failed to allocate window ID");
       pimpl_ = std::make_unique<Impl>(nullptr, IdAllocator::kInvalidId);
       return;
     }
-    // Store the ID as a custom property in HWND
     SetPropW(hwnd, kWindowIdProperty, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(id)));
     detail::InvalidateUiThreadCache();
   }
 
   pimpl_ = std::make_unique<Impl>(hwnd, id);
-  if (TrackWindowLifetime(hwnd, id)) {
-    // The values later changes are compared with.
-    detail::WindowPropertyDispatch::Refresh(*this);
-    detail::WindowPropertyDispatch::RefreshOcclusion(*this);
-  }
-
-  // Note: Window registration in WindowRegistry is now handled by WindowManager::GetAll()
-  // which uses EnumWindows to discover and register all windows dynamically
+  pimpl_->AttachTracking(*this);
 }
 
 Window::~Window() {
   ShutdownEmitter();
   if (pimpl_ && pimpl_->window_id_ != IdAllocator::kInvalidId) {
-    // Unregister WM_GETMINMAXINFO handler if registered
-    if (pimpl_->min_max_handler_id_ != 0 && pimpl_->hwnd_) {
-      WindowMessageDispatcher::GetInstance().UnregisterHandler(
-          pimpl_->min_max_handler_id_);
-    }
-    if (pimpl_->aspect_ratio_handler_id_ != 0 && pimpl_->hwnd_) {
-      WindowMessageDispatcher::GetInstance().UnregisterHandler(
-          pimpl_->aspect_ratio_handler_id_);
-    }
-    if (pimpl_->always_on_bottom_handler_id_ != 0 && pimpl_->hwnd_) {
-      WindowMessageDispatcher::GetInstance().UnregisterHandler(
-          pimpl_->always_on_bottom_handler_id_);
+    if (pimpl_->hwnd_) {
+      auto& dispatcher = WindowMessageDispatcher::GetInstance();
+      for (int id : {pimpl_->min_max_handler_id_, pimpl_->aspect_ratio_handler_id_,
+                     pimpl_->always_on_bottom_handler_id_}) {
+        if (id != 0) dispatcher.UnregisterHandler(id);
+      }
     }
     StopModifierObservation();
-
-
   }
 }
 
@@ -1685,10 +1734,8 @@ bool Window::IsFocused() const {
   if (!pimpl_->hwnd_ || GetForegroundWindow() != pimpl_->hwnd_) return false;
   // A foreground window may deliberately have no keyboard focus. Flutter and
   // other hosts put focus on a child HWND, so inspect the whole toplevel.
-  GUITHREADINFO info = {};
-  info.cbSize = sizeof(info);
-  return GetGUIThreadInfo(GetWindowThreadProcessId(pimpl_->hwnd_, nullptr), &info) &&
-         info.hwndFocus && GetAncestor(info.hwndFocus, GA_ROOT) == pimpl_->hwnd_;
+  HWND focused = FocusedHwndForThread(pimpl_->hwnd_);
+  return focused && GetAncestor(focused, GA_ROOT) == pimpl_->hwnd_;
 }
 
 uint32_t Window::GetCurrentModifiers() const {
@@ -1751,56 +1798,40 @@ void Window::StopModifierObservation() {
 }
 
 WindowFocusId Window::SaveFocus() {
-  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_)) {
-    return IdAllocator::kInvalidId;
-  }
-  GUITHREADINFO info = {};
-  info.cbSize = sizeof(info);
-  if (!GetGUIThreadInfo(GetWindowThreadProcessId(pimpl_->hwnd_, nullptr), &info) ||
-      !info.hwndFocus || !IsWindow(info.hwndFocus) ||
-      GetAncestor(info.hwndFocus, GA_ROOT) != pimpl_->hwnd_ ||
-      info.hwndFocus == pimpl_->hwnd_) {
+  HWND focused = (pimpl_->hwnd_ && IsWindow(pimpl_->hwnd_)) ? FocusedHwndForThread(pimpl_->hwnd_)
+                                                            : nullptr;
+  if (!focused || !IsWindow(focused) || GetAncestor(focused, GA_ROOT) != pimpl_->hwnd_ ||
+      focused == pimpl_->hwnd_) {
     return IdAllocator::kInvalidId;
   }
   WindowFocusId focus_id = pimpl_->next_focus_id_++;
   if (focus_id == IdAllocator::kInvalidId) {
     focus_id = pimpl_->next_focus_id_++;
   }
-  pimpl_->saved_focus_[focus_id] = info.hwndFocus;
+  pimpl_->saved_focus_[focus_id] = focused;
   return focus_id;
 }
 
 void Window::ClearFocus() {
-  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_)) {
-    return;
-  }
-  GUITHREADINFO info = {};
-  info.cbSize = sizeof(info);
-  if (GetGUIThreadInfo(GetWindowThreadProcessId(pimpl_->hwnd_, nullptr), &info) &&
-      info.hwndFocus && GetAncestor(info.hwndFocus, GA_ROOT) == pimpl_->hwnd_) {
+  HWND focused = (pimpl_->hwnd_ && IsWindow(pimpl_->hwnd_)) ? FocusedHwndForThread(pimpl_->hwnd_)
+                                                            : nullptr;
+  if (focused && GetAncestor(focused, GA_ROOT) == pimpl_->hwnd_) {
     SetFocus(nullptr);
   }
 }
 
 bool Window::RestoreFocus(WindowFocusId focus_id) {
   auto it = pimpl_->saved_focus_.find(focus_id);
-  if (it == pimpl_->saved_focus_.end()) {
-    return false;
-  }
+  if (it == pimpl_->saved_focus_.end()) return false;
   HWND target = it->second;
   pimpl_->saved_focus_.erase(it);
-  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_) || !target || !IsWindow(target)) {
-    return false;
-  }
-  if (GetAncestor(target, GA_ROOT) != pimpl_->hwnd_ || !IsWindowVisible(target) ||
+  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_) || !target || !IsWindow(target) ||
+      GetAncestor(target, GA_ROOT) != pimpl_->hwnd_ || !IsWindowVisible(target) ||
       !IsWindowEnabled(target)) {
     return false;
   }
   SetFocus(target);
-  GUITHREADINFO info = {};
-  info.cbSize = sizeof(info);
-  return GetGUIThreadInfo(GetWindowThreadProcessId(pimpl_->hwnd_, nullptr), &info) &&
-         info.hwndFocus == target;
+  return FocusedHwndForThread(pimpl_->hwnd_) == target;
 }
 
 bool Window::DiscardSavedFocus(WindowFocusId focus_id) {
@@ -1808,13 +1839,8 @@ bool Window::DiscardSavedFocus(WindowFocusId focus_id) {
 }
 
 bool Window::IsTextComposing() const {
-  if (!pimpl_->hwnd_) {
-    return false;
-  }
-  GUITHREADINFO info = {};
-  info.cbSize = sizeof(info);
-  if (!GetGUIThreadInfo(GetWindowThreadProcessId(pimpl_->hwnd_, nullptr), &info) ||
-      !info.hwndFocus || GetAncestor(info.hwndFocus, GA_ROOT) != pimpl_->hwnd_) {
+  HWND focused = FocusedHwndForThread(pimpl_->hwnd_);
+  if (!focused || GetAncestor(focused, GA_ROOT) != pimpl_->hwnd_) {
     return false;
   }
   using ImmGetContextFn = HANDLE(WINAPI*)(HWND);
@@ -1829,16 +1855,12 @@ bool Window::IsTextComposing() const {
   static auto rel_ctx = imm32 ? reinterpret_cast<ImmReleaseContextFn>(
                                     GetProcAddress(imm32, "ImmReleaseContext"))
                               : nullptr;
-  if (!get_ctx || !get_comp || !rel_ctx) {
-    return false;
-  }
-  HANDLE himc = get_ctx(info.hwndFocus);
-  if (!himc) {
-    return false;
-  }
+  if (!get_ctx || !get_comp || !rel_ctx) return false;
+  HANDLE himc = get_ctx(focused);
+  if (!himc) return false;
   constexpr DWORD kGcsCompStr = 0x0008;
   const LONG bytes = get_comp(himc, kGcsCompStr, nullptr, 0);
-  rel_ctx(info.hwndFocus, himc);
+  rel_ctx(focused, himc);
   return bytes > 0;
 }
 
@@ -2024,17 +2046,14 @@ static void SyncFullScreenClientArea(HWND hwnd, bool schedule_deferred) {
       SendMessageW(hwnd, WM_SIZE, size_type, MAKELPARAM(width, height));
     }
   }
-  if (flutter_view && IsWindow(flutter_view)) {
-    UINT flags = RDW_INVALIDATE | RDW_NOERASE;
-    if (!GetPropW(hwnd, kTitleBarHiddenProperty))
-      flags |= RDW_FRAME;
-    RedrawWindow(hwnd, nullptr, nullptr, flags);
-  } else {
-    UINT flags = RDW_INVALIDATE | RDW_NOERASE | RDW_ALLCHILDREN | RDW_UPDATENOW;
-    if (!GetPropW(hwnd, kTitleBarHiddenProperty))
-      flags |= RDW_FRAME;
-    RedrawWindow(hwnd, nullptr, nullptr, flags);
+  UINT flags = RDW_INVALIDATE | RDW_NOERASE;
+  if (!(flutter_view && IsWindow(flutter_view))) {
+    flags |= RDW_ALLCHILDREN | RDW_UPDATENOW;
   }
+  if (!GetPropW(hwnd, kTitleBarHiddenProperty)) {
+    flags |= RDW_FRAME;
+  }
+  RedrawWindow(hwnd, nullptr, nullptr, flags);
 
   if (schedule_deferred) {
     // Re-sync asynchronously once dwm.exe delivers WM_DWMNCRENDERINGCHANGED.
@@ -2149,22 +2168,15 @@ static bool RestoreWindowForGeometryChange(Window& window, HWND hwnd) {
 }
 
 void Window::SetFullScreen(bool is_full_screen) {
-  HWND owner_window = pimpl_->hwnd_;
-  if (owner_window && GetWindowThreadProcessId(owner_window, nullptr) != GetCurrentThreadId()) {
-    (void)detail::OnWindowThread(owner_window, GetId(), false, [=] {
-      Window window(owner_window);
-      window.SetFullScreen(is_full_screen);
-      return true;
-    });
+  HWND hwnd = pimpl_->hwnd_;
+  if (NeedsOwnerThreadMarshal(hwnd)) {
+    RunOnOwnerThreadVoid(hwnd, GetId(), [=](Window& w) { w.SetFullScreen(is_full_screen); });
     return;
   }
-  if (!pimpl_->hwnd_)
-    return;
+  if (!hwnd) return;
 
-  HWND hwnd = pimpl_->hwnd_;
   if (FindWindowExW(hwnd, nullptr, L"FLUTTERVIEW", nullptr) != nullptr) {
-    if (IsFullScreen() == is_full_screen)
-      return;
+    if (IsFullScreen() == is_full_screen) return;
     g_pending_full_screen_target[hwnd] = is_full_screen;
     PostMessageW(hwnd, ApplyFullScreenMessage(), 0, 0);
     return;
@@ -2173,26 +2185,22 @@ void Window::SetFullScreen(bool is_full_screen) {
   detail::WindowPropertyScope property_scope(*this);
   if (is_full_screen) {
     EnterFullScreen(hwnd);
-    return;
+  } else {
+    ExitFullScreen(hwnd, /*restore_maximized=*/true, /*sync_client=*/true);
   }
-
-  ExitFullScreen(hwnd, /*restore_maximized=*/true, /*sync_client=*/true);
 }
 
 bool Window::IsFullScreen() const {
-  HWND owner_window = pimpl_->hwnd_;
-  if (owner_window && GetWindowThreadProcessId(owner_window, nullptr) != GetCurrentThreadId()) {
-    return detail::OnWindowThread(owner_window, GetId(), false, [=] {
-      Window window(owner_window);
-      return window.IsFullScreen();
-    });
+  HWND hwnd = pimpl_->hwnd_;
+  if (NeedsOwnerThreadMarshal(hwnd)) {
+    return RunOnOwnerThread(hwnd, GetId(), false, [](Window& w) { return w.IsFullScreen(); });
   }
-  if (!pimpl_->hwnd_)
-    return false;
-  const auto pending = g_pending_full_screen_target.find(pimpl_->hwnd_);
-  if (pending != g_pending_full_screen_target.end())
+  if (!hwnd) return false;
+  if (const auto pending = g_pending_full_screen_target.find(hwnd);
+      pending != g_pending_full_screen_target.end()) {
     return pending->second;
-  return g_full_screen_windows.count(pimpl_->hwnd_) != 0;
+  }
+  return g_full_screen_windows.count(hwnd) != 0;
 }
 
 // Moves and sizes a window to a physical rectangle. Moving it onto a monitor
@@ -2202,11 +2210,7 @@ bool Window::IsFullScreen() const {
 // accounts for the new factor: put the rectangle back once the DPI has changed.
 static void MoveWindowTo(HWND hwnd, const RECT& target) {
   const UINT dpi_before = static_cast<UINT>(std::lround(GetScaleFactorForWindow(hwnd) * 96));
-  UINT flags = SWP_NOZORDER;
-  if (!IsWindowVisible(hwnd) || GetPropW(hwnd, kLightDismissProperty) != nullptr ||
-      GetPropW(hwnd, kNonActivatingProperty) != nullptr) {
-    flags |= SWP_NOACTIVATE;
-  }
+  const UINT flags = PositionFlags(hwnd, SWP_NOZORDER);
   SetWindowPos(hwnd, nullptr, target.left, target.top, target.right - target.left,
                target.bottom - target.top, flags);
   RECT actual;
@@ -2222,104 +2226,64 @@ void Window::SetBounds(Rectangle bounds) {
     HWND hwnd = pimpl_->hwnd_;
     const bool sync_client = RestoreWindowForGeometryChange(*this, hwnd);
     MoveWindowTo(hwnd, LogicalToPhysicalRect(bounds));
-    if (sync_client)
-      SyncFullScreenClientArea(hwnd);
+    if (sync_client) SyncFullScreenClientArea(hwnd);
   }
 }
 
 Rectangle Window::GetBounds() const {
   RECT rect;
-  if (!pimpl_->hwnd_ || !GetWindowRect(pimpl_->hwnd_, &rect))
-    return {0, 0, 0, 0};
+  if (!pimpl_->hwnd_ || !GetWindowRect(pimpl_->hwnd_, &rect)) return {0, 0, 0, 0};
   return PhysicalToLogicalRect(rect, GetScaleFactorForWindow(pimpl_->hwnd_));
 }
 
-void Window::SetSize(Size size, bool animate) {
-  if (pimpl_->hwnd_) {
-    HWND hwnd = pimpl_->hwnd_;
+void Window::SetSize(Size size, bool /*animate*/) {
+  if (HWND hwnd = pimpl_->hwnd_) {
     const bool sync_client = RestoreWindowForGeometryChange(*this, hwnd);
-    // Windows doesn't have built-in animation for window resizing
-    // Animation would require custom implementation
-    double scale = GetScaleFactorForWindow(hwnd);
-    if (scale <= 0.0)
-      scale = 1.0;
-    UINT flags = SWP_NOMOVE | SWP_NOZORDER;
-    if (!IsWindowVisible(hwnd) || GetPropW(hwnd, kLightDismissProperty) != nullptr ||
-        GetPropW(hwnd, kNonActivatingProperty) != nullptr ||
-        (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE)) {
-      flags |= SWP_NOACTIVATE;
-    }
-    SetWindowPos(hwnd, nullptr, 0, 0,
-                 static_cast<int>(std::lround(size.width * scale)),
+    const double scale = SafeScaleFactor(hwnd);
+    SetWindowPos(hwnd, nullptr, 0, 0, static_cast<int>(std::lround(size.width * scale)),
                  static_cast<int>(std::lround(size.height * scale)),
-                 flags);
-    if (sync_client)
-      SyncFullScreenClientArea(hwnd);
+                 PositionFlags(hwnd, SWP_NOMOVE | SWP_NOZORDER, /*check_exstyle=*/true));
+    if (sync_client) SyncFullScreenClientArea(hwnd);
   }
 }
 
 Size Window::GetSize() const {
-  Size size = {0, 0};
-  if (pimpl_->hwnd_) {
-    RECT rect;
-    GetWindowRect(pimpl_->hwnd_, &rect);
-    double scale = GetScaleFactorForWindow(pimpl_->hwnd_);
-    if (scale <= 0.0)
-      scale = 1.0;
-    size.width = static_cast<double>(rect.right - rect.left) / scale;
-    size.height = static_cast<double>(rect.bottom - rect.top) / scale;
-  }
-  return size;
+  if (!pimpl_->hwnd_) return {0, 0};
+  RECT rect;
+  GetWindowRect(pimpl_->hwnd_, &rect);
+  const double scale = SafeScaleFactor(pimpl_->hwnd_);
+  return {static_cast<double>(rect.right - rect.left) / scale,
+          static_cast<double>(rect.bottom - rect.top) / scale};
 }
 
 void Window::SetContentSize(Size size) {
-  if (pimpl_->hwnd_) {
-    HWND hwnd = pimpl_->hwnd_;
+  if (HWND hwnd = pimpl_->hwnd_) {
     const bool sync_client = RestoreWindowForGeometryChange(*this, hwnd);
     RECT windowRect, clientRect;
     GetWindowRect(hwnd, &windowRect);
     GetClientRect(hwnd, &clientRect);
-
-    // Calculate the difference between window and client area
-    int borderWidth = (windowRect.right - windowRect.left) - clientRect.right;
-    int borderHeight = (windowRect.bottom - windowRect.top) - clientRect.bottom;
-
-    double scale = GetScaleFactorForWindow(hwnd);
-    if (scale <= 0.0)
-      scale = 1.0;
-    UINT flags = SWP_NOMOVE | SWP_NOZORDER;
-    if (!IsWindowVisible(hwnd) || GetPropW(hwnd, kLightDismissProperty) != nullptr ||
-        GetPropW(hwnd, kNonActivatingProperty) != nullptr ||
-        (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE)) {
-      flags |= SWP_NOACTIVATE;
-    }
+    const int borderWidth = (windowRect.right - windowRect.left) - clientRect.right;
+    const int borderHeight = (windowRect.bottom - windowRect.top) - clientRect.bottom;
+    const double scale = SafeScaleFactor(hwnd);
     SetWindowPos(hwnd, nullptr, 0, 0,
                  static_cast<int>(std::lround(size.width * scale)) + borderWidth,
                  static_cast<int>(std::lround(size.height * scale)) + borderHeight,
-                 flags);
-    if (sync_client)
-      SyncFullScreenClientArea(hwnd);
+                 PositionFlags(hwnd, SWP_NOMOVE | SWP_NOZORDER, /*check_exstyle=*/true));
+    if (sync_client) SyncFullScreenClientArea(hwnd);
   }
 }
 
 Size Window::GetContentSize() const {
-  Size size = {0, 0};
-  if (pimpl_->hwnd_) {
-    RECT rect;
-    GetClientRect(pimpl_->hwnd_, &rect);
-    double scale = GetScaleFactorForWindow(pimpl_->hwnd_);
-    if (scale <= 0.0)
-      scale = 1.0;
-    size.width = static_cast<double>(rect.right) / scale;
-    size.height = static_cast<double>(rect.bottom) / scale;
-  }
-  return size;
+  if (!pimpl_->hwnd_) return {0, 0};
+  RECT rect;
+  GetClientRect(pimpl_->hwnd_, &rect);
+  const double scale = SafeScaleFactor(pimpl_->hwnd_);
+  return {static_cast<double>(rect.right) / scale, static_cast<double>(rect.bottom) / scale};
 }
 
 void Window::SetContentBounds(Rectangle bounds) {
-  if (!pimpl_->hwnd_)
-    return;
   HWND hwnd = pimpl_->hwnd_;
+  if (!hwnd) return;
   const bool sync_client = RestoreWindowForGeometryChange(*this, hwnd);
   const RECT content = LogicalToPhysicalRect(bounds);
   // The frame around the content changes with the DPI, so after a move onto a
@@ -2338,17 +2302,12 @@ void Window::SetContentBounds(Rectangle bounds) {
     const LONG top_inset = client_origin.y - window_rect.top;
     const LONG right_inset = window_rect.right - (client_origin.x + client_rect.right);
     const LONG bottom_inset = window_rect.bottom - (client_origin.y + client_rect.bottom);
-    UINT flags = SWP_NOZORDER;
-    if (!IsWindowVisible(hwnd) || GetPropW(hwnd, kLightDismissProperty) != nullptr ||
-        GetPropW(hwnd, kNonActivatingProperty) != nullptr) {
-      flags |= SWP_NOACTIVATE;
-    }
     SetWindowPos(hwnd, nullptr, content.left - left_inset, content.top - top_inset,
                  (content.right - content.left) + left_inset + right_inset,
-                 (content.bottom - content.top) + top_inset + bottom_inset, flags);
+                 (content.bottom - content.top) + top_inset + bottom_inset,
+                 PositionFlags(hwnd, SWP_NOZORDER));
   }
-  if (sync_client)
-    SyncFullScreenClientArea(hwnd);
+  if (sync_client) SyncFullScreenClientArea(hwnd);
 }
 
 Rectangle Window::GetContentBounds() const {
@@ -2363,62 +2322,41 @@ Rectangle Window::GetContentBounds() const {
 }
 
 Point Window::ClientToScreen(Point client_point) const {
-  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_)) {
-    return {0.0, 0.0};
-  }
-  double scale = GetScaleFactorForWindow(pimpl_->hwnd_);
-  if (scale <= 0.0) {
-    scale = 1.0;
-  }
+  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_)) return {0.0, 0.0};
+  const double scale = SafeScaleFactor(pimpl_->hwnd_);
   POINT pt = {static_cast<LONG>(std::lround(client_point.x * scale)),
               static_cast<LONG>(std::lround(client_point.y * scale))};
-  if (!::ClientToScreen(pimpl_->hwnd_, &pt)) {
-    return {0.0, 0.0};
-  }
-  return PhysicalToLogicalPoint(pt);
+  return ::ClientToScreen(pimpl_->hwnd_, &pt) ? PhysicalToLogicalPoint(pt) : Point{0.0, 0.0};
 }
 
 Point Window::ScreenToClient(Point screen_point) const {
-  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_)) {
-    return {0.0, 0.0};
-  }
+  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_)) return {0.0, 0.0};
   POINT pt = LogicalToPhysicalPoint(screen_point);
-  if (!::ScreenToClient(pimpl_->hwnd_, &pt)) {
-    return {0.0, 0.0};
-  }
-  double scale = GetScaleFactorForWindow(pimpl_->hwnd_);
-  if (scale <= 0.0) {
-    scale = 1.0;
-  }
+  if (!::ScreenToClient(pimpl_->hwnd_, &pt)) return {0.0, 0.0};
+  const double scale = SafeScaleFactor(pimpl_->hwnd_);
   return {static_cast<double>(pt.x) / scale, static_cast<double>(pt.y) / scale};
 }
 
 EdgeInsets Window::GetFrameInsets() const {
-  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_)) {
-    return {0.0, 0.0, 0.0, 0.0};
-  }
-  RECT window_rect{};
-  RECT client_rect{};
+  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_)) return {0.0, 0.0, 0.0, 0.0};
+  RECT window_rect{}, client_rect{};
   POINT client_origin = {0, 0};
   if (!GetWindowRect(pimpl_->hwnd_, &window_rect) ||
       !GetClientRect(pimpl_->hwnd_, &client_rect) ||
       !::ClientToScreen(pimpl_->hwnd_, &client_origin)) {
     return {0.0, 0.0, 0.0, 0.0};
   }
-  double scale = GetScaleFactorForWindow(pimpl_->hwnd_);
-  if (scale <= 0.0) {
-    scale = 1.0;
-  }
-  const double top =
-      (std::max)(0.0, static_cast<double>(client_origin.y - window_rect.top) / scale);
-  const double right = (std::max)(
-      0.0, static_cast<double>(window_rect.right - (client_origin.x + client_rect.right)) / scale);
-  const double bottom = (std::max)(
-      0.0,
-      static_cast<double>(window_rect.bottom - (client_origin.y + client_rect.bottom)) / scale);
-  const double left =
-      (std::max)(0.0, static_cast<double>(client_origin.x - window_rect.left) / scale);
-  return {top, right, bottom, left};
+  const double scale = SafeScaleFactor(pimpl_->hwnd_);
+  return {
+      (std::max)(0.0, static_cast<double>(client_origin.y - window_rect.top) / scale),
+      (std::max)(0.0,
+                 static_cast<double>(window_rect.right - (client_origin.x + client_rect.right)) /
+                     scale),
+      (std::max)(0.0,
+                 static_cast<double>(window_rect.bottom - (client_origin.y + client_rect.bottom)) /
+                     scale),
+      (std::max)(0.0, static_cast<double>(client_origin.x - window_rect.left) / scale),
+  };
 }
 
 // Helper function: resolves the nativeapi Window that owns an HWND via the
@@ -2476,10 +2414,7 @@ static int RegisterAspectRatioHandler(HWND hwnd,
         // Minimum and maximum sizes are frame sizes (WM_GETMINMAXINFO) and still
         // win over the ratio; where one clips the derived side, derive the other
         // side back from it so the ratio holds whenever the limits allow.
-        double scale = GetScaleFactorForWindow(hwnd);
-        if (scale <= 0.0) {
-          scale = 1.0;
-        }
+        const double scale = SafeScaleFactor(hwnd);
         auto limit = [scale](double value, double fallback) {
           return value > 0 ? static_cast<LONG>(std::lround(value * scale))
                            : static_cast<LONG>(fallback);
@@ -2593,10 +2528,7 @@ static int RegisterMinMaxInfoHandler(HWND hwnd,
           return std::nullopt;
         }
         auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
-        double scale = GetScaleFactorForWindow(hwnd);
-        if (scale <= 0.0) {
-          scale = 1.0;
-        }
+        const double scale = SafeScaleFactor(hwnd);
         // Each axis can be bounded independently. Leave unconstrained fields
         // as supplied by Windows, including the system's normal tracking limits.
         if (minimum->width > 0) {
@@ -2615,17 +2547,16 @@ static int RegisterMinMaxInfoHandler(HWND hwnd,
       });
 }
 
+void Window::Impl::RefreshMinMaxConstraints() {
+  if (!hwnd_) return;
+  min_max_handler_id_ = RegisterMinMaxInfoHandler(hwnd_, min_max_handler_id_, &min_size_, &max_size_);
+  SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+               SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 void Window::SetMinimumSize(Size size) {
   pimpl_->min_size_ = size;
-
-  if (pimpl_->hwnd_) {
-    pimpl_->min_max_handler_id_ = RegisterMinMaxInfoHandler(
-        pimpl_->hwnd_, pimpl_->min_max_handler_id_, &pimpl_->min_size_, &pimpl_->max_size_);
-
-    // Trigger the window to re-evaluate its size constraints
-    SetWindowPos(pimpl_->hwnd_, nullptr, 0, 0, 0, 0,
-                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-  }
+  pimpl_->RefreshMinMaxConstraints();
 }
 
 Size Window::GetMinimumSize() const {
@@ -2634,15 +2565,7 @@ Size Window::GetMinimumSize() const {
 
 void Window::SetMaximumSize(Size size) {
   pimpl_->max_size_ = size;
-
-  if (pimpl_->hwnd_) {
-    pimpl_->min_max_handler_id_ = RegisterMinMaxInfoHandler(
-        pimpl_->hwnd_, pimpl_->min_max_handler_id_, &pimpl_->min_size_, &pimpl_->max_size_);
-
-    // Trigger the window to re-evaluate its size constraints
-    SetWindowPos(pimpl_->hwnd_, nullptr, 0, 0, 0, 0,
-                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-  }
+  pimpl_->RefreshMinMaxConstraints();
 }
 
 void Window::SetAspectRatio(double aspect_ratio) {
@@ -2695,88 +2618,63 @@ bool Window::IsMovable() const {
   return true;
 }
 
+static void SetCaptionStyleFlag(Window& owner, HWND hwnd, LONG_PTR flag, bool enabled) {
+  detail::WindowPropertyScope property_scope(owner);
+  if (!hwnd || !::IsWindow(hwnd)) return;
+  auto style = CaptionStyle(hwnd);
+  style = enabled ? (style | flag) : (style & ~flag);
+  SetCaptionStyle(hwnd, style);
+}
+
 void Window::SetMinimizable(bool is_minimizable) {
-  HWND owner_window = pimpl_->hwnd_;
-  if (owner_window && GetWindowThreadProcessId(owner_window, nullptr) != GetCurrentThreadId()) {
-    (void)detail::OnWindowThread(owner_window, GetId(), false, [=] {
-      Window window(owner_window);
-      window.SetMinimizable(is_minimizable);
-      return true;
-    });
+  HWND hwnd = pimpl_->hwnd_;
+  if (NeedsOwnerThreadMarshal(hwnd)) {
+    RunOnOwnerThreadVoid(hwnd, GetId(), [=](Window& w) { w.SetMinimizable(is_minimizable); });
     return;
   }
-  detail::WindowPropertyScope property_scope(*this);
-  if (!pimpl_->hwnd_ || !::IsWindow(pimpl_->hwnd_)) return;
-  auto style = CaptionStyle(pimpl_->hwnd_);
-  if (is_minimizable) style |= WS_MINIMIZEBOX;
-  else style &= ~WS_MINIMIZEBOX;
-  SetCaptionStyle(pimpl_->hwnd_, style);
+  SetCaptionStyleFlag(*this, hwnd, WS_MINIMIZEBOX, is_minimizable);
 }
 
 bool Window::IsMinimizable() const {
-  HWND owner_window = pimpl_->hwnd_;
-  if (owner_window && GetWindowThreadProcessId(owner_window, nullptr) != GetCurrentThreadId()) {
-    return detail::OnWindowThread(owner_window, GetId(), false, [=] {
-      Window window(owner_window);
-      return window.IsMinimizable();
-    });
+  HWND hwnd = pimpl_->hwnd_;
+  if (NeedsOwnerThreadMarshal(hwnd)) {
+    return RunOnOwnerThread(hwnd, GetId(), false, [](Window& w) { return w.IsMinimizable(); });
   }
-  return pimpl_->hwnd_ && ::IsWindow(pimpl_->hwnd_) &&
-         (CaptionStyle(pimpl_->hwnd_) & WS_MINIMIZEBOX) != 0;
+  return hwnd && ::IsWindow(hwnd) && (CaptionStyle(hwnd) & WS_MINIMIZEBOX) != 0;
 }
 
 void Window::SetMaximizable(bool is_maximizable) {
-  HWND owner_window = pimpl_->hwnd_;
-  if (owner_window && GetWindowThreadProcessId(owner_window, nullptr) != GetCurrentThreadId()) {
-    (void)detail::OnWindowThread(owner_window, GetId(), false, [=] {
-      Window window(owner_window);
-      window.SetMaximizable(is_maximizable);
-      return true;
-    });
+  HWND hwnd = pimpl_->hwnd_;
+  if (NeedsOwnerThreadMarshal(hwnd)) {
+    RunOnOwnerThreadVoid(hwnd, GetId(), [=](Window& w) { w.SetMaximizable(is_maximizable); });
     return;
   }
-  detail::WindowPropertyScope property_scope(*this);
-  if (!pimpl_->hwnd_ || !::IsWindow(pimpl_->hwnd_)) return;
-  auto style = CaptionStyle(pimpl_->hwnd_);
-  if (is_maximizable) style |= WS_MAXIMIZEBOX;
-  else style &= ~WS_MAXIMIZEBOX;
-  SetCaptionStyle(pimpl_->hwnd_, style);
+  SetCaptionStyleFlag(*this, hwnd, WS_MAXIMIZEBOX, is_maximizable);
 }
 
 bool Window::IsMaximizable() const {
-  HWND owner_window = pimpl_->hwnd_;
-  if (owner_window && GetWindowThreadProcessId(owner_window, nullptr) != GetCurrentThreadId()) {
-    return detail::OnWindowThread(owner_window, GetId(), false, [=] {
-      Window window(owner_window);
-      return window.IsMaximizable();
-    });
+  HWND hwnd = pimpl_->hwnd_;
+  if (NeedsOwnerThreadMarshal(hwnd)) {
+    return RunOnOwnerThread(hwnd, GetId(), false, [](Window& w) { return w.IsMaximizable(); });
   }
-  return pimpl_->hwnd_ && ::IsWindow(pimpl_->hwnd_) &&
-         (CaptionStyle(pimpl_->hwnd_) & WS_MAXIMIZEBOX) != 0;
+  return hwnd && ::IsWindow(hwnd) && (CaptionStyle(hwnd) & WS_MAXIMIZEBOX) != 0;
 }
 
 void Window::SetFullScreenable(bool is_full_screenable) {
   detail::WindowPropertyScope property_scope(*this);
-  // This is a concept more relevant to macOS
-  // On Windows, any window can potentially go fullscreen
 }
 
 bool Window::IsFullScreenable() const {
-  return true;  // All Windows windows can go fullscreen
+  return true;
 }
 
 void Window::SetClosable(bool is_closable) {
-  HWND owner_window = pimpl_->hwnd_;
-  if (owner_window && GetWindowThreadProcessId(owner_window, nullptr) != GetCurrentThreadId()) {
-    (void)detail::OnWindowThread(owner_window, GetId(), false, [=] {
-      Window window(owner_window);
-      window.SetClosable(is_closable);
-      return true;
-    });
+  HWND hwnd = pimpl_->hwnd_;
+  if (NeedsOwnerThreadMarshal(hwnd)) {
+    RunOnOwnerThreadVoid(hwnd, GetId(), [=](Window& w) { w.SetClosable(is_closable); });
     return;
   }
   detail::WindowPropertyScope property_scope(*this);
-  HWND hwnd = pimpl_->hwnd_;
   if (!hwnd || !::IsWindow(hwnd)) return;
   if (auto* policy = ControlPolicy(hwnd, true)) {
     policy->closable = is_closable;
@@ -2785,14 +2683,10 @@ void Window::SetClosable(bool is_closable) {
 }
 
 bool Window::IsClosable() const {
-  HWND owner_window = pimpl_->hwnd_;
-  if (owner_window && GetWindowThreadProcessId(owner_window, nullptr) != GetCurrentThreadId()) {
-    return detail::OnWindowThread(owner_window, GetId(), false, [=] {
-      Window window(owner_window);
-      return window.IsClosable();
-    });
-  }
   HWND hwnd = pimpl_->hwnd_;
+  if (NeedsOwnerThreadMarshal(hwnd)) {
+    return RunOnOwnerThread(hwnd, GetId(), false, [](Window& w) { return w.IsClosable(); });
+  }
   if (!hwnd || !::IsWindow(hwnd)) return false;
   const auto* policy = ControlPolicy(hwnd, false);
   if (policy && (!policy->visible || g_full_screen_windows.count(hwnd))) return policy->closable;
@@ -2801,12 +2695,9 @@ bool Window::IsClosable() const {
 
 void Window::SetWindowControlButtonsVisible(bool is_visible) {
   HWND hwnd = pimpl_->hwnd_;
-  if (hwnd && GetWindowThreadProcessId(hwnd, nullptr) != GetCurrentThreadId()) {
-    (void)detail::OnWindowThread(hwnd, GetId(), false, [=] {
-      Window window(hwnd);
-      window.SetWindowControlButtonsVisible(is_visible);
-      return true;
-    });
+  if (NeedsOwnerThreadMarshal(hwnd)) {
+    RunOnOwnerThreadVoid(hwnd, GetId(),
+                         [=](Window& w) { w.SetWindowControlButtonsVisible(is_visible); });
     return;
   }
   detail::WindowPropertyScope property_scope(*this);
@@ -2818,16 +2709,14 @@ void Window::SetWindowControlButtonsVisible(bool is_visible) {
 }
 
 bool Window::IsWindowControlButtonsVisible() const {
-  HWND owner_window = pimpl_->hwnd_;
-  if (owner_window && GetWindowThreadProcessId(owner_window, nullptr) != GetCurrentThreadId()) {
-    return detail::OnWindowThread(owner_window, GetId(), false, [=] {
-      Window window(owner_window);
-      return window.IsWindowControlButtonsVisible();
-    });
-  }
   HWND hwnd = pimpl_->hwnd_;
+  if (NeedsOwnerThreadMarshal(hwnd)) {
+    return RunOnOwnerThread(hwnd, GetId(), false,
+                            [](Window& w) { return w.IsWindowControlButtonsVisible(); });
+  }
   if (!hwnd || !::IsWindow(hwnd) || GetPropW(hwnd, kTitleBarHiddenProperty) ||
-      g_full_screen_windows.count(hwnd)) return false;
+      g_full_screen_windows.count(hwnd))
+    return false;
   return (GetWindowLongPtrW(hwnd, GWL_STYLE) & (WS_CAPTION | WS_SYSMENU)) ==
          (WS_CAPTION | WS_SYSMENU);
 }
@@ -2965,10 +2854,7 @@ void RefreshWindowFocusPolicy(HWND hwnd) {
 
 void Window::SetNonActivating(bool is_non_activating) {
   if (!pimpl_->hwnd_) return;
-  if (is_non_activating)
-    SetPropW(pimpl_->hwnd_, kNonActivatingProperty, reinterpret_cast<HANDLE>(1));
-  else
-    RemovePropW(pimpl_->hwnd_, kNonActivatingProperty);
+  SetFlagProp(pimpl_->hwnd_, kNonActivatingProperty, is_non_activating);
   ApplyFocusPolicy(pimpl_->hwnd_);
 }
 
@@ -2984,19 +2870,9 @@ bool Window::SetLightDismiss(bool is_light_dismiss) {
   }
   auto* policy = static_cast<LightDismissPolicy*>(GetPropW(window, kLightDismissProperty));
   if (!policy) {
-    if (!is_light_dismiss) {
-      return true;
-    }
+    if (!is_light_dismiss) return true;
     policy = new LightDismissPolicy{window, false};
-    const UINT_PTR id = reinterpret_cast<UINT_PTR>(policy);
-    if (!SetWindowSubclass(window, LightDismissSubclass, id,
-                           reinterpret_cast<DWORD_PTR>(policy))) {
-      delete policy;
-      return false;
-    }
-    if (!SetPropW(window, kLightDismissProperty, policy)) {
-      RemoveWindowSubclass(window, LightDismissSubclass, id);
-      delete policy;
+    if (!AttachPolicySubclass(window, kLightDismissProperty, LightDismissSubclass, policy)) {
       return false;
     }
   }
@@ -3094,11 +2970,9 @@ std::string Window::GetTitle() const {
 bool Window::SetFrameless(bool is_frameless) {
   HWND hwnd = pimpl_->hwnd_;
   if (!hwnd || !::IsWindow(hwnd)) return false;
-  if (GetWindowThreadProcessId(hwnd, nullptr) != GetCurrentThreadId()) {
-    return detail::OnWindowThread(hwnd, GetId(), false, [=] {
-      Window window(hwnd);
-      return window.SetFrameless(is_frameless);
-    });
+  if (NeedsOwnerThreadMarshal(hwnd)) {
+    return RunOnOwnerThread(hwnd, GetId(), false,
+                            [=](Window& w) { return w.SetFrameless(is_frameless); });
   }
   if (is_frameless == IsFrameless()) return true;
   detail::WindowPropertyScope property_scope(*this);
@@ -3106,10 +2980,10 @@ bool Window::SetFrameless(bool is_frameless) {
 #ifdef NATIVEAPI_ENABLE_WINUI3
   if (is_frameless && !SetWinUI3Frameless(hwnd)) return false;
 #endif
-  if (is_frameless) SetPropW(hwnd, kExplicitFramelessProperty, reinterpret_cast<HANDLE>(1));
+  if (is_frameless) SetFlagProp(hwnd, kExplicitFramelessProperty, true);
   UpdateFrameRendering(hwnd, false);
   SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
-      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+               SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
   return IsFrameless() == is_frameless;
 }
 
@@ -3119,70 +2993,53 @@ bool Window::IsFrameless() const {
 }
 
 void Window::SetTitleBarStyle(TitleBarStyle style) {
-  HWND owner_window = pimpl_->hwnd_;
-  if (owner_window && GetWindowThreadProcessId(owner_window, nullptr) != GetCurrentThreadId()) {
-    (void)detail::OnWindowThread(owner_window, GetId(), false, [=] {
-      Window window(owner_window);
-      window.SetTitleBarStyle(style);
-      return true;
-    });
+  HWND hwnd = pimpl_->hwnd_;
+  if (NeedsOwnerThreadMarshal(hwnd)) {
+    RunOnOwnerThreadVoid(hwnd, GetId(), [=](Window& w) { w.SetTitleBarStyle(style); });
     return;
   }
   detail::WindowPropertyScope property_scope(*this);
-  if (!pimpl_->hwnd_ || !::IsWindow(pimpl_->hwnd_))
-    return;
+  if (!hwnd || !::IsWindow(hwnd)) return;
 
-  RemovePropW(pimpl_->hwnd_, kExplicitFramelessProperty);
+  RemovePropW(hwnd, kExplicitFramelessProperty);
 
-  if (auto* controls = ControlPolicy(pimpl_->hwnd_, true)) {
-    if (controls->visible) controls->closable = NativeClosable(pimpl_->hwnd_);
+  if (auto* controls = ControlPolicy(hwnd, true)) {
+    if (controls->visible) controls->closable = NativeClosable(hwnd);
   }
 #ifdef NATIVEAPI_ENABLE_WINUI3
-  if (!SetWinUI3TitleBarStyle(pimpl_->hwnd_, style)) return;
+  if (!SetWinUI3TitleBarStyle(hwnd, style)) return;
 #else
   // Keep the native caption style even when its non-client area is hidden by
   // HandleHiddenTitleBarFrame. Removing it makes Windows maximize the outer
   // window over the entire monitor, which also hides the taskbar. Clamping only
   // the client area in WM_NCCALCSIZE cannot fix the shell's fullscreen detection.
-  const auto full_screen = g_full_screen_windows.find(pimpl_->hwnd_);
+  const auto full_screen = g_full_screen_windows.find(hwnd);
   if (full_screen != g_full_screen_windows.end()) {
-    // A full screen window shows no caption; leaving full screen puts it back,
-    // also on a window that had none when it went full screen.
     full_screen->second.style |= WS_CAPTION;
   } else {
-    SetWindowLongPtrW(pimpl_->hwnd_, GWL_STYLE,
-                      GetWindowLongPtrW(pimpl_->hwnd_, GWL_STYLE) | WS_CAPTION);
+    SetWindowLongPtrW(hwnd, GWL_STYLE, GetWindowLongPtrW(hwnd, GWL_STYLE) | WS_CAPTION);
   }
 #endif
   // Read by WM_NCCALCSIZE during the frame change below.
-  if (style == TitleBarStyle::Hidden) {
-    SetPropW(pimpl_->hwnd_, kTitleBarHiddenProperty, reinterpret_cast<HANDLE>(1));
+  SetFlagProp(hwnd, kTitleBarHiddenProperty, style == TitleBarStyle::Hidden);
 #ifndef NATIVEAPI_ENABLE_WINUI3
-    // Existing children; later ones are attached as they are created (WM_PARENTNOTIFY).
-    EnumChildWindows(pimpl_->hwnd_, AttachTopEdgeChild, 0);
+  if (style == TitleBarStyle::Hidden) {
+    EnumChildWindows(hwnd, AttachTopEdgeChild, 0);
+  }
 #endif
-  } else {
-    RemovePropW(pimpl_->hwnd_, kTitleBarHiddenProperty);
-  }
 
-  if (auto* controls = ControlPolicy(pimpl_->hwnd_, true)) {
+  if (auto* controls = ControlPolicy(hwnd, true)) {
     controls->visible = style == TitleBarStyle::Normal;
-    ApplyControlPolicy(pimpl_->hwnd_, *controls);
+    ApplyControlPolicy(hwnd, *controls);
   }
 
-  // Get current window rect
   RECT rect;
-  GetWindowRect(pimpl_->hwnd_, &rect);
-
-  // Apply DWM frame extension based on style
-  UpdateFrameExtent(pimpl_->hwnd_);
-  // Before the frame change below: WM_NCCALCSIZE reads whether the frame is left.
-  UpdateFrameRendering(pimpl_->hwnd_, false);
-
-  // Trigger frame change to apply the new style
-  SetWindowPos(pimpl_->hwnd_, nullptr, rect.left, rect.top, 0, 0,
+  GetWindowRect(hwnd, &rect);
+  UpdateFrameExtent(hwnd);
+  UpdateFrameRendering(hwnd, false);
+  SetWindowPos(hwnd, nullptr, rect.left, rect.top, 0, 0,
                SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE |
-               SWP_FRAMECHANGED);
+                   SWP_FRAMECHANGED);
 }
 
 TitleBarStyle Window::GetTitleBarStyle() const {
@@ -3274,15 +3131,8 @@ bool Window::IsContentUnderTitleBarSupported() {
 }
 
 void Window::SetHasShadow(bool has_shadow) {
-  if (!pimpl_->hwnd_)
-    return;
-
-  // The shadow is part of the frame the desktop compositor draws around the window, so
-  // it goes away with the rest of that frame. UpdateFrameRendering decides who draws it.
-  if (has_shadow)
-    RemovePropW(pimpl_->hwnd_, kNoShadowProperty);
-  else
-    SetPropW(pimpl_->hwnd_, kNoShadowProperty, reinterpret_cast<HANDLE>(1));
+  if (!pimpl_->hwnd_) return;
+  SetFlagProp(pimpl_->hwnd_, kNoShadowProperty, !has_shadow);
   UpdateFrameRendering(pimpl_->hwnd_, true);
 }
 
@@ -3525,13 +3375,8 @@ bool Window::IsVisibleOnAllWorkspaces() const {
 }
 
 void Window::SetVisibleInTaskbar(bool is_visible_in_taskbar) {
-  if (!pimpl_->hwnd_)
-    return;
-
-  if (is_visible_in_taskbar)
-    RemovePropW(pimpl_->hwnd_, kHiddenFromTaskbarProperty);
-  else
-    SetPropW(pimpl_->hwnd_, kHiddenFromTaskbarProperty, reinterpret_cast<HANDLE>(1));
+  if (!pimpl_->hwnd_) return;
+  SetFlagProp(pimpl_->hwnd_, kHiddenFromTaskbarProperty, !is_visible_in_taskbar);
   ApplyTaskbarVisibility(pimpl_->hwnd_, is_visible_in_taskbar);
 }
 
@@ -3546,14 +3391,8 @@ bool Window::SetIgnoreMouseEvents(bool is_ignore_mouse_events, bool forward) {
   auto* policy = static_cast<MouseInputPolicy*>(GetPropW(window, kMouseInputPolicyProperty));
   if (!policy) {
     policy = new MouseInputPolicy;
-    const UINT_PTR id = reinterpret_cast<UINT_PTR>(policy);
-    if (!SetWindowSubclass(window, MouseInputPolicySubclass, id, reinterpret_cast<DWORD_PTR>(policy))) {
-      delete policy;
-      return false;
-    }
-    if (!SetPropW(window, kMouseInputPolicyProperty, policy)) {
-      RemoveWindowSubclass(window, MouseInputPolicySubclass, id);
-      delete policy;
+    if (!AttachPolicySubclass(window, kMouseInputPolicyProperty, MouseInputPolicySubclass,
+                              policy)) {
       return false;
     }
   }
@@ -3607,10 +3446,7 @@ bool Window::IsMouseMoveForwardingSupported() { return true; }
 
 void Window::SetFocusable(bool is_focusable) {
   if (!pimpl_->hwnd_) return;
-  if (is_focusable)
-    RemovePropW(pimpl_->hwnd_, kNonFocusableProperty);
-  else
-    SetPropW(pimpl_->hwnd_, kNonFocusableProperty, reinterpret_cast<HANDLE>(1));
+  SetFlagProp(pimpl_->hwnd_, kNonFocusableProperty, !is_focusable);
   ApplyFocusPolicy(pimpl_->hwnd_);
 }
 
@@ -3754,64 +3590,35 @@ bool Window::PerformTitleBarDoubleClick() {
 void Window::StartDragging() {
   HWND hwnd = pimpl_->hwnd_;
   if (!hwnd || !::IsWindow(hwnd)) return;
-  if (GetWindowThreadProcessId(hwnd, nullptr) != GetCurrentThreadId()) {
-    (void)detail::OnWindowThread(hwnd, GetId(), false, [=] {
-      Window window(hwnd);
-      window.StartDragging();
-      return true;
-    });
+  if (NeedsOwnerThreadMarshal(hwnd)) {
+    RunOnOwnerThreadVoid(hwnd, GetId(), [](Window& w) { w.StartDragging(); });
     return;
   }
-  if (IsFullScreen()) return;
-  if (pimpl_->hwnd_) {
-    StartSystemFrameDrag(pimpl_->hwnd_, HTCAPTION);
+  if (!IsFullScreen()) {
+    StartSystemFrameDrag(hwnd, HTCAPTION);
   }
 }
 
 void Window::StartResizing(ResizeEdge edge) {
   HWND hwnd = pimpl_->hwnd_;
   if (!hwnd || !::IsWindow(hwnd)) return;
-  if (GetWindowThreadProcessId(hwnd, nullptr) != GetCurrentThreadId()) {
-    (void)detail::OnWindowThread(hwnd, GetId(), false, [=] {
-      Window window(hwnd);
-      window.StartResizing(edge);
-      return true;
-    });
+  if (NeedsOwnerThreadMarshal(hwnd)) {
+    RunOnOwnerThreadVoid(hwnd, GetId(), [=](Window& w) { w.StartResizing(edge); });
     return;
   }
   if (IsFullScreen()) return;
-  if (!pimpl_->hwnd_) {
-    return;
-  }
-  WPARAM hit_test;
+  WPARAM hit_test = HTBOTTOMRIGHT;
   switch (edge) {
-    case ResizeEdge::Top:
-      hit_test = HTTOP;
-      break;
-    case ResizeEdge::Left:
-      hit_test = HTLEFT;
-      break;
-    case ResizeEdge::Right:
-      hit_test = HTRIGHT;
-      break;
-    case ResizeEdge::Bottom:
-      hit_test = HTBOTTOM;
-      break;
-    case ResizeEdge::TopLeft:
-      hit_test = HTTOPLEFT;
-      break;
-    case ResizeEdge::TopRight:
-      hit_test = HTTOPRIGHT;
-      break;
-    case ResizeEdge::BottomLeft:
-      hit_test = HTBOTTOMLEFT;
-      break;
-    case ResizeEdge::BottomRight:
-    default:
-      hit_test = HTBOTTOMRIGHT;
-      break;
+    case ResizeEdge::Top:         hit_test = HTTOP; break;
+    case ResizeEdge::Left:        hit_test = HTLEFT; break;
+    case ResizeEdge::Right:       hit_test = HTRIGHT; break;
+    case ResizeEdge::Bottom:      hit_test = HTBOTTOM; break;
+    case ResizeEdge::TopLeft:     hit_test = HTTOPLEFT; break;
+    case ResizeEdge::TopRight:    hit_test = HTTOPRIGHT; break;
+    case ResizeEdge::BottomLeft:  hit_test = HTBOTTOMLEFT; break;
+    case ResizeEdge::BottomRight: hit_test = HTBOTTOMRIGHT; break;
   }
-  StartSystemFrameDrag(pimpl_->hwnd_, hit_test);
+  StartSystemFrameDrag(hwnd, hit_test);
 }
 
 WindowNumber Window::GetNativeNumber() const {
@@ -3910,10 +3717,9 @@ bool Window::IsKeyboardGrabSupported() { return false; }
 
 bool Window::SetMaximizedVertically(bool is_maximized_vertically) {
   HWND hwnd = pimpl_->hwnd_;
-  if (hwnd && GetWindowThreadProcessId(hwnd, nullptr) != GetCurrentThreadId()) {
-    return detail::OnWindowThread(hwnd, GetId(), false, [=] {
-      Window window(hwnd);
-      return window.SetMaximizedVertically(is_maximized_vertically);
+  if (NeedsOwnerThreadMarshal(hwnd)) {
+    return RunOnOwnerThread(hwnd, GetId(), false, [=](Window& w) {
+      return w.SetMaximizedVertically(is_maximized_vertically);
     });
   }
   if (!hwnd || !::IsWindow(hwnd)) return false;
@@ -3967,11 +3773,9 @@ bool Window::SetMaximizedVertically(bool is_maximized_vertically) {
 
 bool Window::IsMaximizedVertically() const {
   HWND hwnd = pimpl_->hwnd_;
-  if (hwnd && GetWindowThreadProcessId(hwnd, nullptr) != GetCurrentThreadId()) {
-    return detail::OnWindowThread(hwnd, GetId(), false, [=] {
-      Window window(hwnd);
-      return window.IsMaximizedVertically();
-    });
+  if (NeedsOwnerThreadMarshal(hwnd)) {
+    return RunOnOwnerThread(hwnd, GetId(), false,
+                            [](Window& w) { return w.IsMaximizedVertically(); });
   }
   if (!hwnd || !::IsWindow(hwnd) || IsMinimized() || IsMaximized() || IsFullScreen()) return false;
   const auto* state = static_cast<detail::VerticalMaximize*>(
@@ -3985,11 +3789,9 @@ bool Window::IsVerticalMaximizeSupported() { return true; }
 
 bool Window::Dock(WindowDockSide side, double width) {
   HWND hwnd = pimpl_->hwnd_;
-  if (hwnd && GetWindowThreadProcessId(hwnd, nullptr) != GetCurrentThreadId()) {
-    return detail::OnWindowThread(hwnd, GetId(), false, [=] {
-      Window window(hwnd);
-      return window.Dock(side, width);
-    });
+  if (NeedsOwnerThreadMarshal(hwnd)) {
+    return RunOnOwnerThread(hwnd, GetId(), false,
+                            [=](Window& w) { return w.Dock(side, width); });
   }
   if (!hwnd || !::IsWindow(hwnd) || !IsDockingSupported() || !std::isfinite(width) || width <= 0 ||
       (side != WindowDockSide::Left && side != WindowDockSide::Right) ||
@@ -4039,11 +3841,8 @@ bool Window::Dock(WindowDockSide side, double width) {
 
 bool Window::Undock() {
   HWND hwnd = pimpl_->hwnd_;
-  if (hwnd && GetWindowThreadProcessId(hwnd, nullptr) != GetCurrentThreadId()) {
-    return detail::OnWindowThread(hwnd, GetId(), false, [=] {
-      Window window(hwnd);
-      return window.Undock();
-    });
+  if (NeedsOwnerThreadMarshal(hwnd)) {
+    return RunOnOwnerThread(hwnd, GetId(), false, [](Window& w) { return w.Undock(); });
   }
   if (!hwnd || !::IsWindow(hwnd) || !IsDockingSupported()) return false;
   auto state = detail::DockFor(hwnd);
@@ -4065,11 +3864,9 @@ bool Window::Undock() {
 
 WindowDockSide Window::GetDockSide() const {
   HWND hwnd = pimpl_->hwnd_;
-  if (hwnd && GetWindowThreadProcessId(hwnd, nullptr) != GetCurrentThreadId()) {
-    return detail::OnWindowThread(hwnd, GetId(), WindowDockSide::None, [=] {
-      Window window(hwnd);
-      return window.GetDockSide();
-    });
+  if (NeedsOwnerThreadMarshal(hwnd)) {
+    return RunOnOwnerThread(hwnd, GetId(), WindowDockSide::None,
+                            [](Window& w) { return w.GetDockSide(); });
   }
   const auto state = hwnd && ::IsWindow(hwnd) ? detail::DockFor(hwnd) : nullptr;
   return state ? state->side : WindowDockSide::None;

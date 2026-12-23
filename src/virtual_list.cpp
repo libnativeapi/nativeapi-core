@@ -27,10 +27,11 @@ std::unordered_map<const VirtualList*, SyncGuardState>& ActiveSyncGuards() {
 }
 
 double SanitizeNonNegative(double value, double fallback = 0.0) {
-  if (!std::isfinite(value) || value < 0.0) {
-    return fallback;
-  }
-  return value;
+  return (std::isfinite(value) && value >= 0.0) ? value : fallback;
+}
+
+Rectangle MakeSlotRect(bool vertical, double offset, double extent, double cross) {
+  return vertical ? Rectangle{0.0, offset, cross, extent} : Rectangle{offset, 0.0, extent, cross};
 }
 
 }  // namespace
@@ -173,78 +174,56 @@ void VirtualList::SetSlotContentView(int64_t slot_id, std::shared_ptr<View> cont
     SlotRecord record;
     record.slot_id = slot_id;
     record.extent = state_->estimated_extent;
-    auto [inserted, _] = state_->slots.emplace(slot_id, std::move(record));
-    it = inserted;
+    it = state_->slots.emplace(slot_id, std::move(record)).first;
   }
-  if (it->second.content_view == content_view) {
-    if (it->second.content_view && it->second.active && it->second.row_index >= 0) {
-      const double offset = OffsetForRow(it->second.row_index);
-      const double extent = ExtentForRow(it->second.row_index);
-      const Rectangle rect =
-          state_->vertical
-              ? Rectangle{0.0, offset, state_->viewport_cross, extent}
-              : Rectangle{offset, 0.0, extent, state_->viewport_cross};
-      NativePositionSlotView(slot_id, rect, true);
+  if (it->second.content_view != content_view) {
+    if (it->second.content_view) {
+      NativeDetachSlotView(slot_id, it->second.content_view);
     }
-    return;
-  }
-  if (it->second.content_view) {
-    NativeDetachSlotView(slot_id, it->second.content_view);
-  }
-  it->second.content_view = std::move(content_view);
-  if (it->second.content_view) {
-    NativeAttachSlotView(slot_id, it->second.content_view);
-    if (it->second.active && it->second.row_index >= 0) {
-      const double offset = OffsetForRow(it->second.row_index);
-      const double extent = ExtentForRow(it->second.row_index);
-      const Rectangle rect =
-          state_->vertical
-              ? Rectangle{0.0, offset, state_->viewport_cross, extent}
-              : Rectangle{offset, 0.0, extent, state_->viewport_cross};
-      NativePositionSlotView(slot_id, rect, true);
+    it->second.content_view = std::move(content_view);
+    if (it->second.content_view) {
+      NativeAttachSlotView(slot_id, it->second.content_view);
     }
+  }
+  if (it->second.content_view && it->second.active && it->second.row_index >= 0) {
+    const int row = it->second.row_index;
+    NativePositionSlotView(
+        slot_id,
+        MakeSlotRect(state_->vertical, OffsetForRow(row), ExtentForRow(row), state_->viewport_cross),
+        true);
   }
 }
 
 void VirtualList::SetSlotExtent(int64_t slot_id, double extent) {
-  if (!std::isfinite(extent) || extent <= 0.0) {
-    return;
-  }
+  if (!std::isfinite(extent) || extent <= 0.0) return;
   auto it = state_->slots.find(slot_id);
-  if (it == state_->slots.end()) {
+  if (it == state_->slots.end()) return;
+  it->second.extent = extent;
+  const int row_index = it->second.row_index;
+  if (row_index < 0 || row_index >= state_->item_count) return;
+  const auto prev = state_->measured_extents.find(row_index);
+  if (prev != state_->measured_extents.end() && std::fabs(prev->second - extent) <= 1e-4) {
+    if (it->second.active) {
+      NativePositionSlotView(
+          slot_id,
+          MakeSlotRect(state_->vertical, OffsetForRow(row_index), extent, state_->viewport_cross),
+          true);
+    }
     return;
   }
-  it->second.extent = extent;
-  if (it->second.row_index >= 0 && it->second.row_index < state_->item_count) {
-    const int row_index = it->second.row_index;
-    const auto prev = state_->measured_extents.find(row_index);
-    if (prev != state_->measured_extents.end() && std::fabs(prev->second - extent) <= 1e-4) {
-      if (it->second.active) {
-        const double offset = OffsetForRow(row_index);
-        const Rectangle rect =
-            state_->vertical
-                ? Rectangle{0.0, offset, state_->viewport_cross, extent}
-                : Rectangle{offset, 0.0, extent, state_->viewport_cross};
-        NativePositionSlotView(slot_id, rect, true);
-      }
-      return;
-    }
-    if (prev != state_->measured_extents.end()) {
-      const double delta = extent - prev->second;
-      prev->second = extent;
-      state_->extent_tree.Add(row_index, delta, 0);
-    } else {
-      state_->measured_extents.emplace(row_index, extent);
-      state_->extent_tree.Add(row_index, extent, 1);
-    }
-    auto& guards = ActiveSyncGuards();
-    auto guard_it = guards.find(this);
-    if (guard_it != guards.end() && guard_it->second.syncing) {
-      guard_it->second.needs_resync = true;
-      return;
-    }
-    RefreshNativeList(/*reload_all=*/false);
+  if (prev != state_->measured_extents.end()) {
+    state_->extent_tree.Add(row_index, extent - prev->second, 0);
+    prev->second = extent;
+  } else {
+    state_->measured_extents.emplace(row_index, extent);
+    state_->extent_tree.Add(row_index, extent, 1);
   }
+  auto& guards = ActiveSyncGuards();
+  if (auto guard_it = guards.find(this); guard_it != guards.end() && guard_it->second.syncing) {
+    guard_it->second.needs_resync = true;
+    return;
+  }
+  RefreshNativeList(/*reload_all=*/false);
 }
 
 Rectangle VirtualList::GetSlotFrame(int64_t slot_id) const {
@@ -452,25 +431,25 @@ void VirtualList::SyncViewportSlots(double scroll_offset,
     state_->viewport_main = std::max(0.0, SanitizeNonNegative(active_guard.viewport_main, 0.0));
     state_->viewport_cross = std::max(0.0, SanitizeNonNegative(active_guard.viewport_cross, 0.0));
 
-    const int count = state_->item_count;
-    if (count <= 0 || state_->viewport_main <= 0.0) {
-      std::vector<int64_t> to_recycle;
-      for (auto& [slot_id, record] : state_->slots) {
-        if (record.active) {
-          to_recycle.push_back(slot_id);
-        }
-      }
-      for (int64_t slot_id : to_recycle) {
+    auto recycle_slots = [&](const std::vector<int64_t>& ids) {
+      for (int64_t slot_id : ids) {
         auto it = state_->slots.find(slot_id);
-        if (it == state_->slots.end()) {
-          continue;
-        }
+        if (it == state_->slots.end()) continue;
         it->second.active = false;
         it->second.row_index = -1;
         NativePositionSlotView(slot_id, Rectangle{0.0, 0.0, 0.0, 0.0}, false);
         NotifyRecycleSlot(slot_id);
         state_->free_slots.push_back(slot_id);
       }
+    };
+
+    const int count = state_->item_count;
+    if (count <= 0 || state_->viewport_main <= 0.0) {
+      std::vector<int64_t> to_recycle;
+      for (auto& [slot_id, record] : state_->slots) {
+        if (record.active) to_recycle.push_back(slot_id);
+      }
+      recycle_slots(to_recycle);
       return;
     }
 
@@ -490,32 +469,18 @@ void VirtualList::SyncViewportSlots(double scroll_offset,
     std::vector<int64_t> to_recycle;
     std::unordered_map<int, int64_t> bound_rows;
     for (const auto& [slot_id, record] : state_->slots) {
-      if (!record.active) {
-        continue;
-      }
+      if (!record.active) continue;
       if (record.row_index < first || record.row_index > last) {
         to_recycle.push_back(slot_id);
       } else {
         bound_rows[record.row_index] = slot_id;
       }
     }
-    for (int64_t slot_id : to_recycle) {
-      auto it = state_->slots.find(slot_id);
-      if (it == state_->slots.end()) {
-        continue;
-      }
-      it->second.active = false;
-      it->second.row_index = -1;
-      NativePositionSlotView(slot_id, Rectangle{0.0, 0.0, 0.0, 0.0}, false);
-      NotifyRecycleSlot(slot_id);
-      state_->free_slots.push_back(slot_id);
-    }
+    recycle_slots(to_recycle);
 
     // 2. Bind any newly visible rows in `[first, last]` using recycled slots first.
     for (int row = first; row <= last; ++row) {
-      if (bound_rows.find(row) != bound_rows.end()) {
-        continue;
-      }
+      if (bound_rows.find(row) != bound_rows.end()) continue;
       int64_t slot_id = 0;
       if (!state_->free_slots.empty()) {
         slot_id = state_->free_slots.back();
@@ -528,9 +493,7 @@ void VirtualList::SyncViewportSlots(double scroll_offset,
         state_->slots.emplace(slot_id, std::move(record));
       }
       auto it = state_->slots.find(slot_id);
-      if (it == state_->slots.end()) {
-        continue;
-      }
+      if (it == state_->slots.end()) continue;
       it->second.active = true;
       it->second.row_index = row;
       it->second.extent = ExtentForRow(row);
@@ -542,13 +505,10 @@ void VirtualList::SyncViewportSlots(double scroll_offset,
     double pos = OffsetForRow(first);
     for (int row = first; row <= last; ++row) {
       const double extent = ExtentForRow(row);
-      auto row_it = bound_rows.find(row);
-      if (row_it != bound_rows.end()) {
-        const Rectangle rect =
-            state_->vertical
-                ? Rectangle{0.0, pos, state_->viewport_cross, extent}
-                : Rectangle{pos, 0.0, extent, state_->viewport_cross};
-        NativePositionSlotView(row_it->second, rect, true);
+      if (auto row_it = bound_rows.find(row); row_it != bound_rows.end()) {
+        NativePositionSlotView(
+            row_it->second, MakeSlotRect(state_->vertical, pos, extent, state_->viewport_cross),
+            true);
       }
       pos += extent + state_->spacing;
     }

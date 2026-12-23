@@ -20,37 +20,13 @@
 // Objective-C glue
 // ---------------------------------------------------------------------------
 
-@implementation NativeApiContainerView
-
-- (instancetype)initWithFrame:(NSRect)frameRect {
-  self = [super initWithFrame:frameRect];
-  if (self) {
-    _hitTestVisible = YES;
-  }
-  return self;
-}
-
-- (BOOL)isFlipped {
-  return YES;
-}
-
-- (NSView*)hitTest:(NSPoint)point {
-  if (!self.hitTestVisible) {
-    return nil;
-  }
-  return [super hitTest:point];
-}
-
-- (void)resetCursorRects {
-  [super resetCursorRects];
-  if (self.nativeCursor != nil && !self.hidden && self.hitTestVisible) {
-    [self addCursorRect:self.bounds cursor:self.nativeCursor];
-  }
-}
-
-@end
-
 namespace {
+
+void ApplyNativeCursorRect(NSView* view, NSCursor* cursor, BOOL hitTestVisible) {
+  if (cursor != nil && !view.hidden && hitTestVisible) {
+    [view addCursorRect:view.bounds cursor:cursor];
+  }
+}
 
 // Non-zero while a view takes its native control out of the window on the way
 // to destruction. Removing a focused field (or a container holding one) ends
@@ -62,18 +38,14 @@ int g_views_being_destroyed = 0;
 // field that nobody listens to reports nothing.
 NativeApiViewBridge* ListeningBridge(NSTextField* field) {
   id delegate = field.delegate;
-  if (![delegate isKindOfClass:[NativeApiViewBridge class]]) {
-    return nil;
-  }
+  if (![delegate isKindOfClass:[NativeApiViewBridge class]]) return nil;
   NativeApiViewBridge* bridge = delegate;
   return bridge.impl ? bridge : nil;
 }
 
 void ReportFocus(NSTextField* field, bool focused) {
   NativeApiViewBridge* bridge = ListeningBridge(field);
-  if (!bridge || g_views_being_destroyed > 0) {
-    return;
-  }
+  if (!bridge || g_views_being_destroyed > 0) return;
   if (focused) {
     bridge.impl->Emit(nativeapi::ViewFocusedEvent(bridge.impl->id));
   } else {
@@ -83,41 +55,40 @@ void ReportFocus(NSTextField* field, bool focused) {
 
 }  // namespace
 
+@implementation NativeApiContainerView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  if ((self = [super initWithFrame:frameRect])) _hitTestVisible = YES;
+  return self;
+}
+- (BOOL)isFlipped { return YES; }
+- (NSView*)hitTest:(NSPoint)point { return self.hitTestVisible ? [super hitTest:point] : nil; }
+- (void)resetCursorRects {
+  [super resetCursorRects];
+  ApplyNativeCursorRect(self, self.nativeCursor, self.hitTestVisible);
+}
+
+@end
+
 @implementation NativeApiTextField
 
 - (instancetype)initWithFrame:(NSRect)frameRect {
-  self = [super initWithFrame:frameRect];
-  if (self) {
-    _hitTestVisible = YES;
-  }
+  if ((self = [super initWithFrame:frameRect])) _hitTestVisible = YES;
   return self;
 }
-
-- (NSView*)hitTest:(NSPoint)point {
-  if (!self.hitTestVisible) {
-    return nil;
-  }
-  return [super hitTest:point];
-}
-
+- (NSView*)hitTest:(NSPoint)point { return self.hitTestVisible ? [super hitTest:point] : nil; }
 - (BOOL)becomeFirstResponder {
   BOOL became = [super becomeFirstResponder];
-  if (became) {
-    ReportFocus(self, true);
-  }
+  if (became) ReportFocus(self, true);
   return became;
 }
-
 - (void)textDidEndEditing:(NSNotification*)notification {
   [super textDidEndEditing:notification];
   ReportFocus(self, false);
 }
-
 - (void)resetCursorRects {
   [super resetCursorRects];
-  if (self.nativeCursor != nil && !self.hidden && self.hitTestVisible) {
-    [self addCursorRect:self.bounds cursor:self.nativeCursor];
-  }
+  ApplyNativeCursorRect(self, self.nativeCursor, self.hitTestVisible);
 }
 
 @end
@@ -125,38 +96,22 @@ void ReportFocus(NSTextField* field, bool focused) {
 @implementation NativeApiSecureTextField
 
 - (instancetype)initWithFrame:(NSRect)frameRect {
-  self = [super initWithFrame:frameRect];
-  if (self) {
-    _hitTestVisible = YES;
-  }
+  if ((self = [super initWithFrame:frameRect])) _hitTestVisible = YES;
   return self;
 }
-
-- (NSView*)hitTest:(NSPoint)point {
-  if (!self.hitTestVisible) {
-    return nil;
-  }
-  return [super hitTest:point];
-}
-
+- (NSView*)hitTest:(NSPoint)point { return self.hitTestVisible ? [super hitTest:point] : nil; }
 - (BOOL)becomeFirstResponder {
   BOOL became = [super becomeFirstResponder];
-  if (became) {
-    ReportFocus(self, true);
-  }
+  if (became) ReportFocus(self, true);
   return became;
 }
-
 - (void)textDidEndEditing:(NSNotification*)notification {
   [super textDidEndEditing:notification];
   ReportFocus(self, false);
 }
-
 - (void)resetCursorRects {
   [super resetCursorRects];
-  if (self.nativeCursor != nil && !self.hidden && self.hitTestVisible) {
-    [self addCursorRect:self.bounds cursor:self.nativeCursor];
-  }
+  ApplyNativeCursorRect(self, self.nativeCursor, self.hitTestVisible);
 }
 
 @end
@@ -289,79 +244,58 @@ static void TrackingEventToRoot(NSWindow* win,
   *root_y = y;
 }
 
-- (void)mouseEntered:(NSEvent*)event {
-  if (!self.impl || !self.impl->platform || !self.impl->platform->view) {
-    return;
-  }
-  NSView* target = self.impl->platform->view;
-  NSWindow* win = target.window;
-  if (!win || !self.impl->hit_test_visible || target.isHiddenOrHasHiddenAncestor) {
-    return;
-  }
-  if (self.impl->platform->pointer_inside) {
-    return;
-  }
-  double root_x = 0.0;
-  double root_y = 0.0;
-  TrackingEventToRoot(win, target, event, &root_x, &root_y);
-  const int mods = TrackingModifiersFromNSEvent(event ? event.modifierFlags : NSEvent.modifierFlags);
-  self.impl->platform->pointer_inside = true;
-  MacTrackHoverState(self.impl, true);
-  auto keep_alive = self.impl->owner->weak_from_this().lock();
-  self.impl->Emit(nativeapi::ViewPointerEvent(
-      self.impl->id, nativeapi::ViewPointerEventKind::Enter, root_x, root_y, mods, 0));
-}
-
-- (void)mouseExited:(NSEvent*)event {
-  if (!self.impl || !self.impl->platform || !self.impl->platform->view) {
-    return;
-  }
-  if (!self.impl->platform->pointer_inside) {
-    return;
-  }
-  NSView* target = self.impl->platform->view;
-  NSWindow* win = target.window;
-  double root_x = 0.0;
-  double root_y = 0.0;
-  if (win) {
-    TrackingEventToRoot(win, target, event, &root_x, &root_y);
-  }
-  const int mods = TrackingModifiersFromNSEvent(event ? event.modifierFlags : NSEvent.modifierFlags);
-  self.impl->platform->pointer_inside = false;
-  MacTrackHoverState(self.impl, false);
-  auto keep_alive = self.impl->owner->weak_from_this().lock();
-  self.impl->Emit(nativeapi::ViewPointerEvent(
-      self.impl->id, nativeapi::ViewPointerEventKind::Leave, root_x, root_y, mods, 0));
-}
-
-- (void)mouseMoved:(NSEvent*)event {
-  if (!self.impl || !self.impl->platform || !self.impl->platform->view) {
-    return;
-  }
-  NSView* target = self.impl->platform->view;
-  NSWindow* win = target.window;
-  if (!win || !self.impl->hit_test_visible || target.isHiddenOrHasHiddenAncestor) {
-    return;
-  }
-  if (event && event.timestamp == self.impl->platform->last_move_timestamp) {
-    return;
-  }
-  if (event) {
-    self.impl->platform->last_move_timestamp = event.timestamp;
-  }
-  double root_x = 0.0;
-  double root_y = 0.0;
-  TrackingEventToRoot(win, target, event, &root_x, &root_y);
+- (void)emitTracking:(NSEvent*)event
+                kind:(nativeapi::ViewPointerEventKind)kind
+              window:(NSWindow*)win
+              target:(NSView*)target {
+  double root_x = 0.0, root_y = 0.0;
+  if (win) TrackingEventToRoot(win, target, event, &root_x, &root_y);
   const int mods = TrackingModifiersFromNSEvent(event ? event.modifierFlags : NSEvent.modifierFlags);
   auto keep_alive = self.impl->owner->weak_from_this().lock();
-  if (!self.impl->platform->pointer_inside) {
+  if (kind == nativeapi::ViewPointerEventKind::Move && !self.impl->platform->pointer_inside) {
     self.impl->platform->pointer_inside = true;
     MacTrackHoverState(self.impl, true);
     self.impl->Emit(nativeapi::ViewPointerEvent(
         self.impl->id, nativeapi::ViewPointerEventKind::Enter, root_x, root_y, mods, 0));
   }
-  self.impl->Emit(nativeapi::ViewPointerEvent(
-      self.impl->id, nativeapi::ViewPointerEventKind::Move, root_x, root_y, mods, 0));
+  self.impl->Emit(nativeapi::ViewPointerEvent(self.impl->id, kind, root_x, root_y, mods, 0));
+}
+
+- (void)mouseEntered:(NSEvent*)event {
+  if (!self.impl || !self.impl->platform || !self.impl->platform->view) return;
+  NSView* target = self.impl->platform->view;
+  NSWindow* win = target.window;
+  if (!win || !self.impl->hit_test_visible || target.isHiddenOrHasHiddenAncestor ||
+      self.impl->platform->pointer_inside) {
+    return;
+  }
+  self.impl->platform->pointer_inside = true;
+  MacTrackHoverState(self.impl, true);
+  [self emitTracking:event kind:nativeapi::ViewPointerEventKind::Enter window:win target:target];
+}
+
+- (void)mouseExited:(NSEvent*)event {
+  if (!self.impl || !self.impl->platform || !self.impl->platform->view ||
+      !self.impl->platform->pointer_inside) {
+    return;
+  }
+  NSView* target = self.impl->platform->view;
+  self.impl->platform->pointer_inside = false;
+  MacTrackHoverState(self.impl, false);
+  [self emitTracking:event
+                kind:nativeapi::ViewPointerEventKind::Leave
+              window:target.window
+              target:target];
+}
+
+- (void)mouseMoved:(NSEvent*)event {
+  if (!self.impl || !self.impl->platform || !self.impl->platform->view) return;
+  NSView* target = self.impl->platform->view;
+  NSWindow* win = target.window;
+  if (!win || !self.impl->hit_test_visible || target.isHiddenOrHasHiddenAncestor) return;
+  if (event && event.timestamp == self.impl->platform->last_move_timestamp) return;
+  if (event) self.impl->platform->last_move_timestamp = event.timestamp;
+  [self emitTracking:event kind:nativeapi::ViewPointerEventKind::Move window:win target:target];
 }
 
 @end
@@ -710,17 +644,24 @@ View::Impl::Platform::Platform(Impl* impl, NSView* view) : impl(impl), view(view
 #endif
 }
 
+namespace {
+
+void RemoveFrameObserver(id& observer) {
+  if (!observer) return;
+  [[NSNotificationCenter defaultCenter] removeObserver:observer];
+#if !__has_feature(objc_arc)
+  [observer release];
+#endif
+  observer = nil;
+}
+
+}  // namespace
+
 View::Impl::Platform::~Platform() {
   RemoveCursorTracking();
   RemoveInputMonitor();
   UnhookControl();
-  if (frame_observer) {
-    [[NSNotificationCenter defaultCenter] removeObserver:frame_observer];
-#if !__has_feature(objc_arc)
-    [frame_observer release];
-#endif
-    frame_observer = nil;
-  }
+  RemoveFrameObserver(frame_observer);
 #if !__has_feature(objc_arc)
   [bridge release];
   [view release];
@@ -732,14 +673,7 @@ View::Impl::Platform::~Platform() {
 namespace {
 
 int FromNSEventModifiers(NSEventModifierFlags flags) {
-  uint32_t mods = 0;
-  if (flags & NSEventModifierFlagShift) mods |= static_cast<uint32_t>(ModifierKey::Shift);
-  if (flags & NSEventModifierFlagControl) mods |= static_cast<uint32_t>(ModifierKey::Ctrl);
-  if (flags & NSEventModifierFlagOption) mods |= static_cast<uint32_t>(ModifierKey::Alt);
-  if (flags & NSEventModifierFlagCommand) mods |= static_cast<uint32_t>(ModifierKey::Meta);
-  if (flags & NSEventModifierFlagFunction) mods |= static_cast<uint32_t>(ModifierKey::Fn);
-  if (flags & NSEventModifierFlagCapsLock) mods |= static_cast<uint32_t>(ModifierKey::CapsLock);
-  return static_cast<int>(mods);
+  return TrackingModifiersFromNSEvent(flags);
 }
 
 // Single shared AppKit local event monitor for all listening views.
@@ -1174,7 +1108,7 @@ void View::Impl::Platform::HookControl() {
     bridge = [[NativeApiViewBridge alloc] init];
   }
   bridge.impl = impl;
-  bridge.multiline = multiline;
+  bridge.multiline = impl->multiline;
   if ([view isKindOfClass:[NSButton class]]) {
     NSButton* button = (NSButton*)view;
     button.target = bridge;
@@ -1207,13 +1141,7 @@ void View::Impl::Platform::ReplaceView(NSView* replacement) {
     return;
   }
   const bool had_frame_observer = frame_observer != nil;
-  if (frame_observer) {
-    [[NSNotificationCenter defaultCenter] removeObserver:frame_observer];
-#if !__has_feature(objc_arc)
-    [frame_observer release];
-#endif
-    frame_observer = nil;
-  }
+  RemoveFrameObserver(frame_observer);
   RemoveCursorTracking();
   UnhookControl();
   replacement.frame = view.frame;
@@ -1433,7 +1361,7 @@ void View::Impl::SetNativeBackgroundColor(Color color) {
   if ([view isKindOfClass:[NSTextField class]]) {
     NSTextField* field = (NSTextField*)view;
     if (color.a == 0) {
-      field.drawsBackground = field.isEditable && platform->bordered;
+      field.drawsBackground = field.isEditable && bordered;
       field.backgroundColor = [NSColor textBackgroundColor];
     } else {
       field.drawsBackground = YES;

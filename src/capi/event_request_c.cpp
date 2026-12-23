@@ -2,159 +2,42 @@
 // Any manual changes WILL BE LOST when this file is regenerated.
 
 #include "event_request_c.h"
-
-#include <cstdio>
-#include <exception>
-#include <memory>
-#include <new>
-#include <optional>
-#include <string>
-#include <utility>
-#include <vector>
-
-#include "string_utils_c.h"
-#include "user_data.h"
-#include "../foundation/log.h"
-#include "../foundation/handle_table.h"
+#include "capi_helpers.h"
 #include "../foundation/event_request.h"
 
 bool native_event_decision_accept(native_event_decision_t event_decision) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::EventDecision>(event_decision);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->Accept();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_event_decision_accept: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_event_decision_accept: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::EventDecision, bool>(event_decision, "native_event_decision_accept", false, [&](const auto& self) -> bool { return self->Accept(); });
 }
 
 bool native_event_decision_cancel(native_event_decision_t event_decision) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::EventDecision>(event_decision);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->Cancel();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_event_decision_cancel: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_event_decision_cancel: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::EventDecision, bool>(event_decision, "native_event_decision_cancel", false, [&](const auto& self) -> bool { return self->Cancel(); });
 }
 
 bool native_event_decision_is_pending(native_event_decision_t event_decision) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::EventDecision>(event_decision);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsPending();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_event_decision_is_pending: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_event_decision_is_pending: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::EventDecision, bool>(event_decision, "native_event_decision_is_pending", false, [&](const auto& self) -> bool { return self->IsPending(); });
 }
 
-void native_event_decision_free(native_event_decision_t event_decision) {
-  // The table invalidates the handle itself, so releasing an unknown or
-  // already-released one is a no-op rather than a double free.
-  nativeapi::HandleTable::GetInstance().Release(event_decision);
-}
+void native_event_decision_free(native_event_decision_t event_decision) { nativeapi::capi::Release(event_decision); }
 
 bool native_event_request_is_cancelable(native_event_request_t event_request) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::EventRequest>(event_request);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsCancelable();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_event_request_is_cancelable: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_event_request_is_cancelable: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::EventRequest, bool>(event_request, "native_event_request_is_cancelable", false, [&](const auto& self) -> bool { return self->IsCancelable(); });
 }
 
 bool native_event_request_is_cancelled(native_event_request_t event_request) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::EventRequest>(event_request);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsCancelled();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_event_request_is_cancelled: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_event_request_is_cancelled: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::EventRequest, bool>(event_request, "native_event_request_is_cancelled", false, [&](const auto& self) -> bool { return self->IsCancelled(); });
 }
 
 bool native_event_request_is_pending(native_event_request_t event_request) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::EventRequest>(event_request);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsPending();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_event_request_is_pending: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_event_request_is_pending: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::EventRequest, bool>(event_request, "native_event_request_is_pending", false, [&](const auto& self) -> bool { return self->IsPending(); });
 }
 
 bool native_event_request_cancel(native_event_request_t event_request) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::EventRequest>(event_request);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->Cancel();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_event_request_cancel: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_event_request_cancel: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::EventRequest, bool>(event_request, "native_event_request_cancel", false, [&](const auto& self) -> bool { return self->Cancel(); });
 }
 
 native_event_decision_t native_event_request_defer(native_event_request_t event_request) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::EventRequest>(event_request);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(self->Defer());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_event_request_defer: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_event_request_defer: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::EventRequest, native_event_decision_t>(event_request, "native_event_request_defer", 0, [&](const auto& self) -> native_event_decision_t { return nativeapi::capi::Insert(self->Defer()); });
 }
 
-void native_event_request_free(native_event_request_t event_request) {
-  // The table invalidates the handle itself, so releasing an unknown or
-  // already-released one is a no-op rather than a double free.
-  nativeapi::HandleTable::GetInstance().Release(event_request);
-}
+void native_event_request_free(native_event_request_t event_request) { nativeapi::capi::Release(event_request); }
 

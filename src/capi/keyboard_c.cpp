@@ -2,52 +2,25 @@
 // Any manual changes WILL BE LOST when this file is regenerated.
 
 #include "keyboard_c.h"
-
-#include <cstdio>
-#include <exception>
-#include <memory>
-#include <new>
-#include <optional>
-#include <string>
-#include <utility>
-#include <vector>
-
-#include "string_utils_c.h"
-#include "user_data.h"
-#include "../foundation/log.h"
-#include "../foundation/handle_table.h"
+#include "capi_helpers.h"
 #include "../foundation/keyboard.h"
 
 char* native_keyboard_accelerator_to_string(native_keyboard_accelerator_t keyboard_accelerator) {
-  try {
+  return nativeapi::capi::Call<char*>("native_keyboard_accelerator_to_string", nullptr, [&]() -> char* {
     const auto self = to_cpp_keyboard_accelerator(keyboard_accelerator);
     return to_c_str(self.ToString());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_keyboard_accelerator_to_string: unexpected exception: " << e.what());
-    return nullptr;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_keyboard_accelerator_to_string: unexpected exception");
-    return nullptr;
-  }
+  });
 }
 
 bool native_keyboard_accelerator_is_empty(native_keyboard_accelerator_t keyboard_accelerator) {
-  try {
+  return nativeapi::capi::Call<bool>("native_keyboard_accelerator_is_empty", false, [&]() -> bool {
     const auto self = to_cpp_keyboard_accelerator(keyboard_accelerator);
     return self.IsEmpty();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_keyboard_accelerator_is_empty: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_keyboard_accelerator_is_empty: unexpected exception");
-    return false;
-  }
+  });
 }
 
 void native_keyboard_accelerator_free(native_keyboard_accelerator_t* value) {
-  if (!value) {
-    return;
-  }
+  if (!value) return;
   free_c_str(value->key);
   value->key = nullptr;
 }

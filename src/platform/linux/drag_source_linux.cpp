@@ -2,15 +2,15 @@
 #include <vector>
 
 #include "../../drag_source_impl.h"
+#include "../../foundation/log.h"
 #include "../../image.h"
 #include "gtk_x11_compat_linux.h"
-#include "../../foundation/log.h"
 
 namespace nativeapi {
 
 bool DragSource::IsOperationSelectionSupported() { return true; }
-
 bool DragSource::IsPositionSupported() { return true; }
+
 namespace {
 
 GdkDragAction ToGdkAction(DragOperation operation) {
@@ -37,22 +37,14 @@ DragOperation FromGdkAction(GdkDragAction action) {
 #if NATIVEAPI_GTK4
 bool QueryPointer(Point& position, bool& primary_button_down) {
   GdkDisplay* display = gdk_display_get_default();
-  if (!display) {
-    return false;
-  }
+  if (!display) return false;
 #ifdef GDK_WINDOWING_X11
   if (GDK_IS_X11_DISPLAY(display)) {
     ::Display* xdisplay = gdk_x11_display_get_xdisplay(display);
-    if (!xdisplay) {
-      return false;
-    }
+    if (!xdisplay) return false;
     ::Window root = DefaultRootWindow(xdisplay);
-    ::Window root_ret = 0;
-    ::Window child_ret = 0;
-    int root_x = 0;
-    int root_y = 0;
-    int win_x = 0;
-    int win_y = 0;
+    ::Window root_ret = 0, child_ret = 0;
+    int root_x = 0, root_y = 0, win_x = 0, win_y = 0;
     unsigned int mask = 0;
     if (!XQueryPointer(xdisplay, root, &root_ret, &child_ret, &root_x, &root_y, &win_x, &win_y,
                        &mask)) {
@@ -63,8 +55,6 @@ bool QueryPointer(Point& position, bool& primary_button_down) {
     return true;
   }
 #endif
-  // Wayland does not expose global pointer state outside a surface event;
-  // allow programmatic drag attempts when called from a pointer handler.
   position = {0.0, 0.0};
   primary_button_down = true;
   return true;
@@ -91,32 +81,20 @@ GdkContentProvider* BuildContentProvider(const std::vector<std::string>& file_pa
   if (text.has_value()) {
     providers.push_back(gdk_content_provider_new_typed(G_TYPE_STRING, text->c_str()));
   }
-  if (providers.empty()) {
-    return nullptr;
-  }
-  if (providers.size() == 1) {
-    return providers[0];
-  }
-  // gdk_content_provider_new_union takes ownership of the elements.
-  return gdk_content_provider_new_union(providers.data(), providers.size());
+  if (providers.empty()) return nullptr;
+  return providers.size() == 1 ? providers[0]
+                               : gdk_content_provider_new_union(providers.data(), providers.size());
 }
 #else
 enum TargetInfo : guint { kUriList = 0, kText = 1 };
 
-GdkDevice* Pointer() {
+bool QueryPointer(Point& position, bool& primary_button_down) {
   GdkDisplay* display = gdk_display_get_default();
   GdkSeat* seat = display ? gdk_display_get_default_seat(display) : nullptr;
-  return seat ? gdk_seat_get_pointer(seat) : nullptr;
-}
-
-bool QueryPointer(Point& position, bool& primary_button_down) {
-  GdkDevice* pointer = Pointer();
+  GdkDevice* pointer = seat ? gdk_seat_get_pointer(seat) : nullptr;
   GdkWindow* root = gdk_get_default_root_window();
-  if (!pointer || !root) {
-    return false;
-  }
-  gint x = 0;
-  gint y = 0;
+  if (!pointer || !root) return false;
+  gint x = 0, y = 0;
   GdkModifierType mask = static_cast<GdkModifierType>(0);
   gdk_window_get_device_position(root, pointer, &x, &y, &mask);
   position = {static_cast<double>(x), static_cast<double>(y)};
@@ -127,50 +105,96 @@ bool QueryPointer(Point& position, bool& primary_button_down) {
 
 }  // namespace
 
-#if NATIVEAPI_GTK4
 struct DragSource::Impl::Platform {
   explicit Platform(Impl* impl) : impl(impl) {}
   ~Platform() { Disconnect(); }
 
   void Disconnect() {
-    if (!drag) {
-      return;
-    }
-    for (gulong id : handler_ids) {
-      g_signal_handler_disconnect(drag, id);
-    }
+#if NATIVEAPI_GTK4
+    if (!drag) return;
+    for (gulong id : handler_ids) g_signal_handler_disconnect(drag, id);
     handler_ids.clear();
     g_object_unref(drag);
     drag = nullptr;
+#else
+    if (!widget) return;
+    for (gulong id : handler_ids) g_signal_handler_disconnect(widget, id);
+    handler_ids.clear();
+    g_object_unref(widget);
+    widget = nullptr;
+    context = nullptr;
+#endif
   }
 
-  static void OnCancel(GdkDrag* drag, GdkDragCancelReason, gpointer user_data) {
-    auto* self = static_cast<Platform*>(user_data);
-    if (drag != self->drag) {
-      return;
-    }
-    self->Disconnect();
+  void FinishDrag(DragOperation operation) {
+    Disconnect();
     Point position{0, 0};
     bool button_down = false;
     QueryPointer(position, button_down);
-    self->impl->Finish(position, DragOperation::None);
+    impl->Finish(position, operation);
+  }
+
+#if NATIVEAPI_GTK4
+  static void OnCancel(GdkDrag* drag, GdkDragCancelReason, gpointer user_data) {
+    auto* self = static_cast<Platform*>(user_data);
+    if (drag == self->drag) self->FinishDrag(DragOperation::None);
   }
 
   static void OnDndFinished(GdkDrag* drag, gpointer user_data) {
     auto* self = static_cast<Platform*>(user_data);
-    if (drag != self->drag) {
-      return;
+    if (drag == self->drag) {
+      self->FinishDrag(FromGdkAction(gdk_drag_get_selected_action(drag)));
     }
-    const DragOperation operation = FromGdkAction(gdk_drag_get_selected_action(drag));
-    self->Disconnect();
-    Point position{0, 0};
-    bool button_down = false;
-    QueryPointer(position, button_down);
-    self->impl->Finish(position, operation);
   }
 
-  Impl* impl;
   GdkDrag* drag = nullptr;
+#else
+  static void OnDataGet(GtkWidget*,
+                        GdkDragContext* context,
+                        GtkSelectionData* selection,
+                        guint info,
+                        guint,
+                        gpointer user_data) {
+    auto* self = static_cast<Platform*>(user_data);
+    if (context != self->context) return;
+    if (info == kUriList) {
+      std::vector<gchar*> uris;
+      for (const auto& path : self->file_paths) {
+        if (gchar* uri = g_filename_to_uri(path.c_str(), nullptr, nullptr)) {
+          uris.push_back(uri);
+        }
+      }
+      uris.push_back(nullptr);
+      gtk_selection_data_set_uris(selection, uris.data());
+      for (gchar* uri : uris) g_free(uri);
+    } else if (info == kText) {
+      gtk_selection_data_set_text(selection, self->text.c_str(), -1);
+    }
+  }
+
+  static gboolean OnFailed(GtkWidget*, GdkDragContext* context, GtkDragResult, gpointer user_data) {
+    auto* self = static_cast<Platform*>(user_data);
+    if (context == self->context) self->failed = true;
+    return FALSE;
+  }
+
+  static void OnEnd(GtkWidget*, GdkDragContext* context, gpointer user_data) {
+    auto* self = static_cast<Platform*>(user_data);
+    if (context != self->context) return;
+    const DragOperation operation =
+        self->failed ? DragOperation::None
+                     : FromGdkAction(gdk_drag_context_get_selected_action(context));
+    self->FinishDrag(operation);
+  }
+
+  GtkWidget* widget = nullptr;
+  GdkDragContext* context = nullptr;
+  bool failed = false;
+  std::vector<std::string> file_paths;
+  std::string text;
+#endif
+
+  Impl* impl;
   std::vector<gulong> handler_ids;
 };
 
@@ -191,38 +215,32 @@ bool DragSource::Impl::Start() {
   if (!QueryPointer(position, button_down) || !button_down) {
     return false;
   }
+  auto* p = platform.get();
+  GdkPixbuf* pixbuf = image ? static_cast<GdkPixbuf*>(image->GetNativeObject()) : nullptr;
 
+#if NATIVEAPI_GTK4
   GtkNative* native = gtk_widget_get_native(widget);
   GdkSurface* surface = native ? gtk_native_get_surface(native) : nullptr;
   GdkDisplay* display = gtk_widget_get_display(widget);
   GdkSeat* seat = display ? gdk_display_get_default_seat(display) : nullptr;
   GdkDevice* pointer = seat ? gdk_seat_get_pointer(seat) : nullptr;
-  if (!surface || !pointer) {
-    return false;
-  }
+  if (!surface || !pointer) return false;
 
   GdkContentProvider* content = BuildContentProvider(file_paths, text);
-  if (!content) {
-    return false;
-  }
+  if (!content) return false;
 
-  auto* p = platform.get();
   p->Disconnect();
-
   GdkDrag* drag = gdk_drag_begin(surface, pointer, content, ToGdkAction(operation), 0.0, 0.0);
   g_object_unref(content);
   if (!drag) {
     NATIVEAPI_LOG_WARN("DragSource", "gdk_drag_begin failed");
     return false;
   }
-
   p->drag = drag;
   p->handler_ids = {
       g_signal_connect(drag, "cancel", G_CALLBACK(&Platform::OnCancel), p),
       g_signal_connect(drag, "dnd-finished", G_CALLBACK(&Platform::OnDndFinished), p),
   };
-
-  GdkPixbuf* pixbuf = image ? static_cast<GdkPixbuf*>(image->GetNativeObject()) : nullptr;
   if (pixbuf) {
     G_GNUC_BEGIN_IGNORE_DEPRECATIONS
     GdkTexture* texture = gdk_texture_new_for_pixbuf(pixbuf);
@@ -234,116 +252,11 @@ bool DragSource::Impl::Start() {
       g_object_unref(texture);
     }
   }
-  return true;
-}
 #else
-struct DragSource::Impl::Platform {
-  explicit Platform(Impl* impl) : impl(impl) {}
-  ~Platform() { Disconnect(); }
-
-  void Disconnect() {
-    if (!widget) {
-      return;
-    }
-    for (gulong id : handler_ids) {
-      g_signal_handler_disconnect(widget, id);
-    }
-    handler_ids.clear();
-    g_object_unref(widget);
-    widget = nullptr;
-    context = nullptr;
-  }
-
-  static void OnDataGet(GtkWidget*,
-                        GdkDragContext* context,
-                        GtkSelectionData* selection,
-                        guint info,
-                        guint,
-                        gpointer user_data) {
-    auto* self = static_cast<Platform*>(user_data);
-    if (context != self->context) {
-      return;
-    }
-    if (info == kUriList) {
-      std::vector<gchar*> uris;
-      for (const auto& path : self->file_paths) {
-        if (gchar* uri = g_filename_to_uri(path.c_str(), nullptr, nullptr)) {
-          uris.push_back(uri);
-        }
-      }
-      uris.push_back(nullptr);
-      gtk_selection_data_set_uris(selection, uris.data());
-      for (gchar* uri : uris) {
-        g_free(uri);
-      }
-    } else if (info == kText) {
-      gtk_selection_data_set_text(selection, self->text.c_str(), -1);
-    }
-  }
-
-  static gboolean OnFailed(GtkWidget*, GdkDragContext* context, GtkDragResult, gpointer user_data) {
-    auto* self = static_cast<Platform*>(user_data);
-    if (context == self->context) {
-      self->failed = true;
-    }
-    return FALSE;  // Let GTK animate the icon back.
-  }
-
-  static void OnEnd(GtkWidget*, GdkDragContext* context, gpointer user_data) {
-    auto* self = static_cast<Platform*>(user_data);
-    if (context != self->context) {
-      return;
-    }
-    const DragOperation operation =
-        self->failed ? DragOperation::None
-                     : FromGdkAction(gdk_drag_context_get_selected_action(context));
-    self->Disconnect();
-    Point position{0, 0};
-    bool button_down = false;
-    QueryPointer(position, button_down);
-    self->impl->Finish(position, operation);
-  }
-
-  Impl* impl;
-  GtkWidget* widget = nullptr;
-  GdkDragContext* context = nullptr;
-  std::vector<gulong> handler_ids;
-  bool failed = false;
-  // A copy of the data taken at the start: changes to the source must not
-  // affect the drag in progress.
-  std::vector<std::string> file_paths;
-  std::string text;
-};
-
-bool DragSource::IsSupported() {
-  return true;
-}
-
-DragSource::Impl::Impl(DragSource* owner)
-    : owner(owner), platform(std::make_unique<Platform>(this)) {}
-
-DragSource::Impl::~Impl() = default;
-
-bool DragSource::Impl::Start() {
-  GtkWidget* widget = static_cast<GtkWidget*>(window->GetNativeObject());
-  if (!widget || !GTK_IS_WIDGET(widget) || !gtk_widget_get_realized(widget)) {
-    return false;
-  }
-  Point position{0, 0};
-  bool button_down = false;
-  if (!QueryPointer(position, button_down) || !button_down) {
-    return false;
-  }
-
   GtkTargetList* targets = gtk_target_list_new(nullptr, 0);
-  if (!file_paths.empty()) {
-    gtk_target_list_add_uri_targets(targets, kUriList);
-  }
-  if (text.has_value()) {
-    gtk_target_list_add_text_targets(targets, kText);
-  }
+  if (!file_paths.empty()) gtk_target_list_add_uri_targets(targets, kUriList);
+  if (text.has_value()) gtk_target_list_add_text_targets(targets, kText);
 
-  auto* p = platform.get();
   p->Disconnect();
   p->file_paths = file_paths;
   p->text = text.value_or(std::string());
@@ -356,13 +269,10 @@ bool DragSource::Impl::Start() {
       g_signal_connect(widget, "drag-end", G_CALLBACK(&Platform::OnEnd), p),
   };
 
-  // The triggering event, when there is one, gives GTK the right grab time.
   GdkEvent* event = gtk_get_current_event();
   GdkDragContext* context = gtk_drag_begin_with_coordinates(
       widget, targets, ToGdkAction(operation), 1, event, -1, -1);
-  if (event) {
-    gdk_event_free(event);
-  }
+  if (event) gdk_event_free(event);
   gtk_target_list_unref(targets);
   if (!context) {
     NATIVEAPI_LOG_WARN("DragSource", "gtk_drag_begin_with_coordinates failed");
@@ -370,16 +280,14 @@ bool DragSource::Impl::Start() {
     return false;
   }
   p->context = context;
-
-  GdkPixbuf* pixbuf = image ? static_cast<GdkPixbuf*>(image->GetNativeObject()) : nullptr;
   if (pixbuf) {
     gtk_drag_set_icon_pixbuf(context, pixbuf, gdk_pixbuf_get_width(pixbuf) / 2,
                              gdk_pixbuf_get_height(pixbuf) / 2);
   } else {
     gtk_drag_set_icon_default(context);
   }
+#endif
   return true;
 }
-#endif
 
 }  // namespace nativeapi

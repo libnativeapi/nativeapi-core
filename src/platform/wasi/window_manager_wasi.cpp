@@ -33,22 +33,6 @@ std::shared_ptr<Window> WindowManager::GetWindowAtPoint(Point point, WindowId ex
   }
   return nullptr;
 }
-void WindowManager::SetWillShowHook(std::optional<WindowWillShowHook>) {}
-void WindowManager::SetWillHideHook(std::optional<WindowWillHideHook>) {}
-bool WindowManager::HasWillShowHook() const {
-  return false;
-}
-bool WindowManager::HasWillHideHook() const {
-  return false;
-}
-void WindowManager::HandleWillShow(WindowId) {}
-void WindowManager::HandleWillHide(WindowId) {}
-bool WindowManager::CallOriginalShow(WindowId) {
-  return false;
-}
-bool WindowManager::CallOriginalHide(WindowId) {
-  return false;
-}
 void WindowManager::StartEventListening() {
   wasi::Host().sink =
       CreateGuardedCallback<const WindowEvent&>(std::function<void(const WindowEvent&)>(
@@ -57,8 +41,6 @@ void WindowManager::StartEventListening() {
 void WindowManager::StopEventListening() {
   wasi::Host().sink = {};
 }
-void WindowManager::DispatchWindowEvent(const WindowEvent& event) {
-  detail::EmitObservedWindowEvent(event);
-  Emit(event);
-}
+#define NATIVEAPI_WINDOW_MANAGER_CUSTOM_CORE
+#include "../shared/stubs/window_manager_noop.inl"
 }  // namespace nativeapi

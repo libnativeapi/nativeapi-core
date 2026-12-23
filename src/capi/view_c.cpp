@@ -2,21 +2,9 @@
 // Any manual changes WILL BE LOST when this file is regenerated.
 
 #include "view_c.h"
-
-#include <cstdio>
-#include <exception>
-#include <memory>
-#include <new>
-#include <optional>
-#include <string>
-#include <utility>
-#include <vector>
-
-#include "string_utils_c.h"
-#include "user_data.h"
-#include "../foundation/log.h"
 #include "event_delivery.h"
-#include "../foundation/handle_table.h"
+#define NATIVEAPI_CAPI_HAS_EVENT_DELIVERY 1
+#include "capi_helpers.h"
 #include "../foundation/geometry.h"
 #include "geometry_c.h"
 #include "../foundation/color.h"
@@ -29,47 +17,33 @@
 #include "window_c.h"
 #include "../view.h"
 
-void native_text_range_free(native_text_range_t* value) {
-  if (!value) {
-    return;
-  }
-}
+void native_text_range_free(native_text_range_t* value) { (void)value; }
 
 void native_text_measure_options_free(native_text_measure_options_t* value) {
-  if (!value) {
-    return;
-  }
+  if (!value) return;
   free_c_str(value->font_family);
   value->font_family = nullptr;
 }
 
 void native_font_metrics_options_free(native_font_metrics_options_t* value) {
-  if (!value) {
-    return;
-  }
+  if (!value) return;
   free_c_str(value->font_family);
   value->font_family = nullptr;
 }
 
 void native_font_metrics_free(native_font_metrics_t* value) {
-  if (!value) {
-    return;
-  }
+  if (!value) return;
   free_c_str(value->resolved_family);
   value->resolved_family = nullptr;
 }
 
 void native_view_frame_update_free(native_view_frame_update_t* value) {
-  if (!value) {
-    return;
-  }
+  if (!value) return;
   native_rectangle_free(&value->frame);
 }
 
 void native_text_run_free(native_text_run_t* value) {
-  if (!value) {
-    return;
-  }
+  if (!value) return;
   free_c_str(value->text);
   value->text = nullptr;
   free_c_str(value->font_family);
@@ -78,119 +52,43 @@ void native_text_run_free(native_text_run_t* value) {
 }
 
 native_view_t native_view_create(void) {
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(
-        std::make_shared<nativeapi::View>());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_create: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_create: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::Call<native_view_t>("native_view_create", 0, [&]() -> native_view_t { return nativeapi::capi::Insert(std::make_shared<nativeapi::View>()); });
 }
 
 native_view_t native_view_create_with_native_view(void* native_view) {
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(
-        std::make_shared<nativeapi::View>(native_view));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_create_with_native_view: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_create_with_native_view: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::Call<native_view_t>("native_view_create_with_native_view", 0, [&]() -> native_view_t { return nativeapi::capi::Insert(std::make_shared<nativeapi::View>(native_view)); });
 }
 
 bool native_view_is_supported(void) {
-  try {
-    return nativeapi::View::IsSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_view_is_supported", false, [&]() -> bool { return nativeapi::View::IsSupported(); });
 }
 
 bool native_view_is_backend_supported(native_view_backend_t backend) {
-  try {
-    return nativeapi::View::IsBackendSupported(to_cpp_view_backend(backend));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_backend_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_backend_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_view_is_backend_supported", false, [&]() -> bool { return nativeapi::View::IsBackendSupported(to_cpp_view_backend(backend)); });
 }
 
 bool native_view_set_default_backend(native_view_backend_t backend) {
-  try {
-    return nativeapi::View::SetDefaultBackend(to_cpp_view_backend(backend));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_default_backend: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_default_backend: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_view_set_default_backend", false, [&]() -> bool { return nativeapi::View::SetDefaultBackend(to_cpp_view_backend(backend)); });
 }
 
 native_view_backend_t native_view_get_default_backend(void) {
-  try {
-    return to_c_view_backend(nativeapi::View::GetDefaultBackend());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_default_backend: unexpected exception: " << e.what());
-    return (native_view_backend_t)NATIVE_VIEW_BACKEND_NATIVE;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_default_backend: unexpected exception");
-    return (native_view_backend_t)NATIVE_VIEW_BACKEND_NATIVE;
-  }
+  return nativeapi::capi::Call<native_view_backend_t>("native_view_get_default_backend", static_cast<native_view_backend_t>(NATIVE_VIEW_BACKEND_NATIVE), [&]() -> native_view_backend_t { return to_c_view_backend(nativeapi::View::GetDefaultBackend()); });
 }
 
 void native_view_begin_updates(void) {
-  try {
-    nativeapi::View::BeginUpdates();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_begin_updates: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_begin_updates: unexpected exception");
-    return;
-  }
+  nativeapi::capi::CallVoid("native_view_begin_updates", [&]() { nativeapi::View::BeginUpdates(); });
 }
 
 void native_view_end_updates(bool redraw) {
-  try {
-    nativeapi::View::EndUpdates(redraw);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_end_updates: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_end_updates: unexpected exception");
-    return;
-  }
+  nativeapi::capi::CallVoid("native_view_end_updates", [&]() { nativeapi::View::EndUpdates(redraw); });
 }
 
 bool native_view_is_updating(void) {
-  try {
-    return nativeapi::View::IsUpdating();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_updating: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_updating: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_view_is_updating", false, [&]() -> bool { return nativeapi::View::IsUpdating(); });
 }
 
 void native_view_set_frames(const native_view_frame_update_t* updates, size_t updates_count) {
-  try {
+  nativeapi::capi::CallVoid("native_view_set_frames", [&]() {
     if (updates_count > 0 && !updates) {
         return;
     }
@@ -203,1673 +101,467 @@ void native_view_set_frames(const native_view_frame_update_t* updates, size_t up
       }
     }
     nativeapi::View::SetFrames(updates_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_frames: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_frames: unexpected exception");
-    return;
-  }
+  });
 }
 
 native_size_t native_view_measure_text(const char* text, native_text_measure_options_t options) {
-  try {
+  return nativeapi::capi::Call<native_size_t>("native_view_measure_text", native_size_t{}, [&]() -> native_size_t {
     nativeapi::TextMeasureOptions options_cpp = {};
     if (!try_to_cpp_text_measure_options(options, options_cpp)) {
-        native_size_t result = {};
-        return result;
+        return native_size_t{};
     }
-    const auto cpp_result = nativeapi::View::MeasureText(std::string(text ? text : ""), options_cpp);
-    return to_c_size(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_measure_text: unexpected exception: " << e.what());
-    native_size_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_measure_text: unexpected exception");
-    native_size_t result = {};
-    return result;
-  }
+    return to_c_size(nativeapi::View::MeasureText(std::string(text ? text : ""), options_cpp));
+  });
 }
 
 native_font_metrics_t native_view_measure_font_metrics(native_font_metrics_options_t options) {
-  try {
+  return nativeapi::capi::Call<native_font_metrics_t>("native_view_measure_font_metrics", native_font_metrics_t{}, [&]() -> native_font_metrics_t {
     nativeapi::FontMetricsOptions options_cpp = {};
     if (!try_to_cpp_font_metrics_options(options, options_cpp)) {
-        native_font_metrics_t result = {};
-        return result;
+        return native_font_metrics_t{};
     }
-    const auto cpp_result = nativeapi::View::MeasureFontMetrics(options_cpp);
-    return to_c_font_metrics(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_measure_font_metrics: unexpected exception: " << e.what());
-    native_font_metrics_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_measure_font_metrics: unexpected exception");
-    native_font_metrics_t result = {};
-    return result;
-  }
+    return to_c_font_metrics(nativeapi::View::MeasureFontMetrics(options_cpp));
+  });
 }
 
 bool native_view_request_update(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->RequestUpdate();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_request_update: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_request_update: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, bool>(view, "native_view_request_update", false, [&](const auto& self) -> bool { return self->RequestUpdate(); });
 }
 
 void native_view_cancel_update(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->CancelUpdate();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_cancel_update: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_cancel_update: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_cancel_update", [&](const auto& self) { self->CancelUpdate(); });
 }
 
 bool native_view_is_update_pending(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsUpdatePending();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_update_pending: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_update_pending: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, bool>(view, "native_view_is_update_pending", false, [&](const auto& self) -> bool { return self->IsUpdatePending(); });
 }
 
 native_view_id_t native_view_get_id(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetId();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_id: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_id: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, native_view_id_t>(view, "native_view_get_id", 0, [&](const auto& self) -> native_view_id_t { return self->GetId(); });
 }
 
 native_view_backend_t native_view_get_backend(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return (native_view_backend_t)NATIVE_VIEW_BACKEND_NATIVE;
-  }
-  try {
-    return to_c_view_backend(self->GetBackend());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_backend: unexpected exception: " << e.what());
-    return (native_view_backend_t)NATIVE_VIEW_BACKEND_NATIVE;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_backend: unexpected exception");
-    return (native_view_backend_t)NATIVE_VIEW_BACKEND_NATIVE;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, native_view_backend_t>(view, "native_view_get_backend", static_cast<native_view_backend_t>(NATIVE_VIEW_BACKEND_NATIVE), [&](const auto& self) -> native_view_backend_t { return to_c_view_backend(self->GetBackend()); });
 }
 
 void native_view_add_subview(native_view_t view, native_view_t subview) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_add_subview", [&](const auto& self) {
     auto subview_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(subview);
     self->AddSubview(subview_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_add_subview: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_add_subview: unexpected exception");
-    return;
-  }
+  });
 }
 
 void native_view_insert_subview(native_view_t view, unsigned long index, native_view_t subview) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_insert_subview", [&](const auto& self) {
     auto subview_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(subview);
     self->InsertSubview(index, subview_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_insert_subview: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_insert_subview: unexpected exception");
-    return;
-  }
+  });
 }
 
 bool native_view_remove_subview(native_view_t view, native_view_t subview) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return false;
-  }
-  try {
+  return nativeapi::capi::WithHandle<nativeapi::View, bool>(view, "native_view_remove_subview", false, [&](const auto& self) -> bool {
     auto subview_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(subview);
     return self->RemoveSubview(subview_cpp);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_remove_subview: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_remove_subview: unexpected exception");
-    return false;
-  }
+  });
 }
 
 bool native_view_remove_subview_at(native_view_t view, unsigned long index) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->RemoveSubviewAt(index);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_remove_subview_at: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_remove_subview_at: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, bool>(view, "native_view_remove_subview_at", false, [&](const auto& self) -> bool { return self->RemoveSubviewAt(index); });
 }
 
 void native_view_clear_subviews(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->ClearSubviews();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_clear_subviews: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_clear_subviews: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_clear_subviews", [&](const auto& self) { self->ClearSubviews(); });
 }
 
 unsigned long native_view_get_subview_count(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetSubviewCount();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_subview_count: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_subview_count: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, unsigned long>(view, "native_view_get_subview_count", 0, [&](const auto& self) -> unsigned long { return self->GetSubviewCount(); });
 }
 
 native_view_t native_view_get_subview_at(native_view_t view, unsigned long index) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(self->GetSubviewAt(index));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_subview_at: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_subview_at: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, native_view_t>(view, "native_view_get_subview_at", 0, [&](const auto& self) -> native_view_t { return nativeapi::capi::Insert(self->GetSubviewAt(index)); });
 }
 
 native_view_list_t native_view_get_subviews(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    native_view_list_t empty = {};
-    return empty;
-  }
-  try {
-    const auto items = self->GetSubviews();
-    native_view_list_t list = {};
-    if (items.empty()) {
-      return list;
-    }
-    list.views = new (std::nothrow) native_view_t[items.size()]();
-    if (!list.views) {
-      return list;
-    }
-    size_t inserted = 0;
-    try {
-      for (size_t i = 0; i < items.size(); ++i) {
-        list.views[i] = nativeapi::HandleTable::GetInstance().Insert(items[i]);
-        ++inserted;
-      }
-    } catch (...) {
-      for (size_t i = 0; i < inserted; ++i) {
-        nativeapi::HandleTable::GetInstance().Release(list.views[i]);
-      }
-      delete[] list.views;
-      list.views = nullptr;
-      list.count = 0;
-      throw;
-    }
-    list.count = static_cast<long>(items.size());
-    return list;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_subviews: unexpected exception: " << e.what());
-    native_view_list_t empty = {};
-    return empty;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_subviews: unexpected exception");
-    native_view_list_t empty = {};
-    return empty;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, native_view_list_t>(view, "native_view_get_subviews", native_view_list_t{}, [&](const auto& self) -> native_view_list_t { return nativeapi::capi::MakeSharedHandleList<native_view_list_t, native_view_t, &native_view_list_t::views>(self->GetSubviews()); });
 }
 
 native_view_t native_view_get_parent(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(self->GetParent());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_parent: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_parent: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, native_view_t>(view, "native_view_get_parent", 0, [&](const auto& self) -> native_view_t { return nativeapi::capi::Insert(self->GetParent()); });
 }
 
 native_window_t native_view_get_window(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(self->GetWindow());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_window: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_window: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, native_window_t>(view, "native_view_get_window", 0, [&](const auto& self) -> native_window_t { return nativeapi::capi::Insert(self->GetWindow()); });
 }
 
 void native_view_set_frame(native_view_t view, native_rectangle_t frame) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_set_frame", [&](const auto& self) {
     nativeapi::Rectangle frame_cpp = {};
     if (!try_to_cpp_rectangle(frame, frame_cpp)) {
         return;
     }
     self->SetFrame(frame_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_frame: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_frame: unexpected exception");
-    return;
-  }
+  });
 }
 
 native_rectangle_t native_view_get_frame(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    native_rectangle_t result = {};
-    return result;
-  }
-  try {
-    const auto cpp_result = self->GetFrame();
-    return to_c_rectangle(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_frame: unexpected exception: " << e.what());
-    native_rectangle_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_frame: unexpected exception");
-    native_rectangle_t result = {};
-    return result;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, native_rectangle_t>(view, "native_view_get_frame", native_rectangle_t{}, [&](const auto& self) -> native_rectangle_t { return to_c_rectangle(self->GetFrame()); });
 }
 
 native_rectangle_t native_view_get_bounds_in_root(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    native_rectangle_t result = {};
-    return result;
-  }
-  try {
-    const auto cpp_result = self->GetBoundsInRoot();
-    return to_c_rectangle(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_bounds_in_root: unexpected exception: " << e.what());
-    native_rectangle_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_bounds_in_root: unexpected exception");
-    native_rectangle_t result = {};
-    return result;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, native_rectangle_t>(view, "native_view_get_bounds_in_root", native_rectangle_t{}, [&](const auto& self) -> native_rectangle_t { return to_c_rectangle(self->GetBoundsInRoot()); });
 }
 
 void native_view_set_preferred_size(native_view_t view, native_size_t size) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_set_preferred_size", [&](const auto& self) {
     nativeapi::Size size_cpp = {};
     if (!try_to_cpp_size(size, size_cpp)) {
         return;
     }
     self->SetPreferredSize(size_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_preferred_size: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_preferred_size: unexpected exception");
-    return;
-  }
+  });
 }
 
 native_size_t native_view_get_preferred_size(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    native_size_t result = {};
-    return result;
-  }
-  try {
-    const auto cpp_result = self->GetPreferredSize();
-    return to_c_size(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_preferred_size: unexpected exception: " << e.what());
-    native_size_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_preferred_size: unexpected exception");
-    native_size_t result = {};
-    return result;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, native_size_t>(view, "native_view_get_preferred_size", native_size_t{}, [&](const auto& self) -> native_size_t { return to_c_size(self->GetPreferredSize()); });
 }
 
 native_size_t native_view_get_intrinsic_size(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    native_size_t result = {};
-    return result;
-  }
-  try {
-    const auto cpp_result = self->GetIntrinsicSize();
-    return to_c_size(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_intrinsic_size: unexpected exception: " << e.what());
-    native_size_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_intrinsic_size: unexpected exception");
-    native_size_t result = {};
-    return result;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, native_size_t>(view, "native_view_get_intrinsic_size", native_size_t{}, [&](const auto& self) -> native_size_t { return to_c_size(self->GetIntrinsicSize()); });
 }
 
 void native_view_set_flex(native_view_t view, double flex) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetFlex(flex);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_flex: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_flex: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_set_flex", [&](const auto& self) { self->SetFlex(flex); });
 }
 
 double native_view_get_flex(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetFlex();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_flex: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_flex: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, double>(view, "native_view_get_flex", 0, [&](const auto& self) -> double { return self->GetFlex(); });
 }
 
 void native_view_set_alignment(native_view_t view, native_view_alignment_t alignment) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetAlignment(to_cpp_view_alignment(alignment));
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_alignment: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_alignment: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_set_alignment", [&](const auto& self) { self->SetAlignment(to_cpp_view_alignment(alignment)); });
 }
 
 native_view_alignment_t native_view_get_alignment(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return (native_view_alignment_t)NATIVE_VIEW_ALIGNMENT_STRETCH;
-  }
-  try {
-    return to_c_view_alignment(self->GetAlignment());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_alignment: unexpected exception: " << e.what());
-    return (native_view_alignment_t)NATIVE_VIEW_ALIGNMENT_STRETCH;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_alignment: unexpected exception");
-    return (native_view_alignment_t)NATIVE_VIEW_ALIGNMENT_STRETCH;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, native_view_alignment_t>(view, "native_view_get_alignment", static_cast<native_view_alignment_t>(NATIVE_VIEW_ALIGNMENT_STRETCH), [&](const auto& self) -> native_view_alignment_t { return to_c_view_alignment(self->GetAlignment()); });
 }
 
 void native_view_set_layout(native_view_t view, native_view_layout_t layout) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetLayout(to_cpp_view_layout(layout));
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_layout: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_layout: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_set_layout", [&](const auto& self) { self->SetLayout(to_cpp_view_layout(layout)); });
 }
 
 native_view_layout_t native_view_get_layout(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return (native_view_layout_t)NATIVE_VIEW_LAYOUT_ABSOLUTE;
-  }
-  try {
-    return to_c_view_layout(self->GetLayout());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_layout: unexpected exception: " << e.what());
-    return (native_view_layout_t)NATIVE_VIEW_LAYOUT_ABSOLUTE;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_layout: unexpected exception");
-    return (native_view_layout_t)NATIVE_VIEW_LAYOUT_ABSOLUTE;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, native_view_layout_t>(view, "native_view_get_layout", static_cast<native_view_layout_t>(NATIVE_VIEW_LAYOUT_ABSOLUTE), [&](const auto& self) -> native_view_layout_t { return to_c_view_layout(self->GetLayout()); });
 }
 
 void native_view_set_spacing(native_view_t view, double spacing) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetSpacing(spacing);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_spacing: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_spacing: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_set_spacing", [&](const auto& self) { self->SetSpacing(spacing); });
 }
 
 double native_view_get_spacing(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetSpacing();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_spacing: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_spacing: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, double>(view, "native_view_get_spacing", 0, [&](const auto& self) -> double { return self->GetSpacing(); });
 }
 
 void native_view_set_padding(native_view_t view, native_edge_insets_t padding) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_set_padding", [&](const auto& self) {
     nativeapi::EdgeInsets padding_cpp = {};
     if (!try_to_cpp_edge_insets(padding, padding_cpp)) {
         return;
     }
     self->SetPadding(padding_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_padding: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_padding: unexpected exception");
-    return;
-  }
+  });
 }
 
 native_edge_insets_t native_view_get_padding(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    native_edge_insets_t result = {};
-    return result;
-  }
-  try {
-    const auto cpp_result = self->GetPadding();
-    return to_c_edge_insets(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_padding: unexpected exception: " << e.what());
-    native_edge_insets_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_padding: unexpected exception");
-    native_edge_insets_t result = {};
-    return result;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, native_edge_insets_t>(view, "native_view_get_padding", native_edge_insets_t{}, [&](const auto& self) -> native_edge_insets_t { return to_c_edge_insets(self->GetPadding()); });
 }
 
 void native_view_set_visible(native_view_t view, bool is_visible) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetVisible(is_visible);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_visible: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_visible: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_set_visible", [&](const auto& self) { self->SetVisible(is_visible); });
 }
 
 bool native_view_is_visible(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsVisible();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_visible: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_visible: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, bool>(view, "native_view_is_visible", false, [&](const auto& self) -> bool { return self->IsVisible(); });
 }
 
 void native_view_set_enabled(native_view_t view, bool is_enabled) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetEnabled(is_enabled);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_enabled: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_enabled: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_set_enabled", [&](const auto& self) { self->SetEnabled(is_enabled); });
 }
 
 bool native_view_is_enabled(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsEnabled();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_enabled: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_enabled: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, bool>(view, "native_view_is_enabled", false, [&](const auto& self) -> bool { return self->IsEnabled(); });
 }
 
 void native_view_set_background_color(native_view_t view, native_color_t color) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_set_background_color", [&](const auto& self) {
     nativeapi::Color color_cpp = {};
     if (!try_to_cpp_color(color, color_cpp)) {
         return;
     }
     self->SetBackgroundColor(color_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_background_color: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_background_color: unexpected exception");
-    return;
-  }
+  });
 }
 
 native_color_t native_view_get_background_color(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    native_color_t result = {};
-    return result;
-  }
-  try {
-    const auto cpp_result = self->GetBackgroundColor();
-    return to_c_color(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_background_color: unexpected exception: " << e.what());
-    native_color_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_background_color: unexpected exception");
-    native_color_t result = {};
-    return result;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, native_color_t>(view, "native_view_get_background_color", native_color_t{}, [&](const auto& self) -> native_color_t { return to_c_color(self->GetBackgroundColor()); });
 }
 
 void native_view_set_border(native_view_t view, native_color_t color, double width) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_set_border", [&](const auto& self) {
     nativeapi::Color color_cpp = {};
     if (!try_to_cpp_color(color, color_cpp)) {
         return;
     }
     self->SetBorder(color_cpp, width);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_border: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_border: unexpected exception");
-    return;
-  }
+  });
 }
 
 native_color_t native_view_get_border_color(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    native_color_t result = {};
-    return result;
-  }
-  try {
-    const auto cpp_result = self->GetBorderColor();
-    return to_c_color(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_border_color: unexpected exception: " << e.what());
-    native_color_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_border_color: unexpected exception");
-    native_color_t result = {};
-    return result;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, native_color_t>(view, "native_view_get_border_color", native_color_t{}, [&](const auto& self) -> native_color_t { return to_c_color(self->GetBorderColor()); });
 }
 
 double native_view_get_border_width(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetBorderWidth();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_border_width: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_border_width: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, double>(view, "native_view_get_border_width", 0, [&](const auto& self) -> double { return self->GetBorderWidth(); });
 }
 
 void native_view_set_corner_radius(native_view_t view, double radius) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetCornerRadius(radius);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_corner_radius: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_corner_radius: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_set_corner_radius", [&](const auto& self) { self->SetCornerRadius(radius); });
 }
 
 double native_view_get_corner_radius(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetCornerRadius();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_corner_radius: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_corner_radius: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, double>(view, "native_view_get_corner_radius", 0, [&](const auto& self) -> double { return self->GetCornerRadius(); });
 }
 
 void native_view_set_opacity(native_view_t view, double opacity) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetOpacity(opacity);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_opacity: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_opacity: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_set_opacity", [&](const auto& self) { self->SetOpacity(opacity); });
 }
 
 double native_view_get_opacity(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetOpacity();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_opacity: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_opacity: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, double>(view, "native_view_get_opacity", 0, [&](const auto& self) -> double { return self->GetOpacity(); });
 }
 
 void native_view_set_clip_to_bounds(native_view_t view, bool is_clip_to_bounds) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetClipToBounds(is_clip_to_bounds);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_clip_to_bounds: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_clip_to_bounds: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_set_clip_to_bounds", [&](const auto& self) { self->SetClipToBounds(is_clip_to_bounds); });
 }
 
 bool native_view_is_clip_to_bounds(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsClipToBounds();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_clip_to_bounds: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_clip_to_bounds: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, bool>(view, "native_view_is_clip_to_bounds", false, [&](const auto& self) -> bool { return self->IsClipToBounds(); });
 }
 
 void native_view_set_hit_test_visible(native_view_t view, bool is_hit_test_visible) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetHitTestVisible(is_hit_test_visible);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_hit_test_visible: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_hit_test_visible: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_set_hit_test_visible", [&](const auto& self) { self->SetHitTestVisible(is_hit_test_visible); });
 }
 
 bool native_view_is_hit_test_visible(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsHitTestVisible();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_hit_test_visible: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_hit_test_visible: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, bool>(view, "native_view_is_hit_test_visible", false, [&](const auto& self) -> bool { return self->IsHitTestVisible(); });
 }
 
 void native_view_set_inactive_hover_enabled(native_view_t view, bool is_inactive_hover_enabled) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetInactiveHoverEnabled(is_inactive_hover_enabled);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_inactive_hover_enabled: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_inactive_hover_enabled: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_set_inactive_hover_enabled", [&](const auto& self) { self->SetInactiveHoverEnabled(is_inactive_hover_enabled); });
 }
 
 bool native_view_is_inactive_hover_enabled(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsInactiveHoverEnabled();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_inactive_hover_enabled: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_inactive_hover_enabled: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, bool>(view, "native_view_is_inactive_hover_enabled", false, [&](const auto& self) -> bool { return self->IsInactiveHoverEnabled(); });
 }
 
 void native_view_set_shadow(native_view_t view, native_color_t color, double radius, double offset_x, double offset_y) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_set_shadow", [&](const auto& self) {
     nativeapi::Color color_cpp = {};
     if (!try_to_cpp_color(color, color_cpp)) {
         return;
     }
     self->SetShadow(color_cpp, radius, offset_x, offset_y);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_shadow: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_shadow: unexpected exception");
-    return;
-  }
+  });
 }
 
 void native_view_clear_shadow(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->ClearShadow();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_clear_shadow: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_clear_shadow: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_clear_shadow", [&](const auto& self) { self->ClearShadow(); });
 }
 
 bool native_view_has_shadow(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->HasShadow();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_has_shadow: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_has_shadow: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, bool>(view, "native_view_has_shadow", false, [&](const auto& self) -> bool { return self->HasShadow(); });
 }
 
 void native_view_set_transform(native_view_t view, double scale_x, double scale_y, double rotation_degrees) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetTransform(scale_x, scale_y, rotation_degrees);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_transform: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_transform: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_set_transform", [&](const auto& self) { self->SetTransform(scale_x, scale_y, rotation_degrees); });
 }
 
 void native_view_reset_transform(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->ResetTransform();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_reset_transform: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_reset_transform: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_reset_transform", [&](const auto& self) { self->ResetTransform(); });
 }
 
 void native_view_set_tooltip(native_view_t view, const char* tooltip) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_set_tooltip", [&](const auto& self) {
     std::optional<std::string> tooltip_cpp;
     if (tooltip) {
       tooltip_cpp = std::string(tooltip);
     }
     self->SetTooltip(tooltip_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_tooltip: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_tooltip: unexpected exception");
-    return;
-  }
+  });
 }
 
 char* native_view_get_tooltip(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return nullptr;
-  }
-  try {
-    const auto cpp_result = self->GetTooltip();
-    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_tooltip: unexpected exception: " << e.what());
-    return nullptr;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_tooltip: unexpected exception");
-    return nullptr;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, char*>(view, "native_view_get_tooltip", nullptr, [&](const auto& self) -> char* { return nativeapi::capi::OptionalToCStr(self->GetTooltip()); });
 }
 
 void native_view_set_cursor(native_view_t view, native_view_cursor_t cursor) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetCursor(to_cpp_view_cursor(cursor));
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_cursor: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_cursor: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_set_cursor", [&](const auto& self) { self->SetCursor(to_cpp_view_cursor(cursor)); });
 }
 
 native_view_cursor_t native_view_get_cursor(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return (native_view_cursor_t)NATIVE_VIEW_CURSOR_INHERIT;
-  }
-  try {
-    return to_c_view_cursor(self->GetCursor());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_cursor: unexpected exception: " << e.what());
-    return (native_view_cursor_t)NATIVE_VIEW_CURSOR_INHERIT;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_cursor: unexpected exception");
-    return (native_view_cursor_t)NATIVE_VIEW_CURSOR_INHERIT;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, native_view_cursor_t>(view, "native_view_get_cursor", static_cast<native_view_cursor_t>(NATIVE_VIEW_CURSOR_INHERIT), [&](const auto& self) -> native_view_cursor_t { return to_c_view_cursor(self->GetCursor()); });
 }
 
 void native_view_set_accessibility_label(native_view_t view, const char* label) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_set_accessibility_label", [&](const auto& self) {
     std::optional<std::string> label_cpp;
     if (label) {
       label_cpp = std::string(label);
     }
     self->SetAccessibilityLabel(label_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_accessibility_label: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_set_accessibility_label: unexpected exception");
-    return;
-  }
+  });
 }
 
 char* native_view_get_accessibility_label(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return nullptr;
-  }
-  try {
-    const auto cpp_result = self->GetAccessibilityLabel();
-    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_accessibility_label: unexpected exception: " << e.what());
-    return nullptr;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_get_accessibility_label: unexpected exception");
-    return nullptr;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, char*>(view, "native_view_get_accessibility_label", nullptr, [&](const auto& self) -> char* { return nativeapi::capi::OptionalToCStr(self->GetAccessibilityLabel()); });
 }
 
 void native_view_focus(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->Focus();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_focus: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_focus: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_focus", [&](const auto& self) { self->Focus(); });
 }
 
 void native_view_blur(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->Blur();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_blur: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_blur: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_blur", [&](const auto& self) { self->Blur(); });
 }
 
 bool native_view_is_focused(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsFocused();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_focused: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_view_is_focused: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::View, bool>(view, "native_view_is_focused", false, [&](const auto& self) -> bool { return self->IsFocused(); });
 }
 
-void* native_view_get_native_object(native_view_t view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return nullptr;
-  }
-  return self->GetNativeObject();
-}
-
-void native_view_free(native_view_t view) {
-  // The table invalidates the handle itself, so releasing an unknown or
-  // already-released one is a no-op rather than a double free.
-  nativeapi::HandleTable::GetInstance().Release(view);
-}
-
-void native_view_list_free(native_view_list_t* list) {
-  if (!list || !list->views) {
-    return;
-  }
-  for (long i = 0; i < list->count; ++i) {
-    nativeapi::HandleTable::GetInstance().Release(list->views[i]);
-  }
-  delete[] list->views;
-  list->views = nullptr;
-  list->count = 0;
-}
-
-void native_view_list_release(native_view_list_t* list) {
-  if (!list) {
-    return;
-  }
-  delete[] list->views;
-  list->views = nullptr;
-  list->count = 0;
-}
+void* native_view_get_native_object(native_view_t view) { return nativeapi::capi::GetNativeObject<nativeapi::View>(view); }
+void native_view_free(native_view_t view) { nativeapi::capi::Release(view); }
+void native_view_list_free(native_view_list_t* list) { nativeapi::capi::FreeHandleList<native_view_list_t, native_view_t, &native_view_list_t::views>(list); }
+void native_view_list_release(native_view_list_t* list) { nativeapi::capi::ReleaseHandleList<native_view_list_t, native_view_t, &native_view_list_t::views>(list); }
 
 native_listener_id_t native_view_add_listener(native_view_t view, native_view_event_callback_t callback, void* user_data, native_release_user_data_t release_user_data) {
   auto holder = nativeapi::capi::UserData::Make(user_data, release_user_data);
-  if (!callback) {
-    return 0;
-  }
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return static_cast<native_listener_id_t>(self->AddListener<nativeapi::ViewEvent>(
-        [callback, holder](const nativeapi::ViewEvent& event) {
-          if (holder->revoked()) return;
-          native_view_event_t c_event = {};
-          struct EventGuard {
-            native_view_event_t* value;
-            ~EventGuard() { free_c_view_event(value); }
-          } guard{&c_event};
-          if (!to_c_view_event(event, &c_event)) {
-            return;
-          }
-          callback(&c_event, holder->get());
-        }));
-  } catch (...) {
-    return 0;
-  }
+  return self ? nativeapi::capi::AddSyncListener<nativeapi::ViewEvent, native_view_event_t, to_c_view_event, free_c_view_event>(*self, callback, std::move(holder)) : 0;
 }
 
 native_listener_id_t native_view_add_listener_async(native_view_t view, native_view_event_callback_t_async callback, void* user_data, native_release_user_data_t release_user_data) {
   auto holder = nativeapi::capi::UserData::Make(user_data, release_user_data);
-  if (!callback) return 0;
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return 0;
-  }
-  try {
-    auto registration = std::make_shared<nativeapi::capi::EventDeliveryRegistration>(holder);
-    return static_cast<native_listener_id_t>(nativeapi::detail::EventListenerDispatch::AddListener<nativeapi::ViewEvent>(*self,
-        [callback, registration](const nativeapi::ViewEvent& event) {
-          if (registration->context->holder->revoked()) return;
-          std::shared_ptr<nativeapi::EventRequest> request;
-          if (const auto* typed = dynamic_cast<const nativeapi::ViewKeyEvent*>(&event)) request = typed->GetRequest();
-          if (const auto* typed = dynamic_cast<const nativeapi::TextViewPasteRequestedEvent*>(&event)) request = typed->GetRequest();
-          auto vote = request && request->IsCancelable() ? request->Defer() : nullptr;
-          native_event_delivery_t delivery = 0;
-          try {
-            auto payload = std::shared_ptr<native_view_event_t>(new native_view_event_t{}, [](native_view_event_t* value) { free_c_view_event(value); delete value; });
-            if (!to_c_view_event(event, payload.get())) { if (request) request->Cancel(); return; }
-            auto* event_pointer = payload.get();
-            auto lease = std::make_shared<nativeapi::capi::EventDelivery>(registration->context, std::move(payload), std::move(vote));
-            delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-            callback(event_pointer, delivery, registration->context->holder->get());
-          } catch (...) {
-            if (request) request->Cancel();
-            if (delivery) native_event_delivery_complete(delivery, false);
-          }
-        }, registration->context->active));
-  } catch (...) {
-    return 0;
-  }
+  return self ? nativeapi::capi::AddAsyncListener<nativeapi::ViewEvent, native_view_event_t, to_c_view_event, free_c_view_event>(*self, callback, std::move(holder), [](const nativeapi::ViewEvent& event) -> std::shared_ptr<nativeapi::EventRequest> {
+    std::shared_ptr<nativeapi::EventRequest> request;
+    if (const auto* typed = dynamic_cast<const nativeapi::ViewKeyEvent*>(&event)) request = typed->GetRequest();
+    if (const auto* typed = dynamic_cast<const nativeapi::TextViewPasteRequestedEvent*>(&event)) request = typed->GetRequest();
+    return request;
+  }) : 0;
 }
 
 bool native_view_remove_listener(native_view_t view, native_listener_id_t listener_id) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->RemoveListener(static_cast<size_t>(listener_id));
-  } catch (...) {
-    return false;
-  }
+  return self ? nativeapi::capi::RemoveListener(*self, listener_id) : false;
 }
 
 native_label_t native_label_create(const char* text) {
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(
-        std::make_shared<nativeapi::Label>(std::string(text ? text : "")));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_create: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_create: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::Call<native_label_t>("native_label_create", 0, [&]() -> native_label_t { return nativeapi::capi::Insert(std::make_shared<nativeapi::Label>(std::string(text ? text : ""))); });
 }
 
 void native_label_set_text(native_label_t label, const char* text) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetText(std::string(text ? text : ""));
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_text: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_text: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Label>(label, "native_label_set_text", [&](const auto& self) { self->SetText(std::string(text ? text : "")); });
 }
 
 char* native_label_get_text(native_label_t label) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
-  if (!self) {
-    return nullptr;
-  }
-  try {
-    return to_c_str(self->GetText());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_text: unexpected exception: " << e.what());
-    return nullptr;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_text: unexpected exception");
-    return nullptr;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Label, char*>(label, "native_label_get_text", nullptr, [&](const auto& self) -> char* { return to_c_str(self->GetText()); });
 }
 
 void native_label_set_text_color(native_label_t label, native_color_t color) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::Label>(label, "native_label_set_text_color", [&](const auto& self) {
     nativeapi::Color color_cpp = {};
     if (!try_to_cpp_color(color, color_cpp)) {
         return;
     }
     self->SetTextColor(color_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_text_color: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_text_color: unexpected exception");
-    return;
-  }
+  });
 }
 
 native_color_t native_label_get_text_color(native_label_t label) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
-  if (!self) {
-    native_color_t result = {};
-    return result;
-  }
-  try {
-    const auto cpp_result = self->GetTextColor();
-    return to_c_color(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_text_color: unexpected exception: " << e.what());
-    native_color_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_text_color: unexpected exception");
-    native_color_t result = {};
-    return result;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Label, native_color_t>(label, "native_label_get_text_color", native_color_t{}, [&](const auto& self) -> native_color_t { return to_c_color(self->GetTextColor()); });
 }
 
 void native_label_set_font_size(native_label_t label, double size) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetFontSize(size);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_font_size: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_font_size: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Label>(label, "native_label_set_font_size", [&](const auto& self) { self->SetFontSize(size); });
 }
 
 double native_label_get_font_size(native_label_t label) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetFontSize();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_font_size: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_font_size: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Label, double>(label, "native_label_get_font_size", 0, [&](const auto& self) -> double { return self->GetFontSize(); });
 }
 
 void native_label_set_font_family(native_label_t label, const char* family) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::Label>(label, "native_label_set_font_family", [&](const auto& self) {
     std::optional<std::string> family_cpp;
     if (family) {
       family_cpp = std::string(family);
     }
     self->SetFontFamily(family_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_font_family: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_font_family: unexpected exception");
-    return;
-  }
+  });
 }
 
 char* native_label_get_font_family(native_label_t label) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
-  if (!self) {
-    return nullptr;
-  }
-  try {
-    const auto cpp_result = self->GetFontFamily();
-    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_font_family: unexpected exception: " << e.what());
-    return nullptr;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_font_family: unexpected exception");
-    return nullptr;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Label, char*>(label, "native_label_get_font_family", nullptr, [&](const auto& self) -> char* { return nativeapi::capi::OptionalToCStr(self->GetFontFamily()); });
 }
 
 void native_label_set_font_weight(native_label_t label, int weight) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetFontWeight(weight);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_font_weight: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_font_weight: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Label>(label, "native_label_set_font_weight", [&](const auto& self) { self->SetFontWeight(weight); });
 }
 
 int native_label_get_font_weight(native_label_t label) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetFontWeight();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_font_weight: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_font_weight: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Label, int>(label, "native_label_get_font_weight", 0, [&](const auto& self) -> int { return self->GetFontWeight(); });
 }
 
 void native_label_set_text_alignment(native_label_t label, native_text_alignment_t alignment) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetTextAlignment(to_cpp_text_alignment(alignment));
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_text_alignment: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_text_alignment: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Label>(label, "native_label_set_text_alignment", [&](const auto& self) { self->SetTextAlignment(to_cpp_text_alignment(alignment)); });
 }
 
 native_text_alignment_t native_label_get_text_alignment(native_label_t label) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
-  if (!self) {
-    return (native_text_alignment_t)NATIVE_TEXT_ALIGNMENT_START;
-  }
-  try {
-    return to_c_text_alignment(self->GetTextAlignment());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_text_alignment: unexpected exception: " << e.what());
-    return (native_text_alignment_t)NATIVE_TEXT_ALIGNMENT_START;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_text_alignment: unexpected exception");
-    return (native_text_alignment_t)NATIVE_TEXT_ALIGNMENT_START;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Label, native_text_alignment_t>(label, "native_label_get_text_alignment", static_cast<native_text_alignment_t>(NATIVE_TEXT_ALIGNMENT_START), [&](const auto& self) -> native_text_alignment_t { return to_c_text_alignment(self->GetTextAlignment()); });
 }
 
 void native_label_set_line_limit(native_label_t label, int limit) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetLineLimit(limit);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_line_limit: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_line_limit: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Label>(label, "native_label_set_line_limit", [&](const auto& self) { self->SetLineLimit(limit); });
 }
 
 int native_label_get_line_limit(native_label_t label) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetLineLimit();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_line_limit: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_line_limit: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Label, int>(label, "native_label_get_line_limit", 0, [&](const auto& self) -> int { return self->GetLineLimit(); });
 }
 
 void native_label_set_line_height(native_label_t label, double height) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetLineHeight(height);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_line_height: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_line_height: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Label>(label, "native_label_set_line_height", [&](const auto& self) { self->SetLineHeight(height); });
 }
 
 double native_label_get_line_height(native_label_t label) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetLineHeight();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_line_height: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_line_height: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Label, double>(label, "native_label_get_line_height", 0, [&](const auto& self) -> double { return self->GetLineHeight(); });
 }
 
 void native_label_set_line_spacing(native_label_t label, double spacing) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetLineSpacing(spacing);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_line_spacing: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_line_spacing: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Label>(label, "native_label_set_line_spacing", [&](const auto& self) { self->SetLineSpacing(spacing); });
 }
 
 double native_label_get_line_spacing(native_label_t label) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetLineSpacing();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_line_spacing: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_line_spacing: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Label, double>(label, "native_label_get_line_spacing", 0, [&](const auto& self) -> double { return self->GetLineSpacing(); });
 }
 
 void native_label_set_tracking(native_label_t label, double tracking) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetTracking(tracking);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_tracking: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_tracking: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Label>(label, "native_label_set_tracking", [&](const auto& self) { self->SetTracking(tracking); });
 }
 
 double native_label_get_tracking(native_label_t label) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetTracking();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_tracking: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_get_tracking: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Label, double>(label, "native_label_get_tracking", 0, [&](const auto& self) -> double { return self->GetTracking(); });
 }
 
 void native_label_set_text_runs(native_label_t label, const native_text_run_t* runs, size_t runs_count) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::Label>(label, "native_label_set_text_runs", [&](const auto& self) {
     if (runs_count > 0 && !runs) {
         return;
     }
@@ -1882,1161 +574,335 @@ void native_label_set_text_runs(native_label_t label, const native_text_run_t* r
       }
     }
     self->SetTextRuns(runs_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_text_runs: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_set_text_runs: unexpected exception");
-    return;
-  }
+  });
 }
 
 void native_label_clear_text_runs(native_label_t label) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Label>(label);
-  if (!self) {
-    return;
-  }
-  try {
-    self->ClearTextRuns();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_clear_text_runs: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_label_clear_text_runs: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Label>(label, "native_label_clear_text_runs", [&](const auto& self) { self->ClearTextRuns(); });
 }
 
-void native_label_free(native_label_t label) {
-  // The table invalidates the handle itself, so releasing an unknown or
-  // already-released one is a no-op rather than a double free.
-  nativeapi::HandleTable::GetInstance().Release(label);
-}
+void native_label_free(native_label_t label) { nativeapi::capi::Release(label); }
 
 native_button_t native_button_create(const char* text) {
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(
-        std::make_shared<nativeapi::Button>(std::string(text ? text : "")));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_button_create: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_button_create: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::Call<native_button_t>("native_button_create", 0, [&]() -> native_button_t { return nativeapi::capi::Insert(std::make_shared<nativeapi::Button>(std::string(text ? text : ""))); });
 }
 
 void native_button_set_text(native_button_t button, const char* text) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Button>(button);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetText(std::string(text ? text : ""));
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_button_set_text: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_button_set_text: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Button>(button, "native_button_set_text", [&](const auto& self) { self->SetText(std::string(text ? text : "")); });
 }
 
 char* native_button_get_text(native_button_t button) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Button>(button);
-  if (!self) {
-    return nullptr;
-  }
-  try {
-    return to_c_str(self->GetText());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_button_get_text: unexpected exception: " << e.what());
-    return nullptr;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_button_get_text: unexpected exception");
-    return nullptr;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Button, char*>(button, "native_button_get_text", nullptr, [&](const auto& self) -> char* { return to_c_str(self->GetText()); });
 }
 
 void native_button_set_font_size(native_button_t button, double size) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Button>(button);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetFontSize(size);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_button_set_font_size: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_button_set_font_size: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Button>(button, "native_button_set_font_size", [&](const auto& self) { self->SetFontSize(size); });
 }
 
 double native_button_get_font_size(native_button_t button) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Button>(button);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetFontSize();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_button_get_font_size: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_button_get_font_size: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Button, double>(button, "native_button_get_font_size", 0, [&](const auto& self) -> double { return self->GetFontSize(); });
 }
 
 void native_button_set_font_family(native_button_t button, const char* family) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Button>(button);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::Button>(button, "native_button_set_font_family", [&](const auto& self) {
     std::optional<std::string> family_cpp;
     if (family) {
       family_cpp = std::string(family);
     }
     self->SetFontFamily(family_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_button_set_font_family: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_button_set_font_family: unexpected exception");
-    return;
-  }
+  });
 }
 
 char* native_button_get_font_family(native_button_t button) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Button>(button);
-  if (!self) {
-    return nullptr;
-  }
-  try {
-    const auto cpp_result = self->GetFontFamily();
-    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_button_get_font_family: unexpected exception: " << e.what());
-    return nullptr;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_button_get_font_family: unexpected exception");
-    return nullptr;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Button, char*>(button, "native_button_get_font_family", nullptr, [&](const auto& self) -> char* { return nativeapi::capi::OptionalToCStr(self->GetFontFamily()); });
 }
 
 void native_button_set_font_weight(native_button_t button, int weight) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Button>(button);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetFontWeight(weight);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_button_set_font_weight: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_button_set_font_weight: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Button>(button, "native_button_set_font_weight", [&](const auto& self) { self->SetFontWeight(weight); });
 }
 
 int native_button_get_font_weight(native_button_t button) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Button>(button);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetFontWeight();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_button_get_font_weight: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_button_get_font_weight: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Button, int>(button, "native_button_get_font_weight", 0, [&](const auto& self) -> int { return self->GetFontWeight(); });
 }
 
-void native_button_free(native_button_t button) {
-  // The table invalidates the handle itself, so releasing an unknown or
-  // already-released one is a no-op rather than a double free.
-  nativeapi::HandleTable::GetInstance().Release(button);
-}
+void native_button_free(native_button_t button) { nativeapi::capi::Release(button); }
 
 native_text_field_t native_text_field_create(const char* text) {
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(
-        std::make_shared<nativeapi::TextField>(std::string(text ? text : "")));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_create: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_create: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::Call<native_text_field_t>("native_text_field_create", 0, [&]() -> native_text_field_t { return nativeapi::capi::Insert(std::make_shared<nativeapi::TextField>(std::string(text ? text : ""))); });
 }
 
 void native_text_field_set_text(native_text_field_t text_field, const char* text) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetText(std::string(text ? text : ""));
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_text: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_text: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::TextField>(text_field, "native_text_field_set_text", [&](const auto& self) { self->SetText(std::string(text ? text : "")); });
 }
 
 char* native_text_field_get_text(native_text_field_t text_field) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    return nullptr;
-  }
-  try {
-    return to_c_str(self->GetText());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_get_text: unexpected exception: " << e.what());
-    return nullptr;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_get_text: unexpected exception");
-    return nullptr;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextField, char*>(text_field, "native_text_field_get_text", nullptr, [&](const auto& self) -> char* { return to_c_str(self->GetText()); });
 }
 
 void native_text_field_set_text_color(native_text_field_t text_field, native_color_t color) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::TextField>(text_field, "native_text_field_set_text_color", [&](const auto& self) {
     nativeapi::Color color_cpp = {};
     if (!try_to_cpp_color(color, color_cpp)) {
         return;
     }
     self->SetTextColor(color_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_text_color: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_text_color: unexpected exception");
-    return;
-  }
+  });
 }
 
 native_color_t native_text_field_get_text_color(native_text_field_t text_field) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    native_color_t result = {};
-    return result;
-  }
-  try {
-    const auto cpp_result = self->GetTextColor();
-    return to_c_color(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_get_text_color: unexpected exception: " << e.what());
-    native_color_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_get_text_color: unexpected exception");
-    native_color_t result = {};
-    return result;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextField, native_color_t>(text_field, "native_text_field_get_text_color", native_color_t{}, [&](const auto& self) -> native_color_t { return to_c_color(self->GetTextColor()); });
 }
 
 void native_text_field_set_font_size(native_text_field_t text_field, double size) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetFontSize(size);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_font_size: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_font_size: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::TextField>(text_field, "native_text_field_set_font_size", [&](const auto& self) { self->SetFontSize(size); });
 }
 
 double native_text_field_get_font_size(native_text_field_t text_field) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetFontSize();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_get_font_size: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_get_font_size: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextField, double>(text_field, "native_text_field_get_font_size", 0, [&](const auto& self) -> double { return self->GetFontSize(); });
 }
 
 void native_text_field_set_font_family(native_text_field_t text_field, const char* family) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::TextField>(text_field, "native_text_field_set_font_family", [&](const auto& self) {
     std::optional<std::string> family_cpp;
     if (family) {
       family_cpp = std::string(family);
     }
     self->SetFontFamily(family_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_font_family: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_font_family: unexpected exception");
-    return;
-  }
+  });
 }
 
 char* native_text_field_get_font_family(native_text_field_t text_field) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    return nullptr;
-  }
-  try {
-    const auto cpp_result = self->GetFontFamily();
-    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_get_font_family: unexpected exception: " << e.what());
-    return nullptr;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_get_font_family: unexpected exception");
-    return nullptr;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextField, char*>(text_field, "native_text_field_get_font_family", nullptr, [&](const auto& self) -> char* { return nativeapi::capi::OptionalToCStr(self->GetFontFamily()); });
 }
 
 void native_text_field_set_font_weight(native_text_field_t text_field, int weight) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetFontWeight(weight);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_font_weight: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_font_weight: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::TextField>(text_field, "native_text_field_set_font_weight", [&](const auto& self) { self->SetFontWeight(weight); });
 }
 
 int native_text_field_get_font_weight(native_text_field_t text_field) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetFontWeight();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_get_font_weight: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_get_font_weight: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextField, int>(text_field, "native_text_field_get_font_weight", 0, [&](const auto& self) -> int { return self->GetFontWeight(); });
 }
 
 void native_text_field_set_text_alignment(native_text_field_t text_field, native_text_alignment_t alignment) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetTextAlignment(to_cpp_text_alignment(alignment));
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_text_alignment: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_text_alignment: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::TextField>(text_field, "native_text_field_set_text_alignment", [&](const auto& self) { self->SetTextAlignment(to_cpp_text_alignment(alignment)); });
 }
 
 native_text_alignment_t native_text_field_get_text_alignment(native_text_field_t text_field) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    return (native_text_alignment_t)NATIVE_TEXT_ALIGNMENT_START;
-  }
-  try {
-    return to_c_text_alignment(self->GetTextAlignment());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_get_text_alignment: unexpected exception: " << e.what());
-    return (native_text_alignment_t)NATIVE_TEXT_ALIGNMENT_START;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_get_text_alignment: unexpected exception");
-    return (native_text_alignment_t)NATIVE_TEXT_ALIGNMENT_START;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextField, native_text_alignment_t>(text_field, "native_text_field_get_text_alignment", static_cast<native_text_alignment_t>(NATIVE_TEXT_ALIGNMENT_START), [&](const auto& self) -> native_text_alignment_t { return to_c_text_alignment(self->GetTextAlignment()); });
 }
 
 void native_text_field_set_placeholder(native_text_field_t text_field, const char* placeholder) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::TextField>(text_field, "native_text_field_set_placeholder", [&](const auto& self) {
     std::optional<std::string> placeholder_cpp;
     if (placeholder) {
       placeholder_cpp = std::string(placeholder);
     }
     self->SetPlaceholder(placeholder_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_placeholder: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_placeholder: unexpected exception");
-    return;
-  }
+  });
 }
 
 char* native_text_field_get_placeholder(native_text_field_t text_field) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    return nullptr;
-  }
-  try {
-    const auto cpp_result = self->GetPlaceholder();
-    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_get_placeholder: unexpected exception: " << e.what());
-    return nullptr;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_get_placeholder: unexpected exception");
-    return nullptr;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextField, char*>(text_field, "native_text_field_get_placeholder", nullptr, [&](const auto& self) -> char* { return nativeapi::capi::OptionalToCStr(self->GetPlaceholder()); });
 }
 
 void native_text_field_set_editable(native_text_field_t text_field, bool is_editable) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetEditable(is_editable);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_editable: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_editable: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::TextField>(text_field, "native_text_field_set_editable", [&](const auto& self) { self->SetEditable(is_editable); });
 }
 
 bool native_text_field_is_editable(native_text_field_t text_field) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsEditable();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_is_editable: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_is_editable: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextField, bool>(text_field, "native_text_field_is_editable", false, [&](const auto& self) -> bool { return self->IsEditable(); });
 }
 
 void native_text_field_set_secure(native_text_field_t text_field, bool is_secure) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetSecure(is_secure);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_secure: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_secure: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::TextField>(text_field, "native_text_field_set_secure", [&](const auto& self) { self->SetSecure(is_secure); });
 }
 
 bool native_text_field_is_secure(native_text_field_t text_field) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsSecure();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_is_secure: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_is_secure: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextField, bool>(text_field, "native_text_field_is_secure", false, [&](const auto& self) -> bool { return self->IsSecure(); });
 }
 
 void native_text_field_set_multiline(native_text_field_t text_field, bool is_multiline) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetMultiline(is_multiline);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_multiline: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_multiline: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::TextField>(text_field, "native_text_field_set_multiline", [&](const auto& self) { self->SetMultiline(is_multiline); });
 }
 
 bool native_text_field_is_multiline(native_text_field_t text_field) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsMultiline();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_is_multiline: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_is_multiline: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextField, bool>(text_field, "native_text_field_is_multiline", false, [&](const auto& self) -> bool { return self->IsMultiline(); });
 }
 
 void native_text_field_set_bordered(native_text_field_t text_field, bool is_bordered) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetBordered(is_bordered);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_bordered: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_bordered: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::TextField>(text_field, "native_text_field_set_bordered", [&](const auto& self) { self->SetBordered(is_bordered); });
 }
 
 bool native_text_field_is_bordered(native_text_field_t text_field) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsBordered();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_is_bordered: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_is_bordered: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextField, bool>(text_field, "native_text_field_is_bordered", false, [&](const auto& self) -> bool { return self->IsBordered(); });
 }
 
 void native_text_field_set_selection(native_text_field_t text_field, native_text_range_t range) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::TextField>(text_field, "native_text_field_set_selection", [&](const auto& self) {
     nativeapi::TextRange range_cpp = {};
     if (!try_to_cpp_text_range(range, range_cpp)) {
         return;
     }
     self->SetSelection(range_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_selection: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_set_selection: unexpected exception");
-    return;
-  }
+  });
 }
 
 native_text_range_t native_text_field_get_selection(native_text_field_t text_field) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    native_text_range_t result = {};
-    return result;
-  }
-  try {
-    const auto cpp_result = self->GetSelection();
-    return to_c_text_range(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_get_selection: unexpected exception: " << e.what());
-    native_text_range_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_get_selection: unexpected exception");
-    native_text_range_t result = {};
-    return result;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextField, native_text_range_t>(text_field, "native_text_field_get_selection", native_text_range_t{}, [&](const auto& self) -> native_text_range_t { return to_c_text_range(self->GetSelection()); });
 }
 
 bool native_text_field_is_composing(native_text_field_t text_field) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextField>(text_field);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsComposing();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_is_composing: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_field_is_composing: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextField, bool>(text_field, "native_text_field_is_composing", false, [&](const auto& self) -> bool { return self->IsComposing(); });
 }
 
-void native_text_field_free(native_text_field_t text_field) {
-  // The table invalidates the handle itself, so releasing an unknown or
-  // already-released one is a no-op rather than a double free.
-  nativeapi::HandleTable::GetInstance().Release(text_field);
-}
+void native_text_field_free(native_text_field_t text_field) { nativeapi::capi::Release(text_field); }
 
 native_text_view_t native_text_view_create(const char* text) {
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(
-        std::make_shared<nativeapi::TextView>(std::string(text ? text : "")));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_create: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_create: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::Call<native_text_view_t>("native_text_view_create", 0, [&]() -> native_text_view_t { return nativeapi::capi::Insert(std::make_shared<nativeapi::TextView>(std::string(text ? text : ""))); });
 }
 
 void native_text_view_set_text(native_text_view_t text_view, const char* text) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetText(std::string(text ? text : ""));
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_text: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_text: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::TextView>(text_view, "native_text_view_set_text", [&](const auto& self) { self->SetText(std::string(text ? text : "")); });
 }
 
 char* native_text_view_get_text(native_text_view_t text_view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    return nullptr;
-  }
-  try {
-    return to_c_str(self->GetText());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_text: unexpected exception: " << e.what());
-    return nullptr;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_text: unexpected exception");
-    return nullptr;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextView, char*>(text_view, "native_text_view_get_text", nullptr, [&](const auto& self) -> char* { return to_c_str(self->GetText()); });
 }
 
 void native_text_view_set_editable(native_text_view_t text_view, bool is_editable) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetEditable(is_editable);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_editable: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_editable: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::TextView>(text_view, "native_text_view_set_editable", [&](const auto& self) { self->SetEditable(is_editable); });
 }
 
 bool native_text_view_is_editable(native_text_view_t text_view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsEditable();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_is_editable: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_is_editable: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextView, bool>(text_view, "native_text_view_is_editable", false, [&](const auto& self) -> bool { return self->IsEditable(); });
 }
 
 void native_text_view_set_selectable(native_text_view_t text_view, bool is_selectable) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetSelectable(is_selectable);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_selectable: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_selectable: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::TextView>(text_view, "native_text_view_set_selectable", [&](const auto& self) { self->SetSelectable(is_selectable); });
 }
 
 bool native_text_view_is_selectable(native_text_view_t text_view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsSelectable();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_is_selectable: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_is_selectable: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextView, bool>(text_view, "native_text_view_is_selectable", false, [&](const auto& self) -> bool { return self->IsSelectable(); });
 }
 
 void native_text_view_set_font_size(native_text_view_t text_view, double font_size) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetFontSize(font_size);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_font_size: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_font_size: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::TextView>(text_view, "native_text_view_set_font_size", [&](const auto& self) { self->SetFontSize(font_size); });
 }
 
 double native_text_view_get_font_size(native_text_view_t text_view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetFontSize();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_font_size: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_font_size: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextView, double>(text_view, "native_text_view_get_font_size", 0, [&](const auto& self) -> double { return self->GetFontSize(); });
 }
 
 void native_text_view_set_line_height(native_text_view_t text_view, double line_height) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetLineHeight(line_height);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_line_height: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_line_height: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::TextView>(text_view, "native_text_view_set_line_height", [&](const auto& self) { self->SetLineHeight(line_height); });
 }
 
 double native_text_view_get_line_height(native_text_view_t text_view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetLineHeight();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_line_height: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_line_height: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextView, double>(text_view, "native_text_view_get_line_height", 0, [&](const auto& self) -> double { return self->GetLineHeight(); });
 }
 
 void native_text_view_set_selection_color(native_text_view_t text_view, native_color_t selection_color) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::TextView>(text_view, "native_text_view_set_selection_color", [&](const auto& self) {
     nativeapi::Color selection_color_cpp = {};
     if (!try_to_cpp_color(selection_color, selection_color_cpp)) {
         return;
     }
     self->SetSelectionColor(selection_color_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_selection_color: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_selection_color: unexpected exception");
-    return;
-  }
+  });
 }
 
 native_color_t native_text_view_get_selection_color(native_text_view_t text_view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    native_color_t result = {};
-    return result;
-  }
-  try {
-    const auto cpp_result = self->GetSelectionColor();
-    return to_c_color(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_selection_color: unexpected exception: " << e.what());
-    native_color_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_selection_color: unexpected exception");
-    native_color_t result = {};
-    return result;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextView, native_color_t>(text_view, "native_text_view_get_selection_color", native_color_t{}, [&](const auto& self) -> native_color_t { return to_c_color(self->GetSelectionColor()); });
 }
 
 void native_text_view_set_placeholder(native_text_view_t text_view, const char* placeholder) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::TextView>(text_view, "native_text_view_set_placeholder", [&](const auto& self) {
     std::optional<std::string> placeholder_cpp;
     if (placeholder) {
       placeholder_cpp = std::string(placeholder);
     }
     self->SetPlaceholder(placeholder_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_placeholder: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_placeholder: unexpected exception");
-    return;
-  }
+  });
 }
 
 char* native_text_view_get_placeholder(native_text_view_t text_view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    return nullptr;
-  }
-  try {
-    const auto cpp_result = self->GetPlaceholder();
-    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_placeholder: unexpected exception: " << e.what());
-    return nullptr;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_placeholder: unexpected exception");
-    return nullptr;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextView, char*>(text_view, "native_text_view_get_placeholder", nullptr, [&](const auto& self) -> char* { return nativeapi::capi::OptionalToCStr(self->GetPlaceholder()); });
 }
 
 void native_text_view_set_placeholder_color(native_text_view_t text_view, native_color_t placeholder_color) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::TextView>(text_view, "native_text_view_set_placeholder_color", [&](const auto& self) {
     nativeapi::Color placeholder_color_cpp = {};
     if (!try_to_cpp_color(placeholder_color, placeholder_color_cpp)) {
         return;
     }
     self->SetPlaceholderColor(placeholder_color_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_placeholder_color: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_placeholder_color: unexpected exception");
-    return;
-  }
+  });
 }
 
 native_color_t native_text_view_get_placeholder_color(native_text_view_t text_view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    native_color_t result = {};
-    return result;
-  }
-  try {
-    const auto cpp_result = self->GetPlaceholderColor();
-    return to_c_color(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_placeholder_color: unexpected exception: " << e.what());
-    native_color_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_placeholder_color: unexpected exception");
-    native_color_t result = {};
-    return result;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextView, native_color_t>(text_view, "native_text_view_get_placeholder_color", native_color_t{}, [&](const auto& self) -> native_color_t { return to_c_color(self->GetPlaceholderColor()); });
 }
 
 void native_text_view_set_placeholder_wrapped(native_text_view_t text_view, bool is_placeholder_wrapped) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetPlaceholderWrapped(is_placeholder_wrapped);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_placeholder_wrapped: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_placeholder_wrapped: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::TextView>(text_view, "native_text_view_set_placeholder_wrapped", [&](const auto& self) { self->SetPlaceholderWrapped(is_placeholder_wrapped); });
 }
 
 bool native_text_view_is_placeholder_wrapped(native_text_view_t text_view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsPlaceholderWrapped();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_is_placeholder_wrapped: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_is_placeholder_wrapped: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextView, bool>(text_view, "native_text_view_is_placeholder_wrapped", false, [&](const auto& self) -> bool { return self->IsPlaceholderWrapped(); });
 }
 
 void native_text_view_set_submit_mode(native_text_view_t text_view, native_text_view_submit_mode_t submit_mode) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetSubmitMode(to_cpp_text_view_submit_mode(submit_mode));
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_submit_mode: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_submit_mode: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::TextView>(text_view, "native_text_view_set_submit_mode", [&](const auto& self) { self->SetSubmitMode(to_cpp_text_view_submit_mode(submit_mode)); });
 }
 
 native_text_view_submit_mode_t native_text_view_get_submit_mode(native_text_view_t text_view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    return (native_text_view_submit_mode_t)NATIVE_TEXT_VIEW_SUBMIT_MODE_NEWLINE;
-  }
-  try {
-    return to_c_text_view_submit_mode(self->GetSubmitMode());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_submit_mode: unexpected exception: " << e.what());
-    return (native_text_view_submit_mode_t)NATIVE_TEXT_VIEW_SUBMIT_MODE_NEWLINE;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_submit_mode: unexpected exception");
-    return (native_text_view_submit_mode_t)NATIVE_TEXT_VIEW_SUBMIT_MODE_NEWLINE;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextView, native_text_view_submit_mode_t>(text_view, "native_text_view_get_submit_mode", static_cast<native_text_view_submit_mode_t>(NATIVE_TEXT_VIEW_SUBMIT_MODE_NEWLINE), [&](const auto& self) -> native_text_view_submit_mode_t { return to_c_text_view_submit_mode(self->GetSubmitMode()); });
 }
 
 void native_text_view_set_accessibility_identifier(native_text_view_t text_view, const char* accessibility_identifier) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::TextView>(text_view, "native_text_view_set_accessibility_identifier", [&](const auto& self) {
     std::optional<std::string> accessibility_identifier_cpp;
     if (accessibility_identifier) {
       accessibility_identifier_cpp = std::string(accessibility_identifier);
     }
     self->SetAccessibilityIdentifier(accessibility_identifier_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_accessibility_identifier: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_set_accessibility_identifier: unexpected exception");
-    return;
-  }
+  });
 }
 
 char* native_text_view_get_accessibility_identifier(native_text_view_t text_view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    return nullptr;
-  }
-  try {
-    const auto cpp_result = self->GetAccessibilityIdentifier();
-    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_accessibility_identifier: unexpected exception: " << e.what());
-    return nullptr;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_accessibility_identifier: unexpected exception");
-    return nullptr;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextView, char*>(text_view, "native_text_view_get_accessibility_identifier", nullptr, [&](const auto& self) -> char* { return nativeapi::capi::OptionalToCStr(self->GetAccessibilityIdentifier()); });
 }
 
 bool native_text_view_is_composing(native_text_view_t text_view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsComposing();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_is_composing: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_is_composing: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextView, bool>(text_view, "native_text_view_is_composing", false, [&](const auto& self) -> bool { return self->IsComposing(); });
 }
 
 void native_text_view_select_all(native_text_view_t text_view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SelectAll();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_select_all: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_select_all: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::TextView>(text_view, "native_text_view_select_all", [&](const auto& self) { self->SelectAll(); });
 }
 
 double native_text_view_get_content_height(native_text_view_t text_view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::TextView>(text_view);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetContentHeight();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_content_height: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_content_height: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::TextView, double>(text_view, "native_text_view_get_content_height", 0, [&](const auto& self) -> double { return self->GetContentHeight(); });
 }
 
-void native_text_view_free(native_text_view_t text_view) {
-  // The table invalidates the handle itself, so releasing an unknown or
-  // already-released one is a no-op rather than a double free.
-  nativeapi::HandleTable::GetInstance().Release(text_view);
-}
+void native_text_view_free(native_text_view_t text_view) { nativeapi::capi::Release(text_view); }
 
 native_image_view_t native_image_view_create(void) {
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(
-        std::make_shared<nativeapi::ImageView>());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_image_view_create: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_image_view_create: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::Call<native_image_view_t>("native_image_view_create", 0, [&]() -> native_image_view_t { return nativeapi::capi::Insert(std::make_shared<nativeapi::ImageView>()); });
 }
 
 void native_image_view_set_image(native_image_view_t image_view, native_image_t image) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ImageView>(image_view);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::ImageView>(image_view, "native_image_view_set_image", [&](const auto& self) {
     auto image_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Image>(image);
     self->SetImage(image_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_image_view_set_image: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_image_view_set_image: unexpected exception");
-    return;
-  }
+  });
 }
 
 native_image_t native_image_view_get_image(native_image_view_t image_view) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ImageView>(image_view);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(self->GetImage());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_image_view_get_image: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_image_view_get_image: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ImageView, native_image_t>(image_view, "native_image_view_get_image", 0, [&](const auto& self) -> native_image_t { return nativeapi::capi::Insert(self->GetImage()); });
 }
 
-void native_image_view_free(native_image_view_t image_view) {
-  // The table invalidates the handle itself, so releasing an unknown or
-  // already-released one is a no-op rather than a double free.
-  nativeapi::HandleTable::GetInstance().Release(image_view);
-}
+void native_image_view_free(native_image_view_t image_view) { nativeapi::capi::Release(image_view); }
 
 bool to_c_view_event(const nativeapi::ViewEvent& event, native_view_event_t* out) {
   if (!out) {

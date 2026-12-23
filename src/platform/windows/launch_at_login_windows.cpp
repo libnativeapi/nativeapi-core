@@ -132,28 +132,24 @@ std::wstring QuoteArgWindows(const std::wstring& arg) {
   return result;
 }
 
-// Build full command line: "C:\Path To\app.exe" "arg1" "arg 2"
-std::wstring BuildCommandLine(const std::wstring& program, const std::vector<std::string>& args) {
-  std::wostringstream oss;
-  oss << QuoteArgWindows(program);
-  for (const auto& a : args) {
-    oss << L' ' << QuoteArgWindows(StringToWString(a));
-  }
-  return oss.str();
-}
-
 // Join arguments the way IShellLink wants them: one string, without the program.
 std::wstring BuildArgumentString(const std::vector<std::string>& args) {
-  std::wostringstream oss;
-  bool first = true;
-  for (const auto& a : args) {
-    if (!first) {
-      oss << L' ';
-    }
-    first = false;
-    oss << QuoteArgWindows(StringToWString(a));
+  std::wstring out;
+  for (size_t i = 0; i < args.size(); ++i) {
+    if (i > 0) out.push_back(L' ');
+    out += QuoteArgWindows(StringToWString(args[i]));
   }
-  return oss.str();
+  return out;
+}
+
+// Build full command line: "C:\Path To\app.exe" "arg1" "arg 2"
+std::wstring BuildCommandLine(const std::wstring& program, const std::vector<std::string>& args) {
+  std::wstring cmd = QuoteArgWindows(program);
+  if (std::wstring joined = BuildArgumentString(args); !joined.empty()) {
+    cmd.push_back(L' ');
+    cmd += joined;
+  }
+  return cmd;
 }
 
 // Whether this process runs from an MSIX/AppX package. A packaged app cannot use the Run
@@ -302,24 +298,32 @@ bool DeleteShortcut(const std::wstring& path) {
   return true;
 }
 
-bool OpenKey(const wchar_t* subkey, REGSAM access, bool create, HKEY& out) {
+struct ScopedRegKey {
+  HKEY key = nullptr;
+  ~ScopedRegKey() {
+    if (key) RegCloseKey(key);
+  }
+  ScopedRegKey() = default;
+  ScopedRegKey(const ScopedRegKey&) = delete;
+  ScopedRegKey& operator=(const ScopedRegKey&) = delete;
+};
+
+bool OpenKey(const wchar_t* subkey, REGSAM access, bool create, ScopedRegKey& out) {
   if (create) {
     DWORD disposition = 0;
     return RegCreateKeyExW(HKEY_CURRENT_USER, subkey, 0, nullptr, REG_OPTION_NON_VOLATILE, access,
-                           nullptr, &out, &disposition) == ERROR_SUCCESS;
+                           nullptr, &out.key, &disposition) == ERROR_SUCCESS;
   }
-  return RegOpenKeyExW(HKEY_CURRENT_USER, subkey, 0, access, &out) == ERROR_SUCCESS;
+  return RegOpenKeyExW(HKEY_CURRENT_USER, subkey, 0, access, &out.key) == ERROR_SUCCESS;
 }
 
 bool DeleteValue(const wchar_t* subkey, const std::wstring& name) {
-  HKEY key = nullptr;
-  LONG open_result = RegOpenKeyExW(HKEY_CURRENT_USER, subkey, 0, KEY_SET_VALUE, &key);
+  ScopedRegKey key;
+  LONG open_result = RegOpenKeyExW(HKEY_CURRENT_USER, subkey, 0, KEY_SET_VALUE, &key.key);
   if (open_result != ERROR_SUCCESS) {
-    // A key that is not there holds no value to delete.
     return open_result == ERROR_FILE_NOT_FOUND;
   }
-  LONG result = RegDeleteValueW(key, name.c_str());
-  RegCloseKey(key);
+  LONG result = RegDeleteValueW(key.key, name.c_str());
   return result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND;
 }
 
@@ -327,32 +331,22 @@ bool DeleteValue(const wchar_t* subkey, const std::wstring& name) {
 // off, an even first byte means approved, an odd one means the user disabled it in
 // Task Manager.
 bool IsStartupApproved(const std::wstring& name) {
-  HKEY key = nullptr;
-  if (!OpenKey(kStartupApprovedKey, KEY_READ, false, key)) {
-    return true;
-  }
+  ScopedRegKey key;
+  if (!OpenKey(kStartupApprovedKey, KEY_READ, false, key)) return true;
   BYTE value[kStartupApprovedValueSize] = {0};
   DWORD size = sizeof(value);
   DWORD type = 0;
-  LONG result = RegQueryValueExW(key, name.c_str(), nullptr, &type, value, &size);
-  RegCloseKey(key);
-  if (result != ERROR_SUCCESS || size == 0) {
-    return true;
-  }
-  return (value[0] % 2) == 0;
+  LONG result = RegQueryValueExW(key.key, name.c_str(), nullptr, &type, value, &size);
+  return result != ERROR_SUCCESS || size == 0 || (value[0] % 2) == 0;
 }
 
 // Clears the "disabled in Task Manager" flag, so that enabling really enables.
 bool SetStartupApproved(const std::wstring& name) {
-  HKEY key = nullptr;
-  if (!OpenKey(kStartupApprovedKey, KEY_SET_VALUE | KEY_WRITE, true, key)) {
-    return false;
-  }
-  BYTE value[kStartupApprovedValueSize] = {0};
-  value[0] = kStartupApproved;
-  LONG result = RegSetValueExW(key, name.c_str(), 0, REG_BINARY, value, sizeof(value));
-  RegCloseKey(key);
-  return result == ERROR_SUCCESS;
+  ScopedRegKey key;
+  if (!OpenKey(kStartupApprovedKey, KEY_SET_VALUE | KEY_WRITE, true, key)) return false;
+  BYTE value[kStartupApprovedValueSize] = {kStartupApproved};
+  return RegSetValueExW(key.key, name.c_str(), 0, REG_BINARY, value, sizeof(value)) ==
+         ERROR_SUCCESS;
 }
 
 }  // namespace
@@ -361,100 +355,67 @@ class LaunchAtLogin::Impl {
  public:
   static bool IsSupported() { return true; }
 
-  Impl()
-      : id_(DetectDefaultId()),
-        display_name_(DetectDefaultDisplayName()),
-        program_path_(DetectDefaultProgramPath()) {}
-
-  explicit Impl(const std::string& id)
-      : id_(id),
-        display_name_(DetectDefaultDisplayName()),
-        program_path_(DetectDefaultProgramPath()) {}
-
+  Impl() : Impl(DetectDefaultId(), DetectDefaultDisplayName()) {}
+  explicit Impl(const std::string& id) : Impl(id, DetectDefaultDisplayName()) {}
   Impl(const std::string& id, const std::string& display_name)
       : id_(id), display_name_(display_name), program_path_(DetectDefaultProgramPath()) {}
 
-  ~Impl() = default;
-
   std::string GetId() const { return id_; }
-
   std::string GetDisplayName() const { return display_name_; }
-
-  bool SetDisplayName(const std::string& display_name) {
-    display_name_ = display_name;
-    return true;
-  }
-
+  bool SetDisplayName(const std::string& display_name) { display_name_ = display_name; return true; }
   bool SetProgram(const std::string& executable_path, const std::vector<std::string>& arguments) {
     program_path_ = executable_path;
     arguments_ = arguments;
     return true;
   }
-
   std::string GetExecutablePath() const { return program_path_; }
-
   std::vector<std::string> GetArguments() const { return arguments_; }
 
   bool Enable() {
     if (program_path_.empty()) {
       program_path_ = DetectDefaultProgramPath();
-      if (program_path_.empty()) {
-        return false;
-      }
+      if (program_path_.empty()) return false;
     }
     const std::wstring program = StringToWString(program_path_);
-
     if (IsPackagedApp()) {
       return WriteShortcut(ShortcutPath(id_), program, BuildArgumentString(arguments_),
                            StringToWString(display_name_));
     }
 
-    HKEY key = nullptr;
+    ScopedRegKey key;
     if (!OpenKey(kRunKey, KEY_SET_VALUE | KEY_WRITE, true, key)) {
       NATIVEAPI_LOG_ERROR("LaunchAtLogin", "Failed to open Run registry key");
       return false;
     }
     const std::wstring command = BuildCommandLine(program, arguments_);
     const std::wstring name = StringToWString(id_);
-    LONG result = RegSetValueExW(key, name.c_str(), 0, REG_SZ,
+    LONG result = RegSetValueExW(key.key, name.c_str(), 0, REG_SZ,
                                  reinterpret_cast<const BYTE*>(command.c_str()),
                                  static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
-    RegCloseKey(key);
     if (result != ERROR_SUCCESS) {
       NATIVEAPI_LOG_ERROR("LaunchAtLogin", "RegSetValueExW failed, error=" << result);
       return false;
     }
-    // An entry the user switched off in Task Manager stays off until this is cleared.
     SetStartupApproved(name);
     return true;
   }
 
   bool Disable() {
-    if (IsPackagedApp()) {
-      return DeleteShortcut(ShortcutPath(id_));
-    }
+    if (IsPackagedApp()) return DeleteShortcut(ShortcutPath(id_));
     const std::wstring name = StringToWString(id_);
-    bool removed = DeleteValue(kRunKey, name);
+    const bool removed = DeleteValue(kRunKey, name);
     DeleteValue(kStartupApprovedKey, name);
     return removed;
   }
 
   bool IsEnabled() const {
-    if (IsPackagedApp()) {
-      return FileExists(ShortcutPath(id_));
-    }
-
-    HKEY key = nullptr;
-    if (!OpenKey(kRunKey, KEY_READ, false, key)) {
-      return false;
-    }
+    if (IsPackagedApp()) return FileExists(ShortcutPath(id_));
+    ScopedRegKey key;
+    if (!OpenKey(kRunKey, KEY_READ, false, key)) return false;
     const std::wstring name = StringToWString(id_);
-    LONG result = RegQueryValueExW(key, name.c_str(), nullptr, nullptr, nullptr, nullptr);
-    RegCloseKey(key);
-    if (result != ERROR_SUCCESS) {
-      return false;
-    }
-    return IsStartupApproved(name);
+    return RegQueryValueExW(key.key, name.c_str(), nullptr, nullptr, nullptr, nullptr) ==
+               ERROR_SUCCESS &&
+           IsStartupApproved(name);
   }
 
  private:

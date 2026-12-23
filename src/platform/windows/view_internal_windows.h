@@ -119,23 +119,6 @@ struct View::Impl::Platform {
   /// Tooltip control for this view, created on the first SetTooltip.
   HWND tooltip_hwnd = nullptr;
 
-  // Text controls remember what "default" was so a zero-alpha colour or a
-  // zero size can restore it.
-  Color text_color{0, 0, 0, 0};
-  double font_size = 0.0;
-  std::optional<std::string> font_family;
-  int font_weight = 0;
-  int line_limit = 0;
-  double line_height = 0.0;
-  double line_spacing = 0.0;
-  double tracking = 0.0;
-  std::vector<TextRun> text_runs;
-  TextAlignment text_alignment = TextAlignment::Start;
-  std::optional<std::string> placeholder;
-  bool editable = true;
-  bool secure = false;
-  bool multiline = false;
-  bool bordered = true;
   bool has_acc_name = false;
   /// Set around a programmatic WM_SETTEXT so EN_CHANGE does not become a
   /// TextFieldChangedEvent.
@@ -145,8 +128,7 @@ struct View::Impl::Platform {
   bool ime_composing = false;
   bool multiline_cue_drawn = false;
 
-  // ImageView: the image and the bitmap rendered from it at the frame size.
-  std::shared_ptr<Image> image;
+  // ImageView: the bitmap rendered from `impl->image` at the frame size.
   HBITMAP bitmap = nullptr;
 
   /// Registers the colour handler, and the command handler while listening,

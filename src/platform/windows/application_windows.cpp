@@ -201,6 +201,18 @@ class Application::Impl {
     return true;
   }
 
+  template <typename RunFn>
+  int RunWithLifecycle(RunFn&& run_fn) {
+    // Run() is on the main thread by definition: prime the dispatcher here, so
+    // a Quit() from a worker thread has a window to post to.
+    (void)IsMainThread();
+    app_->running_ = true;
+    const int result = run_fn();
+    app_->running_ = false;
+    app_->Emit<ApplicationExitingEvent>(result);
+    return result;
+  }
+
   int Run() {
     MSG msg = {};
     ApplicationMessages messages;
@@ -274,32 +286,7 @@ class Application::Impl {
     window->Show();
     window->Focus();
 
-    // Start the message loop
-    MSG msg = {};
-    ApplicationMessages messages;
-    int exit_code = 0;
-
-    while (true) {
-      // Get message from the message queue
-      BOOL result = messages.Next(&msg);
-
-      if (result == -1) {
-        // Error occurred
-        NATIVEAPI_LOG_ERROR("Application", "GetMessage failed, error=" << GetLastError());
-        exit_code = -1;
-        break;
-      } else if (result == 0) {
-        // WM_QUIT received
-        exit_code = static_cast<int>(msg.wParam);
-        break;
-      } else {
-        // Translate and dispatch the message
-        TranslateMessage(&msg);
-        DispatchMessage(&msg);
-      }
-    }
-
-    return exit_code;
+    return Run();
   }
 
   void Quit(int exit_code) {
@@ -474,16 +461,7 @@ class Application::Impl {
   }
 
   Brightness GetSystemBrightness() const {
-    DWORD value = 1;
-    DWORD size = sizeof(value);
-    LSTATUS status = RegGetValueW(
-        HKEY_CURRENT_USER,
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-        L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &value, &size);
-    if (status == ERROR_SUCCESS && value == 0) {
-      return Brightness::Dark;
-    }
-    return Brightness::Light;
+    return SystemPrefersDark() ? Brightness::Dark : Brightness::Light;
   }
 
   void StartEventMonitoring() {
@@ -595,38 +573,23 @@ class Application::Impl {
       self->app_->Emit<ApplicationSystemShutdownEvent>(reason);
       return DefWindowProcW(hwnd, msg, wp, lp);
     } else if (self && msg == WM_WTSSESSION_CHANGE) {
+      static constexpr std::pair<WPARAM, SystemSessionChangeReason> kReasons[] = {
+          {WTS_CONSOLE_CONNECT, SystemSessionChangeReason::ConsoleConnect},
+          {WTS_CONSOLE_DISCONNECT, SystemSessionChangeReason::ConsoleDisconnect},
+          {WTS_REMOTE_CONNECT, SystemSessionChangeReason::RemoteConnect},
+          {WTS_REMOTE_DISCONNECT, SystemSessionChangeReason::RemoteDisconnect},
+          {WTS_SESSION_LOGON, SystemSessionChangeReason::SessionLogon},
+          {WTS_SESSION_LOGOFF, SystemSessionChangeReason::SessionLogoff},
+          {WTS_SESSION_LOCK, SystemSessionChangeReason::SessionLock},
+          {WTS_SESSION_UNLOCK, SystemSessionChangeReason::SessionUnlock},
+          {WTS_SESSION_REMOTE_CONTROL, SystemSessionChangeReason::RemoteControl},
+      };
       SystemSessionChangeReason reason = SystemSessionChangeReason::Unknown;
-      switch (wp) {
-        case WTS_CONSOLE_CONNECT:
-          reason = SystemSessionChangeReason::ConsoleConnect;
+      for (const auto& [code, mapped] : kReasons) {
+        if (wp == code) {
+          reason = mapped;
           break;
-        case WTS_CONSOLE_DISCONNECT:
-          reason = SystemSessionChangeReason::ConsoleDisconnect;
-          break;
-        case WTS_REMOTE_CONNECT:
-          reason = SystemSessionChangeReason::RemoteConnect;
-          break;
-        case WTS_REMOTE_DISCONNECT:
-          reason = SystemSessionChangeReason::RemoteDisconnect;
-          break;
-        case WTS_SESSION_LOGON:
-          reason = SystemSessionChangeReason::SessionLogon;
-          break;
-        case WTS_SESSION_LOGOFF:
-          reason = SystemSessionChangeReason::SessionLogoff;
-          break;
-        case WTS_SESSION_LOCK:
-          reason = SystemSessionChangeReason::SessionLock;
-          break;
-        case WTS_SESSION_UNLOCK:
-          reason = SystemSessionChangeReason::SessionUnlock;
-          break;
-        case WTS_SESSION_REMOTE_CONTROL:
-          reason = SystemSessionChangeReason::RemoteControl;
-          break;
-        default:
-          reason = SystemSessionChangeReason::Unknown;
-          break;
+        }
       }
       self->app_->Emit<ApplicationSystemSessionChangedEvent>(reason, static_cast<int>(lp));
       return 0;
@@ -751,40 +714,16 @@ Application::~Application() {
 }
 
 int Application::Run() {
-  // Run() is on the main thread by definition: prime the dispatcher here, so
-  // a Quit() from a worker thread has a window to post to.
-  (void)IsMainThread();
-  running_ = true;
-
-  // Start the platform-specific main event loop
-  int result = pimpl_->Run();
-
-  running_ = false;
-
-  // Emit exit event
-  Emit<ApplicationExitingEvent>(result);
-
-  return result;
+  return pimpl_->RunWithLifecycle([this] { return pimpl_->Run(); });
 }
 
 int Application::Run(std::shared_ptr<Window> window) {
   if (!window) {
-    return -1;  // Invalid window
+    return -1;
   }
-
-  // See Run() above.
-  (void)IsMainThread();
-  running_ = true;
-
-  // Start the platform-specific main event loop with window
-  int result = pimpl_->Run(window);
-
-  running_ = false;
-
-  // Emit exit event
-  Emit<ApplicationExitingEvent>(result);
-
-  return result;
+  return pimpl_->RunWithLifecycle([this, window = std::move(window)] {
+    return pimpl_->Run(window);
+  });
 }
 
 void Application::Quit(int exit_code) {
@@ -887,30 +826,28 @@ std::vector<std::shared_ptr<Window>> Application::GetAllWindows() const {
   return window_manager.GetAll();
 }
 
-void Application::StartEventListening() {
-  auto update = CreateGuardedCallback<>(std::function<void()>([this] {
-    if (pimpl_ && GetTotalListenerCount() > 0) {
-      pimpl_->StartEventMonitoring();
-    }
-  }));
+static void ScheduleMonitoringSync(Application* app, bool start, std::function<void()> fn) {
   if (IsMainThread()) {
-    update();
+    fn();
   } else {
-    (void)RunOnMainThread(std::move(update));
+    (void)RunOnMainThread(std::move(fn));
   }
+  (void)app;
+  (void)start;
+}
+
+void Application::StartEventListening() {
+  ScheduleMonitoringSync(
+      this, true, CreateGuardedCallback<>(std::function<void()>([this] {
+        if (pimpl_ && GetTotalListenerCount() > 0) pimpl_->StartEventMonitoring();
+      })));
 }
 
 void Application::StopEventListening() {
-  auto update = CreateGuardedCallback<>(std::function<void()>([this] {
-    if (pimpl_ && GetTotalListenerCount() == 0) {
-      pimpl_->StopEventMonitoring();
-    }
-  }));
-  if (IsMainThread()) {
-    update();
-  } else {
-    (void)RunOnMainThread(std::move(update));
-  }
+  ScheduleMonitoringSync(
+      this, false, CreateGuardedCallback<>(std::function<void()>([this] {
+        if (pimpl_ && GetTotalListenerCount() == 0) pimpl_->StopEventMonitoring();
+      })));
 }
 
 }  // namespace nativeapi

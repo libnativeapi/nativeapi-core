@@ -42,28 +42,23 @@ HWND CreateControl(const wchar_t* class_name, DWORD style, DWORD ex_style) {
                          host, nullptr, GetModuleHandleW(nullptr), nullptr);
 }
 
-DWORD StaticAlignmentStyle(TextAlignment alignment) {
-  switch (alignment) {
-    case TextAlignment::Center:
-      return SS_CENTER;
-    case TextAlignment::End:
-      return SS_RIGHT;
-    case TextAlignment::Start:
-    default:
-      return SS_LEFT;
+DWORD AlignmentStyle(TextAlignment alignment, DWORD start, DWORD center, DWORD end) {
+  return alignment == TextAlignment::Center ? center : (alignment == TextAlignment::End ? end : start);
+}
+
+void InvalidateLabelHwnd(ViewInternal::Impl& impl) {
+  if (!impl.platform->hwnd) return;
+  if (impl.background_color.a == 0) {
+    InvalidateOpaqueAncestor(impl.platform->hwnd);
+  } else {
+    InvalidateRect(impl.platform->hwnd, nullptr, TRUE);
   }
 }
 
-DWORD EditAlignmentStyle(TextAlignment alignment) {
-  switch (alignment) {
-    case TextAlignment::Center:
-      return ES_CENTER;
-    case TextAlignment::End:
-      return ES_RIGHT;
-    case TextAlignment::Start:
-    default:
-      return ES_LEFT;
-  }
+void RefreshLabel(ViewInternal::Impl& impl) {
+  impl.platform->UpdateLabelPaintSubclass();
+  InvalidateLabelHwnd(impl);
+  impl.InvalidateIntrinsicSize();
 }
 
 HWND CreateLabelHwnd(const std::string& text) {
@@ -91,7 +86,7 @@ HWND CreateEditHwnd(TextAlignment alignment,
                     bool secure,
                     bool editable,
                     bool bordered) {
-  DWORD style = WS_TABSTOP | EditAlignmentStyle(alignment);
+  DWORD style = WS_TABSTOP | AlignmentStyle(alignment, ES_LEFT, ES_CENTER, ES_RIGHT);
   if (bordered) {
     style |= WS_BORDER;
   }
@@ -134,79 +129,81 @@ void SetCueBanner(HWND hwnd, const std::optional<std::string>& placeholder) {
   SendMessageW(hwnd, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(text.c_str()));
 }
 
-// The text properties shared by Label and TextField.
-
-void SetControlTextColor(ViewInternal::Impl& impl, Color color) {
-  if (impl.platform->text_color.ToRGBA() == color.ToRGBA()) {
-    return;
-  }
-  impl.platform->text_color = color;
-  NATIVEAPI_VIEW_XAML(impl, SetTextColor(color))
-  if (impl.platform->hwnd) {
-    // Picked up by the next WM_CTLCOLOR* on the parent. Transparent STATIC
-    // labels must invalidate their nearest opaque ancestor so old pixels clear.
-    if (impl.platform->kind == ViewKind::Label && impl.background_color.a == 0) {
-      InvalidateOpaqueAncestor(impl.platform->hwnd);
-    } else {
-      InvalidateRect(impl.platform->hwnd, nullptr, TRUE);
-    }
-  }
-}
-
-void SetControlFontSize(ViewInternal::Impl& impl, double size) {
-  const double clamped = size < 0 ? 0 : size;
-  if (impl.platform->font_size == clamped) {
-    return;
-  }
-  impl.platform->font_size = clamped;
-  NATIVEAPI_VIEW_XAML(impl, SetFontSize(impl.platform->font_size))
-  impl.platform->ApplyFont();
-  impl.InvalidateIntrinsicSize();
-}
-
-void SetControlFontFamily(ViewInternal::Impl& impl, const std::optional<std::string>& family) {
-  if (impl.platform->font_family == family) {
-    return;
-  }
-  impl.platform->font_family = family;
-  NATIVEAPI_VIEW_XAML(impl, SetFontFamily(impl.platform->font_family))
-  impl.platform->ApplyFont();
-  impl.InvalidateIntrinsicSize();
-}
-
-void SetControlFontWeight(ViewInternal::Impl& impl, int weight) {
-  const int clamped = weight <= 0 ? 0 : (std::clamp)(weight, 100, 900);
-  if (impl.platform->font_weight == clamped) {
-    return;
-  }
-  impl.platform->font_weight = clamped;
-  NATIVEAPI_VIEW_XAML(impl, SetFontWeight(impl.platform->font_weight))
-  impl.platform->ApplyFont();
-  impl.InvalidateIntrinsicSize();
-}
-
 /// EDIT styles other than ES_PASSWORD and ES_READONLY are fixed at creation:
 /// build a new control from the recorded state and swap it in.
 void RebuildEdit(ViewInternal::Impl& impl) {
   auto& platform = *impl.platform;
   HWND old = platform.hwnd;
-  if (!old) {
-    return;
-  }
-  HWND replacement = CreateEditHwnd(platform.text_alignment, platform.multiline, platform.secure,
-                                    platform.editable, platform.bordered);
-  if (!replacement) {
-    return;
-  }
+  if (!old) return;
+  HWND replacement =
+      CreateEditHwnd(impl.text_alignment, impl.multiline, impl.secure, impl.editable, impl.bordered);
+  if (!replacement) return;
   // Under the host still: its EN_CHANGE reaches no handler.
   SetWindowTextUtf8(replacement, WindowTextUtf8(old));
-  if (platform.placeholder && !platform.multiline) {
-    SetCueBanner(replacement, platform.placeholder);
+  if (impl.placeholder && !impl.multiline) {
+    SetCueBanner(replacement, impl.placeholder);
   }
   platform.ReplaceHwnd(replacement);
 }
 
 }  // namespace
+
+// ---------------------------------------------------------------------------
+// Shared control platform seam
+// ---------------------------------------------------------------------------
+
+void View::Impl::ApplyNativeTextColor() {
+  NATIVEAPI_VIEW_XAML(*this, SetTextColor(text_color))
+  if (!platform->hwnd) return;
+  if (platform->kind == ViewKind::Label && background_color.a == 0) {
+    InvalidateOpaqueAncestor(platform->hwnd);
+  } else {
+    InvalidateRect(platform->hwnd, nullptr, TRUE);
+  }
+}
+
+void View::Impl::ApplyNativeFont() {
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  if (platform && platform->xaml) {
+    platform->xaml->SetFontSize(font_size);
+    platform->xaml->SetFontFamily(font_family);
+    platform->xaml->SetFontWeight(font_weight);
+    return;
+  }
+#endif
+  platform->ApplyFont();
+}
+
+void View::Impl::ApplyNativeTextAlignment() {
+  NATIVEAPI_VIEW_XAML(*this, SetTextAlignment(text_alignment))
+  if (platform->kind == ViewKind::Label) {
+    HWND hwnd = platform->hwnd;
+    if (!hwnd) return;
+    // SS_LEFT / SS_CENTER / SS_RIGHT live in the type bits; the rest stays.
+    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    SetWindowLongPtrW(
+        hwnd, GWL_STYLE,
+        (style & ~static_cast<LONG_PTR>(SS_TYPEMASK)) |
+            static_cast<LONG_PTR>(AlignmentStyle(text_alignment, SS_LEFT, SS_CENTER, SS_RIGHT)));
+    InvalidateLabelHwnd(*this);
+  } else if (platform->kind == ViewKind::TextField) {
+    RebuildEdit(*this);
+  }
+}
+
+void View::Impl::ApplyNativeLabelTypography(double) {
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  if (platform && platform->xaml) {
+    platform->xaml->SetLineLimit(line_limit);
+    platform->xaml->SetLineHeight(line_height);
+    platform->xaml->SetLineSpacing(line_spacing);
+    platform->xaml->SetTracking(tracking);
+    return;
+  }
+#endif
+  platform->UpdateLabelPaintSubclass();
+  InvalidateLabelHwnd(*this);
+}
 
 // ---------------------------------------------------------------------------
 // Label
@@ -216,22 +213,12 @@ Label::Label(const std::string& text)
     : View(AdoptFor(ViewKind::Label, text, [&] { return CreateLabelHwnd(text); })) {}
 
 void Label::SetText(const std::string& text) {
-  const bool had_runs = !pimpl_->platform->text_runs.empty();
-  pimpl_->platform->text_runs.clear();
+  const bool had_runs = !pimpl_->text_runs.empty();
+  pimpl_->text_runs.clear();
   NATIVEAPI_VIEW_XAML(*pimpl_, SetText(text))
-  if (!had_runs && pimpl_->platform->hwnd && WindowTextUtf8(pimpl_->platform->hwnd) == text) {
-    return;
-  }
+  if (!had_runs && pimpl_->platform->hwnd && WindowTextUtf8(pimpl_->platform->hwnd) == text) return;
   SetWindowTextUtf8(pimpl_->platform->hwnd, text);
-  pimpl_->platform->UpdateLabelPaintSubclass();
-  if (pimpl_->platform->hwnd) {
-    if (pimpl_->background_color.a == 0) {
-      InvalidateOpaqueAncestor(pimpl_->platform->hwnd);
-    } else {
-      InvalidateRect(pimpl_->platform->hwnd, nullptr, TRUE);
-    }
-  }
-  pimpl_->InvalidateIntrinsicSize();
+  RefreshLabel(*pimpl_);
 }
 
 std::string Label::GetText() const {
@@ -239,172 +226,19 @@ std::string Label::GetText() const {
   return WindowTextUtf8(pimpl_->platform->hwnd);
 }
 
-void Label::SetTextColor(Color color) {
-  SetControlTextColor(*pimpl_, color);
-}
-
-Color Label::GetTextColor() const {
-  return pimpl_->platform->text_color;
-}
-
-void Label::SetFontSize(double size) {
-  SetControlFontSize(*pimpl_, size);
-}
-
-double Label::GetFontSize() const {
-  return pimpl_->platform->font_size;
-}
-
-void Label::SetFontFamily(const std::optional<std::string>& family) {
-  SetControlFontFamily(*pimpl_, family);
-}
-
-std::optional<std::string> Label::GetFontFamily() const {
-  return pimpl_->platform->font_family;
-}
-
-void Label::SetFontWeight(int weight) {
-  SetControlFontWeight(*pimpl_, weight);
-}
-
-int Label::GetFontWeight() const {
-  return pimpl_->platform->font_weight;
-}
-
-void Label::SetTextAlignment(TextAlignment alignment) {
-  if (pimpl_->platform->text_alignment == alignment) {
-    return;
-  }
-  pimpl_->platform->text_alignment = alignment;
-  NATIVEAPI_VIEW_XAML(*pimpl_, SetTextAlignment(alignment))
-  HWND hwnd = pimpl_->platform->hwnd;
-  if (!hwnd) {
-    return;
-  }
-  // SS_LEFT / SS_CENTER / SS_RIGHT live in the type bits; the rest stays.
-  const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-  SetWindowLongPtrW(hwnd, GWL_STYLE,
-                    (style & ~static_cast<LONG_PTR>(SS_TYPEMASK)) |
-                        static_cast<LONG_PTR>(StaticAlignmentStyle(alignment)));
-  if (pimpl_->background_color.a == 0) {
-    InvalidateOpaqueAncestor(hwnd);
-  } else {
-    InvalidateRect(hwnd, nullptr, TRUE);
-  }
-}
-
-TextAlignment Label::GetTextAlignment() const {
-  return pimpl_->platform->text_alignment;
-}
-
-void Label::SetLineLimit(int limit) {
-  const int normalized = limit > 0 ? limit : 0;
-  if (pimpl_->platform->line_limit == normalized) {
-    return;
-  }
-  pimpl_->platform->line_limit = normalized;
-  NATIVEAPI_VIEW_XAML(*pimpl_, SetLineLimit(normalized))
-  pimpl_->platform->UpdateLabelPaintSubclass();
-  if (pimpl_->platform->hwnd) {
-    if (pimpl_->background_color.a == 0) {
-      InvalidateOpaqueAncestor(pimpl_->platform->hwnd);
-    } else {
-      InvalidateRect(pimpl_->platform->hwnd, nullptr, TRUE);
-    }
-  }
-  pimpl_->InvalidateIntrinsicSize();
-}
-
-int Label::GetLineLimit() const {
-  return pimpl_->platform->line_limit;
-}
-
-void Label::SetLineHeight(double height) {
-  if (!std::isfinite(height) || height < 0.0 || pimpl_->platform->line_height == height) {
-    return;
-  }
-  pimpl_->platform->line_height = height;
-  NATIVEAPI_VIEW_XAML(*pimpl_, SetLineHeight(height))
-  pimpl_->InvalidateIntrinsicSize();
-}
-
-double Label::GetLineHeight() const {
-  return pimpl_->platform->line_height;
-}
-
-void Label::SetLineSpacing(double spacing) {
-  if (!std::isfinite(spacing) || pimpl_->platform->line_spacing == spacing) {
-    return;
-  }
-  pimpl_->platform->line_spacing = spacing;
-  NATIVEAPI_VIEW_XAML(*pimpl_, SetLineSpacing(spacing))
-  pimpl_->platform->UpdateLabelPaintSubclass();
-  if (pimpl_->platform->hwnd) {
-    if (pimpl_->background_color.a == 0) {
-      InvalidateOpaqueAncestor(pimpl_->platform->hwnd);
-    } else {
-      InvalidateRect(pimpl_->platform->hwnd, nullptr, TRUE);
-    }
-  }
-  pimpl_->InvalidateIntrinsicSize();
-}
-
-double Label::GetLineSpacing() const {
-  return pimpl_->platform->line_spacing;
-}
-
-void Label::SetTracking(double tracking) {
-  if (!std::isfinite(tracking) || pimpl_->platform->tracking == tracking) {
-    return;
-  }
-  pimpl_->platform->tracking = tracking;
-  NATIVEAPI_VIEW_XAML(*pimpl_, SetTracking(tracking))
-  pimpl_->platform->UpdateLabelPaintSubclass();
-  if (pimpl_->platform->hwnd) {
-    if (pimpl_->background_color.a == 0) {
-      InvalidateOpaqueAncestor(pimpl_->platform->hwnd);
-    } else {
-      InvalidateRect(pimpl_->platform->hwnd, nullptr, TRUE);
-    }
-  }
-  pimpl_->InvalidateIntrinsicSize();
-}
-
-double Label::GetTracking() const {
-  return pimpl_->platform->tracking;
-}
-
 void Label::SetTextRuns(const std::vector<TextRun>& runs) {
-  pimpl_->platform->text_runs = runs;
+  pimpl_->text_runs = runs;
   NATIVEAPI_VIEW_XAML(*pimpl_, SetTextRuns(runs))
   std::string combined;
-  for (const auto& run : runs) {
-    combined += run.text;
-  }
+  for (const auto& run : runs) combined += run.text;
   SetWindowTextUtf8(pimpl_->platform->hwnd, combined);
-  pimpl_->platform->UpdateLabelPaintSubclass();
-  if (pimpl_->platform->hwnd) {
-    if (pimpl_->background_color.a == 0) {
-      InvalidateOpaqueAncestor(pimpl_->platform->hwnd);
-    } else {
-      InvalidateRect(pimpl_->platform->hwnd, nullptr, TRUE);
-    }
-  }
-  pimpl_->InvalidateIntrinsicSize();
+  RefreshLabel(*pimpl_);
 }
 
 void Label::ClearTextRuns() {
-  pimpl_->platform->text_runs.clear();
+  pimpl_->text_runs.clear();
   NATIVEAPI_VIEW_XAML(*pimpl_, ClearTextRuns())
-  pimpl_->platform->UpdateLabelPaintSubclass();
-  if (pimpl_->platform->hwnd) {
-    if (pimpl_->background_color.a == 0) {
-      InvalidateOpaqueAncestor(pimpl_->platform->hwnd);
-    } else {
-      InvalidateRect(pimpl_->platform->hwnd, nullptr, TRUE);
-    }
-  }
-  pimpl_->InvalidateIntrinsicSize();
+  RefreshLabel(*pimpl_);
 }
 
 // ---------------------------------------------------------------------------
@@ -416,9 +250,7 @@ Button::Button(const std::string& text)
 
 void Button::SetText(const std::string& text) {
   NATIVEAPI_VIEW_XAML(*pimpl_, SetText(text))
-  if (pimpl_->platform->hwnd && WindowTextUtf8(pimpl_->platform->hwnd) == text) {
-    return;
-  }
+  if (pimpl_->platform->hwnd && WindowTextUtf8(pimpl_->platform->hwnd) == text) return;
   SetWindowTextUtf8(pimpl_->platform->hwnd, text);
   pimpl_->InvalidateIntrinsicSize();
 }
@@ -426,30 +258,6 @@ void Button::SetText(const std::string& text) {
 std::string Button::GetText() const {
   NATIVEAPI_VIEW_XAML(*pimpl_, GetText())
   return WindowTextUtf8(pimpl_->platform->hwnd);
-}
-
-void Button::SetFontSize(double size) {
-  SetControlFontSize(*pimpl_, size);
-}
-
-double Button::GetFontSize() const {
-  return pimpl_->platform->font_size;
-}
-
-void Button::SetFontFamily(const std::optional<std::string>& family) {
-  SetControlFontFamily(*pimpl_, family);
-}
-
-std::optional<std::string> Button::GetFontFamily() const {
-  return pimpl_->platform->font_family;
-}
-
-void Button::SetFontWeight(int weight) {
-  SetControlFontWeight(*pimpl_, weight);
-}
-
-int Button::GetFontWeight() const {
-  return pimpl_->platform->font_weight;
 }
 
 // ---------------------------------------------------------------------------
@@ -463,7 +271,7 @@ TextView::TextView(const std::string& text)
   pimpl_->editor = std::make_shared<TextEditor>(pimpl_.get());
   auto* editor = pimpl_->editor.get();
   auto& platform = *pimpl_->platform;
-  platform.multiline = true;
+  pimpl_->multiline = true;
 #ifdef NATIVEAPI_ENABLE_WINUI3
   if (platform.xaml) {
     platform.xaml->InstallEditor(*editor);
@@ -498,10 +306,10 @@ TextView::TextView(const std::string& text)
     const double lines = static_cast<double>(SendMessageW(hwnd, EM_GETLINECOUNT, 0, 0));
     return lines * metrics.tmHeight / ScaleFor(hwnd);
   };
-  editor->apply = [editor, hwnd, &platform] {
-    platform.editable = editor->editable;
-    platform.placeholder = editor->placeholder;
-    SetControlFontSize(*editor->impl, editor->font_size);
+  editor->apply = [editor, hwnd] {
+    editor->impl->editable = editor->editable;
+    editor->impl->placeholder = editor->placeholder;
+    editor->impl->SetControlFontSize(editor->font_size);
     SendMessageW(hwnd, EM_SETREADONLY, !editor->editable, 0);
     InvalidateRect(hwnd, nullptr, TRUE);
   };
@@ -513,19 +321,14 @@ TextField::TextField(const std::string& text)
     : View(AdoptFor(ViewKind::TextField, text, [] {
         return CreateEditHwnd(TextAlignment::Start, false, false, true, true);
       })) {
-  if (!text.empty() && GetBackend() == ViewBackend::Native) {
-    SetText(text);
-  }
+  if (!text.empty() && GetBackend() == ViewBackend::Native) SetText(text);
 }
 
 void TextField::SetText(const std::string& text) {
   NATIVEAPI_VIEW_XAML(*pimpl_, SetText(text))
   auto& platform = *pimpl_->platform;
-  if (!platform.hwnd || WindowTextUtf8(platform.hwnd) == text) {
-    return;
-  }
-  DWORD sel_start = 0;
-  DWORD sel_end = 0;
+  if (!platform.hwnd || WindowTextUtf8(platform.hwnd) == text) return;
+  DWORD sel_start = 0, sel_end = 0;
   SendMessageW(platform.hwnd, EM_GETSEL, reinterpret_cast<WPARAM>(&sel_start),
                reinterpret_cast<LPARAM>(&sel_end));
   // WM_SETTEXT raises EN_CHANGE too; it is not user input.
@@ -542,139 +345,53 @@ std::string TextField::GetText() const {
   return WindowTextUtf8(pimpl_->platform->hwnd);
 }
 
-void TextField::SetTextColor(Color color) {
-  SetControlTextColor(*pimpl_, color);
-}
-
-Color TextField::GetTextColor() const {
-  return pimpl_->platform->text_color;
-}
-
-void TextField::SetFontSize(double size) {
-  SetControlFontSize(*pimpl_, size);
-}
-
-double TextField::GetFontSize() const {
-  return pimpl_->platform->font_size;
-}
-
-void TextField::SetFontFamily(const std::optional<std::string>& family) {
-  SetControlFontFamily(*pimpl_, family);
-}
-
-std::optional<std::string> TextField::GetFontFamily() const {
-  return pimpl_->platform->font_family;
-}
-
-void TextField::SetFontWeight(int weight) {
-  SetControlFontWeight(*pimpl_, weight);
-}
-
-int TextField::GetFontWeight() const {
-  return pimpl_->platform->font_weight;
-}
-
-void TextField::SetTextAlignment(TextAlignment alignment) {
-  auto& platform = *pimpl_->platform;
-  if (platform.text_alignment == alignment) {
-    return;
-  }
-  platform.text_alignment = alignment;
-  NATIVEAPI_VIEW_XAML(*pimpl_, SetTextAlignment(alignment))
-  RebuildEdit(*pimpl_);
-}
-
-TextAlignment TextField::GetTextAlignment() const {
-  return pimpl_->platform->text_alignment;
-}
-
 void TextField::SetPlaceholder(const std::optional<std::string>& placeholder) {
-  if (pimpl_->platform->placeholder == placeholder) {
-    return;
-  }
-  pimpl_->platform->placeholder = placeholder;
+  if (pimpl_->placeholder == placeholder) return;
+  pimpl_->placeholder = placeholder;
   NATIVEAPI_VIEW_XAML(*pimpl_, SetPlaceholder(placeholder))
-  if (pimpl_->platform->multiline) {
-    if (pimpl_->platform->hwnd) {
-      InvalidateRect(pimpl_->platform->hwnd, nullptr, TRUE);
-    }
+  if (pimpl_->multiline) {
+    if (pimpl_->platform->hwnd) InvalidateRect(pimpl_->platform->hwnd, nullptr, TRUE);
   } else {
     SetCueBanner(pimpl_->platform->hwnd, placeholder);
   }
 }
 
-std::optional<std::string> TextField::GetPlaceholder() const {
-  return pimpl_->platform->placeholder;
-}
-
 void TextField::SetEditable(bool is_editable) {
-  auto& platform = *pimpl_->platform;
-  if (platform.editable == is_editable) {
-    return;
-  }
-  platform.editable = is_editable;
+  if (pimpl_->editable == is_editable) return;
+  pimpl_->editable = is_editable;
   NATIVEAPI_VIEW_XAML(*pimpl_, SetEditable(is_editable))
-  if (!platform.hwnd) {
-    return;
-  }
-  SendMessageW(platform.hwnd, EM_SETREADONLY, is_editable ? FALSE : TRUE, 0);
-  InvalidateRect(platform.hwnd, nullptr, TRUE);  // the background follows
-}
-
-bool TextField::IsEditable() const {
-  return pimpl_->platform->editable;
+  if (!pimpl_->platform->hwnd) return;
+  SendMessageW(pimpl_->platform->hwnd, EM_SETREADONLY, is_editable ? FALSE : TRUE, 0);
+  InvalidateRect(pimpl_->platform->hwnd, nullptr, TRUE);  // the background follows
 }
 
 void TextField::SetSecure(bool is_secure) {
-  auto& platform = *pimpl_->platform;
-  if (platform.secure == is_secure) {
-    return;
-  }
-  platform.secure = is_secure;
+  if (pimpl_->secure == is_secure) return;
+  pimpl_->secure = is_secure;
   NATIVEAPI_VIEW_XAML(*pimpl_, SetSecure(is_secure))
-  if (!platform.hwnd) {
-    return;
-  }
+  if (!pimpl_->platform->hwnd) return;
   // Toggles ES_PASSWORD in place; U+25CF is the system's password glyph.
-  SendMessageW(platform.hwnd, EM_SETPASSWORDCHAR, is_secure ? 0x25CF : 0, 0);
-  InvalidateRect(platform.hwnd, nullptr, TRUE);
-}
-
-bool TextField::IsSecure() const {
-  return pimpl_->platform->secure;
+  SendMessageW(pimpl_->platform->hwnd, EM_SETPASSWORDCHAR, is_secure ? 0x25CF : 0, 0);
+  InvalidateRect(pimpl_->platform->hwnd, nullptr, TRUE);
 }
 
 void TextField::SetMultiline(bool is_multiline) {
-  auto& platform = *pimpl_->platform;
-  if (platform.multiline == is_multiline) {
-    return;
-  }
-  platform.multiline = is_multiline;
+  if (pimpl_->multiline == is_multiline) return;
+  pimpl_->multiline = is_multiline;
   NATIVEAPI_VIEW_XAML(*pimpl_, SetMultiline(is_multiline))
   RebuildEdit(*pimpl_);
   pimpl_->InvalidateIntrinsicSize();
 }
 
-bool TextField::IsMultiline() const {
-  return pimpl_->platform->multiline;
-}
-
 void TextField::SetBordered(bool is_bordered) {
-  auto& platform = *pimpl_->platform;
-  if (platform.bordered == is_bordered) {
-    return;
-  }
-  platform.bordered = is_bordered;
+  if (pimpl_->bordered == is_bordered) return;
+  pimpl_->bordered = is_bordered;
   NATIVEAPI_VIEW_XAML(*pimpl_, SetBordered(is_bordered))
   // Win32 EDIT latches WS_BORDER into its internal border flag during
   // WM_NCCREATE and clears WS_BORDER from GWL_STYLE, painting a 1px
   // COLOR_WINDOWFRAME outline in WM_PAINT until the control is recreated.
   RebuildEdit(*pimpl_);
   pimpl_->InvalidateIntrinsicSize();
-}
-
-bool TextField::IsBordered() const {
-  return pimpl_->platform->bordered;
 }
 
 void TextField::SetSelection(TextRange range) {
@@ -744,14 +461,10 @@ ImageView::ImageView()
     : View(AdoptFor(ViewKind::ImageView, "", [] { return CreateImageViewHwnd(); })) {}
 
 void ImageView::SetImage(std::shared_ptr<Image> image) {
-  pimpl_->platform->image = std::move(image);
-  NATIVEAPI_VIEW_XAML(*pimpl_, SetImage(pimpl_->platform->image))
+  pimpl_->image = std::move(image);
+  NATIVEAPI_VIEW_XAML(*pimpl_, SetImage(pimpl_->image))
   pimpl_->platform->RenderImage();
   pimpl_->InvalidateIntrinsicSize();
-}
-
-std::shared_ptr<Image> ImageView::GetImage() const {
-  return pimpl_->platform->image;
 }
 
 }  // namespace nativeapi

@@ -50,6 +50,25 @@ TaskbarThumbnailButtonId TaskbarThumbnailButton::GetId() const {
   return pimpl_->id;
 }
 
+namespace {
+template <typename Impl, typename Field>
+Field GetButtonField(Impl& impl, Field Impl::* m) {
+  std::lock_guard<std::mutex> lock(impl.mutex);
+  return impl.*m;
+}
+
+template <typename Impl>
+void SetButtonFlag(Impl& impl, bool Impl::* m, bool value) {
+  {
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    if (impl.*m == value)
+      return;
+    impl.*m = value;
+  }
+  impl.NotifyChanged();
+}
+}  // namespace
+
 void TaskbarThumbnailButton::SetIcon(std::shared_ptr<Image> icon) {
   {
     std::lock_guard<std::mutex> lock(pimpl_->mutex);
@@ -59,8 +78,7 @@ void TaskbarThumbnailButton::SetIcon(std::shared_ptr<Image> icon) {
 }
 
 std::shared_ptr<Image> TaskbarThumbnailButton::GetIcon() const {
-  std::lock_guard<std::mutex> lock(pimpl_->mutex);
-  return pimpl_->icon;
+  return GetButtonField(*pimpl_, &Impl::icon);
 }
 
 void TaskbarThumbnailButton::SetTooltip(const std::string& tooltip) {
@@ -72,88 +90,38 @@ void TaskbarThumbnailButton::SetTooltip(const std::string& tooltip) {
 }
 
 std::string TaskbarThumbnailButton::GetTooltip() const {
-  std::lock_guard<std::mutex> lock(pimpl_->mutex);
-  return pimpl_->tooltip;
+  return GetButtonField(*pimpl_, &Impl::tooltip);
 }
 
 void TaskbarThumbnailButton::SetEnabled(bool is_enabled) {
-  {
-    std::lock_guard<std::mutex> lock(pimpl_->mutex);
-    if (pimpl_->enabled == is_enabled) {
-      return;
-    }
-    pimpl_->enabled = is_enabled;
-  }
-  pimpl_->NotifyChanged();
+  SetButtonFlag(*pimpl_, &Impl::enabled, is_enabled);
 }
-
 bool TaskbarThumbnailButton::IsEnabled() const {
-  std::lock_guard<std::mutex> lock(pimpl_->mutex);
-  return pimpl_->enabled;
+  return GetButtonField(*pimpl_, &Impl::enabled);
 }
-
 void TaskbarThumbnailButton::SetVisible(bool is_visible) {
-  {
-    std::lock_guard<std::mutex> lock(pimpl_->mutex);
-    if (pimpl_->visible == is_visible) {
-      return;
-    }
-    pimpl_->visible = is_visible;
-  }
-  pimpl_->NotifyChanged();
+  SetButtonFlag(*pimpl_, &Impl::visible, is_visible);
 }
-
 bool TaskbarThumbnailButton::IsVisible() const {
-  std::lock_guard<std::mutex> lock(pimpl_->mutex);
-  return pimpl_->visible;
+  return GetButtonField(*pimpl_, &Impl::visible);
 }
-
 void TaskbarThumbnailButton::SetInteractive(bool is_interactive) {
-  {
-    std::lock_guard<std::mutex> lock(pimpl_->mutex);
-    if (pimpl_->interactive == is_interactive) {
-      return;
-    }
-    pimpl_->interactive = is_interactive;
-  }
-  pimpl_->NotifyChanged();
+  SetButtonFlag(*pimpl_, &Impl::interactive, is_interactive);
 }
-
 bool TaskbarThumbnailButton::IsInteractive() const {
-  std::lock_guard<std::mutex> lock(pimpl_->mutex);
-  return pimpl_->interactive;
+  return GetButtonField(*pimpl_, &Impl::interactive);
 }
-
 void TaskbarThumbnailButton::SetHasBackground(bool has_background) {
-  {
-    std::lock_guard<std::mutex> lock(pimpl_->mutex);
-    if (pimpl_->has_background == has_background) {
-      return;
-    }
-    pimpl_->has_background = has_background;
-  }
-  pimpl_->NotifyChanged();
+  SetButtonFlag(*pimpl_, &Impl::has_background, has_background);
 }
-
 bool TaskbarThumbnailButton::HasBackground() const {
-  std::lock_guard<std::mutex> lock(pimpl_->mutex);
-  return pimpl_->has_background;
+  return GetButtonField(*pimpl_, &Impl::has_background);
 }
-
 void TaskbarThumbnailButton::SetDismissOnClick(bool is_dismiss_on_click) {
-  {
-    std::lock_guard<std::mutex> lock(pimpl_->mutex);
-    if (pimpl_->dismiss_on_click == is_dismiss_on_click) {
-      return;
-    }
-    pimpl_->dismiss_on_click = is_dismiss_on_click;
-  }
-  pimpl_->NotifyChanged();
+  SetButtonFlag(*pimpl_, &Impl::dismiss_on_click, is_dismiss_on_click);
 }
-
 bool TaskbarThumbnailButton::IsDismissOnClick() const {
-  std::lock_guard<std::mutex> lock(pimpl_->mutex);
-  return pimpl_->dismiss_on_click;
+  return GetButtonField(*pimpl_, &Impl::dismiss_on_click);
 }
 
 // ---------------------------------------------------------------------------

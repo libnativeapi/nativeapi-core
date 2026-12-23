@@ -432,9 +432,8 @@ LRESULT CALLBACK ImageWindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
                     impl->background_color.b));
                 g.FillRectangle(&bg_brush, 0, 0, width, height);
               }
-              auto* source = impl->platform->image
-                                 ? static_cast<Gdiplus::Bitmap*>(
-                                       impl->platform->image->GetNativeObject())
+              auto* source = impl->image
+                                 ? static_cast<Gdiplus::Bitmap*>(impl->image->GetNativeObject())
                                  : nullptr;
               if (source) {
                 const double iw = source->GetWidth();
@@ -474,40 +473,28 @@ LRESULT CALLBACK ImageWindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
   return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
-void EnsureImageClass() {
-  static bool registered = false;
-  if (registered) {
-    return;
-  }
+void EnsureSimpleWindowClass(const wchar_t* class_name, WNDPROC proc, bool& registered) {
+  if (registered) return;
   WNDCLASSEXW wc = {};
   wc.cbSize = sizeof(wc);
   wc.style = CS_HREDRAW | CS_VREDRAW;
-  wc.lpfnWndProc = ImageWindowProc;
+  wc.lpfnWndProc = proc;
   wc.hInstance = GetModuleHandleW(nullptr);
-  wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
-  wc.hbrBackground = nullptr;
-  wc.lpszClassName = kViewImageClass;
+  wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));  // IDC_ARROW
+  wc.lpszClassName = class_name;
   if (RegisterClassExW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
     registered = true;
   }
 }
 
+void EnsureImageClass() {
+  static bool registered = false;
+  EnsureSimpleWindowClass(kViewImageClass, ImageWindowProc, registered);
+}
+
 void EnsureContainerClass() {
   static bool registered = false;
-  if (registered) {
-    return;
-  }
-  WNDCLASSEXW wc = {};
-  wc.cbSize = sizeof(wc);
-  wc.style = CS_HREDRAW | CS_VREDRAW;
-  wc.lpfnWndProc = ContainerWindowProc;
-  wc.hInstance = GetModuleHandleW(nullptr);
-  wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));  // IDC_ARROW, whatever UNICODE says
-  wc.hbrBackground = nullptr;  // WM_ERASEBKGND paints the stored colour
-  wc.lpszClassName = kViewContainerClass;
-  if (RegisterClassExW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
-    registered = true;
-  }
+  EnsureSimpleWindowClass(kViewContainerClass, ContainerWindowProc, registered);
 }
 
 /// Measures `text` with `font` the way a STATIC draws it: every line, no
@@ -564,7 +551,7 @@ std::wstring WindowTextWide(HWND hwnd) {
 /// keeps its newline (ES_WANTRETURN).
 void PaintMultilineCue(ViewInternal::Impl& impl, HWND hwnd) {
   auto& platform = *impl.platform;
-  if (!platform.placeholder || platform.placeholder->empty()) {
+  if (!impl.placeholder || impl.placeholder->empty()) {
     return;
   }
   RECT rect = {};
@@ -580,14 +567,13 @@ void PaintMultilineCue(ViewInternal::Impl& impl, HWND hwnd) {
   if (impl.background_color.a != 0) {
     background = ToColorRef(impl.background_color);
   } else {
-    background =
-        GetSysColor(platform.editable && IsWindowEnabled(hwnd) ? COLOR_WINDOW : COLOR_3DFACE);
+    background = GetSysColor(impl.editable && IsWindowEnabled(hwnd) ? COLOR_WINDOW : COLOR_3DFACE);
   }
   COLORREF cue;
-  if (platform.text_color.a != 0 || impl.background_color.a != 0) {
+  if (impl.text_color.a != 0 || impl.background_color.a != 0) {
     const COLORREF text =
-        platform.text_color.a != 0
-            ? ToColorRef(platform.text_color)
+        impl.text_color.a != 0
+            ? ToColorRef(impl.text_color)
             : GetSysColor(IsWindowEnabled(hwnd) ? COLOR_WINDOWTEXT : COLOR_GRAYTEXT);
     auto blend = [](BYTE fg, BYTE bg) -> BYTE {
       return static_cast<BYTE>((static_cast<int>(fg) * 122 + static_cast<int>(bg) * 133 + 127) /
@@ -621,7 +607,7 @@ void PaintMultilineCue(ViewInternal::Impl& impl, HWND hwnd) {
   UINT format = DT_TOP | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX;
   if (impl.editor && !impl.editor->placeholder_wrapped)
     format = DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
-  switch (platform.text_alignment) {
+  switch (impl.text_alignment) {
     case TextAlignment::Center:
       format |= DT_CENTER;
       break;
@@ -633,7 +619,7 @@ void PaintMultilineCue(ViewInternal::Impl& impl, HWND hwnd) {
       format |= DT_LEFT;
       break;
   }
-  const std::wstring wide = StringToWString(*platform.placeholder);
+  const std::wstring wide = StringToWString(*impl.placeholder);
   DrawTextW(hdc, wide.c_str(), static_cast<int>(wide.size()), &rect, format);
   RestoreDC(hdc, saved);
   if (focused) {
@@ -708,15 +694,14 @@ LRESULT CALLBACK EditSubclassProc(HWND hwnd,
         (editor->suppress_return && (wparam == L'\r' || wparam == L'\n')))) return 0;
   }
   auto has_empty_cue = [](ViewInternal::Impl* target, HWND control) {
-    return target && target->platform && target->platform->hwnd == control &&
-           !target->platform->multiline && target->platform->placeholder &&
-           !target->platform->placeholder->empty() && GetWindowTextLengthW(control) == 0;
+    return target && target->platform && target->platform->hwnd == control && !target->multiline &&
+           target->placeholder && !target->placeholder->empty() &&
+           GetWindowTextLengthW(control) == 0;
   };
   auto has_multiline_cue = [](ViewInternal::Impl* target, HWND control) {
-    return target && target->platform && target->platform->hwnd == control &&
-           target->platform->multiline && !target->platform->ime_composing &&
-           target->platform->placeholder && !target->platform->placeholder->empty() &&
-           GetWindowTextLengthW(control) == 0;
+    return target && target->platform && target->platform->hwnd == control && target->multiline &&
+           !target->platform->ime_composing && target->placeholder &&
+           !target->placeholder->empty() && GetWindowTextLengthW(control) == 0;
   };
   switch (msg) {
     case WM_IME_STARTCOMPOSITION:
@@ -762,7 +747,7 @@ LRESULT CALLBACK EditSubclassProc(HWND hwnd,
       return painted;
     }
     case WM_KEYDOWN:
-      if (wparam == VK_RETURN && impl && impl->platform && !impl->platform->multiline) {
+      if (wparam == VK_RETURN && impl && impl->platform && !impl->multiline) {
         if (impl->platform->listening) {
           impl->Emit(TextFieldSubmittedEvent(impl->id));
         }
@@ -771,7 +756,7 @@ LRESULT CALLBACK EditSubclassProc(HWND hwnd,
       }
       break;
     case WM_CHAR:
-      if (wparam == L'\r' && impl && impl->platform && !impl->platform->multiline) {
+      if (wparam == L'\r' && impl && impl->platform && !impl->multiline) {
         return 0;
       }
       break;
@@ -864,13 +849,15 @@ struct GdiResourceCache {
   HDC mem_dc = nullptr;
   std::unordered_map<GdiFontKey, HFONT, GdiFontKeyHash> fonts;
 
-  ~GdiResourceCache() {
+  void ClearFonts() {
     for (auto& [k, f] : fonts) {
-      if (f) {
-        DeleteObject(f);
-      }
+      if (f) DeleteObject(f);
     }
     fonts.clear();
+  }
+
+  ~GdiResourceCache() {
+    ClearFonts();
     if (mem_dc) {
       DeleteDC(mem_dc);
       mem_dc = nullptr;
@@ -878,30 +865,17 @@ struct GdiResourceCache {
   }
 
   HDC GetMemoryDc() {
-    if (!mem_dc) {
-      mem_dc = CreateCompatibleDC(nullptr);
-    }
+    if (!mem_dc) mem_dc = CreateCompatibleDC(nullptr);
     return mem_dc;
   }
 
   HFONT GetOrCreateFont(const LOGFONTW& lf) {
     GdiFontKey key{lf.lfHeight, lf.lfWeight, lf.lfItalic, lf.lfUnderline, lf.lfStrikeOut,
                    std::wstring(lf.lfFaceName)};
-    if (auto it = fonts.find(key); it != fonts.end()) {
-      return it->second;
-    }
+    if (auto it = fonts.find(key); it != fonts.end()) return it->second;
     HFONT created = CreateFontIndirectW(&lf);
-    if (!created) {
-      return nullptr;
-    }
-    if (fonts.size() >= kMaxFonts) {
-      for (auto& [k, f] : fonts) {
-        if (f) {
-          DeleteObject(f);
-        }
-      }
-      fonts.clear();
-    }
+    if (!created) return nullptr;
+    if (fonts.size() >= kMaxFonts) ClearFonts();
     fonts.emplace(std::move(key), created);
     return created;
   }
@@ -1025,51 +999,35 @@ COLORREF ResolveEffectiveBackground(HWND hwnd, bool include_self) {
       if (parent && !non_overlapping_parent) {
         const auto& parent_cache = GetOrBuildParentBgCache(parent, bg_gen);
         if (!parent_cache.bg_children.empty() && ensure_target_pt()) {
+          auto check_sibling = [&](HWND sib) -> bool {
+            if ((GetWindowLongPtrW(sib, GWL_STYLE) & WS_VISIBLE) == 0) return false;
+            const auto stored =
+                reinterpret_cast<uintptr_t>(GetPropW(sib, kViewBackgroundProperty));
+            if (!stored) return false;
+            RECT sib_rc = {};
+            return GetWindowRect(sib, &sib_rc) && PtInRect(&sib_rc, target_pt) &&
+                   push_layer(stored);
+          };
           auto z_it = parent_cache.child_z.find(ancestor);
           bool hit_opaque = false;
           if (z_it != parent_cache.child_z.end()) {
             const int my_z = z_it->second;
             for (const auto& [sib, sib_z] : parent_cache.bg_children) {
-              if (sib_z <= my_z || !IsWindow(sib) ||
-                  (GetWindowLongPtrW(sib, GWL_STYLE) & WS_VISIBLE) == 0) {
-                continue;
-              }
-              const auto stored =
-                  reinterpret_cast<uintptr_t>(GetPropW(sib, kViewBackgroundProperty));
-              if (!stored) {
-                continue;
-              }
-              RECT sib_rc = {};
-              if (GetWindowRect(sib, &sib_rc) && PtInRect(&sib_rc, target_pt)) {
-                if (push_layer(stored)) {
-                  hit_opaque = true;
-                  break;
-                }
+              if (sib_z > my_z && IsWindow(sib) && check_sibling(sib)) {
+                hit_opaque = true;
+                break;
               }
             }
           } else {
             for (HWND sib = GetWindow(ancestor, GW_HWNDNEXT); sib;
                  sib = GetWindow(sib, GW_HWNDNEXT)) {
-              if ((GetWindowLongPtrW(sib, GWL_STYLE) & WS_VISIBLE) == 0) {
-                continue;
-              }
-              const auto stored =
-                  reinterpret_cast<uintptr_t>(GetPropW(sib, kViewBackgroundProperty));
-              if (!stored) {
-                continue;
-              }
-              RECT sib_rc = {};
-              if (GetWindowRect(sib, &sib_rc) && PtInRect(&sib_rc, target_pt)) {
-                if (push_layer(stored)) {
-                  hit_opaque = true;
-                  break;
-                }
+              if (check_sibling(sib)) {
+                hit_opaque = true;
+                break;
               }
             }
           }
-          if (hit_opaque) {
-            break;
-          }
+          if (hit_opaque) break;
         }
       }
     }
@@ -1269,7 +1227,7 @@ void View::Impl::Platform::HookParent() {
           }
           // Borrowing an existing control must preserve the host's appearance
           // unless the caller explicitly requested a View background colour.
-          if (!self->owned && self->background_color.a == 0 && self->platform->text_color.a == 0)
+          if (!self->owned && self->background_color.a == 0 && self->text_color.a == 0)
             return std::nullopt;
           return reinterpret_cast<LRESULT>(
               self->platform->OnControlColor(reinterpret_cast<HDC>(wparam)));
@@ -1689,8 +1647,8 @@ LRESULT CALLBACK LabelPaintSubclassProc(HWND hwnd,
     return DefSubclassProc(hwnd, msg, wparam, lparam);
   }
   auto* platform = impl->platform.get();
-  const bool needs_custom = !platform->text_runs.empty() || platform->tracking != 0.0 ||
-                            platform->line_spacing != 0.0 || platform->line_limit > 0;
+  const bool needs_custom = !impl->text_runs.empty() || impl->tracking != 0.0 ||
+                            impl->line_spacing != 0.0 || impl->line_limit > 0;
   if (!needs_custom) {
     return DefSubclassProc(hwnd, msg, wparam, lparam);
   }
@@ -1737,8 +1695,8 @@ LRESULT CALLBACK LabelPaintSubclassProc(HWND hwnd,
     }
   }
   const COLORREF default_fg =
-      platform->text_color.a != 0
-          ? BlendColorOver(platform->text_color, bg)
+      impl->text_color.a != 0
+          ? BlendColorOver(impl->text_color, bg)
           : GetSysColor(IsWindowEnabled(hwnd) ? COLOR_WINDOWTEXT : COLOR_GRAYTEXT);
   const double scale = ScaleFor(hwnd);
   const int prev_bk = SetBkMode(hdc, TRANSPARENT);
@@ -1746,17 +1704,17 @@ LRESULT CALLBACK LabelPaintSubclassProc(HWND hwnd,
   const int prev_extra = GetTextCharacterExtra(hdc);
 
   // Fast path: plain single-line label with tail ellipsis (and optional tracking).
-  if (platform->text_runs.empty() && platform->line_spacing == 0.0 && platform->line_limit == 1) {
+  if (impl->text_runs.empty() && impl->line_spacing == 0.0 && impl->line_limit == 1) {
     const std::wstring wide = WindowTextWide(hwnd);
     HGDIOBJ prev_font = platform->font ? SelectObject(hdc, platform->font) : nullptr;
-    const int extra_px = platform->tracking != 0.0 ? ToPixels(platform->tracking, scale) : 0;
+    const int extra_px = impl->tracking != 0.0 ? ToPixels(impl->tracking, scale) : 0;
     if (extra_px != 0) {
       SetTextCharacterExtra(hdc, extra_px);
     }
     UINT flags = DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX | DT_EXPANDTABS;
-    if (platform->text_alignment == TextAlignment::Center) {
+    if (impl->text_alignment == TextAlignment::Center) {
       flags |= DT_CENTER;
-    } else if (platform->text_alignment == TextAlignment::End) {
+    } else if (impl->text_alignment == TextAlignment::End) {
       flags |= DT_RIGHT;
     } else {
       flags |= DT_LEFT;
@@ -1798,17 +1756,16 @@ LRESULT CALLBACK LabelPaintSubclassProc(HWND hwnd,
     }
   };
 
-  if (!platform->text_runs.empty()) {
+  if (!impl->text_runs.empty()) {
     auto& gdi_cache = ThreadGdiCache();
-    runs.reserve(platform->text_runs.size());
-    for (const auto& tr : platform->text_runs) {
+    runs.reserve(impl->text_runs.size());
+    for (const auto& tr : impl->text_runs) {
       StyledRun sr;
       sr.text = StringToWString(tr.text);
       const std::optional<std::string> fam =
-          !tr.font_family.empty() ? std::optional<std::string>(tr.font_family)
-                                  : platform->font_family;
-      const double sz = tr.font_size > 0.0 ? tr.font_size : platform->font_size;
-      const int wt = tr.font_weight > 0 ? tr.font_weight : platform->font_weight;
+          !tr.font_family.empty() ? std::optional<std::string>(tr.font_family) : impl->font_family;
+      const double sz = tr.font_size > 0.0 ? tr.font_size : impl->font_size;
+      const int wt = tr.font_weight > 0 ? tr.font_weight : impl->font_weight;
       const LOGFONTW lf =
           BuildWindowsLogFont(fam, sz, wt, tr.italic, scale, tr.underline, tr.strikethrough);
       sr.hfont = gdi_cache.GetOrCreateFont(lf);
@@ -1817,7 +1774,7 @@ LRESULT CALLBACK LabelPaintSubclassProc(HWND hwnd,
         sr.hfont = platform->font;
       }
       sr.fg = tr.has_foreground ? BlendColorOver(tr.foreground, bg) : default_fg;
-      const double eff_tracking = tr.tracking != 0.0 ? tr.tracking : platform->tracking;
+      const double eff_tracking = tr.tracking != 0.0 ? tr.tracking : impl->tracking;
       sr.extra_px = eff_tracking != 0.0 ? ToPixels(eff_tracking, scale) : 0;
       populate_metrics(sr);
       runs.push_back(std::move(sr));
@@ -1828,7 +1785,7 @@ LRESULT CALLBACK LabelPaintSubclassProc(HWND hwnd,
     sr.hfont = platform->font;
     sr.owns_font = false;
     sr.fg = default_fg;
-    sr.extra_px = platform->tracking != 0.0 ? ToPixels(platform->tracking, scale) : 0;
+    sr.extra_px = impl->tracking != 0.0 ? ToPixels(impl->tracking, scale) : 0;
     populate_metrics(sr);
     runs.push_back(std::move(sr));
   }
@@ -1921,11 +1878,11 @@ LRESULT CALLBACK LabelPaintSubclassProc(HWND hwnd,
   }
 
   bool truncated = false;
-  if (platform->line_limit > 0 && lines.size() > static_cast<size_t>(platform->line_limit)) {
-    lines.resize(static_cast<size_t>(platform->line_limit));
+  if (impl->line_limit > 0 && lines.size() > static_cast<size_t>(impl->line_limit)) {
+    lines.resize(static_cast<size_t>(impl->line_limit));
     truncated = true;
   }
-  if (!lines.empty() && (truncated || (platform->line_limit > 0 && lines.back().total_width > avail_w))) {
+  if (!lines.empty() && (truncated || (impl->line_limit > 0 && lines.back().total_width > avail_w))) {
     WrappedLine& last = lines.back();
     const size_t ell_run = last.spans.empty() ? 0 : last.spans.back().run_idx;
     if (ell_run < runs.size()) {
@@ -1994,12 +1951,12 @@ LRESULT CALLBACK LabelPaintSubclassProc(HWND hwnd,
   }
 
   int y = rc.top;
-  const int spacing_px = platform->line_spacing != 0.0 ? ToPixels(platform->line_spacing, scale) : 0;
+  const int spacing_px = impl->line_spacing != 0.0 ? ToPixels(impl->line_spacing, scale) : 0;
   for (const auto& line : lines) {
     int x = rc.left;
-    if (platform->text_alignment == TextAlignment::Center) {
+    if (impl->text_alignment == TextAlignment::Center) {
       x = rc.left + (std::max)(0, (avail_w - line.total_width) / 2);
-    } else if (platform->text_alignment == TextAlignment::End) {
+    } else if (impl->text_alignment == TextAlignment::End) {
       x = rc.right - line.total_width;
     }
     for (const auto& sp : line.spans) {
@@ -2036,8 +1993,8 @@ LRESULT CALLBACK LabelPaintSubclassProc(HWND hwnd,
 
 void View::Impl::Platform::UpdateLabelPaintSubclass() {
   const bool need = hwnd && IsWindow(hwnd) && kind == ViewKind::Label &&
-                    (!text_runs.empty() || tracking != 0.0 || line_spacing != 0.0 ||
-                     line_limit > 0);
+                    (!impl->text_runs.empty() || impl->tracking != 0.0 ||
+                     impl->line_spacing != 0.0 || impl->line_limit > 0);
   if (need && !label_paint_subclassed) {
     label_paint_subclassed = SetWindowSubclass(hwnd, LabelPaintSubclassProc, kLabelPaintSubclassId,
                                                reinterpret_cast<DWORD_PTR>(impl)) != FALSE;
@@ -2086,19 +2043,20 @@ HBRUSH View::Impl::Platform::OnControlColor(HDC hdc) {
   // A transparent label leaves the background untouched. A system
   // or opaque foreground is independent of the pixels behind it.
   const bool transparent_label = kind == ViewKind::Label && impl->background_color.a == 0;
-  const bool needs_background = !transparent_label || (text_color.a != 0 && text_color.a != 255);
+  const bool needs_background =
+      !transparent_label || (impl->text_color.a != 0 && impl->text_color.a != 255);
   const COLORREF parent_bg = needs_background ? EffectiveBackgroundBehind(hwnd) : 0;
   COLORREF background = parent_bg;
   if (impl->background_color.a != 0) {
     background = BlendColorOver(impl->background_color, parent_bg);
-  } else if (kind == ViewKind::TextField && bordered) {
+  } else if (kind == ViewKind::TextField && impl->bordered) {
     // The theme colour: white while editable, face colour while read-only or
     // disabled, as a plain EDIT would be.
-    background = GetSysColor(editable && IsWindowEnabled(hwnd) ? COLOR_WINDOW : COLOR_3DFACE);
+    background = GetSysColor(impl->editable && IsWindowEnabled(hwnd) ? COLOR_WINDOW : COLOR_3DFACE);
   }
   COLORREF text;
-  if (text_color.a != 0) {
-    text = BlendColorOver(text_color, background);
+  if (impl->text_color.a != 0) {
+    text = BlendColorOver(impl->text_color, background);
   } else {
     text = GetSysColor(IsWindowEnabled(hwnd) ? COLOR_WINDOWTEXT : COLOR_GRAYTEXT);
   }
@@ -2147,8 +2105,8 @@ void View::Impl::Platform::ApplyFont() {
   if (!hwnd || !IsFontControl(kind)) {
     return;
   }
-  const LOGFONTW logfont =
-      BuildWindowsLogFont(font_family, font_size, font_weight, false, ScaleFor(hwnd));
+  const LOGFONTW logfont = BuildWindowsLogFont(impl->font_family, impl->font_size,
+                                               impl->font_weight, false, ScaleFor(hwnd));
   HFONT created = CreateFontIndirectW(&logfont);
   if (!created) {
     return;
@@ -2264,7 +2222,19 @@ void View::Impl::Platform::RenderImage() {
   wchar_t cls[64] = {};
   const bool is_layered_image =
       GetClassNameW(hwnd, cls, 64) > 0 && _wcsicmp(cls, kViewImageClass) == 0;
-  auto* source = image ? static_cast<Gdiplus::Bitmap*>(image->GetNativeObject()) : nullptr;
+  auto* source =
+      impl->image ? static_cast<Gdiplus::Bitmap*>(impl->image->GetNativeObject()) : nullptr;
+
+  auto draw_fitted = [&](Gdiplus::Graphics& graphics) {
+    if (!source) return;
+    const double iw = source->GetWidth();
+    const double ih = source->GetHeight();
+    if (iw <= 0.0 || ih <= 0.0) return;
+    const double fit = (std::min)(width / iw, height / ih);
+    const int dw = (std::max)(1, static_cast<int>(std::lround(iw * fit)));
+    const int dh = (std::max)(1, static_cast<int>(std::lround(ih * fit)));
+    graphics.DrawImage(source, Gdiplus::Rect((width - dw) / 2, (height - dh) / 2, dw, dh));
+  };
 
   if (is_layered_image) {
     const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -2277,24 +2247,11 @@ void View::Impl::Platform::RenderImage() {
       Gdiplus::Graphics graphics(&canvas);
       graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
       graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-      if (impl->background_color.a != 0) {
-        graphics.Clear(Gdiplus::Color(impl->background_color.a, impl->background_color.r,
-                                      impl->background_color.g, impl->background_color.b));
-      } else {
-        graphics.Clear(Gdiplus::Color(0, 0, 0, 0));
-      }
-      if (source) {
-        const double image_width = source->GetWidth();
-        const double image_height = source->GetHeight();
-        if (image_width > 0.0 && image_height > 0.0) {
-          const double fit = (std::min)(width / image_width, height / image_height);
-          const int dest_width = (std::max)(1, static_cast<int>(std::lround(image_width * fit)));
-          const int dest_height = (std::max)(1, static_cast<int>(std::lround(image_height * fit)));
-          const int dest_x = (width - dest_width) / 2;
-          const int dest_y = (height - dest_height) / 2;
-          graphics.DrawImage(source, Gdiplus::Rect(dest_x, dest_y, dest_width, dest_height));
-        }
-      }
+      graphics.Clear(impl->background_color.a != 0
+                         ? Gdiplus::Color(impl->background_color.a, impl->background_color.r,
+                                          impl->background_color.g, impl->background_color.b)
+                         : Gdiplus::Color(0, 0, 0, 0));
+      draw_fitted(graphics);
       HDC screen_dc = GetDC(nullptr);
       HDC mem_dc = screen_dc ? CreateCompatibleDC(screen_dc) : nullptr;
       BITMAPINFO bmi = {};
@@ -2322,12 +2279,9 @@ void View::Impl::Platform::RenderImage() {
         HGDIOBJ old_bmp = SelectObject(mem_dc, dib);
         SIZE sz{width, height};
         POINT pt_src{0, 0};
-        BLENDFUNCTION bf{};
-        bf.BlendOp = AC_SRC_OVER;
-        bf.BlendFlags = 0;
-        bf.SourceConstantAlpha =
-            static_cast<BYTE>((std::clamp)(std::lround(impl->opacity * 255.0), 0L, 255L));
-        bf.AlphaFormat = AC_SRC_ALPHA;
+        BLENDFUNCTION bf{AC_SRC_OVER, 0,
+                         static_cast<BYTE>((std::clamp)(std::lround(impl->opacity * 255.0), 0L, 255L)),
+                         AC_SRC_ALPHA};
         layered_ok = UpdateLayeredWindow(hwnd, screen_dc, nullptr, &sz, mem_dc, &pt_src, 0, &bf,
                                          ULW_ALPHA) != FALSE;
         SelectObject(mem_dc, old_bmp);
@@ -2341,9 +2295,7 @@ void View::Impl::Platform::RenderImage() {
       const LONG_PTR cur_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
       SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (cur_ex & ~WS_EX_LAYERED) | WS_EX_TRANSPARENT);
       const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-      if (style & WS_CLIPSIBLINGS) {
-        SetWindowLongPtrW(hwnd, GWL_STYLE, style & ~WS_CLIPSIBLINGS);
-      }
+      if (style & WS_CLIPSIBLINGS) SetWindowLongPtrW(hwnd, GWL_STYLE, style & ~WS_CLIPSIBLINGS);
       InvalidateOpaqueAncestor(hwnd);
     }
     return;
@@ -2351,36 +2303,23 @@ void View::Impl::Platform::RenderImage() {
 
   HBITMAP previous = bitmap;
   bitmap = nullptr;
-  if (source) {
-    const double image_width = source->GetWidth();
-    const double image_height = source->GetHeight();
-    if (image_width > 0.0 && image_height > 0.0) {
-      const double fit = (std::min)(width / image_width, height / image_height);
-      const int dest_width = (std::max)(1, static_cast<int>(std::lround(image_width * fit)));
-      const int dest_height = (std::max)(1, static_cast<int>(std::lround(image_height * fit)));
-      const int dest_x = (width - dest_width) / 2;
-      const int dest_y = (height - dest_height) / 2;
-      const COLORREF background = impl->background_color.a != 0
-                                      ? BlendColorOver(impl->background_color,
-                                                       EffectiveBackgroundColor(GetAncestor(hwnd, GA_PARENT)))
-                                      : EffectiveBackgroundColor(GetAncestor(hwnd, GA_PARENT));
-      const Gdiplus::Color fill(255, GetRValue(background), GetGValue(background),
-                                GetBValue(background));
-      Gdiplus::Bitmap canvas(width, height, PixelFormat32bppARGB);
-      Gdiplus::Graphics graphics(&canvas);
-      graphics.Clear(fill);
-      graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-      graphics.DrawImage(source, Gdiplus::Rect(dest_x, dest_y, dest_width, dest_height));
-      HBITMAP rendered = nullptr;
-      if (canvas.GetHBITMAP(fill, &rendered) == Gdiplus::Ok) {
-        bitmap = rendered;
-      }
-    }
+  if (source && source->GetWidth() > 0 && source->GetHeight() > 0) {
+    const COLORREF parent_bg = EffectiveBackgroundColor(GetAncestor(hwnd, GA_PARENT));
+    const COLORREF background = impl->background_color.a != 0
+                                    ? BlendColorOver(impl->background_color, parent_bg)
+                                    : parent_bg;
+    const Gdiplus::Color fill(255, GetRValue(background), GetGValue(background),
+                              GetBValue(background));
+    Gdiplus::Bitmap canvas(width, height, PixelFormat32bppARGB);
+    Gdiplus::Graphics graphics(&canvas);
+    graphics.Clear(fill);
+    graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+    draw_fitted(graphics);
+    HBITMAP rendered = nullptr;
+    if (canvas.GetHBITMAP(fill, &rendered) == Gdiplus::Ok) bitmap = rendered;
   }
   SendMessageW(hwnd, STM_SETIMAGE, IMAGE_BITMAP, reinterpret_cast<LPARAM>(bitmap));
-  if (previous) {
-    DeleteObject(previous);
-  }
+  if (previous) DeleteObject(previous);
   InvalidateRect(hwnd, nullptr, TRUE);
 }
 
@@ -3282,16 +3221,16 @@ Size View::Impl::GetNativeIntrinsicSize() const {
       // the font (one line, or the lines it holds when multi-line) plus the
       // border and the control's inner margin.
       int lines = 1;
-      if (platform->multiline) {
+      if (multiline) {
         const std::wstring text = WindowTextWide(hwnd);
         lines = 1 + static_cast<int>(std::count(text.begin(), text.end(), L'\n'));
       }
-      const int height = lines * FontLineHeight(hwnd, platform->font) +
-                         ToPixels(platform->bordered ? 8.0 : 2.0, scale);
+      const int height =
+          lines * FontLineHeight(hwnd, platform->font) + ToPixels(bordered ? 8.0 : 2.0, scale);
       return Size{0, height / scale};
     }
     case ViewKind::ImageView:
-      return platform->image ? platform->image->GetSize() : Size{0, 0};
+      return image ? image->GetSize() : Size{0, 0};
     case ViewKind::Slider:
       return Size{120.0, 24.0};
     case ViewKind::ProgressBar:
@@ -3360,7 +3299,7 @@ void View::Impl::AddNativeSubview(Impl& child, size_t index) {
     if (GetClientRect(child_hwnd, &rc) && rc.right > rc.left && rc.bottom > rc.top) {
       if (child.platform->kind == ViewKind::Canvas && IsWindow(child_hwnd)) {
         SendMessageW(child_hwnd, kMsgRefreshLayered, 0, 0);
-      } else if (child.platform->kind == ViewKind::ImageView && child.platform->image) {
+      } else if (child.platform->kind == ViewKind::ImageView && child.image) {
         child.platform->RenderImage();
       }
     }

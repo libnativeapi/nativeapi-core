@@ -7,25 +7,10 @@
 #include <cstdint>
 #include <vector>
 
+#include "string_utils_windows.h"
+
 namespace nativeapi {
 namespace {
-
-std::string WideToUtf8(const wchar_t* value, int length) {
-  if (!value || length <= 0) {
-    return "";
-  }
-  int size = WideCharToMultiByte(CP_UTF8, 0, value, length, nullptr, 0, nullptr, nullptr);
-  if (size <= 0) {
-    return "";
-  }
-  std::string result(static_cast<size_t>(size), '\0');
-  WideCharToMultiByte(CP_UTF8, 0, value, length, result.data(), size, nullptr, nullptr);
-  return result;
-}
-
-std::string WideToUtf8(const std::wstring& value) {
-  return WideToUtf8(value.c_str(), static_cast<int>(value.size()));
-}
 
 std::wstring GetExecutablePath() {
   std::wstring buffer(MAX_PATH, L'\0');

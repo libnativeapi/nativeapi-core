@@ -102,31 +102,12 @@ struct View::Impl::Platform {
   int64_t last_border_width_cpx = 0;
   bool css_dirty = false;
   bool css_needs_resize = false;
-  Color text_color{0, 0, 0, 0};
-  double font_size = 0.0;
-  std::optional<std::string> font_family;
-  int font_weight = 0;
-  int line_limit = 0;
-  double line_height = 0.0;
-  double line_spacing = 0.0;
-  double tracking = 0.0;
   std::string label_text;
   int last_label_clamp_width = -1;
-  std::vector<TextRun> text_runs;
   Color background_color{0, 0, 0, 0};
 
-  // TextField state that the widget cannot hold itself, or that must survive
-  // the single-line / multi-line swap.
-  bool secure = false;
-  bool multiline = false;
-  bool editable = true;
-  bool bordered = true;
-  TextAlignment text_alignment = TextAlignment::Start;
-  std::optional<std::string> placeholder;
-
-  // ImageView: the image and its unscaled pixbuf. GtkImage shows a copy scaled
-  // to the frame; `scaled_width` / `scaled_height` remember which one.
-  std::shared_ptr<Image> image;
+  // ImageView: unscaled pixbuf cached from `impl->image`. GtkImage shows a copy
+  // scaled to the frame; `scaled_width` / `scaled_height` remember which one.
   GdkPixbuf* pixbuf = nullptr;
   int scaled_width = 0;
   int scaled_height = 0;

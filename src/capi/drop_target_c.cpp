@@ -2,21 +2,9 @@
 // Any manual changes WILL BE LOST when this file is regenerated.
 
 #include "drop_target_c.h"
-
-#include <cstdio>
-#include <exception>
-#include <memory>
-#include <new>
-#include <optional>
-#include <string>
-#include <utility>
-#include <vector>
-
-#include "string_utils_c.h"
-#include "user_data.h"
-#include "../foundation/log.h"
 #include "event_delivery.h"
-#include "../foundation/handle_table.h"
+#define NATIVEAPI_CAPI_HAS_EVENT_DELIVERY 1
+#include "capi_helpers.h"
 #include "../foundation/geometry.h"
 #include "geometry_c.h"
 #include "../window.h"
@@ -26,205 +14,57 @@
 #include "../drop_target.h"
 
 native_drop_target_t native_drop_target_create(native_window_t window) {
-  try {
+  return nativeapi::capi::Call<native_drop_target_t>("native_drop_target_create", 0, [&]() -> native_drop_target_t {
     auto window_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-    return nativeapi::HandleTable::GetInstance().Insert(
-        std::make_shared<nativeapi::DropTarget>(window_cpp));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_create: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_create: unexpected exception");
-    return 0;
-  }
+    return nativeapi::capi::Insert(std::make_shared<nativeapi::DropTarget>(window_cpp));
+  });
 }
 
 bool native_drop_target_is_supported(void) {
-  try {
-    return nativeapi::DropTarget::IsSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_is_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_is_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_drop_target_is_supported", false, [&]() -> bool { return nativeapi::DropTarget::IsSupported(); });
 }
 
 native_window_id_t native_drop_target_get_window_id(native_drop_target_t drop_target) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::DropTarget>(drop_target);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetWindowId();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_get_window_id: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_get_window_id: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::DropTarget, native_window_id_t>(drop_target, "native_drop_target_get_window_id", 0, [&](const auto& self) -> native_window_id_t { return self->GetWindowId(); });
 }
 
 void native_drop_target_set_drop_operation(native_drop_target_t drop_target, native_drag_operation_t operation) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::DropTarget>(drop_target);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetDropOperation(to_cpp_drag_operation(operation));
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_set_drop_operation: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_set_drop_operation: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::DropTarget>(drop_target, "native_drop_target_set_drop_operation", [&](const auto& self) { self->SetDropOperation(to_cpp_drag_operation(operation)); });
 }
 
 native_drag_operation_t native_drop_target_get_drop_operation(native_drop_target_t drop_target) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::DropTarget>(drop_target);
-  if (!self) {
-    return (native_drag_operation_t)0;
-  }
-  try {
-    return to_c_drag_operation(self->GetDropOperation());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_get_drop_operation: unexpected exception: " << e.what());
-    return (native_drag_operation_t)0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_get_drop_operation: unexpected exception");
-    return (native_drag_operation_t)0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::DropTarget, native_drag_operation_t>(drop_target, "native_drop_target_get_drop_operation", static_cast<native_drag_operation_t>(0), [&](const auto& self) -> native_drag_operation_t { return to_c_drag_operation(self->GetDropOperation()); });
 }
 
 void native_drop_target_set_enabled(native_drop_target_t drop_target, bool is_enabled) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::DropTarget>(drop_target);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetEnabled(is_enabled);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_set_enabled: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_set_enabled: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::DropTarget>(drop_target, "native_drop_target_set_enabled", [&](const auto& self) { self->SetEnabled(is_enabled); });
 }
 
 bool native_drop_target_is_enabled(native_drop_target_t drop_target) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::DropTarget>(drop_target);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsEnabled();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_is_enabled: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_is_enabled: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::DropTarget, bool>(drop_target, "native_drop_target_is_enabled", false, [&](const auto& self) -> bool { return self->IsEnabled(); });
 }
 
 bool native_drop_target_is_active(native_drop_target_t drop_target) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::DropTarget>(drop_target);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsActive();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_is_active: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_drop_target_is_active: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::DropTarget, bool>(drop_target, "native_drop_target_is_active", false, [&](const auto& self) -> bool { return self->IsActive(); });
 }
 
-void native_drop_target_free(native_drop_target_t drop_target) {
-  // The table invalidates the handle itself, so releasing an unknown or
-  // already-released one is a no-op rather than a double free.
-  nativeapi::HandleTable::GetInstance().Release(drop_target);
-}
+void native_drop_target_free(native_drop_target_t drop_target) { nativeapi::capi::Release(drop_target); }
 
 native_listener_id_t native_drop_target_add_listener(native_drop_target_t drop_target, native_drop_target_event_callback_t callback, void* user_data, native_release_user_data_t release_user_data) {
   auto holder = nativeapi::capi::UserData::Make(user_data, release_user_data);
-  if (!callback) {
-    return 0;
-  }
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::DropTarget>(drop_target);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return static_cast<native_listener_id_t>(self->AddListener<nativeapi::DropTargetEvent>(
-        [callback, holder](const nativeapi::DropTargetEvent& event) {
-          if (holder->revoked()) return;
-          native_drop_target_event_t c_event = {};
-          struct EventGuard {
-            native_drop_target_event_t* value;
-            ~EventGuard() { free_c_drop_target_event(value); }
-          } guard{&c_event};
-          if (!to_c_drop_target_event(event, &c_event)) {
-            return;
-          }
-          callback(&c_event, holder->get());
-        }));
-  } catch (...) {
-    return 0;
-  }
+  return self ? nativeapi::capi::AddSyncListener<nativeapi::DropTargetEvent, native_drop_target_event_t, to_c_drop_target_event, free_c_drop_target_event>(*self, callback, std::move(holder)) : 0;
 }
 
 native_listener_id_t native_drop_target_add_listener_async(native_drop_target_t drop_target, native_drop_target_event_callback_t_async callback, void* user_data, native_release_user_data_t release_user_data) {
   auto holder = nativeapi::capi::UserData::Make(user_data, release_user_data);
-  if (!callback) return 0;
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::DropTarget>(drop_target);
-  if (!self) {
-    return 0;
-  }
-  try {
-    auto registration = std::make_shared<nativeapi::capi::EventDeliveryRegistration>(holder);
-    return static_cast<native_listener_id_t>(nativeapi::detail::EventListenerDispatch::AddListener<nativeapi::DropTargetEvent>(*self,
-        [callback, registration](const nativeapi::DropTargetEvent& event) {
-          if (registration->context->holder->revoked()) return;
-          std::shared_ptr<nativeapi::EventRequest> request;
-          auto vote = request && request->IsCancelable() ? request->Defer() : nullptr;
-          native_event_delivery_t delivery = 0;
-          try {
-            auto payload = std::shared_ptr<native_drop_target_event_t>(new native_drop_target_event_t{}, [](native_drop_target_event_t* value) { free_c_drop_target_event(value); delete value; });
-            if (!to_c_drop_target_event(event, payload.get())) { if (request) request->Cancel(); return; }
-            auto* event_pointer = payload.get();
-            auto lease = std::make_shared<nativeapi::capi::EventDelivery>(registration->context, std::move(payload), std::move(vote));
-            delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-            callback(event_pointer, delivery, registration->context->holder->get());
-          } catch (...) {
-            if (request) request->Cancel();
-            if (delivery) native_event_delivery_complete(delivery, false);
-          }
-        }, registration->context->active));
-  } catch (...) {
-    return 0;
-  }
+  return self ? nativeapi::capi::AddAsyncListener<nativeapi::DropTargetEvent, native_drop_target_event_t, to_c_drop_target_event, free_c_drop_target_event>(*self, callback, std::move(holder), [](const nativeapi::DropTargetEvent&) -> std::shared_ptr<nativeapi::EventRequest> { return nullptr; }) : 0;
 }
 
 bool native_drop_target_remove_listener(native_drop_target_t drop_target, native_listener_id_t listener_id) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::DropTarget>(drop_target);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->RemoveListener(static_cast<size_t>(listener_id));
-  } catch (...) {
-    return false;
-  }
+  return self ? nativeapi::capi::RemoveListener(*self, listener_id) : false;
 }
 
 bool to_c_drop_target_event(const nativeapi::DropTargetEvent& event, native_drop_target_event_t* out) {

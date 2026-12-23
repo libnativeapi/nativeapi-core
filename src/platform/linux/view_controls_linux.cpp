@@ -240,8 +240,8 @@ void AttachEntryLongPress(GtkEntry* entry) {
 }
 #endif
 
-/// A single-line field carrying the state a Platform remembers.
-GtkWidget* MakeEntry(const std::string& text, const Platform* platform) {
+/// A single-line field carrying the state an Impl remembers.
+GtkWidget* MakeEntry(const std::string& text, const Impl* impl) {
   GtkWidget* entry = gtk_entry_new();
   if (!entry) {
     return nullptr;
@@ -261,15 +261,15 @@ GtkWidget* MakeEntry(const std::string& text, const Platform* platform) {
 #else
   gtk_entry_set_text(GTK_ENTRY(entry), text.c_str());
 #endif
-  gtk_entry_set_has_frame(GTK_ENTRY(entry), (!platform || platform->bordered) ? TRUE : FALSE);
-  if (platform) {
-    gtk_entry_set_visibility(GTK_ENTRY(entry), platform->secure ? FALSE : TRUE);
-    gtk_entry_set_input_purpose(GTK_ENTRY(entry), platform->secure ? GTK_INPUT_PURPOSE_PASSWORD
-                                                                   : GTK_INPUT_PURPOSE_FREE_FORM);
-    gtk_editable_set_editable(GTK_EDITABLE(entry), platform->editable ? TRUE : FALSE);
-    gtk_entry_set_alignment(GTK_ENTRY(entry), ToGtkXAlign(platform->text_alignment));
+  gtk_entry_set_has_frame(GTK_ENTRY(entry), (!impl || impl->bordered) ? TRUE : FALSE);
+  if (impl) {
+    gtk_entry_set_visibility(GTK_ENTRY(entry), impl->secure ? FALSE : TRUE);
+    gtk_entry_set_input_purpose(GTK_ENTRY(entry), impl->secure ? GTK_INPUT_PURPOSE_PASSWORD
+                                                               : GTK_INPUT_PURPOSE_FREE_FORM);
+    gtk_editable_set_editable(GTK_EDITABLE(entry), impl->editable ? TRUE : FALSE);
+    gtk_entry_set_alignment(GTK_ENTRY(entry), ToGtkXAlign(impl->text_alignment));
     gtk_entry_set_placeholder_text(
-        GTK_ENTRY(entry), platform->placeholder ? platform->placeholder->c_str() : nullptr);
+        GTK_ENTRY(entry), impl->placeholder ? impl->placeholder->c_str() : nullptr);
   }
   return entry;
 }
@@ -324,7 +324,7 @@ void OnTextViewLongPress(GtkGestureLongPress* gesture,
 /// A multi-line field: a GtkTextView in a GtkScrolledWindow wrapped by a
 /// GtkOverlay so a pass-through label can render its placeholder text.
 GtkWidget* MakeTextView(const std::string& text,
-                        const Platform& platform,
+                        const Impl& impl,
                         GtkTextView** text_view,
                         GtkLabel** placeholder_label) {
   *text_view = nullptr;
@@ -336,7 +336,7 @@ GtkWidget* MakeTextView(const std::string& text,
   GtkWidget* scrolled = gtk_scrolled_window_new(nullptr, nullptr);
 #endif
   GtkWidget* view = gtk_text_view_new();
-  GtkWidget* label = gtk_label_new(platform.placeholder ? platform.placeholder->c_str() : "");
+  GtkWidget* label = gtk_label_new(impl.placeholder ? impl.placeholder->c_str() : "");
   if (!overlay || !scrolled || !view || !label) {
     for (GtkWidget* candidate : {overlay, scrolled, view, label}) {
       if (candidate) {
@@ -349,15 +349,14 @@ GtkWidget* MakeTextView(const std::string& text,
   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_AUTOMATIC,
                                  GTK_POLICY_AUTOMATIC);
 #if NATIVEAPI_GTK4
-  gtk_scrolled_window_set_has_frame(GTK_SCROLLED_WINDOW(scrolled),
-                                    platform.bordered ? TRUE : FALSE);
+  gtk_scrolled_window_set_has_frame(GTK_SCROLLED_WINDOW(scrolled), impl.bordered ? TRUE : FALSE);
 #else
   gtk_scrolled_window_set_shadow_type(GTK_SCROLLED_WINDOW(scrolled),
-                                      platform.bordered ? GTK_SHADOW_IN : GTK_SHADOW_NONE);
+                                      impl.bordered ? GTK_SHADOW_IN : GTK_SHADOW_NONE);
 #endif
   gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(view), GTK_WRAP_WORD_CHAR);
-  gtk_text_view_set_editable(GTK_TEXT_VIEW(view), platform.editable ? TRUE : FALSE);
-  gtk_text_view_set_justification(GTK_TEXT_VIEW(view), ToGtkJustification(platform.text_alignment));
+  gtk_text_view_set_editable(GTK_TEXT_VIEW(view), impl.editable ? TRUE : FALSE);
+  gtk_text_view_set_justification(GTK_TEXT_VIEW(view), ToGtkJustification(impl.text_alignment));
   GtkTextBuffer* buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(view));
   if (buffer) {
     gtk_text_buffer_set_text(buffer, text.c_str(), -1);
@@ -374,12 +373,12 @@ GtkWidget* MakeTextView(const std::string& text,
   gtk_widget_show(scrolled);
 #endif
 
-  gtk_label_set_xalign(GTK_LABEL(label), ToGtkXAlign(platform.text_alignment));
+  gtk_label_set_xalign(GTK_LABEL(label), ToGtkXAlign(impl.text_alignment));
   gtk_widget_set_halign(label, GTK_ALIGN_FILL);
   gtk_widget_set_valign(label, GTK_ALIGN_START);
-  gtk_widget_set_margin_start(label, platform.bordered ? 6 : 0);
-  gtk_widget_set_margin_end(label, platform.bordered ? 6 : 0);
-  gtk_widget_set_margin_top(label, platform.bordered ? 4 : 0);
+  gtk_widget_set_margin_start(label, impl.bordered ? 6 : 0);
+  gtk_widget_set_margin_end(label, impl.bordered ? 6 : 0);
+  gtk_widget_set_margin_top(label, impl.bordered ? 4 : 0);
 #if NATIVEAPI_GTK4
   gtk_widget_add_css_class(label, "dim-label");
   gtk_overlay_set_child(GTK_OVERLAY(overlay), scrolled);
@@ -397,45 +396,6 @@ GtkWidget* MakeTextView(const std::string& text,
   return overlay;
 }
 
-// The text properties shared by Label and TextField.
-
-void SetFieldTextColor(Impl& impl, Color color) {
-  if (!impl.platform->widget || impl.platform->text_color.ToRGBA() == color.ToRGBA()) {
-    return;
-  }
-  impl.platform->text_color = color;
-  impl.platform->ApplyCss(false);
-}
-
-void SetFieldFontSize(Impl& impl, double size) {
-  const double clamped = size < 0 ? 0 : size;
-  if (!impl.platform->widget || impl.platform->font_size == clamped) {
-    return;
-  }
-  impl.platform->font_size = clamped;
-  impl.platform->ApplyCss(true);
-  impl.InvalidateIntrinsicSize();
-}
-
-void SetControlFontFamily(Impl& impl, const std::optional<std::string>& family) {
-  if (!impl.platform->widget || impl.platform->font_family == family) {
-    return;
-  }
-  impl.platform->font_family = family;
-  impl.platform->ApplyCss(true);
-  impl.InvalidateIntrinsicSize();
-}
-
-void SetControlFontWeight(Impl& impl, int weight) {
-  const int clamped = weight <= 0 ? 0 : std::clamp(weight, 100, 900);
-  if (!impl.platform->widget || impl.platform->font_weight == clamped) {
-    return;
-  }
-  impl.platform->font_weight = clamped;
-  impl.platform->ApplyCss(true);
-  impl.InvalidateIntrinsicSize();
-}
-
 bool ContainsNewline(const std::string& text) {
   return text.find('\n') != std::string::npos || text.find('\r') != std::string::npos;
 }
@@ -446,7 +406,7 @@ bool ContainsNewline(const std::string& text) {
 /// sibling views. Clamp multi-paragraph text to at most `line_limit` total
 /// lines at `width_px` with a trailing ellipsis.
 std::string ClampMultiparagraphText(GtkWidget* widget,
-                                    const Platform& p,
+                                    const Impl& impl,
                                     const std::string& text,
                                     PangoAttrList* attrs,
                                     int width_px,
@@ -495,23 +455,23 @@ std::string ClampMultiparagraphText(GtkWidget* widget,
     return text;
   }
   PangoFontDescription* desc = nullptr;
-  if (p.font_size > 0.0 || p.font_family || p.font_weight > 0) {
+  if (impl.font_size > 0.0 || impl.font_family || impl.font_weight > 0) {
     PangoContext* ctx = gtk_widget_get_pango_context(widget);
     const PangoFontDescription* base = ctx ? pango_context_get_font_description(ctx) : nullptr;
     desc = base ? pango_font_description_copy(base) : pango_font_description_new();
-    if (p.font_family) {
-      const std::string normalized_family = NormalizeLinuxFontFamily(*p.font_family);
+    if (impl.font_family) {
+      const std::string normalized_family = NormalizeLinuxFontFamily(*impl.font_family);
       if (!normalized_family.empty()) {
         pango_font_description_set_family(desc, normalized_family.c_str());
       }
     }
-    if (p.font_size > 0.0) {
+    if (impl.font_size > 0.0) {
       pango_font_description_set_absolute_size(
-          desc, static_cast<gint>(std::lround(p.font_size * PANGO_SCALE)));
+          desc, static_cast<gint>(std::lround(impl.font_size * PANGO_SCALE)));
     }
-    if (p.font_weight > 0) {
+    if (impl.font_weight > 0) {
       pango_font_description_set_weight(
-          desc, static_cast<PangoWeight>(std::clamp(p.font_weight, 100, 900)));
+          desc, static_cast<PangoWeight>(std::clamp(impl.font_weight, 100, 900)));
     }
     pango_layout_set_font_description(layout, desc);
   }
@@ -558,6 +518,65 @@ std::string ClampMultiparagraphText(GtkWidget* widget,
 }  // namespace
 
 // ---------------------------------------------------------------------------
+// Shared control platform seam
+// ---------------------------------------------------------------------------
+
+void View::Impl::ApplyNativeTextColor() {
+  if (platform->widget) platform->ApplyCss(false);
+}
+
+void View::Impl::ApplyNativeFont() {
+  if (platform->widget) platform->ApplyCss(true);
+}
+
+void View::Impl::ApplyNativeTextAlignment() {
+  GtkWidget* widget = platform->widget;
+  if (widget && GTK_IS_LABEL(widget)) {
+    // xalign places a short text inside the allocation; justify aligns the
+    // lines of a wrapped one against each other.
+    gtk_label_set_xalign(GTK_LABEL(widget), ToGtkXAlign(text_alignment));
+    gtk_label_set_justify(GTK_LABEL(widget), ToGtkJustification(text_alignment));
+  } else if (platform->text_view) {
+    gtk_text_view_set_justification(platform->text_view, ToGtkJustification(text_alignment));
+    if (platform->placeholder_label) {
+      gtk_label_set_xalign(platform->placeholder_label, ToGtkXAlign(text_alignment));
+    }
+  } else if (widget && GTK_IS_ENTRY(widget)) {
+    gtk_entry_set_alignment(GTK_ENTRY(widget), ToGtkXAlign(text_alignment));
+  }
+}
+
+void View::Impl::ApplyNativeLabelTypography(double prev_line_spacing) {
+  GtkWidget* widget = platform->widget;
+  if (prev_line_spacing != line_spacing) {
+    if (widget && GTK_IS_LABEL(widget)) {
+      const int previous = LabelSpacingUnits(prev_line_spacing);
+      const int units = LabelSpacingUnits(line_spacing);
+      if (previous != 0) {
+        g_signal_handlers_disconnect_by_func(widget, reinterpret_cast<gpointer>(OnLabelMapped),
+                                             GINT_TO_POINTER(previous));
+      }
+      if (units != 0) {
+        g_signal_connect_after(widget, "map", G_CALLBACK(OnLabelMapped), GINT_TO_POINTER(units));
+      }
+      ApplyLabelSpacing(widget, units);
+    }
+    return;
+  }
+  if (widget && GTK_IS_LABEL(widget)) {
+    gtk_label_set_lines(GTK_LABEL(widget), line_limit > 0 ? line_limit : -1);
+    gtk_label_set_ellipsize(GTK_LABEL(widget),
+                            line_limit > 0 ? PANGO_ELLIPSIZE_END : PANGO_ELLIPSIZE_NONE);
+    gtk_label_set_yalign(GTK_LABEL(widget), line_limit > 1 ? 0.0f : 0.5f);
+#if NATIVEAPI_GTK4
+    gtk_widget_set_overflow(widget, (line_limit > 0 || clip_to_bounds) ? GTK_OVERFLOW_HIDDEN
+                                                                       : GTK_OVERFLOW_VISIBLE);
+#endif
+  }
+  platform->SyncLabelDisplay();
+}
+
+// ---------------------------------------------------------------------------
 // Label
 // ---------------------------------------------------------------------------
 
@@ -568,12 +587,10 @@ Label::Label(const std::string& text) : View(Adopt(MakeLabel(text))) {
 }
 
 void View::Impl::Platform::SyncLabelDisplay() {
-  if (!widget || !GTK_IS_LABEL(widget)) {
-    return;
-  }
+  if (!widget || !GTK_IS_LABEL(widget)) return;
   auto& p = *this;
-  int req_w = -1;
-  int req_h = -1;
+  auto& state = *impl;
+  int req_w = -1, req_h = -1;
   gtk_widget_get_size_request(widget, &req_w, &req_h);
 #if NATIVEAPI_GTK4
   const int alloc_w = gtk_widget_get_width(widget);
@@ -583,10 +600,10 @@ void View::Impl::Platform::SyncLabelDisplay() {
   const int width_px = req_w > 0 ? req_w : alloc_w;
   p.last_label_clamp_width = width_px;
 
-  if (!p.text_runs.empty()) {
+  if (!state.text_runs.empty()) {
     std::string combined;
     PangoAttrList* attrs = pango_attr_list_new();
-    for (const auto& run : p.text_runs) {
+    for (const auto& run : state.text_runs) {
       const guint start = static_cast<guint>(combined.size());
       combined += run.text;
       const guint end = static_cast<guint>(combined.size());
@@ -597,9 +614,7 @@ void View::Impl::Platform::SyncLabelDisplay() {
         pango_attr_list_insert(attrs, attr);
       };
       const std::string normalized_family = NormalizeLinuxFontFamily(run.font_family);
-      if (!normalized_family.empty()) {
-        attach(pango_attr_family_new(normalized_family.c_str()));
-      }
+      if (!normalized_family.empty()) attach(pango_attr_family_new(normalized_family.c_str()));
       if (run.font_size > 0.0) {
         attach(pango_attr_size_new_absolute(
             static_cast<int>(std::lround(run.font_size * PANGO_SCALE))));
@@ -608,15 +623,9 @@ void View::Impl::Platform::SyncLabelDisplay() {
         attach(pango_attr_weight_new(
             static_cast<PangoWeight>(std::clamp(run.font_weight, 100, 900))));
       }
-      if (run.italic) {
-        attach(pango_attr_style_new(PANGO_STYLE_ITALIC));
-      }
-      if (run.underline) {
-        attach(pango_attr_underline_new(PANGO_UNDERLINE_SINGLE));
-      }
-      if (run.strikethrough) {
-        attach(pango_attr_strikethrough_new(TRUE));
-      }
+      if (run.italic) attach(pango_attr_style_new(PANGO_STYLE_ITALIC));
+      if (run.underline) attach(pango_attr_underline_new(PANGO_UNDERLINE_SINGLE));
+      if (run.strikethrough) attach(pango_attr_strikethrough_new(TRUE));
       if (run.has_foreground) {
         attach(pango_attr_foreground_new(static_cast<guint16>(run.foreground.r * 257),
                                          static_cast<guint16>(run.foreground.g * 257),
@@ -625,56 +634,48 @@ void View::Impl::Platform::SyncLabelDisplay() {
           attach(pango_attr_foreground_alpha_new(static_cast<guint16>(run.foreground.a * 257)));
         }
       }
-      const double track = run.tracking != 0.0 ? run.tracking : p.tracking;
+      const double track = run.tracking != 0.0 ? run.tracking : state.tracking;
       if (track != 0.0) {
         attach(pango_attr_letter_spacing_new(static_cast<int>(std::lround(track * PANGO_SCALE))));
       }
     }
-    AddLabelLineHeight(attrs, p.line_height);
+    AddLabelLineHeight(attrs, state.line_height);
     size_t cut = combined.size();
-    std::string display = (p.line_limit > 0 && ContainsNewline(combined))
-                              ? ClampMultiparagraphText(widget, p, combined, attrs, width_px,
-                                                        p.line_limit, &cut)
+    std::string display = (state.line_limit > 0 && ContainsNewline(combined))
+                              ? ClampMultiparagraphText(widget, state, combined, attrs, width_px,
+                                                        state.line_limit, &cut)
                               : combined;
     gtk_label_set_text(GTK_LABEL(widget), display.c_str());
     gtk_label_set_attributes(GTK_LABEL(widget), attrs);
     pango_attr_list_unref(attrs);
-    if (p.line_spacing != 0) ApplyLabelSpacing(widget, LabelSpacingUnits(p.line_spacing));
+    if (state.line_spacing != 0) ApplyLabelSpacing(widget, LabelSpacingUnits(state.line_spacing));
     return;
   }
 
   PangoAttrList* attrs = nullptr;
-  if (p.tracking != 0.0) {
+  if (state.tracking != 0.0) {
     attrs = pango_attr_list_new();
     pango_attr_list_insert(
         attrs,
-        pango_attr_letter_spacing_new(static_cast<int>(std::lround(p.tracking * PANGO_SCALE))));
+        pango_attr_letter_spacing_new(static_cast<int>(std::lround(state.tracking * PANGO_SCALE))));
   }
-  AddLabelLineHeight(attrs, p.line_height);
-  const std::string display = (p.line_limit > 0 && ContainsNewline(p.label_text))
-                                  ? ClampMultiparagraphText(widget, p, p.label_text, attrs,
-                                                            width_px, p.line_limit, nullptr)
+  AddLabelLineHeight(attrs, state.line_height);
+  const std::string display = (state.line_limit > 0 && ContainsNewline(p.label_text))
+                                  ? ClampMultiparagraphText(widget, state, p.label_text, attrs,
+                                                            width_px, state.line_limit, nullptr)
                                   : p.label_text;
   const gchar* current = gtk_label_get_text(GTK_LABEL(widget));
-  if (!current || display != current) {
-    gtk_label_set_text(GTK_LABEL(widget), display.c_str());
-  }
+  if (!current || display != current) gtk_label_set_text(GTK_LABEL(widget), display.c_str());
   gtk_label_set_attributes(GTK_LABEL(widget), attrs);
-  if (p.line_spacing != 0) ApplyLabelSpacing(widget, LabelSpacingUnits(p.line_spacing));
-  if (attrs) {
-    pango_attr_list_unref(attrs);
-  }
+  if (state.line_spacing != 0) ApplyLabelSpacing(widget, LabelSpacingUnits(state.line_spacing));
+  if (attrs) pango_attr_list_unref(attrs);
 }
 
 void Label::SetText(const std::string& text) {
   GtkWidget* widget = pimpl_->platform->widget;
-  if (!widget || !GTK_IS_LABEL(widget)) {
-    return;
-  }
-  if (pimpl_->platform->text_runs.empty() && pimpl_->platform->label_text == text) {
-    return;
-  }
-  pimpl_->platform->text_runs.clear();
+  if (!widget || !GTK_IS_LABEL(widget)) return;
+  if (pimpl_->text_runs.empty() && pimpl_->platform->label_text == text) return;
+  pimpl_->text_runs.clear();
   pimpl_->platform->label_text = text;
   pimpl_->platform->SyncLabelDisplay();
   pimpl_->InvalidateIntrinsicSize();
@@ -682,161 +683,26 @@ void Label::SetText(const std::string& text) {
 
 std::string Label::GetText() const {
   GtkWidget* widget = pimpl_->platform->widget;
-  if (!widget || !GTK_IS_LABEL(widget)) {
-    return "";
-  }
-  if (!pimpl_->platform->text_runs.empty()) {
+  if (!widget || !GTK_IS_LABEL(widget)) return "";
+  if (!pimpl_->text_runs.empty()) {
     std::string combined;
-    for (const auto& run : pimpl_->platform->text_runs) {
-      combined += run.text;
-    }
+    for (const auto& run : pimpl_->text_runs) combined += run.text;
     return combined;
   }
   return pimpl_->platform->label_text;
 }
 
-void Label::SetTextColor(Color color) {
-  SetFieldTextColor(*pimpl_, color);
-}
-
-Color Label::GetTextColor() const {
-  return pimpl_->platform->text_color;
-}
-
-void Label::SetFontSize(double size) {
-  SetFieldFontSize(*pimpl_, size);
-}
-
-double Label::GetFontSize() const {
-  return pimpl_->platform->font_size;
-}
-
-void Label::SetFontFamily(const std::optional<std::string>& family) {
-  SetControlFontFamily(*pimpl_, family);
-}
-
-std::optional<std::string> Label::GetFontFamily() const {
-  return pimpl_->platform->font_family;
-}
-
-void Label::SetFontWeight(int weight) {
-  SetControlFontWeight(*pimpl_, weight);
-}
-
-int Label::GetFontWeight() const {
-  return pimpl_->platform->font_weight;
-}
-
-void Label::SetTextAlignment(TextAlignment alignment) {
-  GtkWidget* widget = pimpl_->platform->widget;
-  if (!widget || !GTK_IS_LABEL(widget) || pimpl_->platform->text_alignment == alignment) {
-    return;
-  }
-  pimpl_->platform->text_alignment = alignment;
-  // xalign places a short text inside the allocation; justify aligns the
-  // lines of a wrapped one against each other.
-  gtk_label_set_xalign(GTK_LABEL(widget), ToGtkXAlign(alignment));
-  gtk_label_set_justify(GTK_LABEL(widget), ToGtkJustification(alignment));
-}
-
-TextAlignment Label::GetTextAlignment() const {
-  return pimpl_->platform->text_alignment;
-}
-
-void Label::SetLineLimit(int limit) {
-  const int normalized = limit > 0 ? limit : 0;
-  if (pimpl_->platform->line_limit == normalized) {
-    return;
-  }
-  pimpl_->platform->line_limit = normalized;
-  GtkWidget* widget = pimpl_->platform->widget;
-  if (widget && GTK_IS_LABEL(widget)) {
-    gtk_label_set_lines(GTK_LABEL(widget), normalized > 0 ? normalized : -1);
-    gtk_label_set_ellipsize(GTK_LABEL(widget),
-                            normalized > 0 ? PANGO_ELLIPSIZE_END : PANGO_ELLIPSIZE_NONE);
-    gtk_label_set_yalign(GTK_LABEL(widget), normalized > 1 ? 0.0f : 0.5f);
-#if NATIVEAPI_GTK4
-    gtk_widget_set_overflow(widget, (normalized > 0 || pimpl_->clip_to_bounds)
-                                        ? GTK_OVERFLOW_HIDDEN
-                                        : GTK_OVERFLOW_VISIBLE);
-#endif
-  }
-  pimpl_->platform->SyncLabelDisplay();
-  pimpl_->InvalidateIntrinsicSize();
-}
-
-int Label::GetLineLimit() const {
-  return pimpl_->platform->line_limit;
-}
-
-void Label::SetLineHeight(double height) {
-  if (!std::isfinite(height) || height < 0.0 || pimpl_->platform->line_height == height) {
-    return;
-  }
-  pimpl_->platform->line_height = height;
-  pimpl_->platform->SyncLabelDisplay();
-  pimpl_->InvalidateIntrinsicSize();
-}
-
-double Label::GetLineHeight() const {
-  return pimpl_->platform->line_height;
-}
-
-void Label::SetLineSpacing(double spacing) {
-  if (!std::isfinite(spacing) || pimpl_->platform->line_spacing == spacing) {
-    return;
-  }
-  auto& p = *pimpl_->platform;
-  if (p.widget && GTK_IS_LABEL(p.widget)) {
-    // Inheriting a parent's style on attachment can discard the unrooted
-    // layout. Keep only the numeric spacing in the widget-owned callback.
-    const int previous = LabelSpacingUnits(p.line_spacing);
-    const int units = LabelSpacingUnits(spacing);
-    if (previous != 0) {
-      g_signal_handlers_disconnect_by_func(p.widget, reinterpret_cast<gpointer>(OnLabelMapped),
-                                           GINT_TO_POINTER(previous));
-    }
-    if (units != 0) {
-      g_signal_connect_after(p.widget, "map", G_CALLBACK(OnLabelMapped), GINT_TO_POINTER(units));
-    }
-    ApplyLabelSpacing(p.widget, units);
-  }
-  p.line_spacing = spacing;
-  pimpl_->InvalidateIntrinsicSize();
-}
-
-double Label::GetLineSpacing() const {
-  return pimpl_->platform->line_spacing;
-}
-
-void Label::SetTracking(double tracking) {
-  if (!std::isfinite(tracking) || pimpl_->platform->tracking == tracking) {
-    return;
-  }
-  pimpl_->platform->tracking = tracking;
-  pimpl_->platform->SyncLabelDisplay();
-  pimpl_->InvalidateIntrinsicSize();
-}
-
-double Label::GetTracking() const {
-  return pimpl_->platform->tracking;
-}
-
 void Label::SetTextRuns(const std::vector<TextRun>& runs) {
-  pimpl_->platform->text_runs = runs;
+  pimpl_->text_runs = runs;
   pimpl_->platform->label_text.clear();
-  for (const auto& run : runs) {
-    pimpl_->platform->label_text += run.text;
-  }
+  for (const auto& run : runs) pimpl_->platform->label_text += run.text;
   pimpl_->platform->SyncLabelDisplay();
   pimpl_->InvalidateIntrinsicSize();
 }
 
 void Label::ClearTextRuns() {
-  if (pimpl_->platform->text_runs.empty()) {
-    return;
-  }
-  pimpl_->platform->text_runs.clear();
+  if (pimpl_->text_runs.empty()) return;
+  pimpl_->text_runs.clear();
   pimpl_->platform->SyncLabelDisplay();
   pimpl_->InvalidateIntrinsicSize();
 }
@@ -849,48 +715,18 @@ Button::Button(const std::string& text) : View(Adopt(gtk_button_new_with_label(t
 
 void Button::SetText(const std::string& text) {
   GtkWidget* widget = pimpl_->platform->widget;
-  if (!widget || !GTK_IS_BUTTON(widget)) {
-    return;
-  }
+  if (!widget || !GTK_IS_BUTTON(widget)) return;
   const gchar* current = gtk_button_get_label(GTK_BUTTON(widget));
-  if (current && text == current) {
-    return;
-  }
+  if (current && text == current) return;
   gtk_button_set_label(GTK_BUTTON(widget), text.c_str());
   pimpl_->InvalidateIntrinsicSize();
 }
 
 std::string Button::GetText() const {
   GtkWidget* widget = pimpl_->platform->widget;
-  if (!widget || !GTK_IS_BUTTON(widget)) {
-    return "";
-  }
+  if (!widget || !GTK_IS_BUTTON(widget)) return "";
   const gchar* text = gtk_button_get_label(GTK_BUTTON(widget));
   return text ? text : "";
-}
-
-void Button::SetFontSize(double size) {
-  SetFieldFontSize(*pimpl_, size);
-}
-
-double Button::GetFontSize() const {
-  return pimpl_->platform->font_size;
-}
-
-void Button::SetFontFamily(const std::optional<std::string>& family) {
-  SetControlFontFamily(*pimpl_, family);
-}
-
-std::optional<std::string> Button::GetFontFamily() const {
-  return pimpl_->platform->font_family;
-}
-
-void Button::SetFontWeight(int weight) {
-  SetControlFontWeight(*pimpl_, weight);
-}
-
-int Button::GetFontWeight() const {
-  return pimpl_->platform->font_weight;
 }
 
 // ---------------------------------------------------------------------------
@@ -932,9 +768,9 @@ TextView::TextView(const std::string& text) : View(Adopt(MakeEntry("", nullptr))
   if (!platform.widget) return;
   GtkTextView* view = nullptr;
   GtkLabel* hint = nullptr;
-  GtkWidget* overlay = MakeTextView(text, platform, &view, &hint);
+  GtkWidget* overlay = MakeTextView(text, *pimpl_, &view, &hint);
   if (!overlay) return;
-  platform.multiline = true;
+  pimpl_->multiline = true;
   platform.ReplaceWidget(overlay, view, hint);
   gtk_text_view_set_accepts_tab(view, FALSE);
   GtkTextBuffer* buffer = gtk_text_view_get_buffer(view);
@@ -988,7 +824,7 @@ TextView::TextView(const std::string& text) : View(Adopt(MakeEntry("", nullptr))
     bool focus = editor->editable || editor->selectable;
     gtk_text_view_set_cursor_visible(view, focus);
     gtk_widget_set_can_focus(GTK_WIDGET(view), focus);
-    platform.placeholder = editor->placeholder;
+    editor->impl->placeholder = editor->placeholder;
     platform.SyncPlaceholderVisibility();
     gtk_label_set_ellipsize(hint, editor->placeholder_wrapped ? PANGO_ELLIPSIZE_NONE : PANGO_ELLIPSIZE_END);
 #if NATIVEAPI_GTK4
@@ -1001,7 +837,7 @@ TextView::TextView(const std::string& text) : View(Adopt(MakeEntry("", nullptr))
 #endif
     g_object_set_data_full(G_OBJECT(view), "nativeapi-accessibility-identifier",
         g_strdup(editor->accessibility_identifier.value_or("").c_str()), g_free);
-    platform.font_size = editor->font_size;
+    editor->impl->font_size = editor->font_size;
     platform.ApplyCss(true);
   };
   g_signal_connect(view, "preedit-changed", G_CALLBACK(EditorPreedit), editor);
@@ -1051,64 +887,10 @@ std::string TextField::GetText() const {
   return ReadWidgetText(platform.widget, platform.text_view);
 }
 
-void TextField::SetTextColor(Color color) {
-  SetFieldTextColor(*pimpl_, color);
-}
-
-Color TextField::GetTextColor() const {
-  return pimpl_->platform->text_color;
-}
-
-void TextField::SetFontSize(double size) {
-  SetFieldFontSize(*pimpl_, size);
-}
-
-double TextField::GetFontSize() const {
-  return pimpl_->platform->font_size;
-}
-
-void TextField::SetFontFamily(const std::optional<std::string>& family) {
-  SetControlFontFamily(*pimpl_, family);
-}
-
-std::optional<std::string> TextField::GetFontFamily() const {
-  return pimpl_->platform->font_family;
-}
-
-void TextField::SetFontWeight(int weight) {
-  SetControlFontWeight(*pimpl_, weight);
-}
-
-int TextField::GetFontWeight() const {
-  return pimpl_->platform->font_weight;
-}
-
-void TextField::SetTextAlignment(TextAlignment alignment) {
-  auto& platform = *pimpl_->platform;
-  if (platform.text_alignment == alignment) {
-    return;
-  }
-  platform.text_alignment = alignment;
-  if (platform.text_view) {
-    gtk_text_view_set_justification(platform.text_view, ToGtkJustification(alignment));
-    if (platform.placeholder_label) {
-      gtk_label_set_xalign(platform.placeholder_label, ToGtkXAlign(alignment));
-    }
-  } else if (platform.widget && GTK_IS_ENTRY(platform.widget)) {
-    gtk_entry_set_alignment(GTK_ENTRY(platform.widget), ToGtkXAlign(alignment));
-  }
-}
-
-TextAlignment TextField::GetTextAlignment() const {
-  return pimpl_->platform->text_alignment;
-}
-
 void TextField::SetPlaceholder(const std::optional<std::string>& placeholder) {
   auto& platform = *pimpl_->platform;
-  if (platform.placeholder == placeholder) {
-    return;
-  }
-  platform.placeholder = placeholder;
+  if (pimpl_->placeholder == placeholder) return;
+  pimpl_->placeholder = placeholder;
   if (platform.placeholder_label) {
     platform.SyncPlaceholderVisibility();
   } else if (platform.widget && GTK_IS_ENTRY(platform.widget)) {
@@ -1117,16 +899,10 @@ void TextField::SetPlaceholder(const std::optional<std::string>& placeholder) {
   }
 }
 
-std::optional<std::string> TextField::GetPlaceholder() const {
-  return pimpl_->platform->placeholder;
-}
-
 void TextField::SetEditable(bool is_editable) {
   auto& platform = *pimpl_->platform;
-  if (platform.editable == is_editable) {
-    return;
-  }
-  platform.editable = is_editable;
+  if (pimpl_->editable == is_editable) return;
+  pimpl_->editable = is_editable;
   if (platform.text_view) {
     gtk_text_view_set_editable(platform.text_view, is_editable ? TRUE : FALSE);
   } else if (platform.widget && GTK_IS_ENTRY(platform.widget)) {
@@ -1134,16 +910,10 @@ void TextField::SetEditable(bool is_editable) {
   }
 }
 
-bool TextField::IsEditable() const {
-  return pimpl_->platform->editable;
-}
-
 void TextField::SetSecure(bool is_secure) {
   auto& platform = *pimpl_->platform;
-  if (platform.secure == is_secure) {
-    return;
-  }
-  platform.secure = is_secure;
+  if (pimpl_->secure == is_secure) return;
+  pimpl_->secure = is_secure;
   // GtkTextView cannot mask its text: a multi-line field only remembers the
   // flag, for the entry it turns back into.
   if (platform.widget && GTK_IS_ENTRY(platform.widget)) {
@@ -1154,68 +924,47 @@ void TextField::SetSecure(bool is_secure) {
   }
 }
 
-bool TextField::IsSecure() const {
-  return pimpl_->platform->secure;
-}
-
 void TextField::SetMultiline(bool is_multiline) {
   auto& platform = *pimpl_->platform;
-  if (!platform.widget || platform.multiline == is_multiline) {
-    return;
-  }
+  if (!platform.widget || pimpl_->multiline == is_multiline) return;
   // GtkEntry and GtkTextView are different widgets: rebuild the control and
   // carry the text and the remembered state over. ReplaceWidget() keeps the
   // frame, parent, z-order, stylesheet and the listening state.
   const std::string text = ReadWidgetText(platform.widget, platform.text_view);
-  GtkWidget* replacement = nullptr;
   GtkTextView* replacement_text_view = nullptr;
   GtkLabel* replacement_placeholder = nullptr;
-  if (is_multiline) {
-    replacement = MakeTextView(text, platform, &replacement_text_view, &replacement_placeholder);
-  } else {
-    replacement = MakeEntry(text, &platform);
-  }
-  if (!replacement) {
-    return;
-  }
-  platform.multiline = is_multiline;
+  GtkWidget* replacement = is_multiline
+                               ? MakeTextView(text, *pimpl_, &replacement_text_view,
+                                              &replacement_placeholder)
+                               : MakeEntry(text, pimpl_.get());
+  if (!replacement) return;
+  pimpl_->multiline = is_multiline;
   platform.ReplaceWidget(replacement, replacement_text_view, replacement_placeholder);
   pimpl_->InvalidateIntrinsicSize();
 }
 
-bool TextField::IsMultiline() const {
-  return pimpl_->platform->multiline;
-}
-
 void TextField::SetBordered(bool is_bordered) {
   auto& platform = *pimpl_->platform;
-  if (platform.bordered == is_bordered) {
-    return;
-  }
-  platform.bordered = is_bordered;
+  if (pimpl_->bordered == is_bordered) return;
+  pimpl_->bordered = is_bordered;
 #if NATIVEAPI_GTK4
-  if (platform.text_view && platform.widget && GTK_IS_OVERLAY(platform.widget)) {
+  const bool is_overlay = platform.text_view && platform.widget && GTK_IS_OVERLAY(platform.widget);
+#else
+  const bool is_overlay = platform.text_view && platform.widget && GTK_IS_BIN(platform.widget);
+#endif
+  if (is_overlay) {
+#if NATIVEAPI_GTK4
     GtkWidget* scrolled = gtk_overlay_get_child(GTK_OVERLAY(platform.widget));
     if (scrolled && GTK_IS_SCROLLED_WINDOW(scrolled)) {
-      gtk_scrolled_window_set_has_frame(GTK_SCROLLED_WINDOW(scrolled),
-                                        is_bordered ? TRUE : FALSE);
+      gtk_scrolled_window_set_has_frame(GTK_SCROLLED_WINDOW(scrolled), is_bordered ? TRUE : FALSE);
     }
-    if (platform.placeholder_label) {
-      GtkWidget* lbl = GTK_WIDGET(platform.placeholder_label);
-      gtk_widget_set_margin_start(lbl, is_bordered ? 6 : 0);
-      gtk_widget_set_margin_end(lbl, is_bordered ? 6 : 0);
-      gtk_widget_set_margin_top(lbl, is_bordered ? 4 : 0);
-    }
-  } else if (platform.widget && GTK_IS_ENTRY(platform.widget)) {
-    gtk_entry_set_has_frame(GTK_ENTRY(platform.widget), is_bordered ? TRUE : FALSE);
-  }
 #else
-  if (platform.text_view && platform.widget && GTK_IS_BIN(platform.widget)) {
     GtkWidget* scrolled = gtk_bin_get_child(GTK_BIN(platform.widget));
     if (scrolled && GTK_IS_SCROLLED_WINDOW(scrolled)) {
       gtk_scrolled_window_set_shadow_type(GTK_SCROLLED_WINDOW(scrolled),
                                           is_bordered ? GTK_SHADOW_IN : GTK_SHADOW_NONE);
     }
+#endif
     if (platform.placeholder_label) {
       GtkWidget* lbl = GTK_WIDGET(platform.placeholder_label);
       gtk_widget_set_margin_start(lbl, is_bordered ? 6 : 0);
@@ -1225,41 +974,20 @@ void TextField::SetBordered(bool is_bordered) {
   } else if (platform.widget && GTK_IS_ENTRY(platform.widget)) {
     gtk_entry_set_has_frame(GTK_ENTRY(platform.widget), is_bordered ? TRUE : FALSE);
   }
-#endif
   platform.ApplyCss(true);
   pimpl_->InvalidateIntrinsicSize();
 }
 
-bool TextField::IsBordered() const {
-  return pimpl_->platform->bordered;
-}
-
 namespace {
 
-size_t Utf16OffsetToCharOffset(const std::string& utf8, size_t utf16_target) {
-  size_t utf16_pos = 0;
-  size_t char_pos = 0;
-  const char* p = utf8.c_str();
-  while (*p && utf16_pos < utf16_target) {
-    gunichar ch = g_utf8_get_char(p);
-    utf16_pos += (ch > 0xFFFF) ? 2 : 1;
+size_t ConvertUtf16AndCharOffset(const std::string& utf8, size_t target, bool to_char) {
+  size_t utf16_pos = 0, char_pos = 0;
+  for (const char* p = utf8.c_str(); *p && (to_char ? utf16_pos : char_pos) < target;
+       p = g_utf8_next_char(p)) {
+    utf16_pos += (g_utf8_get_char(p) > 0xFFFF) ? 2 : 1;
     ++char_pos;
-    p = g_utf8_next_char(p);
   }
-  return char_pos;
-}
-
-size_t CharOffsetToUtf16Offset(const std::string& utf8, size_t char_target) {
-  size_t utf16_pos = 0;
-  size_t char_pos = 0;
-  const char* p = utf8.c_str();
-  while (*p && char_pos < char_target) {
-    gunichar ch = g_utf8_get_char(p);
-    utf16_pos += (ch > 0xFFFF) ? 2 : 1;
-    ++char_pos;
-    p = g_utf8_next_char(p);
-  }
-  return utf16_pos;
+  return to_char ? char_pos : utf16_pos;
 }
 
 }  // namespace
@@ -1267,15 +995,13 @@ size_t CharOffsetToUtf16Offset(const std::string& utf8, size_t char_target) {
 void TextField::SetSelection(TextRange range) {
   auto& platform = *pimpl_->platform;
   const std::string text = ReadWidgetText(platform.widget, platform.text_view);
-  const int start_char = static_cast<int>(Utf16OffsetToCharOffset(text, range.start));
-  const int end_char = static_cast<int>(Utf16OffsetToCharOffset(text, range.start + range.length));
+  const int start_char = static_cast<int>(ConvertUtf16AndCharOffset(text, range.start, true));
+  const int end_char =
+      static_cast<int>(ConvertUtf16AndCharOffset(text, range.start + range.length, true));
   if (platform.text_view) {
     GtkTextBuffer* buffer = gtk_text_view_get_buffer(platform.text_view);
-    if (!buffer) {
-      return;
-    }
-    GtkTextIter start_iter;
-    GtkTextIter end_iter;
+    if (!buffer) return;
+    GtkTextIter start_iter, end_iter;
     gtk_text_buffer_get_iter_at_offset(buffer, &start_iter, start_char);
     gtk_text_buffer_get_iter_at_offset(buffer, &end_iter, end_char);
     gtk_text_buffer_select_range(buffer, &start_iter, &end_iter);
@@ -1287,39 +1013,32 @@ void TextField::SetSelection(TextRange range) {
 TextRange TextField::GetSelection() const {
   auto& platform = *pimpl_->platform;
   const std::string text = ReadWidgetText(platform.widget, platform.text_view);
+  auto to_utf16 = [&](int offset) {
+    return ConvertUtf16AndCharOffset(text, offset > 0 ? static_cast<size_t>(offset) : 0, false);
+  };
   if (platform.text_view) {
     GtkTextBuffer* buffer = gtk_text_view_get_buffer(platform.text_view);
-    if (!buffer) {
-      return TextRange{0, 0};
-    }
-    GtkTextIter start_iter;
-    GtkTextIter end_iter;
+    if (!buffer) return TextRange{0, 0};
+    GtkTextIter start_iter, end_iter;
     if (gtk_text_buffer_get_selection_bounds(buffer, &start_iter, &end_iter)) {
-      const size_t s =
-          CharOffsetToUtf16Offset(text, static_cast<size_t>(gtk_text_iter_get_offset(&start_iter)));
-      const size_t e =
-          CharOffsetToUtf16Offset(text, static_cast<size_t>(gtk_text_iter_get_offset(&end_iter)));
+      const size_t s = to_utf16(gtk_text_iter_get_offset(&start_iter));
+      const size_t e = to_utf16(gtk_text_iter_get_offset(&end_iter));
       return TextRange{s, e > s ? e - s : 0};
     }
-    GtkTextMark* insert_mark = gtk_text_buffer_get_insert(buffer);
-    if (insert_mark) {
+    if (GtkTextMark* insert_mark = gtk_text_buffer_get_insert(buffer)) {
       gtk_text_buffer_get_iter_at_mark(buffer, &start_iter, insert_mark);
-      const size_t pos =
-          CharOffsetToUtf16Offset(text, static_cast<size_t>(gtk_text_iter_get_offset(&start_iter)));
-      return TextRange{pos, 0};
+      return TextRange{to_utf16(gtk_text_iter_get_offset(&start_iter)), 0};
     }
     return TextRange{0, 0};
   }
   if (platform.widget && GTK_IS_ENTRY(platform.widget)) {
-    gint start_pos = 0;
-    gint end_pos = 0;
+    gint start_pos = 0, end_pos = 0;
     if (gtk_editable_get_selection_bounds(GTK_EDITABLE(platform.widget), &start_pos, &end_pos)) {
-      const size_t s = CharOffsetToUtf16Offset(text, start_pos > 0 ? static_cast<size_t>(start_pos) : 0);
-      const size_t e = CharOffsetToUtf16Offset(text, end_pos > 0 ? static_cast<size_t>(end_pos) : 0);
+      const size_t s = to_utf16(start_pos);
+      const size_t e = to_utf16(end_pos);
       return TextRange{s, e > s ? e - s : 0};
     }
-    const gint pos = gtk_editable_get_position(GTK_EDITABLE(platform.widget));
-    return TextRange{CharOffsetToUtf16Offset(text, pos > 0 ? static_cast<size_t>(pos) : 0), 0};
+    return TextRange{to_utf16(gtk_editable_get_position(GTK_EDITABLE(platform.widget))), 0};
   }
   return TextRange{0, 0};
 }
@@ -1364,40 +1083,27 @@ ImageView::ImageView() : View(Adopt(gtk_image_new())) {}
 
 void ImageView::SetImage(std::shared_ptr<Image> image) {
   auto& platform = *pimpl_->platform;
-  if (!platform.widget) {
-    return;
-  }
+  if (!platform.widget) return;
   GdkPixbuf* next_pixbuf = nullptr;
   if (image) {
     void* native = image->GetNativeObject();
-    if (native && GDK_IS_PIXBUF(native)) {
-      next_pixbuf = GDK_PIXBUF(native);
-    }
+    if (native && GDK_IS_PIXBUF(native)) next_pixbuf = GDK_PIXBUF(native);
   }
-  if (platform.image == image && platform.pixbuf == next_pixbuf) {
-    return;
-  }
+  if (pimpl_->image == image && platform.pixbuf == next_pixbuf) return;
   if (platform.pixbuf) {
     g_object_unref(platform.pixbuf);
     platform.pixbuf = nullptr;
   }
-  platform.image = image;
+  pimpl_->image = image;
   // Image::GetNativeObject() is the GdkPixbuf*; keep our own reference so a
   // later change to the Image cannot pull it from under the GtkImage.
-  if (next_pixbuf) {
-    platform.pixbuf = GDK_PIXBUF(g_object_ref(next_pixbuf));
-  }
+  if (next_pixbuf) platform.pixbuf = GDK_PIXBUF(g_object_ref(next_pixbuf));
   platform.scaled_width = 0;
   platform.scaled_height = 0;
-  int width = -1;
-  int height = -1;
+  int width = -1, height = -1;
   gtk_widget_get_size_request(platform.widget, &width, &height);
   platform.ScaleImage(width, height);
   pimpl_->InvalidateIntrinsicSize();
-}
-
-std::shared_ptr<Image> ImageView::GetImage() const {
-  return pimpl_->platform->image;
 }
 
 }  // namespace nativeapi

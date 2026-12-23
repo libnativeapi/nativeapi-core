@@ -133,6 +133,11 @@ class View::Impl {
                     int modifiers,
                     std::string characters,
                     bool cancelable);
+  void SetControlTextColor(Color color);
+  void SetControlFontSize(double size);
+  void SetControlFontFamily(const std::optional<std::string>& family);
+  void SetControlFontWeight(int weight);
+  void SetControlTextAlignment(TextAlignment alignment);
 
   std::shared_ptr<TextEditor> editor;
   View* owner;
@@ -192,6 +197,24 @@ class View::Impl {
   bool listening_events = false;
   Size last_emitted_size{-1.0, -1.0};
 
+  // Shared control state (Label / Button / TextField / ImageView).
+  Color text_color{0, 0, 0, 0};
+  double font_size = 0.0;
+  std::optional<std::string> font_family;
+  int font_weight = 0;
+  int line_limit = 0;
+  double line_height = 0.0;
+  double line_spacing = 0.0;
+  double tracking = 0.0;
+  std::vector<TextRun> text_runs;
+  TextAlignment text_alignment = TextAlignment::Start;
+  std::optional<std::string> placeholder;
+  bool editable = true;
+  bool secure = false;
+  bool multiline = false;
+  bool bordered = true;
+  std::shared_ptr<Image> image;
+
   // ---- platform seam ----
 
   static void BeginNativeUpdates();
@@ -244,6 +267,11 @@ class View::Impl {
   void StopNativeListening();
   /// Root views only: start / stop watching the native frame for changes.
   void ObserveNativeResize(bool observe);
+  /// Shared control typography/alignment sync hooks.
+  void ApplyNativeTextColor();
+  void ApplyNativeFont();
+  void ApplyNativeTextAlignment();
+  void ApplyNativeLabelTypography(double prev_line_spacing);
 
   struct Platform;
   std::unique_ptr<Platform> platform;

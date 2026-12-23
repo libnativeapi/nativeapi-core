@@ -12,30 +12,57 @@ inline std::wstring StringToWString(const std::string& str) {
   if (str.empty())
     return std::wstring();
 
-  int size_needed = MultiByteToWideChar(CP_UTF8, 0, str.c_str(), (int)str.size(), nullptr, 0);
-  std::wstring wstr(size_needed, 0);
-  MultiByteToWideChar(CP_UTF8, 0, str.c_str(), (int)str.size(), &wstr[0], size_needed);
+  const int size_needed =
+      MultiByteToWideChar(CP_UTF8, 0, str.data(), static_cast<int>(str.size()), nullptr, 0);
+  if (size_needed <= 0)
+    return std::wstring();
+  std::wstring wstr(static_cast<size_t>(size_needed), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, str.data(), static_cast<int>(str.size()), wstr.data(),
+                      size_needed);
   return wstr;
+}
+
+// Convert UTF-16 buffer of known length to std::string (UTF-8)
+inline std::string WStringToString(const wchar_t* value, int length) {
+  if (!value || length <= 0)
+    return std::string();
+
+  const int size_needed =
+      WideCharToMultiByte(CP_UTF8, 0, value, length, nullptr, 0, nullptr, nullptr);
+  if (size_needed <= 0)
+    return std::string();
+  std::string str(static_cast<size_t>(size_needed), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, value, length, str.data(), size_needed, nullptr, nullptr);
+  return str;
 }
 
 // Convert std::wstring (UTF-16) to std::string (UTF-8)
 inline std::string WStringToString(const std::wstring& wstr) {
-  if (wstr.empty())
-    return std::string();
+  return WStringToString(wstr.data(), static_cast<int>(wstr.size()));
+}
 
-  int size_needed =
-      WideCharToMultiByte(CP_UTF8, 0, wstr.c_str(), (int)wstr.size(), nullptr, 0, nullptr, nullptr);
-  std::string str(size_needed, 0);
-  WideCharToMultiByte(CP_UTF8, 0, wstr.c_str(), (int)wstr.size(), &str[0], size_needed, nullptr,
-                      nullptr);
+// Convert NUL-terminated WCHAR array to std::string (UTF-8)
+inline std::string WCharArrayToString(const WCHAR* wchar_array) {
+  if (!wchar_array || *wchar_array == L'\0')
+    return std::string();
+  const int size = WideCharToMultiByte(CP_UTF8, 0, wchar_array, -1, nullptr, 0, nullptr, nullptr);
+  if (size <= 1)
+    return std::string();
+  std::string str(static_cast<size_t>(size - 1), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, wchar_array, -1, str.data(), size, nullptr, nullptr);
   return str;
 }
 
-// Convert WCHAR array to std::string
-inline std::string WCharArrayToString(const WCHAR* wchar_array) {
-  if (!wchar_array)
-    return std::string();
-  return WStringToString(std::wstring(wchar_array));
+inline std::string WideToUtf8(const wchar_t* value, int length) {
+  return WStringToString(value, length);
+}
+
+inline std::string WideToUtf8(const std::wstring& wstr) {
+  return WStringToString(wstr);
+}
+
+inline std::string WideToUtf8(const wchar_t* value) {
+  return WCharArrayToString(value);
 }
 
 }  // anonymous namespace

@@ -2,21 +2,9 @@
 // Any manual changes WILL BE LOST when this file is regenerated.
 
 #include "window_c.h"
-
-#include <cstdio>
-#include <exception>
-#include <memory>
-#include <new>
-#include <optional>
-#include <string>
-#include <utility>
-#include <vector>
-
-#include "string_utils_c.h"
-#include "user_data.h"
-#include "../foundation/log.h"
 #include "event_delivery.h"
-#include "../foundation/handle_table.h"
+#define NATIVEAPI_CAPI_HAS_EVENT_DELIVERY 1
+#include "capi_helpers.h"
 #include "../foundation/geometry.h"
 #include "geometry_c.h"
 #include "../foundation/color.h"
@@ -34,1507 +22,422 @@
 #include "../window.h"
 
 native_window_t native_window_create(void) {
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(
-        std::make_shared<nativeapi::Window>());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_create: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_create: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::Call<native_window_t>("native_window_create", 0, [&]() -> native_window_t { return nativeapi::capi::Insert(std::make_shared<nativeapi::Window>()); });
 }
 
 native_window_t native_window_create_with_native_window(void* native_window) {
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(
-        std::make_shared<nativeapi::Window>(native_window));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_create_with_native_window: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_create_with_native_window: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::Call<native_window_t>("native_window_create_with_native_window", 0, [&]() -> native_window_t { return nativeapi::capi::Insert(std::make_shared<nativeapi::Window>(native_window)); });
 }
 
 bool native_window_is_close_supported(void) {
-  try {
-    return nativeapi::Window::IsCloseSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_close_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_close_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_window_is_close_supported", false, [&]() -> bool { return nativeapi::Window::IsCloseSupported(); });
 }
 
 bool native_window_close(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->Close();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_close: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_close: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_close", false, [&](const auto& self) -> bool { return self->Close(); });
 }
 
 native_window_id_t native_window_get_id(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetId();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_id: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_id: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_window_id_t>(window, "native_window_get_id", 0, [&](const auto& self) -> native_window_id_t { return self->GetId(); });
 }
 
 native_window_number_t native_window_get_native_number(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetNativeNumber();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_native_number: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_native_number: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_window_number_t>(window, "native_window_get_native_number", 0, [&](const auto& self) -> native_window_number_t { return self->GetNativeNumber(); });
 }
 
 native_view_t native_window_get_content_view(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(self->GetContentView());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_content_view: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_content_view: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_view_t>(window, "native_window_get_content_view", 0, [&](const auto& self) -> native_view_t { return nativeapi::capi::Insert(self->GetContentView()); });
 }
 
 void native_window_focus(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->Focus();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_focus: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_focus: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_focus", [&](const auto& self) { self->Focus(); });
 }
 
 void native_window_blur(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->Blur();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_blur: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_blur: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_blur", [&](const auto& self) { self->Blur(); });
 }
 
 bool native_window_is_focused(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsFocused();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_focused: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_focused: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_focused", false, [&](const auto& self) -> bool { return self->IsFocused(); });
 }
 
 unsigned int native_window_get_current_modifiers(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetCurrentModifiers();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_current_modifiers: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_current_modifiers: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, unsigned int>(window, "native_window_get_current_modifiers", 0, [&](const auto& self) -> unsigned int { return self->GetCurrentModifiers(); });
 }
 
 bool native_window_is_caps_lock_on(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsCapsLockOn();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_caps_lock_on: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_caps_lock_on: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_caps_lock_on", false, [&](const auto& self) -> bool { return self->IsCapsLockOn(); });
 }
 
 native_window_focus_id_t native_window_save_focus(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->SaveFocus();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_save_focus: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_save_focus: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_window_focus_id_t>(window, "native_window_save_focus", 0, [&](const auto& self) -> native_window_focus_id_t { return self->SaveFocus(); });
 }
 
 void native_window_clear_focus(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->ClearFocus();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_clear_focus: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_clear_focus: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_clear_focus", [&](const auto& self) { self->ClearFocus(); });
 }
 
 bool native_window_restore_focus(native_window_t window, native_window_focus_id_t focus_id) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->RestoreFocus(focus_id);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_restore_focus: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_restore_focus: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_restore_focus", false, [&](const auto& self) -> bool { return self->RestoreFocus(focus_id); });
 }
 
 bool native_window_discard_saved_focus(native_window_t window, native_window_focus_id_t focus_id) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->DiscardSavedFocus(focus_id);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_discard_saved_focus: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_discard_saved_focus: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_discard_saved_focus", false, [&](const auto& self) -> bool { return self->DiscardSavedFocus(focus_id); });
 }
 
 bool native_window_is_text_composing(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsTextComposing();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_text_composing: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_text_composing: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_text_composing", false, [&](const auto& self) -> bool { return self->IsTextComposing(); });
 }
 
 void native_window_show(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->Show();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_show: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_show: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_show", [&](const auto& self) { self->Show(); });
 }
 
 void native_window_show_inactive(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->ShowInactive();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_show_inactive: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_show_inactive: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_show_inactive", [&](const auto& self) { self->ShowInactive(); });
 }
 
 void native_window_hide(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->Hide();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_hide: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_hide: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_hide", [&](const auto& self) { self->Hide(); });
 }
 
 bool native_window_is_visible(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsVisible();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_visible: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_visible: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_visible", false, [&](const auto& self) -> bool { return self->IsVisible(); });
 }
 
 native_window_occlusion_state_t native_window_get_occlusion_state(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return (native_window_occlusion_state_t)NATIVE_WINDOW_OCCLUSION_STATE_UNKNOWN;
-  }
-  try {
-    return to_c_window_occlusion_state(self->GetOcclusionState());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_occlusion_state: unexpected exception: " << e.what());
-    return (native_window_occlusion_state_t)NATIVE_WINDOW_OCCLUSION_STATE_UNKNOWN;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_occlusion_state: unexpected exception");
-    return (native_window_occlusion_state_t)NATIVE_WINDOW_OCCLUSION_STATE_UNKNOWN;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_window_occlusion_state_t>(window, "native_window_get_occlusion_state", static_cast<native_window_occlusion_state_t>(NATIVE_WINDOW_OCCLUSION_STATE_UNKNOWN), [&](const auto& self) -> native_window_occlusion_state_t { return to_c_window_occlusion_state(self->GetOcclusionState()); });
 }
 
 bool native_window_is_occlusion_state_supported(void) {
-  try {
-    return nativeapi::Window::IsOcclusionStateSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_occlusion_state_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_occlusion_state_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_window_is_occlusion_state_supported", false, [&]() -> bool { return nativeapi::Window::IsOcclusionStateSupported(); });
 }
 
 void native_window_maximize(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->Maximize();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_maximize: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_maximize: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_maximize", [&](const auto& self) { self->Maximize(); });
 }
 
 bool native_window_set_maximized_vertically(native_window_t window, bool is_maximized_vertically) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->SetMaximizedVertically(is_maximized_vertically);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_maximized_vertically: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_maximized_vertically: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_maximized_vertically", false, [&](const auto& self) -> bool { return self->SetMaximizedVertically(is_maximized_vertically); });
 }
 
 bool native_window_is_maximized_vertically(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsMaximizedVertically();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_maximized_vertically: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_maximized_vertically: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_maximized_vertically", false, [&](const auto& self) -> bool { return self->IsMaximizedVertically(); });
 }
 
 bool native_window_is_vertical_maximize_supported(void) {
-  try {
-    return nativeapi::Window::IsVerticalMaximizeSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_vertical_maximize_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_vertical_maximize_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_window_is_vertical_maximize_supported", false, [&]() -> bool { return nativeapi::Window::IsVerticalMaximizeSupported(); });
 }
 
 bool native_window_dock(native_window_t window, native_window_dock_side_t side, double width) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->Dock(to_cpp_window_dock_side(side), width);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_dock: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_dock: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_dock", false, [&](const auto& self) -> bool { return self->Dock(to_cpp_window_dock_side(side), width); });
 }
 
 bool native_window_undock(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->Undock();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_undock: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_undock: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_undock", false, [&](const auto& self) -> bool { return self->Undock(); });
 }
 
 native_window_dock_side_t native_window_get_dock_side(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return (native_window_dock_side_t)NATIVE_WINDOW_DOCK_SIDE_NONE;
-  }
-  try {
-    return to_c_window_dock_side(self->GetDockSide());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_dock_side: unexpected exception: " << e.what());
-    return (native_window_dock_side_t)NATIVE_WINDOW_DOCK_SIDE_NONE;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_dock_side: unexpected exception");
-    return (native_window_dock_side_t)NATIVE_WINDOW_DOCK_SIDE_NONE;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_window_dock_side_t>(window, "native_window_get_dock_side", static_cast<native_window_dock_side_t>(NATIVE_WINDOW_DOCK_SIDE_NONE), [&](const auto& self) -> native_window_dock_side_t { return to_c_window_dock_side(self->GetDockSide()); });
 }
 
 bool native_window_is_docking_supported(void) {
-  try {
-    return nativeapi::Window::IsDockingSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_docking_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_docking_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_window_is_docking_supported", false, [&]() -> bool { return nativeapi::Window::IsDockingSupported(); });
 }
 
 void native_window_unmaximize(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->Unmaximize();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_unmaximize: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_unmaximize: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_unmaximize", [&](const auto& self) { self->Unmaximize(); });
 }
 
 bool native_window_is_maximized(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsMaximized();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_maximized: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_maximized: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_maximized", false, [&](const auto& self) -> bool { return self->IsMaximized(); });
 }
 
 void native_window_minimize(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->Minimize();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_minimize: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_minimize: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_minimize", [&](const auto& self) { self->Minimize(); });
 }
 
 void native_window_restore(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->Restore();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_restore: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_restore: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_restore", [&](const auto& self) { self->Restore(); });
 }
 
 bool native_window_is_minimized(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsMinimized();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_minimized: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_minimized: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_minimized", false, [&](const auto& self) -> bool { return self->IsMinimized(); });
 }
 
 void native_window_set_full_screen(native_window_t window, bool is_full_screen) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetFullScreen(is_full_screen);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_full_screen: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_full_screen: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_full_screen", [&](const auto& self) { self->SetFullScreen(is_full_screen); });
 }
 
 bool native_window_is_full_screen(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsFullScreen();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_full_screen: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_full_screen: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_full_screen", false, [&](const auto& self) -> bool { return self->IsFullScreen(); });
 }
 
 void native_window_set_bounds(native_window_t window, native_rectangle_t bounds) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_bounds", [&](const auto& self) {
     nativeapi::Rectangle bounds_cpp = {};
     if (!try_to_cpp_rectangle(bounds, bounds_cpp)) {
         return;
     }
     self->SetBounds(bounds_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_bounds: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_bounds: unexpected exception");
-    return;
-  }
+  });
 }
 
 bool native_window_animate_bounds(native_window_t window, native_rectangle_t bounds) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_animate_bounds", false, [&](const auto& self) -> bool {
     nativeapi::Rectangle bounds_cpp = {};
     if (!try_to_cpp_rectangle(bounds, bounds_cpp)) {
         return false;
     }
     return self->AnimateBounds(bounds_cpp);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_animate_bounds: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_animate_bounds: unexpected exception");
-    return false;
-  }
+  });
 }
 
 bool native_window_is_bounds_animation_supported(void) {
-  try {
-    return nativeapi::Window::IsBoundsAnimationSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_bounds_animation_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_bounds_animation_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_window_is_bounds_animation_supported", false, [&]() -> bool { return nativeapi::Window::IsBoundsAnimationSupported(); });
 }
 
 native_rectangle_t native_window_get_bounds(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    native_rectangle_t result = {};
-    return result;
-  }
-  try {
-    const auto cpp_result = self->GetBounds();
-    return to_c_rectangle(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_bounds: unexpected exception: " << e.what());
-    native_rectangle_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_bounds: unexpected exception");
-    native_rectangle_t result = {};
-    return result;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_rectangle_t>(window, "native_window_get_bounds", native_rectangle_t{}, [&](const auto& self) -> native_rectangle_t { return to_c_rectangle(self->GetBounds()); });
 }
 
 void native_window_set_content_bounds(native_window_t window, native_rectangle_t bounds) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_content_bounds", [&](const auto& self) {
     nativeapi::Rectangle bounds_cpp = {};
     if (!try_to_cpp_rectangle(bounds, bounds_cpp)) {
         return;
     }
     self->SetContentBounds(bounds_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_content_bounds: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_content_bounds: unexpected exception");
-    return;
-  }
+  });
 }
 
 native_rectangle_t native_window_get_content_bounds(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    native_rectangle_t result = {};
-    return result;
-  }
-  try {
-    const auto cpp_result = self->GetContentBounds();
-    return to_c_rectangle(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_content_bounds: unexpected exception: " << e.what());
-    native_rectangle_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_content_bounds: unexpected exception");
-    native_rectangle_t result = {};
-    return result;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_rectangle_t>(window, "native_window_get_content_bounds", native_rectangle_t{}, [&](const auto& self) -> native_rectangle_t { return to_c_rectangle(self->GetContentBounds()); });
 }
 
 native_point_t native_window_client_to_screen(native_window_t window, native_point_t client_point) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    native_point_t result = {};
-    return result;
-  }
-  try {
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_point_t>(window, "native_window_client_to_screen", native_point_t{}, [&](const auto& self) -> native_point_t {
     nativeapi::Point client_point_cpp = {};
     if (!try_to_cpp_point(client_point, client_point_cpp)) {
-        native_point_t result = {};
-        return result;
+        return native_point_t{};
     }
-    const auto cpp_result = self->ClientToScreen(client_point_cpp);
-    return to_c_point(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_client_to_screen: unexpected exception: " << e.what());
-    native_point_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_client_to_screen: unexpected exception");
-    native_point_t result = {};
-    return result;
-  }
+    return to_c_point(self->ClientToScreen(client_point_cpp));
+  });
 }
 
 native_point_t native_window_screen_to_client(native_window_t window, native_point_t screen_point) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    native_point_t result = {};
-    return result;
-  }
-  try {
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_point_t>(window, "native_window_screen_to_client", native_point_t{}, [&](const auto& self) -> native_point_t {
     nativeapi::Point screen_point_cpp = {};
     if (!try_to_cpp_point(screen_point, screen_point_cpp)) {
-        native_point_t result = {};
-        return result;
+        return native_point_t{};
     }
-    const auto cpp_result = self->ScreenToClient(screen_point_cpp);
-    return to_c_point(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_screen_to_client: unexpected exception: " << e.what());
-    native_point_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_screen_to_client: unexpected exception");
-    native_point_t result = {};
-    return result;
-  }
+    return to_c_point(self->ScreenToClient(screen_point_cpp));
+  });
 }
 
 native_edge_insets_t native_window_get_frame_insets(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    native_edge_insets_t result = {};
-    return result;
-  }
-  try {
-    const auto cpp_result = self->GetFrameInsets();
-    return to_c_edge_insets(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_frame_insets: unexpected exception: " << e.what());
-    native_edge_insets_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_frame_insets: unexpected exception");
-    native_edge_insets_t result = {};
-    return result;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_edge_insets_t>(window, "native_window_get_frame_insets", native_edge_insets_t{}, [&](const auto& self) -> native_edge_insets_t { return to_c_edge_insets(self->GetFrameInsets()); });
 }
 
 void native_window_set_size(native_window_t window, native_size_t size, bool animate) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_size", [&](const auto& self) {
     nativeapi::Size size_cpp = {};
     if (!try_to_cpp_size(size, size_cpp)) {
         return;
     }
     self->SetSize(size_cpp, animate);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_size: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_size: unexpected exception");
-    return;
-  }
+  });
 }
 
 native_size_t native_window_get_size(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    native_size_t result = {};
-    return result;
-  }
-  try {
-    const auto cpp_result = self->GetSize();
-    return to_c_size(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_size: unexpected exception: " << e.what());
-    native_size_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_size: unexpected exception");
-    native_size_t result = {};
-    return result;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_size_t>(window, "native_window_get_size", native_size_t{}, [&](const auto& self) -> native_size_t { return to_c_size(self->GetSize()); });
 }
 
 void native_window_set_content_size(native_window_t window, native_size_t size) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_content_size", [&](const auto& self) {
     nativeapi::Size size_cpp = {};
     if (!try_to_cpp_size(size, size_cpp)) {
         return;
     }
     self->SetContentSize(size_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_content_size: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_content_size: unexpected exception");
-    return;
-  }
+  });
 }
 
 native_size_t native_window_get_content_size(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    native_size_t result = {};
-    return result;
-  }
-  try {
-    const auto cpp_result = self->GetContentSize();
-    return to_c_size(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_content_size: unexpected exception: " << e.what());
-    native_size_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_content_size: unexpected exception");
-    native_size_t result = {};
-    return result;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_size_t>(window, "native_window_get_content_size", native_size_t{}, [&](const auto& self) -> native_size_t { return to_c_size(self->GetContentSize()); });
 }
 
 void native_window_set_minimum_size(native_window_t window, native_size_t size) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_minimum_size", [&](const auto& self) {
     nativeapi::Size size_cpp = {};
     if (!try_to_cpp_size(size, size_cpp)) {
         return;
     }
     self->SetMinimumSize(size_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_minimum_size: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_minimum_size: unexpected exception");
-    return;
-  }
+  });
 }
 
 native_size_t native_window_get_minimum_size(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    native_size_t result = {};
-    return result;
-  }
-  try {
-    const auto cpp_result = self->GetMinimumSize();
-    return to_c_size(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_minimum_size: unexpected exception: " << e.what());
-    native_size_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_minimum_size: unexpected exception");
-    native_size_t result = {};
-    return result;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_size_t>(window, "native_window_get_minimum_size", native_size_t{}, [&](const auto& self) -> native_size_t { return to_c_size(self->GetMinimumSize()); });
 }
 
 void native_window_set_maximum_size(native_window_t window, native_size_t size) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_maximum_size", [&](const auto& self) {
     nativeapi::Size size_cpp = {};
     if (!try_to_cpp_size(size, size_cpp)) {
         return;
     }
     self->SetMaximumSize(size_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_maximum_size: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_maximum_size: unexpected exception");
-    return;
-  }
+  });
 }
 
 native_size_t native_window_get_maximum_size(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    native_size_t result = {};
-    return result;
-  }
-  try {
-    const auto cpp_result = self->GetMaximumSize();
-    return to_c_size(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_maximum_size: unexpected exception: " << e.what());
-    native_size_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_maximum_size: unexpected exception");
-    native_size_t result = {};
-    return result;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_size_t>(window, "native_window_get_maximum_size", native_size_t{}, [&](const auto& self) -> native_size_t { return to_c_size(self->GetMaximumSize()); });
 }
 
 void native_window_set_aspect_ratio(native_window_t window, double aspect_ratio) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetAspectRatio(aspect_ratio);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_aspect_ratio: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_aspect_ratio: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_aspect_ratio", [&](const auto& self) { self->SetAspectRatio(aspect_ratio); });
 }
 
 double native_window_get_aspect_ratio(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetAspectRatio();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_aspect_ratio: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_aspect_ratio: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, double>(window, "native_window_get_aspect_ratio", 0, [&](const auto& self) -> double { return self->GetAspectRatio(); });
 }
 
 void native_window_set_resizable(native_window_t window, bool is_resizable) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetResizable(is_resizable);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_resizable: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_resizable: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_resizable", [&](const auto& self) { self->SetResizable(is_resizable); });
 }
 
 bool native_window_is_resizable(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsResizable();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_resizable: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_resizable: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_resizable", false, [&](const auto& self) -> bool { return self->IsResizable(); });
 }
 
 void native_window_set_movable(native_window_t window, bool is_movable) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetMovable(is_movable);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_movable: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_movable: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_movable", [&](const auto& self) { self->SetMovable(is_movable); });
 }
 
 bool native_window_is_movable(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsMovable();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_movable: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_movable: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_movable", false, [&](const auto& self) -> bool { return self->IsMovable(); });
 }
 
 void native_window_set_minimizable(native_window_t window, bool is_minimizable) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetMinimizable(is_minimizable);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_minimizable: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_minimizable: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_minimizable", [&](const auto& self) { self->SetMinimizable(is_minimizable); });
 }
 
 bool native_window_is_minimizable(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsMinimizable();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_minimizable: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_minimizable: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_minimizable", false, [&](const auto& self) -> bool { return self->IsMinimizable(); });
 }
 
 void native_window_set_maximizable(native_window_t window, bool is_maximizable) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetMaximizable(is_maximizable);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_maximizable: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_maximizable: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_maximizable", [&](const auto& self) { self->SetMaximizable(is_maximizable); });
 }
 
 bool native_window_is_maximizable(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsMaximizable();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_maximizable: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_maximizable: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_maximizable", false, [&](const auto& self) -> bool { return self->IsMaximizable(); });
 }
 
 void native_window_set_full_screenable(native_window_t window, bool is_full_screenable) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetFullScreenable(is_full_screenable);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_full_screenable: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_full_screenable: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_full_screenable", [&](const auto& self) { self->SetFullScreenable(is_full_screenable); });
 }
 
 bool native_window_is_full_screenable(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsFullScreenable();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_full_screenable: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_full_screenable: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_full_screenable", false, [&](const auto& self) -> bool { return self->IsFullScreenable(); });
 }
 
 void native_window_set_closable(native_window_t window, bool is_closable) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetClosable(is_closable);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_closable: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_closable: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_closable", [&](const auto& self) { self->SetClosable(is_closable); });
 }
 
 bool native_window_is_closable(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsClosable();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_closable: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_closable: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_closable", false, [&](const auto& self) -> bool { return self->IsClosable(); });
 }
 
 void native_window_set_window_control_buttons_visible(native_window_t window, bool is_visible) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetWindowControlButtonsVisible(is_visible);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_window_control_buttons_visible: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_window_control_buttons_visible: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_window_control_buttons_visible", [&](const auto& self) { self->SetWindowControlButtonsVisible(is_visible); });
 }
 
 bool native_window_is_window_control_buttons_visible(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsWindowControlButtonsVisible();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_window_control_buttons_visible: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_window_control_buttons_visible: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_window_control_buttons_visible", false, [&](const auto& self) -> bool { return self->IsWindowControlButtonsVisible(); });
 }
 
 void native_window_set_always_on_top(native_window_t window, bool is_always_on_top) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetAlwaysOnTop(is_always_on_top);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_always_on_top: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_always_on_top: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_always_on_top", [&](const auto& self) { self->SetAlwaysOnTop(is_always_on_top); });
 }
 
 bool native_window_is_always_on_top(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsAlwaysOnTop();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_always_on_top: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_always_on_top: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_always_on_top", false, [&](const auto& self) -> bool { return self->IsAlwaysOnTop(); });
 }
 
 bool native_window_set_level(native_window_t window, native_window_level_t level) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->SetLevel(to_cpp_window_level(level));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_level: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_level: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_level", false, [&](const auto& self) -> bool { return self->SetLevel(to_cpp_window_level(level)); });
 }
 
 native_window_level_t native_window_get_level(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return (native_window_level_t)NATIVE_WINDOW_LEVEL_NORMAL;
-  }
-  try {
-    return to_c_window_level(self->GetLevel());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_level: unexpected exception: " << e.what());
-    return (native_window_level_t)NATIVE_WINDOW_LEVEL_NORMAL;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_level: unexpected exception");
-    return (native_window_level_t)NATIVE_WINDOW_LEVEL_NORMAL;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_window_level_t>(window, "native_window_get_level", static_cast<native_window_level_t>(NATIVE_WINDOW_LEVEL_NORMAL), [&](const auto& self) -> native_window_level_t { return to_c_window_level(self->GetLevel()); });
 }
 
 void native_window_set_always_on_bottom(native_window_t window, bool is_always_on_bottom) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetAlwaysOnBottom(is_always_on_bottom);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_always_on_bottom: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_always_on_bottom: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_always_on_bottom", [&](const auto& self) { self->SetAlwaysOnBottom(is_always_on_bottom); });
 }
 
 bool native_window_is_always_on_bottom(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsAlwaysOnBottom();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_always_on_bottom: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_always_on_bottom: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_always_on_bottom", false, [&](const auto& self) -> bool { return self->IsAlwaysOnBottom(); });
 }
 
 bool native_window_set_parent_window(native_window_t window, native_window_t parent) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_parent_window", false, [&](const auto& self) -> bool {
     auto parent_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(parent);
     return self->SetParentWindow(parent_cpp);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_parent_window: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_parent_window: unexpected exception");
-    return false;
-  }
+  });
 }
 
 native_window_t native_window_get_parent_window(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(self->GetParentWindow());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_parent_window: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_parent_window: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_window_t>(window, "native_window_get_parent_window", 0, [&](const auto& self) -> native_window_t { return nativeapi::capi::Insert(self->GetParentWindow()); });
 }
 
 void native_window_set_non_activating(native_window_t window, bool is_non_activating) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetNonActivating(is_non_activating);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_non_activating: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_non_activating: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_non_activating", [&](const auto& self) { self->SetNonActivating(is_non_activating); });
 }
 
 bool native_window_is_non_activating(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsNonActivating();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_non_activating: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_non_activating: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_non_activating", false, [&](const auto& self) -> bool { return self->IsNonActivating(); });
 }
 
 bool native_window_set_light_dismiss(native_window_t window, bool is_light_dismiss) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->SetLightDismiss(is_light_dismiss);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_light_dismiss: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_light_dismiss: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_light_dismiss", false, [&](const auto& self) -> bool { return self->SetLightDismiss(is_light_dismiss); });
 }
 
 bool native_window_is_light_dismiss(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsLightDismiss();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_light_dismiss: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_light_dismiss: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_light_dismiss", false, [&](const auto& self) -> bool { return self->IsLightDismiss(); });
 }
 
 void native_window_set_position(native_window_t window, native_point_t point) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_position", [&](const auto& self) {
     nativeapi::Point point_cpp = {};
     if (!try_to_cpp_point(point, point_cpp)) {
         return;
     }
     self->SetPosition(point_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_position: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_position: unexpected exception");
-    return;
-  }
+  });
 }
 
 native_point_t native_window_get_position(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    native_point_t result = {};
-    return result;
-  }
-  try {
-    const auto cpp_result = self->GetPosition();
-    return to_c_point(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_position: unexpected exception: " << e.what());
-    native_point_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_position: unexpected exception");
-    native_point_t result = {};
-    return result;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_point_t>(window, "native_window_get_position", native_point_t{}, [&](const auto& self) -> native_point_t { return to_c_point(self->GetPosition()); });
 }
 
 void native_window_center(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->Center();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_center: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_center: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_center", [&](const auto& self) { self->Center(); });
 }
 
 void native_window_set_title(native_window_t window, const char* title) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetTitle(std::string(title ? title : ""));
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_title: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_title: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_title", [&](const auto& self) { self->SetTitle(std::string(title ? title : "")); });
 }
 
 char* native_window_get_title(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return nullptr;
-  }
-  try {
-    return to_c_str(self->GetTitle());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_title: unexpected exception: " << e.what());
-    return nullptr;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_title: unexpected exception");
-    return nullptr;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, char*>(window, "native_window_get_title", nullptr, [&](const auto& self) -> char* { return to_c_str(self->GetTitle()); });
 }
 
 bool native_window_set_title_bar_colors(native_window_t window, native_color_t background, native_color_t foreground) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_title_bar_colors", false, [&](const auto& self) -> bool {
     nativeapi::Color background_cpp = {};
     if (!try_to_cpp_color(background, background_cpp)) {
         return false;
@@ -1544,1081 +447,304 @@ bool native_window_set_title_bar_colors(native_window_t window, native_color_t b
         return false;
     }
     return self->SetTitleBarColors(background_cpp, foreground_cpp);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_title_bar_colors: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_title_bar_colors: unexpected exception");
-    return false;
-  }
+  });
 }
 
 bool native_window_reset_title_bar_colors(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->ResetTitleBarColors();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_reset_title_bar_colors: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_reset_title_bar_colors: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_reset_title_bar_colors", false, [&](const auto& self) -> bool { return self->ResetTitleBarColors(); });
 }
 
 bool native_window_set_frameless(native_window_t window, bool is_frameless) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->SetFrameless(is_frameless);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_frameless: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_frameless: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_frameless", false, [&](const auto& self) -> bool { return self->SetFrameless(is_frameless); });
 }
 
 bool native_window_is_frameless(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsFrameless();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_frameless: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_frameless: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_frameless", false, [&](const auto& self) -> bool { return self->IsFrameless(); });
 }
 
 void native_window_set_title_bar_style(native_window_t window, native_title_bar_style_t style) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetTitleBarStyle(to_cpp_title_bar_style(style));
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_title_bar_style: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_title_bar_style: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_title_bar_style", [&](const auto& self) { self->SetTitleBarStyle(to_cpp_title_bar_style(style)); });
 }
 
 native_title_bar_style_t native_window_get_title_bar_style(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return (native_title_bar_style_t)NATIVE_TITLE_BAR_STYLE_NORMAL;
-  }
-  try {
-    return to_c_title_bar_style(self->GetTitleBarStyle());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_title_bar_style: unexpected exception: " << e.what());
-    return (native_title_bar_style_t)NATIVE_TITLE_BAR_STYLE_NORMAL;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_title_bar_style: unexpected exception");
-    return (native_title_bar_style_t)NATIVE_TITLE_BAR_STYLE_NORMAL;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_title_bar_style_t>(window, "native_window_get_title_bar_style", static_cast<native_title_bar_style_t>(NATIVE_TITLE_BAR_STYLE_NORMAL), [&](const auto& self) -> native_title_bar_style_t { return to_c_title_bar_style(self->GetTitleBarStyle()); });
 }
 
 bool native_window_set_corner_preference(native_window_t window, native_window_corner_preference_t preference) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->SetCornerPreference(to_cpp_window_corner_preference(preference));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_corner_preference: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_corner_preference: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_corner_preference", false, [&](const auto& self) -> bool { return self->SetCornerPreference(to_cpp_window_corner_preference(preference)); });
 }
 
 native_window_corner_preference_t native_window_get_corner_preference(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return (native_window_corner_preference_t)NATIVE_WINDOW_CORNER_PREFERENCE_DEFAULT;
-  }
-  try {
-    return to_c_window_corner_preference(self->GetCornerPreference());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_corner_preference: unexpected exception: " << e.what());
-    return (native_window_corner_preference_t)NATIVE_WINDOW_CORNER_PREFERENCE_DEFAULT;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_corner_preference: unexpected exception");
-    return (native_window_corner_preference_t)NATIVE_WINDOW_CORNER_PREFERENCE_DEFAULT;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_window_corner_preference_t>(window, "native_window_get_corner_preference", static_cast<native_window_corner_preference_t>(NATIVE_WINDOW_CORNER_PREFERENCE_DEFAULT), [&](const auto& self) -> native_window_corner_preference_t { return to_c_window_corner_preference(self->GetCornerPreference()); });
 }
 
 bool native_window_is_corner_preference_supported(void) {
-  try {
-    return nativeapi::Window::IsCornerPreferenceSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_corner_preference_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_corner_preference_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_window_is_corner_preference_supported", false, [&]() -> bool { return nativeapi::Window::IsCornerPreferenceSupported(); });
 }
 
 bool native_window_set_content_under_title_bar(native_window_t window, bool is_content_under_title_bar) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->SetContentUnderTitleBar(is_content_under_title_bar);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_content_under_title_bar: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_content_under_title_bar: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_content_under_title_bar", false, [&](const auto& self) -> bool { return self->SetContentUnderTitleBar(is_content_under_title_bar); });
 }
 
 bool native_window_is_content_under_title_bar(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsContentUnderTitleBar();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_content_under_title_bar: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_content_under_title_bar: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_content_under_title_bar", false, [&](const auto& self) -> bool { return self->IsContentUnderTitleBar(); });
 }
 
 bool native_window_is_content_under_title_bar_supported(void) {
-  try {
-    return nativeapi::Window::IsContentUnderTitleBarSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_content_under_title_bar_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_content_under_title_bar_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_window_is_content_under_title_bar_supported", false, [&]() -> bool { return nativeapi::Window::IsContentUnderTitleBarSupported(); });
 }
 
 bool native_window_set_content_protection(native_window_t window, bool is_content_protected) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->SetContentProtection(is_content_protected);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_content_protection: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_content_protection: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_content_protection", false, [&](const auto& self) -> bool { return self->SetContentProtection(is_content_protected); });
 }
 
 bool native_window_is_content_protected(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsContentProtected();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_content_protected: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_content_protected: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_content_protected", false, [&](const auto& self) -> bool { return self->IsContentProtected(); });
 }
 
 bool native_window_is_content_protection_supported(void) {
-  try {
-    return nativeapi::Window::IsContentProtectionSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_content_protection_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_content_protection_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_window_is_content_protection_supported", false, [&]() -> bool { return nativeapi::Window::IsContentProtectionSupported(); });
 }
 
 void native_window_set_has_shadow(native_window_t window, bool has_shadow) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetHasShadow(has_shadow);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_has_shadow: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_has_shadow: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_has_shadow", [&](const auto& self) { self->SetHasShadow(has_shadow); });
 }
 
 bool native_window_has_shadow(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->HasShadow();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_has_shadow: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_has_shadow: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_has_shadow", false, [&](const auto& self) -> bool { return self->HasShadow(); });
 }
 
 bool native_window_set_custom_shadow(native_window_t window, native_window_shadow_t shadow) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_custom_shadow", false, [&](const auto& self) -> bool {
     auto shadow_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::WindowShadow>(shadow);
     return self->SetCustomShadow(shadow_cpp);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_custom_shadow: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_custom_shadow: unexpected exception");
-    return false;
-  }
+  });
 }
 
 native_window_shadow_t native_window_get_custom_shadow(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(self->GetCustomShadow());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_custom_shadow: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_custom_shadow: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_window_shadow_t>(window, "native_window_get_custom_shadow", 0, [&](const auto& self) -> native_window_shadow_t { return nativeapi::capi::Insert(self->GetCustomShadow()); });
 }
 
 void native_window_set_opacity(native_window_t window, float opacity) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetOpacity(opacity);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_opacity: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_opacity: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_opacity", [&](const auto& self) { self->SetOpacity(opacity); });
 }
 
 float native_window_get_opacity(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetOpacity();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_opacity: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_opacity: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, float>(window, "native_window_get_opacity", 0, [&](const auto& self) -> float { return self->GetOpacity(); });
 }
 
 bool native_window_set_visual_effect(native_window_t window, native_visual_effect_t effect) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->SetVisualEffect(to_cpp_visual_effect(effect));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_visual_effect: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_visual_effect: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_visual_effect", false, [&](const auto& self) -> bool { return self->SetVisualEffect(to_cpp_visual_effect(effect)); });
 }
 
 native_visual_effect_t native_window_get_visual_effect(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return (native_visual_effect_t)NATIVE_VISUAL_EFFECT_NONE;
-  }
-  try {
-    return to_c_visual_effect(self->GetVisualEffect());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_visual_effect: unexpected exception: " << e.what());
-    return (native_visual_effect_t)NATIVE_VISUAL_EFFECT_NONE;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_visual_effect: unexpected exception");
-    return (native_visual_effect_t)NATIVE_VISUAL_EFFECT_NONE;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_visual_effect_t>(window, "native_window_get_visual_effect", static_cast<native_visual_effect_t>(NATIVE_VISUAL_EFFECT_NONE), [&](const auto& self) -> native_visual_effect_t { return to_c_visual_effect(self->GetVisualEffect()); });
 }
 
 bool native_window_is_visual_effect_supported(native_visual_effect_t effect) {
-  try {
-    return nativeapi::Window::IsVisualEffectSupported(to_cpp_visual_effect(effect));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_visual_effect_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_visual_effect_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_window_is_visual_effect_supported", false, [&]() -> bool { return nativeapi::Window::IsVisualEffectSupported(to_cpp_visual_effect(effect)); });
 }
 
 bool native_window_set_brightness(native_window_t window, native_brightness_t brightness) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->SetBrightness(to_cpp_brightness(brightness));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_brightness: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_brightness: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_brightness", false, [&](const auto& self) -> bool { return self->SetBrightness(to_cpp_brightness(brightness)); });
 }
 
 native_brightness_t native_window_get_brightness(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return (native_brightness_t)NATIVE_BRIGHTNESS_SYSTEM;
-  }
-  try {
-    return to_c_brightness(self->GetBrightness());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_brightness: unexpected exception: " << e.what());
-    return (native_brightness_t)NATIVE_BRIGHTNESS_SYSTEM;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_brightness: unexpected exception");
-    return (native_brightness_t)NATIVE_BRIGHTNESS_SYSTEM;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_brightness_t>(window, "native_window_get_brightness", static_cast<native_brightness_t>(NATIVE_BRIGHTNESS_SYSTEM), [&](const auto& self) -> native_brightness_t { return to_c_brightness(self->GetBrightness()); });
 }
 
 bool native_window_is_brightness_supported(void) {
-  try {
-    return nativeapi::Window::IsBrightnessSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_brightness_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_brightness_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_window_is_brightness_supported", false, [&]() -> bool { return nativeapi::Window::IsBrightnessSupported(); });
 }
 
 bool native_window_is_status_bar_window(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsStatusBarWindow();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_status_bar_window: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_status_bar_window: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_status_bar_window", false, [&](const auto& self) -> bool { return self->IsStatusBarWindow(); });
 }
 
 bool native_window_set_shape(native_window_t window, native_window_shape_t shape) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_shape", false, [&](const auto& self) -> bool {
     auto shape_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::WindowShape>(shape);
     return self->SetShape(shape_cpp);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_shape: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_shape: unexpected exception");
-    return false;
-  }
+  });
 }
 
 bool native_window_is_shaped(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsShaped();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_shaped: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_shaped: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_shaped", false, [&](const auto& self) -> bool { return self->IsShaped(); });
 }
 
 bool native_window_is_shape_supported(void) {
-  try {
-    return nativeapi::Window::IsShapeSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_shape_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_shape_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_window_is_shape_supported", false, [&]() -> bool { return nativeapi::Window::IsShapeSupported(); });
 }
 
 bool native_window_set_input_shape(native_window_t window, native_window_shape_t shape) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_input_shape", false, [&](const auto& self) -> bool {
     auto shape_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::WindowShape>(shape);
     return self->SetInputShape(shape_cpp);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_input_shape: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_input_shape: unexpected exception");
-    return false;
-  }
+  });
 }
 
 bool native_window_is_input_shaped(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsInputShaped();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_input_shaped: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_input_shaped: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_input_shaped", false, [&](const auto& self) -> bool { return self->IsInputShaped(); });
 }
 
 bool native_window_is_input_shape_supported(void) {
-  try {
-    return nativeapi::Window::IsInputShapeSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_input_shape_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_input_shape_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_window_is_input_shape_supported", false, [&]() -> bool { return nativeapi::Window::IsInputShapeSupported(); });
 }
 
 void native_window_set_background_color(native_window_t window, native_color_t color) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_background_color", [&](const auto& self) {
     nativeapi::Color color_cpp = {};
     if (!try_to_cpp_color(color, color_cpp)) {
         return;
     }
     self->SetBackgroundColor(color_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_background_color: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_background_color: unexpected exception");
-    return;
-  }
+  });
 }
 
 native_color_t native_window_get_background_color(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    native_color_t result = {};
-    return result;
-  }
-  try {
-    const auto cpp_result = self->GetBackgroundColor();
-    return to_c_color(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_background_color: unexpected exception: " << e.what());
-    native_color_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_background_color: unexpected exception");
-    native_color_t result = {};
-    return result;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_color_t>(window, "native_window_get_background_color", native_color_t{}, [&](const auto& self) -> native_color_t { return to_c_color(self->GetBackgroundColor()); });
 }
 
 void native_window_set_visible_on_all_workspaces(native_window_t window, bool is_visible_on_all_workspaces) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetVisibleOnAllWorkspaces(is_visible_on_all_workspaces);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_visible_on_all_workspaces: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_visible_on_all_workspaces: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_visible_on_all_workspaces", [&](const auto& self) { self->SetVisibleOnAllWorkspaces(is_visible_on_all_workspaces); });
 }
 
 bool native_window_is_visible_on_all_workspaces(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsVisibleOnAllWorkspaces();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_visible_on_all_workspaces: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_visible_on_all_workspaces: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_visible_on_all_workspaces", false, [&](const auto& self) -> bool { return self->IsVisibleOnAllWorkspaces(); });
 }
 
 bool native_window_set_visible_on_full_screen(native_window_t window, bool is_visible_on_full_screen) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->SetVisibleOnFullScreen(is_visible_on_full_screen);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_visible_on_full_screen: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_visible_on_full_screen: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_visible_on_full_screen", false, [&](const auto& self) -> bool { return self->SetVisibleOnFullScreen(is_visible_on_full_screen); });
 }
 
 bool native_window_is_visible_on_full_screen(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsVisibleOnFullScreen();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_visible_on_full_screen: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_visible_on_full_screen: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_visible_on_full_screen", false, [&](const auto& self) -> bool { return self->IsVisibleOnFullScreen(); });
 }
 
 bool native_window_is_visible_on_full_screen_supported(void) {
-  try {
-    return nativeapi::Window::IsVisibleOnFullScreenSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_visible_on_full_screen_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_visible_on_full_screen_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_window_is_visible_on_full_screen_supported", false, [&]() -> bool { return nativeapi::Window::IsVisibleOnFullScreenSupported(); });
 }
 
 bool native_window_grab_keyboard(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->GrabKeyboard();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_grab_keyboard: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_grab_keyboard: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_grab_keyboard", false, [&](const auto& self) -> bool { return self->GrabKeyboard(); });
 }
 
 bool native_window_ungrab_keyboard(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->UngrabKeyboard();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_ungrab_keyboard: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_ungrab_keyboard: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_ungrab_keyboard", false, [&](const auto& self) -> bool { return self->UngrabKeyboard(); });
 }
 
 bool native_window_is_keyboard_grabbed(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsKeyboardGrabbed();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_keyboard_grabbed: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_keyboard_grabbed: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_keyboard_grabbed", false, [&](const auto& self) -> bool { return self->IsKeyboardGrabbed(); });
 }
 
 bool native_window_is_keyboard_grab_supported(void) {
-  try {
-    return nativeapi::Window::IsKeyboardGrabSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_keyboard_grab_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_keyboard_grab_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_window_is_keyboard_grab_supported", false, [&]() -> bool { return nativeapi::Window::IsKeyboardGrabSupported(); });
 }
 
 void native_window_set_visible_in_taskbar(native_window_t window, bool is_visible_in_taskbar) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetVisibleInTaskbar(is_visible_in_taskbar);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_visible_in_taskbar: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_visible_in_taskbar: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_visible_in_taskbar", [&](const auto& self) { self->SetVisibleInTaskbar(is_visible_in_taskbar); });
 }
 
 bool native_window_is_visible_in_taskbar(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsVisibleInTaskbar();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_visible_in_taskbar: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_visible_in_taskbar: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_visible_in_taskbar", false, [&](const auto& self) -> bool { return self->IsVisibleInTaskbar(); });
 }
 
 native_window_taskbar_t native_window_get_taskbar(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(self->GetTaskbar());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_taskbar: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_taskbar: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_window_taskbar_t>(window, "native_window_get_taskbar", 0, [&](const auto& self) -> native_window_taskbar_t { return nativeapi::capi::Insert(self->GetTaskbar()); });
 }
 
 bool native_window_set_ignore_mouse_events(native_window_t window, bool is_ignore_mouse_events, bool forward) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->SetIgnoreMouseEvents(is_ignore_mouse_events, forward);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_ignore_mouse_events: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_ignore_mouse_events: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_ignore_mouse_events", false, [&](const auto& self) -> bool { return self->SetIgnoreMouseEvents(is_ignore_mouse_events, forward); });
 }
 
 bool native_window_is_ignore_mouse_events(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsIgnoreMouseEvents();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_ignore_mouse_events: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_ignore_mouse_events: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_ignore_mouse_events", false, [&](const auto& self) -> bool { return self->IsIgnoreMouseEvents(); });
 }
 
 bool native_window_is_mouse_move_forwarding_enabled(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsMouseMoveForwardingEnabled();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_mouse_move_forwarding_enabled: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_mouse_move_forwarding_enabled: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_mouse_move_forwarding_enabled", false, [&](const auto& self) -> bool { return self->IsMouseMoveForwardingEnabled(); });
 }
 
 bool native_window_is_mouse_move_forwarding_supported(void) {
-  try {
-    return nativeapi::Window::IsMouseMoveForwardingSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_mouse_move_forwarding_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_mouse_move_forwarding_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_window_is_mouse_move_forwarding_supported", false, [&]() -> bool { return nativeapi::Window::IsMouseMoveForwardingSupported(); });
 }
 
 void native_window_set_focusable(native_window_t window, bool is_focusable) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetFocusable(is_focusable);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_focusable: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_focusable: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_focusable", [&](const auto& self) { self->SetFocusable(is_focusable); });
 }
 
 bool native_window_is_focusable(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsFocusable();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_focusable: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_focusable: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_focusable", false, [&](const auto& self) -> bool { return self->IsFocusable(); });
 }
 
 bool native_window_show_system_menu(native_window_t window, native_point_t position) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_show_system_menu", false, [&](const auto& self) -> bool {
     nativeapi::Point position_cpp = {};
     if (!try_to_cpp_point(position, position_cpp)) {
         return false;
     }
     return self->ShowSystemMenu(position_cpp);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_show_system_menu: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_show_system_menu: unexpected exception");
-    return false;
-  }
+  });
 }
 
 bool native_window_is_system_menu_supported(void) {
-  try {
-    return nativeapi::Window::IsSystemMenuSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_system_menu_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_system_menu_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_window_is_system_menu_supported", false, [&]() -> bool { return nativeapi::Window::IsSystemMenuSupported(); });
 }
 
 bool native_window_set_maximize_button_bounds(native_window_t window, native_rectangle_t bounds) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_maximize_button_bounds", false, [&](const auto& self) -> bool {
     nativeapi::Rectangle bounds_cpp = {};
     if (!try_to_cpp_rectangle(bounds, bounds_cpp)) {
         return false;
     }
     return self->SetMaximizeButtonBounds(bounds_cpp);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_maximize_button_bounds: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_set_maximize_button_bounds: unexpected exception");
-    return false;
-  }
+  });
 }
 
 native_rectangle_t native_window_get_maximize_button_bounds(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    native_rectangle_t result = {};
-    return result;
-  }
-  try {
-    const auto cpp_result = self->GetMaximizeButtonBounds();
-    return to_c_rectangle(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_maximize_button_bounds: unexpected exception: " << e.what());
-    native_rectangle_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_get_maximize_button_bounds: unexpected exception");
-    native_rectangle_t result = {};
-    return result;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_rectangle_t>(window, "native_window_get_maximize_button_bounds", native_rectangle_t{}, [&](const auto& self) -> native_rectangle_t { return to_c_rectangle(self->GetMaximizeButtonBounds()); });
 }
 
 bool native_window_is_maximize_button_bounds_supported(void) {
-  try {
-    return nativeapi::Window::IsMaximizeButtonBoundsSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_maximize_button_bounds_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_is_maximize_button_bounds_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_window_is_maximize_button_bounds_supported", false, [&]() -> bool { return nativeapi::Window::IsMaximizeButtonBoundsSupported(); });
 }
 
 bool native_window_perform_title_bar_double_click(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->PerformTitleBarDoubleClick();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_perform_title_bar_double_click: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_perform_title_bar_double_click: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_perform_title_bar_double_click", false, [&](const auto& self) -> bool { return self->PerformTitleBarDoubleClick(); });
 }
 
 void native_window_start_dragging(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->StartDragging();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_start_dragging: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_start_dragging: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_start_dragging", [&](const auto& self) { self->StartDragging(); });
 }
 
 void native_window_start_resizing(native_window_t window, native_resize_edge_t edge) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return;
-  }
-  try {
-    self->StartResizing(to_cpp_resize_edge(edge));
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_start_resizing: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_window_start_resizing: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_start_resizing", [&](const auto& self) { self->StartResizing(to_cpp_resize_edge(edge)); });
 }
 
-void* native_window_get_native_object(native_window_t window) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return nullptr;
-  }
-  return self->GetNativeObject();
-}
-
-void native_window_free(native_window_t window) {
-  // The table invalidates the handle itself, so releasing an unknown or
-  // already-released one is a no-op rather than a double free.
-  nativeapi::HandleTable::GetInstance().Release(window);
-}
-
-void native_window_list_free(native_window_list_t* list) {
-  if (!list || !list->windows) {
-    return;
-  }
-  for (long i = 0; i < list->count; ++i) {
-    nativeapi::HandleTable::GetInstance().Release(list->windows[i]);
-  }
-  delete[] list->windows;
-  list->windows = nullptr;
-  list->count = 0;
-}
-
-void native_window_list_release(native_window_list_t* list) {
-  if (!list) {
-    return;
-  }
-  delete[] list->windows;
-  list->windows = nullptr;
-  list->count = 0;
-}
+void* native_window_get_native_object(native_window_t window) { return nativeapi::capi::GetNativeObject<nativeapi::Window>(window); }
+void native_window_free(native_window_t window) { nativeapi::capi::Release(window); }
+void native_window_list_free(native_window_list_t* list) { nativeapi::capi::FreeHandleList<native_window_list_t, native_window_t, &native_window_list_t::windows>(list); }
+void native_window_list_release(native_window_list_t* list) { nativeapi::capi::ReleaseHandleList<native_window_list_t, native_window_t, &native_window_list_t::windows>(list); }
 
 native_listener_id_t native_window_add_listener(native_window_t window, native_window_event_callback_t callback, void* user_data, native_release_user_data_t release_user_data) {
   auto holder = nativeapi::capi::UserData::Make(user_data, release_user_data);
-  if (!callback) {
-    return 0;
-  }
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return static_cast<native_listener_id_t>(self->AddListener<nativeapi::WindowEvent>(
-        [callback, holder](const nativeapi::WindowEvent& event) {
-          if (holder->revoked()) return;
-          native_window_event_t c_event = {};
-          struct EventGuard {
-            native_window_event_t* value;
-            ~EventGuard() { free_c_window_event(value); }
-          } guard{&c_event};
-          if (!to_c_window_event(event, &c_event)) {
-            return;
-          }
-          callback(&c_event, holder->get());
-        }));
-  } catch (...) {
-    return 0;
-  }
+  return self ? nativeapi::capi::AddSyncListener<nativeapi::WindowEvent, native_window_event_t, to_c_window_event, free_c_window_event>(*self, callback, std::move(holder)) : 0;
 }
 
 native_listener_id_t native_window_add_listener_async(native_window_t window, native_window_event_callback_t_async callback, void* user_data, native_release_user_data_t release_user_data) {
   auto holder = nativeapi::capi::UserData::Make(user_data, release_user_data);
-  if (!callback) return 0;
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return 0;
-  }
-  try {
-    auto registration = std::make_shared<nativeapi::capi::EventDeliveryRegistration>(holder);
-    return static_cast<native_listener_id_t>(nativeapi::detail::EventListenerDispatch::AddListener<nativeapi::WindowEvent>(*self,
-        [callback, registration](const nativeapi::WindowEvent& event) {
-          if (registration->context->holder->revoked()) return;
-          std::shared_ptr<nativeapi::EventRequest> request;
-          if (const auto* typed = dynamic_cast<const nativeapi::WindowCloseRequestedEvent*>(&event)) request = typed->GetRequest();
-          auto vote = request && request->IsCancelable() ? request->Defer() : nullptr;
-          native_event_delivery_t delivery = 0;
-          try {
-            auto payload = std::shared_ptr<native_window_event_t>(new native_window_event_t{}, [](native_window_event_t* value) { free_c_window_event(value); delete value; });
-            if (!to_c_window_event(event, payload.get())) { if (request) request->Cancel(); return; }
-            auto* event_pointer = payload.get();
-            auto lease = std::make_shared<nativeapi::capi::EventDelivery>(registration->context, std::move(payload), std::move(vote));
-            delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-            callback(event_pointer, delivery, registration->context->holder->get());
-          } catch (...) {
-            if (request) request->Cancel();
-            if (delivery) native_event_delivery_complete(delivery, false);
-          }
-        }, registration->context->active));
-  } catch (...) {
-    return 0;
-  }
+  return self ? nativeapi::capi::AddAsyncListener<nativeapi::WindowEvent, native_window_event_t, to_c_window_event, free_c_window_event>(*self, callback, std::move(holder), [](const nativeapi::WindowEvent& event) -> std::shared_ptr<nativeapi::EventRequest> {
+    std::shared_ptr<nativeapi::EventRequest> request;
+    if (const auto* typed = dynamic_cast<const nativeapi::WindowCloseRequestedEvent*>(&event)) request = typed->GetRequest();
+    return request;
+  }) : 0;
 }
 
 bool native_window_remove_listener(native_window_t window, native_listener_id_t listener_id) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->RemoveListener(static_cast<size_t>(listener_id));
-  } catch (...) {
-    return false;
-  }
+  return self ? nativeapi::capi::RemoveListener(*self, listener_id) : false;
 }
 
 bool to_c_window_event(const nativeapi::WindowEvent& event, native_window_event_t* out) {

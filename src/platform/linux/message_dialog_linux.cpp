@@ -27,32 +27,73 @@ GtkWindow* ResolveParentWindow(const std::shared_ptr<Window>& parent, bool* vali
 
 }  // namespace
 
-#if NATIVEAPI_GTK4
 class MessageDialog::Impl {
  public:
   MessageDialogState state_;
-  void RefreshExtended() {}
 
   Impl(const std::string& title, const std::string& message)
-      : title_(title),
-        message_(message),
-        cancellable_(nullptr),
-        modal_loop_(nullptr),
-        alive_(std::make_shared<bool>(true)) {
+      : title_(title), message_(message) {
     if (!gdk_display_get_default()) {
       linux_gtk::InitCheck();
     }
   }
 
   ~Impl() {
+#if NATIVEAPI_GTK4
     *alive_ = false;
     Close();
+#else
+    if (dialog_) {
+      gtk_widget_destroy(dialog_);
+      dialog_ = nullptr;
+    }
+#endif
   }
 
-  void SetTitle(const std::string& title) { title_ = title; }
+  void SetTitle(const std::string& title) {
+    title_ = title;
+#if !NATIVEAPI_GTK4
+    if (dialog_ && GTK_IS_WINDOW(dialog_)) {
+      gtk_window_set_title(GTK_WINDOW(dialog_), title_.c_str());
+    }
+#endif
+  }
+
   std::string GetTitle() const { return title_; }
-  void SetMessage(const std::string& message) { message_ = message; }
+
+  void SetMessage(const std::string& message) {
+    message_ = message;
+#if !NATIVEAPI_GTK4
+    if (dialog_ && GTK_IS_MESSAGE_DIALOG(dialog_)) {
+      gtk_message_dialog_set_markup(GTK_MESSAGE_DIALOG(dialog_), message_.c_str());
+    }
+#endif
+  }
+
   std::string GetMessage() const { return message_; }
+
+  void RefreshExtended() {
+#if !NATIVEAPI_GTK4
+    if (!dialog_) {
+      return;
+    }
+    if (input_entry_) {
+      const char* current = gtk_entry_get_text(GTK_ENTRY(input_entry_));
+      if (!current || state_.input != current) {
+        gtk_entry_set_text(GTK_ENTRY(input_entry_), state_.input.c_str());
+      }
+      gtk_widget_set_visible(input_entry_, state_.input_enabled ? TRUE : FALSE);
+    }
+    if (checkbox_) {
+      gtk_button_set_label(GTK_BUTTON(checkbox_), state_.checkbox.c_str());
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(checkbox_), state_.checked ? TRUE : FALSE);
+      gtk_widget_set_visible(checkbox_, !state_.checkbox.empty() ? TRUE : FALSE);
+    }
+    if (progress_bar_) {
+      ApplyProgress(progress_bar_, state_.progress);
+    }
+#endif
+  }
 
   bool Open(DialogModality modality) {
     if (state_.open) {
@@ -69,6 +110,7 @@ class MessageDialog::Impl {
       return false;
     }
 
+#if NATIVEAPI_GTK4
     const char* primary = !title_.empty() ? title_.c_str() : message_.c_str();
     GtkAlertDialog* dialog = gtk_alert_dialog_new("%s", primary);
     if (!dialog) {
@@ -129,24 +171,14 @@ class MessageDialog::Impl {
           dialog, parent, cancellable_,
           +[](GObject* source, GAsyncResult* res, gpointer data) {
             std::unique_ptr<AsyncCtx> ctx(static_cast<AsyncCtx*>(data));
-            GError* err = nullptr;
-            const int chosen =
-                gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source), res, &err);
-            const bool has_err = (err != nullptr);
-            g_clear_error(&err);
+            const int chosen = FinishAlertChoice(source, res);
             if (!*ctx->alive) {
               return;
             }
             Impl* impl = ctx->impl;
-            impl->state_.result = (!has_err && chosen >= 0 &&
-                                   static_cast<size_t>(chosen) < impl->button_results_.size())
-                                      ? impl->button_results_[static_cast<size_t>(chosen)]
-                                      : MessageDialogResult::Close;
+            impl->ApplyChosenResult(chosen);
             impl->state_.open = false;
-            if (impl->cancellable_) {
-              g_object_unref(impl->cancellable_);
-              impl->cancellable_ = nullptr;
-            }
+            impl->ReleaseCancellable();
           },
           ctx);
       g_object_unref(dialog);
@@ -166,15 +198,7 @@ class MessageDialog::Impl {
         dialog, parent, cancellable_,
         +[](GObject* source, GAsyncResult* res, gpointer data) {
           auto* s = static_cast<ModalState*>(data);
-          GError* err = nullptr;
-          const int chosen = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source), res, &err);
-          const bool has_err = (err != nullptr);
-          g_clear_error(&err);
-          s->impl->state_.result =
-              (!has_err && chosen >= 0 &&
-               static_cast<size_t>(chosen) < s->impl->button_results_.size())
-                  ? s->impl->button_results_[static_cast<size_t>(chosen)]
-                  : MessageDialogResult::Close;
+          s->impl->ApplyChosenResult(FinishAlertChoice(source, res));
           s->done = true;
           g_main_loop_quit(s->loop);
         },
@@ -186,120 +210,11 @@ class MessageDialog::Impl {
 
     modal_loop_ = nullptr;
     state_.open = false;
-    if (cancellable_) {
-      g_object_unref(cancellable_);
-      cancellable_ = nullptr;
-    }
+    ReleaseCancellable();
     g_main_loop_unref(loop);
     g_object_unref(dialog);
     return true;
-  }
-
-  bool Close() {
-    if (!state_.open) {
-      return false;
-    }
-    state_.open = false;
-    if (cancellable_) {
-      g_cancellable_cancel(cancellable_);
-    }
-    if (modal_loop_) {
-      g_main_loop_quit(modal_loop_);
-    }
-    return true;
-  }
-
- private:
-  std::string title_;
-  std::string message_;
-  GCancellable* cancellable_;
-  GMainLoop* modal_loop_;
-  std::vector<MessageDialogResult> button_results_;
-  std::shared_ptr<bool> alive_;
-};
 #else
-// Private implementation class for MessageDialog (GTK 3)
-class MessageDialog::Impl {
- public:
-  MessageDialogState state_;
-
-  Impl(const std::string& title, const std::string& message)
-      : title_(title),
-        message_(message),
-        dialog_(nullptr),
-        input_entry_(nullptr),
-        checkbox_(nullptr),
-        progress_bar_(nullptr) {
-    // Ensure GTK is initialized
-    if (!gdk_display_get_default()) {
-      gtk_init_check(nullptr, nullptr);
-    }
-  }
-
-  ~Impl() {
-    if (dialog_) {
-      gtk_widget_destroy(dialog_);
-      dialog_ = nullptr;
-    }
-  }
-
-  void SetTitle(const std::string& title) {
-    title_ = title;
-    if (dialog_ && GTK_IS_WINDOW(dialog_)) {
-      gtk_window_set_title(GTK_WINDOW(dialog_), title_.c_str());
-    }
-  }
-
-  std::string GetTitle() const { return title_; }
-
-  void SetMessage(const std::string& message) {
-    message_ = message;
-    if (dialog_ && GTK_IS_MESSAGE_DIALOG(dialog_)) {
-      gtk_message_dialog_set_markup(GTK_MESSAGE_DIALOG(dialog_), message_.c_str());
-    }
-  }
-
-  std::string GetMessage() const { return message_; }
-
-  void RefreshExtended() {
-    if (!dialog_) {
-      return;
-    }
-    if (input_entry_) {
-      const char* current = gtk_entry_get_text(GTK_ENTRY(input_entry_));
-      if (!current || state_.input != current) {
-        gtk_entry_set_text(GTK_ENTRY(input_entry_), state_.input.c_str());
-      }
-      gtk_widget_set_visible(input_entry_, state_.input_enabled ? TRUE : FALSE);
-    }
-    if (checkbox_) {
-      gtk_button_set_label(GTK_BUTTON(checkbox_), state_.checkbox.c_str());
-      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(checkbox_), state_.checked ? TRUE : FALSE);
-      gtk_widget_set_visible(checkbox_, !state_.checkbox.empty() ? TRUE : FALSE);
-    }
-    if (progress_bar_) {
-      ApplyProgress(progress_bar_, state_.progress);
-    }
-  }
-
-  bool Open(DialogModality modality) {
-    if (state_.open) {
-      return false;
-    }
-    // Ensure GTK is initialized
-    if (!gdk_display_get_default()) {
-      if (!gtk_init_check(nullptr, nullptr)) {
-        NATIVEAPI_LOG_ERROR("MessageDialog", "Cannot open a GTK display");
-        return false;
-      }
-    }
-
-    bool parent_valid = true;
-    GtkWindow* parent = ResolveParentWindow(state_.parent, &parent_valid);
-    if (!parent_valid) {
-      return false;
-    }
-
     if (dialog_ && GTK_IS_WIDGET(dialog_)) {
       gtk_widget_destroy(dialog_);
       dialog_ = nullptr;
@@ -344,8 +259,7 @@ class MessageDialog::Impl {
     input_entry_ = nullptr;
     checkbox_ = nullptr;
     progress_bar_ = nullptr;
-    GtkWidget* area = gtk_message_dialog_get_message_area(GTK_MESSAGE_DIALOG(dialog_));
-    if (area) {
+    if (GtkWidget* area = gtk_message_dialog_get_message_area(GTK_MESSAGE_DIALOG(dialog_))) {
       if (state_.input_enabled) {
         input_entry_ = gtk_entry_new();
         gtk_entry_set_text(GTK_ENTRY(input_entry_), state_.input.c_str());
@@ -373,51 +287,82 @@ class MessageDialog::Impl {
     g_signal_connect(dialog_, "response", G_CALLBACK(OnResponse), this);
     g_signal_connect(dialog_, "destroy", G_CALLBACK(OnDestroy), this);
 
-    switch (modality) {
-      case DialogModality::None:
-        gtk_window_set_modal(GTK_WINDOW(dialog_), FALSE);
-        state_.open = true;
-        gtk_widget_show(dialog_);
-        break;
-
-      case DialogModality::Application:
-      case DialogModality::Window:
-        gtk_window_set_modal(GTK_WINDOW(dialog_), TRUE);
-        state_.open = true;
-        {
-          const gint response_id = gtk_dialog_run(GTK_DIALOG(dialog_));
-          if (state_.result == MessageDialogResult::None) {
-            state_.result = MapResponse(response_id);
-          }
-        }
-        if (dialog_ && GTK_IS_WIDGET(dialog_)) {
-          gtk_widget_destroy(dialog_);
-          dialog_ = nullptr;
-        }
-        state_.open = false;
-        break;
+    const bool modal = modality != DialogModality::None;
+    gtk_window_set_modal(GTK_WINDOW(dialog_), modal ? TRUE : FALSE);
+    state_.open = true;
+    if (!modal) {
+      gtk_widget_show(dialog_);
+    } else {
+      const gint response_id = gtk_dialog_run(GTK_DIALOG(dialog_));
+      if (state_.result == MessageDialogResult::None) {
+        state_.result = MapResponse(response_id);
+      }
+      if (dialog_ && GTK_IS_WIDGET(dialog_)) {
+        gtk_widget_destroy(dialog_);
+        dialog_ = nullptr;
+      }
+      state_.open = false;
     }
 
     return true;
+#endif
   }
 
   bool Close() {
+#if NATIVEAPI_GTK4
+    if (!state_.open) {
+      return false;
+    }
+    state_.open = false;
+    if (cancellable_) {
+      g_cancellable_cancel(cancellable_);
+    }
+    if (modal_loop_) {
+      g_main_loop_quit(modal_loop_);
+    }
+    return true;
+#else
     if (!dialog_ || !state_.open) {
       return false;
     }
-
     gtk_dialog_response(GTK_DIALOG(dialog_), GTK_RESPONSE_CLOSE);
-
     if (dialog_ && GTK_IS_WIDGET(dialog_)) {
       gtk_widget_destroy(dialog_);
       dialog_ = nullptr;
     }
-
     state_.open = false;
     return true;
+#endif
   }
 
  private:
+#if NATIVEAPI_GTK4
+  static int FinishAlertChoice(GObject* source, GAsyncResult* res) {
+    GError* err = nullptr;
+    const int chosen = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source), res, &err);
+    const bool has_err = (err != nullptr);
+    g_clear_error(&err);
+    return has_err ? -1 : chosen;
+  }
+
+  void ApplyChosenResult(int chosen) {
+    state_.result = (chosen >= 0 && static_cast<size_t>(chosen) < button_results_.size())
+                        ? button_results_[static_cast<size_t>(chosen)]
+                        : MessageDialogResult::Close;
+  }
+
+  void ReleaseCancellable() {
+    if (cancellable_) {
+      g_object_unref(cancellable_);
+      cancellable_ = nullptr;
+    }
+  }
+
+  GCancellable* cancellable_ = nullptr;
+  GMainLoop* modal_loop_ = nullptr;
+  std::vector<MessageDialogResult> button_results_;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+#else
   static constexpr gint kResponsePrimary = 1;
   static constexpr gint kResponseSecondary = 2;
   static constexpr gint kResponseClose = 3;
@@ -461,7 +406,6 @@ class MessageDialog::Impl {
     Impl* impl = static_cast<Impl*>(user_data);
     impl->state_.result = MapResponse(response_id);
     impl->state_.open = false;
-
     if (!gtk_window_get_modal(GTK_WINDOW(dialog))) {
       gtk_widget_destroy(GTK_WIDGET(dialog));
       impl->dialog_ = nullptr;
@@ -479,57 +423,32 @@ class MessageDialog::Impl {
     }
   }
 
+  GtkWidget* dialog_ = nullptr;
+  GtkWidget* input_entry_ = nullptr;
+  GtkWidget* checkbox_ = nullptr;
+  GtkWidget* progress_bar_ = nullptr;
+#endif
+
   std::string title_;
   std::string message_;
-  GtkWidget* dialog_;
-  GtkWidget* input_entry_;
-  GtkWidget* checkbox_;
-  GtkWidget* progress_bar_;
 };
-#endif
 
 // MessageDialog implementation
 MessageDialog::MessageDialog(const std::string& title, const std::string& message)
     : pimpl_(std::make_unique<Impl>(title, message)) {
-  // Set default modality to None (non-modal)
   SetModality(DialogModality::None);
 }
 
 MessageDialog::~MessageDialog() = default;
 
-void MessageDialog::SetTitle(const std::string& title) {
-  pimpl_->SetTitle(title);
-}
-
-std::string MessageDialog::GetTitle() const {
-  return pimpl_->GetTitle();
-}
-
-void MessageDialog::SetMessage(const std::string& message) {
-  pimpl_->SetMessage(message);
-}
-
-std::string MessageDialog::GetMessage() const {
-  return pimpl_->GetMessage();
-}
-
-DialogModality MessageDialog::GetModality() const {
-  return modality_;
-}
-
-void MessageDialog::SetModality(DialogModality modality) {
-  modality_ = modality;
-}
-
-bool MessageDialog::Open() {
-  DialogModality modality = GetModality();
-  return pimpl_->Open(modality);
-}
-
-bool MessageDialog::Close() {
-  return pimpl_->Close();
-}
-
+void MessageDialog::SetTitle(const std::string& title) { pimpl_->SetTitle(title); }
+std::string MessageDialog::GetTitle() const { return pimpl_->GetTitle(); }
+void MessageDialog::SetMessage(const std::string& message) { pimpl_->SetMessage(message); }
+std::string MessageDialog::GetMessage() const { return pimpl_->GetMessage(); }
+DialogModality MessageDialog::GetModality() const { return modality_; }
+void MessageDialog::SetModality(DialogModality modality) { modality_ = modality; }
+bool MessageDialog::Open() { return pimpl_->Open(GetModality()); }
+bool MessageDialog::Close() { return pimpl_->Close(); }
 bool MessageDialog::IsExtendedSupported() { return true; }
 #include "../message_dialog_extensions.inc"
 

@@ -276,14 +276,6 @@ bool Application::IsSingleInstance() const {
   });
   return result;
 }
-bool Application::RequestSingleInstanceLock(const std::string&,
-                                            const std::vector<std::string>&) {
-  return false;
-}
-bool Application::HasSingleInstanceLock() const {
-  return false;
-}
-void Application::ReleaseSingleInstanceLock() {}
 
 bool Application::Show() {
   return Visibility(pimpl_->state, true);
@@ -335,17 +327,6 @@ bool Application::SetIcon(const std::string& path) {
   });
   return request->Result(submitted);
 }
-bool Application::SetTerminateAfterLastWindowClosed(bool) { return false; }
-bool Application::ShouldTerminateAfterLastWindowClosed() const { return false; }
-bool Application::IsActive() const { return false; }
-bool Application::Deactivate() { return false; }
-
-bool Application::SetDockIconVisible(bool) {
-  return false;
-}
-bool Application::SetProgressBar(double) {
-  return false;
-}
 bool Application::SetBadgeLabel(const std::string& label) {
   int32_t number = 0;
   if (!BadgeNumber(label, number))
@@ -358,9 +339,6 @@ bool Application::SetBadgeLabel(const std::string& label) {
       submitted = request->Start(env, "setBadgeNumber", module, {ohos::Number(env, number)});
   });
   return request->Result(submitted);
-}
-bool Application::SetMenuBar(std::shared_ptr<Menu>) {
-  return false;
 }
 
 bool Application::SetBrightness(Brightness brightness) {
@@ -436,8 +414,30 @@ std::vector<std::shared_ptr<Window>> Application::GetAllWindows() const {
   ohos::WithEnvironment([&](napi_env) { result = WindowManager::GetInstance().GetAll(); });
   return result;
 }
-void Application::StartEventListening() {}
-void Application::StopEventListening() {}
+
+#define NATIVEAPI_APPLICATION_CUSTOM_LIFECYCLE
+#define NATIVEAPI_APPLICATION_CUSTOM_RUNNING
+#define NATIVEAPI_APPLICATION_CUSTOM_SINGLE_INSTANCE
+#define NATIVEAPI_APPLICATION_CUSTOM_VISIBILITY
+#define NATIVEAPI_APPLICATION_CUSTOM_ICON
+#define NATIVEAPI_APPLICATION_CUSTOM_BADGE
+#define NATIVEAPI_APPLICATION_CUSTOM_BRIGHTNESS
+#define NATIVEAPI_APPLICATION_CUSTOM_SYSTEM_BRIGHTNESS
+#define NATIVEAPI_APPLICATION_CUSTOM_PRIMARY_WINDOW
+#define NATIVEAPI_APPLICATION_CUSTOM_ALL_WINDOWS
+#include "../shared/stubs/application_noop.inl"
+
+namespace {
+void NotifyLifecycle(const std::shared_ptr<AppState>& state, ohos::AbilityLifecycle event) {
+  try {
+    state->notify(event);
+  } catch (const std::exception& e) {
+    NATIVEAPI_LOG_ERROR("Application", "Lifecycle listener threw: " << e.what());
+  } catch (...) {
+    NATIVEAPI_LOG_ERROR("Application", "Lifecycle listener threw an unknown exception");
+  }
+}
+}  // namespace
 
 namespace ohos {
 bool ApplicationHidesWindow(const std::shared_ptr<WindowState>& window) {
@@ -506,13 +506,7 @@ bool HandleApplicationLifecycle(napi_env env, napi_value context, AbilityLifecyc
     state->alive = true;
     state->foreground = state->terminating = state->primary_override = state->sdk_hidden = false;
     state->visibility_pending = -1;
-    try {
-      state->notify(event);
-    } catch (const std::exception& e) {
-      NATIVEAPI_LOG_ERROR("Application", "Lifecycle listener threw: " << e.what());
-    } catch (...) {
-      NATIVEAPI_LOG_ERROR("Application", "Lifecycle listener threw an unknown exception");
-    }
+    NotifyLifecycle(state, event);
     return true;
   }
   if (!same || !state->alive)
@@ -541,26 +535,14 @@ bool HandleApplicationLifecycle(napi_env env, napi_value context, AbilityLifecyc
     const auto generation = state->generation;
     state->context = nullptr;
     DetachContext(env, context);
-    try {
-      state->notify(event);
-    } catch (const std::exception& e) {
-      NATIVEAPI_LOG_ERROR("Application", "Lifecycle listener threw: " << e.what());
-    } catch (...) {
-      NATIVEAPI_LOG_ERROR("Application", "Lifecycle listener threw an unknown exception");
-    }
+    NotifyLifecycle(state, event);
     napi_delete_reference(env, reference);
     if (state->generation == generation) {
       state->terminating = false;
       state->quit.reset();
     }
   } else if (visible_before != Visible(state)) {
-    try {
-      state->notify(event);
-    } catch (const std::exception& e) {
-      NATIVEAPI_LOG_ERROR("Application", "Lifecycle listener threw: " << e.what());
-    } catch (...) {
-      NATIVEAPI_LOG_ERROR("Application", "Lifecycle listener threw an unknown exception");
-    }
+    NotifyLifecycle(state, event);
   }
   return true;
 }

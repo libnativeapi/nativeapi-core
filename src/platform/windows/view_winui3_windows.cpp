@@ -1001,9 +1001,7 @@ struct XamlView::State {
       }
       item.Text(label);
       if (icon) item.Icon(icon);
-      if (shortcut_text && *shortcut_text) {
-        item.KeyboardAcceleratorTextOverride(shortcut_text);
-      }
+      if (shortcut_text && *shortcut_text) item.KeyboardAcceleratorTextOverride(shortcut_text);
       item.IsEnabled(enabled);
       item.Click([action = std::move(action)](auto&&, auto&&) {
         Guard("TextField.ContextMenu.Click", action);
@@ -1016,53 +1014,49 @@ struct XamlView::State {
              IsClipboardFormatAvailable(CF_TEXT) != FALSE;
     };
 
+    auto show_flyout = [](const C::Control& box, const X::Input::ContextRequestedEventArgs& args,
+                          auto&& populate) {
+      if (box.FocusState() == X::FocusState::Unfocused) box.Focus(X::FocusState::Pointer);
+      C::MenuFlyout flyout;
+      flyout.ShouldConstrainToRootBounds(false);
+      flyout.XamlRoot(box.XamlRoot());
+      populate(flyout);
+      C::Primitives::FlyoutShowOptions options;
+      winrt::Windows::Foundation::Point pt{};
+      if (args.TryGetPosition(box, pt)) options.Position(pt);
+      options.ShowMode(C::Primitives::FlyoutShowMode::Standard);
+      flyout.ShowAt(box, options);
+    };
+
     if (text_box) {
-      // WinUI 3's default TextCommandBarFlyout fails to open inside unpackaged
-      // DesktopWindowXamlSource islands. Present an unconstrained MenuFlyout
-      // with OS-localized StandardUICommand labels and icons on ContextRequested
-      // so right-click, Shift+F10, and touch hold work without interfering with
-      // TextBox's built-in Ctrl+C/V/X/A/Z keyboard accelerators.
+      // WinUI 3's default TextCommandBarFlyout fails inside unpackaged islands;
+      // show an unconstrained MenuFlyout with OS-localized StandardUICommand items.
       text_context_requested = text_box.ContextRequested(
           winrt::auto_revoke,
-          [add_standard_item, has_clipboard_text](
+          [add_standard_item, has_clipboard_text, show_flyout](
               const X::UIElement& sender, const X::Input::ContextRequestedEventArgs& args) {
             auto box = sender.try_as<C::TextBox>();
             if (!box || !box.XamlRoot()) return;
             args.Handled(true);
             Guard("TextBox.ContextRequested", [&] {
-              if (box.FocusState() == X::FocusState::Unfocused) {
-                box.Focus(X::FocusState::Pointer);
-              }
               const bool read_only = box.IsReadOnly();
               const bool has_selection = box.SelectionLength() > 0;
-              const bool has_text = !box.Text().empty();
-              const bool can_paste = !read_only && has_clipboard_text();
-
-              C::MenuFlyout flyout;
-              flyout.ShouldConstrainToRootBounds(false);
-              flyout.XamlRoot(box.XamlRoot());
-
-              add_standard_item(flyout, X::Input::StandardUICommandKind::Undo, L"Undo", L"Ctrl+Z",
-                                !read_only && box.CanUndo(), [box]() { box.Undo(); });
-              flyout.Items().Append(C::MenuFlyoutSeparator());
-              add_standard_item(flyout, X::Input::StandardUICommandKind::Cut, L"Cut", L"Ctrl+X",
-                                !read_only && has_selection,
-                                [box]() { box.CutSelectionToClipboard(); });
-              add_standard_item(flyout, X::Input::StandardUICommandKind::Copy, L"Copy", L"Ctrl+C",
-                                has_selection, [box]() { box.CopySelectionToClipboard(); });
-              add_standard_item(flyout, X::Input::StandardUICommandKind::Paste, L"Paste", L"Ctrl+V",
-                                can_paste, [box]() { box.PasteFromClipboard(); });
-              flyout.Items().Append(C::MenuFlyoutSeparator());
-              add_standard_item(flyout, X::Input::StandardUICommandKind::SelectAll, L"Select All",
-                                L"Ctrl+A", has_text, [box]() { box.SelectAll(); });
-
-              C::Primitives::FlyoutShowOptions options;
-              winrt::Windows::Foundation::Point pt{};
-              if (args.TryGetPosition(box, pt)) {
-                options.Position(pt);
-              }
-              options.ShowMode(C::Primitives::FlyoutShowMode::Standard);
-              flyout.ShowAt(box, options);
+              show_flyout(box, args, [&](const C::MenuFlyout& flyout) {
+                add_standard_item(flyout, X::Input::StandardUICommandKind::Undo, L"Undo", L"Ctrl+Z",
+                                  !read_only && box.CanUndo(), [box]() { box.Undo(); });
+                flyout.Items().Append(C::MenuFlyoutSeparator());
+                add_standard_item(flyout, X::Input::StandardUICommandKind::Cut, L"Cut", L"Ctrl+X",
+                                  !read_only && has_selection,
+                                  [box]() { box.CutSelectionToClipboard(); });
+                add_standard_item(flyout, X::Input::StandardUICommandKind::Copy, L"Copy", L"Ctrl+C",
+                                  has_selection, [box]() { box.CopySelectionToClipboard(); });
+                add_standard_item(flyout, X::Input::StandardUICommandKind::Paste, L"Paste",
+                                  L"Ctrl+V", !read_only && has_clipboard_text(),
+                                  [box]() { box.PasteFromClipboard(); });
+                flyout.Items().Append(C::MenuFlyoutSeparator());
+                add_standard_item(flyout, X::Input::StandardUICommandKind::SelectAll, L"Select All",
+                                  L"Ctrl+A", !box.Text().empty(), [box]() { box.SelectAll(); });
+              });
             });
           });
     }
@@ -1070,34 +1064,19 @@ struct XamlView::State {
     if (password_box) {
       password_context_requested = password_box.ContextRequested(
           winrt::auto_revoke,
-          [add_standard_item, has_clipboard_text](
+          [add_standard_item, has_clipboard_text, show_flyout](
               const X::UIElement& sender, const X::Input::ContextRequestedEventArgs& args) {
             auto box = sender.try_as<C::PasswordBox>();
             if (!box || !box.XamlRoot()) return;
             args.Handled(true);
             Guard("PasswordBox.ContextRequested", [&] {
-              if (box.FocusState() == X::FocusState::Unfocused) {
-                box.Focus(X::FocusState::Pointer);
-              }
-              const bool can_paste = box.IsEnabled() && has_clipboard_text();
-              const bool has_text = !box.Password().empty();
-
-              C::MenuFlyout flyout;
-              flyout.ShouldConstrainToRootBounds(false);
-              flyout.XamlRoot(box.XamlRoot());
-
-              add_standard_item(flyout, X::Input::StandardUICommandKind::Paste, L"Paste", L"Ctrl+V",
-                                can_paste, [box]() { box.PasteFromClipboard(); });
-              add_standard_item(flyout, X::Input::StandardUICommandKind::SelectAll, L"Select All",
-                                L"Ctrl+A", has_text, [box]() { box.SelectAll(); });
-
-              C::Primitives::FlyoutShowOptions options;
-              winrt::Windows::Foundation::Point pt{};
-              if (args.TryGetPosition(box, pt)) {
-                options.Position(pt);
-              }
-              options.ShowMode(C::Primitives::FlyoutShowMode::Standard);
-              flyout.ShowAt(box, options);
+              show_flyout(box, args, [&](const C::MenuFlyout& flyout) {
+                add_standard_item(flyout, X::Input::StandardUICommandKind::Paste, L"Paste",
+                                  L"Ctrl+V", box.IsEnabled() && has_clipboard_text(),
+                                  [box]() { box.PasteFromClipboard(); });
+                add_standard_item(flyout, X::Input::StandardUICommandKind::SelectAll, L"Select All",
+                                  L"Ctrl+A", !box.Password().empty(), [box]() { box.SelectAll(); });
+              });
             });
           });
     }
@@ -2499,35 +2478,18 @@ void XamlView::SetCursor(ViewCursor cursor) {
       protected_el.ProtectedCursor(nullptr);
       return;
     }
-    using winrt::Microsoft::UI::Input::InputSystemCursorShape;
-    InputSystemCursorShape shape = InputSystemCursorShape::Arrow;
+    using Shape = winrt::Microsoft::UI::Input::InputSystemCursorShape;
+    Shape shape = Shape::Arrow;
     switch (cursor) {
-      case ViewCursor::Default:
-        shape = InputSystemCursorShape::Arrow;
-        break;
       case ViewCursor::Pointer:
       case ViewCursor::Grab:
-      case ViewCursor::Grabbing:
-        shape = InputSystemCursorShape::Hand;
-        break;
-      case ViewCursor::Text:
-        shape = InputSystemCursorShape::IBeam;
-        break;
-      case ViewCursor::Crosshair:
-        shape = InputSystemCursorShape::Cross;
-        break;
-      case ViewCursor::ResizeHorizontal:
-        shape = InputSystemCursorShape::SizeWestEast;
-        break;
-      case ViewCursor::ResizeVertical:
-        shape = InputSystemCursorShape::SizeNorthSouth;
-        break;
-      case ViewCursor::NotAllowed:
-        shape = InputSystemCursorShape::UniversalNo;
-        break;
-      case ViewCursor::Inherit:
-      default:
-        break;
+      case ViewCursor::Grabbing: shape = Shape::Hand; break;
+      case ViewCursor::Text: shape = Shape::IBeam; break;
+      case ViewCursor::Crosshair: shape = Shape::Cross; break;
+      case ViewCursor::ResizeHorizontal: shape = Shape::SizeWestEast; break;
+      case ViewCursor::ResizeVertical: shape = Shape::SizeNorthSouth; break;
+      case ViewCursor::NotAllowed: shape = Shape::UniversalNo; break;
+      default: break;
     }
     protected_el.ProtectedCursor(CachedSystemCursor(shape));
   });
@@ -2751,16 +2713,24 @@ void XamlView::StartListening() {
         if ((m & VM::Windows) != VM::None) mods |= static_cast<uint32_t>(ModifierKey::Meta);
         return static_cast<int>(mods);
       };
+      auto make_simple_pointer = [state, root_point, xaml_modifiers](ViewPointerEventKind kind) {
+        return [state, root_point, xaml_modifiers, kind](
+                   IInspectable const&, const X::Input::PointerRoutedEventArgs& args) {
+          const auto pos = root_point(args).Position();
+          state->Emit(ViewPointerEvent(state->impl->id, kind, pos.X, pos.Y,
+                                       xaml_modifiers(args.KeyModifiers())));
+        };
+      };
       auto on_pressed = [state, root_point, xaml_modifiers](
                             IInspectable const&, const X::Input::PointerRoutedEventArgs& args) {
         auto pt = root_point(args);
         const auto pos = pt.Position();
         const bool secondary = pt.Properties().IsRightButtonPressed();
         const int clicks = state->NextClickCount(pos.X, pos.Y, secondary);
-        const ViewPointerEventKind kind =
-            secondary ? ViewPointerEventKind::SecondaryDown : ViewPointerEventKind::Down;
-        state->Emit(ViewPointerEvent(state->impl->id, kind, pos.X, pos.Y,
-                                     xaml_modifiers(args.KeyModifiers()), clicks));
+        state->Emit(ViewPointerEvent(
+            state->impl->id,
+            secondary ? ViewPointerEventKind::SecondaryDown : ViewPointerEventKind::Down, pos.X,
+            pos.Y, xaml_modifiers(args.KeyModifiers()), clicks));
       };
       auto on_moved = [state, root_point, xaml_modifiers](
                           IInspectable const&, const X::Input::PointerRoutedEventArgs& args) {
@@ -2769,35 +2739,18 @@ void XamlView::StartListening() {
         const auto pos = root_point(args).Position();
         state->Emit(ViewPointerEvent(state->impl->id, ViewPointerEventKind::Move, pos.X, pos.Y,
                                      xaml_modifiers(args.KeyModifiers())));
-        if (perf_on) {
-          winui3_perf::RecordSince(t0, "pointerMove", 1);
-        }
+        if (perf_on) winui3_perf::RecordSince(t0, "pointerMove", 1);
       };
       auto on_released = [state, root_point, xaml_modifiers](
                              IInspectable const&, const X::Input::PointerRoutedEventArgs& args) {
         const auto pos = root_point(args).Position();
-        const int clicks = (std::max)(1, state->last_click_count);
         state->Emit(ViewPointerEvent(state->impl->id, ViewPointerEventKind::Up, pos.X, pos.Y,
-                                     xaml_modifiers(args.KeyModifiers()), clicks));
+                                     xaml_modifiers(args.KeyModifiers()),
+                                     (std::max)(1, state->last_click_count)));
       };
-      auto on_canceled = [state, root_point, xaml_modifiers](
-                             IInspectable const&, const X::Input::PointerRoutedEventArgs& args) {
-        const auto pos = root_point(args).Position();
-        state->Emit(ViewPointerEvent(state->impl->id, ViewPointerEventKind::Cancel, pos.X, pos.Y,
-                                     xaml_modifiers(args.KeyModifiers())));
-      };
-      auto on_entered = [state, root_point, xaml_modifiers](
-                            IInspectable const&, const X::Input::PointerRoutedEventArgs& args) {
-        const auto pos = root_point(args).Position();
-        state->Emit(ViewPointerEvent(state->impl->id, ViewPointerEventKind::Enter, pos.X, pos.Y,
-                                     xaml_modifiers(args.KeyModifiers())));
-      };
-      auto on_exited = [state, root_point, xaml_modifiers](
-                           IInspectable const&, const X::Input::PointerRoutedEventArgs& args) {
-        const auto pos = root_point(args).Position();
-        state->Emit(ViewPointerEvent(state->impl->id, ViewPointerEventKind::Leave, pos.X, pos.Y,
-                                     xaml_modifiers(args.KeyModifiers())));
-      };
+      auto on_canceled = make_simple_pointer(ViewPointerEventKind::Cancel);
+      auto on_entered = make_simple_pointer(ViewPointerEventKind::Enter);
+      auto on_exited = make_simple_pointer(ViewPointerEventKind::Leave);
       auto on_wheel = [state, root_point, xaml_modifiers](
                           IInspectable const&, const X::Input::PointerRoutedEventArgs& args) {
         const bool perf_on = winui3_perf::Enabled();
@@ -2808,35 +2761,23 @@ void XamlView::StartListening() {
         const bool horiz = pt.Properties().IsHorizontalMouseWheel();
         state->Emit(ViewScrollEvent(state->impl->id, pos.X, pos.Y, horiz ? delta : 0.0,
                                     horiz ? 0.0 : delta, xaml_modifiers(args.KeyModifiers())));
-        if (perf_on) {
-          winui3_perf::RecordSince(t0, "wheel", 1);
-        }
+        if (perf_on) winui3_perf::RecordSince(t0, "wheel", 1);
       };
       if (s.window) {
         // Use AddHandler(..., handledEventsToo=true) on root islands so native
-        // controls (ScrollViewer, TextBox, Button, Slider, ComboBox) that mark
-        // pointer events Handled never starve Layer 3 hover/click routing.
-        s.root_pointer_pressed = X::Input::PointerEventHandler(on_pressed);
-        s.root_pointer_moved = X::Input::PointerEventHandler(on_moved);
-        s.root_pointer_released = X::Input::PointerEventHandler(on_released);
-        s.root_pointer_canceled = X::Input::PointerEventHandler(on_canceled);
-        s.root_pointer_entered = X::Input::PointerEventHandler(on_entered);
-        s.root_pointer_exited = X::Input::PointerEventHandler(on_exited);
-        s.root_pointer_wheel = X::Input::PointerEventHandler(on_wheel);
-        s.element.AddHandler(X::UIElement::PointerPressedEvent(),
-                             winrt::box_value(s.root_pointer_pressed), true);
-        s.element.AddHandler(X::UIElement::PointerMovedEvent(),
-                             winrt::box_value(s.root_pointer_moved), true);
-        s.element.AddHandler(X::UIElement::PointerReleasedEvent(),
-                             winrt::box_value(s.root_pointer_released), true);
-        s.element.AddHandler(X::UIElement::PointerCanceledEvent(),
-                             winrt::box_value(s.root_pointer_canceled), true);
-        s.element.AddHandler(X::UIElement::PointerEnteredEvent(),
-                             winrt::box_value(s.root_pointer_entered), true);
-        s.element.AddHandler(X::UIElement::PointerExitedEvent(),
-                             winrt::box_value(s.root_pointer_exited), true);
-        s.element.AddHandler(X::UIElement::PointerWheelChangedEvent(),
-                             winrt::box_value(s.root_pointer_wheel), true);
+        // controls that mark pointer events Handled never starve hover/click routing.
+        auto add_root = [&](X::Input::PointerEventHandler& slot, X::RoutedEvent const& ev,
+                            auto&& fn) {
+          slot = X::Input::PointerEventHandler(fn);
+          s.element.AddHandler(ev, winrt::box_value(slot), true);
+        };
+        add_root(s.root_pointer_pressed, X::UIElement::PointerPressedEvent(), on_pressed);
+        add_root(s.root_pointer_moved, X::UIElement::PointerMovedEvent(), on_moved);
+        add_root(s.root_pointer_released, X::UIElement::PointerReleasedEvent(), on_released);
+        add_root(s.root_pointer_canceled, X::UIElement::PointerCanceledEvent(), on_canceled);
+        add_root(s.root_pointer_entered, X::UIElement::PointerEnteredEvent(), on_entered);
+        add_root(s.root_pointer_exited, X::UIElement::PointerExitedEvent(), on_exited);
+        add_root(s.root_pointer_wheel, X::UIElement::PointerWheelChangedEvent(), on_wheel);
       } else {
         s.pointer_pressed = s.element.PointerPressed(winrt::auto_revoke, on_pressed);
         s.pointer_moved = s.element.PointerMoved(winrt::auto_revoke, on_moved);
@@ -2846,50 +2787,27 @@ void XamlView::StartListening() {
         s.pointer_exited = s.element.PointerExited(winrt::auto_revoke, on_exited);
         s.pointer_wheel = s.element.PointerWheelChanged(winrt::auto_revoke, on_wheel);
       }
-      auto current_key_modifiers = []() -> int {
-        uint32_t mods = 0;
-        if (GetKeyState(VK_SHIFT) & 0x8000) mods |= static_cast<uint32_t>(ModifierKey::Shift);
-        if (GetKeyState(VK_CONTROL) & 0x8000) mods |= static_cast<uint32_t>(ModifierKey::Ctrl);
-        if (GetKeyState(VK_MENU) & 0x8000) mods |= static_cast<uint32_t>(ModifierKey::Alt);
-        if ((GetKeyState(VK_LWIN) & 0x8000) || (GetKeyState(VK_RWIN) & 0x8000)) {
-          mods |= static_cast<uint32_t>(ModifierKey::Meta);
-        }
-        return static_cast<int>(mods);
+      auto make_key_handler = [state](bool is_down) {
+        return [state, is_down](auto&&, const X::Input::KeyRoutedEventArgs& args) {
+          uint32_t mods = 0;
+          if (GetKeyState(VK_SHIFT) & 0x8000) mods |= static_cast<uint32_t>(ModifierKey::Shift);
+          if (GetKeyState(VK_CONTROL) & 0x8000) mods |= static_cast<uint32_t>(ModifierKey::Ctrl);
+          if (GetKeyState(VK_MENU) & 0x8000) mods |= static_cast<uint32_t>(ModifierKey::Alt);
+          if ((GetKeyState(VK_LWIN) & 0x8000) || (GetKeyState(VK_RWIN) & 0x8000)) {
+            mods |= static_cast<uint32_t>(ModifierKey::Meta);
+          }
+          if (state->impl->EmitKeyEvent(static_cast<int>(args.Key()), is_down,
+                                        static_cast<int>(mods), "", true)) {
+            args.Handled(true);
+          }
+        };
       };
       if (s.window) {
-        s.root_key_down = s.element.PreviewKeyDown(
-            winrt::auto_revoke,
-            [state, current_key_modifiers](auto&&, const X::Input::KeyRoutedEventArgs& args) {
-              if (state->impl->EmitKeyEvent(static_cast<int>(args.Key()), true,
-                                            current_key_modifiers(), "", true)) {
-                args.Handled(true);
-              }
-            });
-        s.root_key_up = s.element.PreviewKeyUp(
-            winrt::auto_revoke,
-            [state, current_key_modifiers](auto&&, const X::Input::KeyRoutedEventArgs& args) {
-              if (state->impl->EmitKeyEvent(static_cast<int>(args.Key()), false,
-                                            current_key_modifiers(), "", true)) {
-                args.Handled(true);
-              }
-            });
+        s.root_key_down = s.element.PreviewKeyDown(winrt::auto_revoke, make_key_handler(true));
+        s.root_key_up = s.element.PreviewKeyUp(winrt::auto_revoke, make_key_handler(false));
       } else {
-        s.raw_key_down = s.element.KeyDown(
-            winrt::auto_revoke,
-            [state, current_key_modifiers](auto&&, const X::Input::KeyRoutedEventArgs& args) {
-              if (state->impl->EmitKeyEvent(static_cast<int>(args.Key()), true,
-                                            current_key_modifiers(), "", true)) {
-                args.Handled(true);
-              }
-            });
-        s.raw_key_up = s.element.KeyUp(
-            winrt::auto_revoke,
-            [state, current_key_modifiers](auto&&, const X::Input::KeyRoutedEventArgs& args) {
-              if (state->impl->EmitKeyEvent(static_cast<int>(args.Key()), false,
-                                            current_key_modifiers(), "", true)) {
-                args.Handled(true);
-              }
-            });
+        s.raw_key_down = s.element.KeyDown(winrt::auto_revoke, make_key_handler(true));
+        s.raw_key_up = s.element.KeyUp(winrt::auto_revoke, make_key_handler(false));
       }
     }
   });
@@ -2912,45 +2830,21 @@ void XamlView::StopListening() {
   s.pointer_entered.revoke();
   s.pointer_exited.revoke();
   s.pointer_wheel.revoke();
-  if (s.element) {
-    Guard("StopListening.RemoveHandler", [&] {
-      if (s.root_pointer_pressed) {
-        s.element.RemoveHandler(X::UIElement::PointerPressedEvent(),
-                                winrt::box_value(s.root_pointer_pressed));
-      }
-      if (s.root_pointer_moved) {
-        s.element.RemoveHandler(X::UIElement::PointerMovedEvent(),
-                                winrt::box_value(s.root_pointer_moved));
-      }
-      if (s.root_pointer_released) {
-        s.element.RemoveHandler(X::UIElement::PointerReleasedEvent(),
-                                winrt::box_value(s.root_pointer_released));
-      }
-      if (s.root_pointer_canceled) {
-        s.element.RemoveHandler(X::UIElement::PointerCanceledEvent(),
-                                winrt::box_value(s.root_pointer_canceled));
-      }
-      if (s.root_pointer_entered) {
-        s.element.RemoveHandler(X::UIElement::PointerEnteredEvent(),
-                                winrt::box_value(s.root_pointer_entered));
-      }
-      if (s.root_pointer_exited) {
-        s.element.RemoveHandler(X::UIElement::PointerExitedEvent(),
-                                winrt::box_value(s.root_pointer_exited));
-      }
-      if (s.root_pointer_wheel) {
-        s.element.RemoveHandler(X::UIElement::PointerWheelChangedEvent(),
-                                winrt::box_value(s.root_pointer_wheel));
-      }
-    });
-  }
-  s.root_pointer_pressed = nullptr;
-  s.root_pointer_moved = nullptr;
-  s.root_pointer_released = nullptr;
-  s.root_pointer_canceled = nullptr;
-  s.root_pointer_entered = nullptr;
-  s.root_pointer_exited = nullptr;
-  s.root_pointer_wheel = nullptr;
+  auto remove_root = [&](X::Input::PointerEventHandler& slot, X::RoutedEvent const& ev) {
+    if (s.element && slot) {
+      s.element.RemoveHandler(ev, winrt::box_value(slot));
+    }
+    slot = nullptr;
+  };
+  Guard("StopListening.RemoveHandler", [&] {
+    remove_root(s.root_pointer_pressed, X::UIElement::PointerPressedEvent());
+    remove_root(s.root_pointer_moved, X::UIElement::PointerMovedEvent());
+    remove_root(s.root_pointer_released, X::UIElement::PointerReleasedEvent());
+    remove_root(s.root_pointer_canceled, X::UIElement::PointerCanceledEvent());
+    remove_root(s.root_pointer_entered, X::UIElement::PointerEnteredEvent());
+    remove_root(s.root_pointer_exited, X::UIElement::PointerExitedEvent());
+    remove_root(s.root_pointer_wheel, X::UIElement::PointerWheelChangedEvent());
+  });
   s.raw_key_down.revoke();
   s.raw_key_up.revoke();
   s.root_key_down.revoke();
@@ -3081,27 +2975,17 @@ std::string XamlView::GetText() const {
 void XamlView::SetTextColor(Color color) {
   auto& s = *state_;
   const uint32_t rgba = color.a == 0 ? 0u : PackRgba(color);
-  if (s.has_fg_cache && s.cached_fg_rgba == rgba) {
-    return;
-  }
+  if (s.has_fg_cache && s.cached_fg_rgba == rgba) return;
   s.has_fg_cache = true;
   s.cached_fg_rgba = rgba;
   Guard("SetTextColor", [&] {
-    const bool none = color.a == 0;
-    if (s.label_text) {
-      if (none) {
-        s.label_text.ClearValue(C::TextBlock::ForegroundProperty());
-      } else {
-        s.label_text.Foreground(Brush(color));
-      }
-    }
-    for (auto& control : s.Controls()) {
-      if (none) {
-        control.ClearValue(C::Control::ForegroundProperty());
-      } else {
-        control.Foreground(Brush(color));
-      }
-    }
+    const bool has_color = color.a != 0;
+    auto apply = [&](auto& target, const auto& prop) {
+      if (has_color) target.Foreground(Brush(color));
+      else target.ClearValue(prop);
+    };
+    if (s.label_text) apply(s.label_text, C::TextBlock::ForegroundProperty());
+    for (auto& control : s.Controls()) apply(control, C::Control::ForegroundProperty());
     s.MarkVisualDirty();
   });
 }
@@ -3109,18 +2993,16 @@ void XamlView::SetTextColor(Color color) {
 void XamlView::SetFontSize(double size) {
   auto& s = *state_;
   const double next = size > 0 ? size : 0.0;
-  if (s.has_font_size_cache && s.font_size == next) {
-    return;
-  }
+  if (s.has_font_size_cache && s.font_size == next) return;
   s.has_font_size_cache = true;
   s.font_size = next;
   Guard("SetFontSize", [&] {
+    auto apply = [&](auto& target, const auto& prop) {
+      if (next > 0) target.FontSize(next);
+      else target.ClearValue(prop);
+    };
     if (s.label_text) {
-      if (next > 0) {
-        s.label_text.FontSize(next);
-      } else {
-        s.label_text.ClearValue(C::TextBlock::FontSizeProperty());
-      }
+      apply(s.label_text, C::TextBlock::FontSizeProperty());
       if (s.line_spacing != 0.0 || s.line_height != 0.0) {
         ApplyLineHeight(s.label_text, s.EffectiveLineHeight());
       }
@@ -3130,23 +3012,14 @@ void XamlView::SetFontSize(double size) {
             static_cast<int32_t>(std::lround(s.tracking * 1000.0 / base_size)));
       }
     }
-    for (auto& control : s.Controls()) {
-      if (next > 0) {
-        control.FontSize(next);
-      } else {
-        control.ClearValue(C::Control::FontSizeProperty());
-      }
-    }
+    for (auto& control : s.Controls()) apply(control, C::Control::FontSizeProperty());
     s.MarkVisualDirty(/*affects_measure=*/true);
   });
-  s.impl->InvalidateIntrinsicSize();
 }
 
 void XamlView::SetFontFamily(const std::optional<std::string>& family) {
   auto& s = *state_;
-  if (s.has_font_family_cache && s.cached_font_family == family) {
-    return;
-  }
+  if (s.has_font_family_cache && s.cached_font_family == family) return;
   s.has_font_family_cache = true;
   s.cached_font_family = family;
   Guard("SetFontFamily", [&] {
@@ -3154,57 +3027,34 @@ void XamlView::SetFontFamily(const std::optional<std::string>& family) {
     // Microsoft YaHei UI / CJK fallbacks) for system UI font requests; forcing
     // bare "Segoe UI" breaks CJK fallback to SimSun at intermediate weights.
     const bool custom = family && !IsWindowsSystemUIFont(*family);
-    winrt::hstring name;
-    if (custom) {
-      name = ResolveCustomWinUI3FontName(*family);
-    }
-    if (s.label_text) {
-      if (custom) {
-        s.label_text.FontFamily(M::FontFamily(name));
-      } else {
-        s.label_text.ClearValue(C::TextBlock::FontFamilyProperty());
-      }
-    }
-    for (auto& control : s.Controls()) {
-      if (custom) {
-        control.FontFamily(M::FontFamily(name));
-      } else {
-        control.ClearValue(C::Control::FontFamilyProperty());
-      }
-    }
+    const winrt::hstring name = custom ? ResolveCustomWinUI3FontName(*family) : winrt::hstring{};
+    auto apply = [&](auto& target, const auto& prop) {
+      if (custom) target.FontFamily(M::FontFamily(name));
+      else target.ClearValue(prop);
+    };
+    if (s.label_text) apply(s.label_text, C::TextBlock::FontFamilyProperty());
+    for (auto& control : s.Controls()) apply(control, C::Control::FontFamilyProperty());
     s.MarkVisualDirty(/*affects_measure=*/true);
   });
-  s.impl->InvalidateIntrinsicSize();
 }
 
 void XamlView::SetFontWeight(int weight) {
   auto& s = *state_;
   const int next = weight > 0 ? (std::clamp)(weight, 100, 900) : 0;
-  if (s.has_font_weight_cache && s.cached_font_weight == next) {
-    return;
-  }
+  if (s.has_font_weight_cache && s.cached_font_weight == next) return;
   s.has_font_weight_cache = true;
   s.cached_font_weight = next;
   Guard("SetFontWeight", [&] {
     const winrt::Windows::UI::Text::FontWeight fw{
         static_cast<uint16_t>(next > 0 ? next : 400)};
-    if (s.label_text) {
-      if (next > 0) {
-        s.label_text.FontWeight(fw);
-      } else {
-        s.label_text.ClearValue(C::TextBlock::FontWeightProperty());
-      }
-    }
-    for (auto& control : s.Controls()) {
-      if (next > 0) {
-        control.FontWeight(fw);
-      } else {
-        control.ClearValue(C::Control::FontWeightProperty());
-      }
-    }
+    auto apply = [&](auto& target, const auto& prop) {
+      if (next > 0) target.FontWeight(fw);
+      else target.ClearValue(prop);
+    };
+    if (s.label_text) apply(s.label_text, C::TextBlock::FontWeightProperty());
+    for (auto& control : s.Controls()) apply(control, C::Control::FontWeightProperty());
     s.MarkVisualDirty(/*affects_measure=*/true);
   });
-  s.impl->InvalidateIntrinsicSize();
 }
 
 void XamlView::SetTextAlignment(TextAlignment alignment) {
@@ -3283,17 +3133,7 @@ void XamlView::SetTextRuns(const std::vector<TextRun>& runs) {
       X::Documents::Run r;
       r.Text(ToHString(run.text));
       if (!IsWindowsSystemUIFont(run.font_family)) {
-        winrt::hstring name;
-        if (run.font_family == "monospace" || run.font_family == "ui-monospace" ||
-            run.font_family == "SF Mono" || run.font_family == "Menlo") {
-          name = L"Consolas";
-        } else if (run.font_family == "serif" || run.font_family == "ui-serif" ||
-                   run.font_family == "New York") {
-          name = L"Georgia";
-        } else {
-          name = ToHString(run.font_family);
-        }
-        r.FontFamily(M::FontFamily(name));
+        r.FontFamily(M::FontFamily(ResolveCustomWinUI3FontName(run.font_family)));
       }
       if (run.font_size > 0.0) {
         r.FontSize(run.font_size);
@@ -3437,18 +3277,19 @@ void XamlView::SetBordered(bool is_bordered) {
     };
     const auto transparent = Brush(Color{0, 0, 0, 0});
     const X::Thickness zero{0, 0, 0, 0};
+    auto set_keys = [&](auto& res, auto const& keys, IInspectable const& val) {
+      for (const wchar_t* key : keys) {
+        auto boxed = winrt::box_value(winrt::hstring(key));
+        if (is_bordered) res.Remove(boxed);
+        else res.Insert(boxed, val);
+      }
+    };
     for (auto& control : s.Controls()) {
       auto res = control.Resources();
+      set_keys(res, kBrushKeys, transparent);
+      set_keys(res, kThicknessKeys, winrt::box_value(zero));
+      set_keys(res, kDimensionKeys, winrt::box_value(0.0));
       if (is_bordered) {
-        for (const wchar_t* key : kBrushKeys) {
-          res.Remove(winrt::box_value(winrt::hstring(key)));
-        }
-        for (const wchar_t* key : kThicknessKeys) {
-          res.Remove(winrt::box_value(winrt::hstring(key)));
-        }
-        for (const wchar_t* key : kDimensionKeys) {
-          res.Remove(winrt::box_value(winrt::hstring(key)));
-        }
         control.ClearValue(C::Control::BorderThicknessProperty());
         control.ClearValue(C::Control::BorderBrushProperty());
         control.ClearValue(C::Control::PaddingProperty());
@@ -3459,15 +3300,6 @@ void XamlView::SetBordered(bool is_bordered) {
         control.ClearValue(X::FrameworkElement::FocusVisualSecondaryThicknessProperty());
         control.ClearValue(X::UIElement::UseSystemFocusVisualsProperty());
       } else {
-        for (const wchar_t* key : kBrushKeys) {
-          res.Insert(winrt::box_value(winrt::hstring(key)), transparent);
-        }
-        for (const wchar_t* key : kThicknessKeys) {
-          res.Insert(winrt::box_value(winrt::hstring(key)), winrt::box_value(zero));
-        }
-        for (const wchar_t* key : kDimensionKeys) {
-          res.Insert(winrt::box_value(winrt::hstring(key)), winrt::box_value(0.0));
-        }
         control.BorderThickness(zero);
         control.BorderBrush(transparent);
         control.Padding(zero);
@@ -3594,14 +3426,10 @@ bool XamlView::IsComposing() const {
 void XamlView::SetImage(const std::shared_ptr<Image>& image) {
   auto& s = *state_;
   if (!s.image) return;
-  if (!image && !s.has_image_source) {
-    return;
-  }
-  if (image && s.has_image_source && s.current_image.lock() == image) {
-    return;
-  }
+  if (!image && !s.has_image_source) return;
+  if (image && s.has_image_source && s.current_image.lock() == image) return;
   Guard("SetImage", [&] {
-    if (!image) {
+    auto clear_source = [&](bool mark_dirty) {
       s.image.Source(nullptr);
       s.current_image.reset();
       s.has_image_source = false;
@@ -3609,34 +3437,33 @@ void XamlView::SetImage(const std::shared_ptr<Image>& image) {
         s.perf_has_image_bitmap = false;
         winui3_perf::AddWriteableBitmap(-1);
       }
-      s.MarkVisualDirty(/*affects_measure=*/true);
-      return;
-    }
+      if (mark_dirty) s.MarkVisualDirty(/*affects_measure=*/true);
+    };
     const bool perf_on = winui3_perf::Enabled();
     const int64_t t0 = perf_on ? winui3_perf::NowTicks() : 0;
-    if (auto cached = LookupCachedImageBitmap(image)) {
-      s.image.Source(cached);
+    auto commit_source = [&](M::Imaging::WriteableBitmap const& bmp, int64_t pixels) {
+      s.image.Source(bmp);
       s.current_image = image;
       s.has_image_source = true;
       if (!s.perf_has_image_bitmap) {
         s.perf_has_image_bitmap = true;
         winui3_perf::AddWriteableBitmap(1);
       }
-      if (perf_on) {
-        winui3_perf::RecordSince(t0, "setImage", 0);
-      }
+      if (perf_on) winui3_perf::RecordSince(t0, "setImage", pixels);
       s.MarkVisualDirty(/*affects_measure=*/true);
+    };
+
+    if (!image) {
+      clear_source(/*mark_dirty=*/true);
+      return;
+    }
+    if (auto cached = LookupCachedImageBitmap(image)) {
+      commit_source(cached, 0);
       return;
     }
     auto* bitmap = static_cast<Gdiplus::Bitmap*>(image->GetNativeObject());
     if (!bitmap || bitmap->GetWidth() == 0 || bitmap->GetHeight() == 0) {
-      s.image.Source(nullptr);
-      s.current_image.reset();
-      s.has_image_source = false;
-      if (s.perf_has_image_bitmap) {
-        s.perf_has_image_bitmap = false;
-        winui3_perf::AddWriteableBitmap(-1);
-      }
+      clear_source(/*mark_dirty=*/false);
       return;
     }
     const UINT width = bitmap->GetWidth();
@@ -3645,13 +3472,7 @@ void XamlView::SetImage(const std::shared_ptr<Image>& image) {
     Gdiplus::BitmapData data{};
     if (bitmap->LockBits(&rect, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB, &data) !=
         Gdiplus::Ok) {
-      s.image.Source(nullptr);
-      s.current_image.reset();
-      s.has_image_source = false;
-      if (s.perf_has_image_bitmap) {
-        s.perf_has_image_bitmap = false;
-        winui3_perf::AddWriteableBitmap(-1);
-      }
+      clear_source(/*mark_dirty=*/false);
       return;
     }
     // WriteableBitmap is premultiplied BGRA, which is what PARGB is in memory.
@@ -3661,22 +3482,13 @@ void XamlView::SetImage(const std::shared_ptr<Image>& image) {
     const auto* source = static_cast<const uint8_t*>(data.Scan0);
     for (UINT row = 0; row < height; ++row) {
       std::memcpy(destination + static_cast<size_t>(row) * width * 4,
-                  source + static_cast<ptrdiff_t>(row) * data.Stride, static_cast<size_t>(width) * 4);
+                  source + static_cast<ptrdiff_t>(row) * data.Stride,
+                  static_cast<size_t>(width) * 4);
     }
     bitmap->UnlockBits(&data);
     target.Invalidate();
     StoreCachedImageBitmap(image, target, width, height);
-    s.image.Source(target);
-    s.current_image = image;
-    s.has_image_source = true;
-    if (!s.perf_has_image_bitmap) {
-      s.perf_has_image_bitmap = true;
-      winui3_perf::AddWriteableBitmap(1);
-    }
-    if (perf_on) {
-      winui3_perf::RecordSince(t0, "setImage", static_cast<int64_t>(width) * height);
-    }
-    s.MarkVisualDirty(/*affects_measure=*/true);
+    commit_source(target, static_cast<int64_t>(width) * height);
   });
   s.impl->InvalidateIntrinsicSize();
 }

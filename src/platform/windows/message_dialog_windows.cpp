@@ -96,20 +96,28 @@ class MessageDialog::Impl {
 
   std::string GetMessage() const { return message_; }
 
-  void RefreshExtended() {
-    HWND hwnd = dialog_hwnd_.load();
-    if (!hwnd) {
-      return;
+  static void ApplyProgress(HWND hwnd, double progress, bool async) {
+    auto emit = [hwnd, async](UINT msg, WPARAM wp, LPARAM lp) {
+      if (async) {
+        PostMessageW(hwnd, msg, wp, lp);
+      } else {
+        SendMessageW(hwnd, msg, wp, lp);
+      }
+    };
+    if (progress == -1) {
+      emit(TDM_SET_MARQUEE_PROGRESS_BAR, TRUE, 0);
+      emit(TDM_SET_PROGRESS_BAR_MARQUEE, TRUE, 0);
+    } else if (progress >= 0) {
+      if (async) emit(TDM_SET_MARQUEE_PROGRESS_BAR, FALSE, 0);
+      emit(TDM_SET_PROGRESS_BAR_RANGE, 0, MAKELPARAM(0, 1000));
+      emit(TDM_SET_PROGRESS_BAR_POS,
+           static_cast<WPARAM>(std::clamp(progress, 0.0, 1.0) * 1000.0), 0);
     }
-    if (state_.progress == -1) {
-      PostMessageW(hwnd, TDM_SET_MARQUEE_PROGRESS_BAR, TRUE, 0);
-      PostMessageW(hwnd, TDM_SET_PROGRESS_BAR_MARQUEE, TRUE, 0);
-    } else if (state_.progress >= 0) {
-      PostMessageW(hwnd, TDM_SET_MARQUEE_PROGRESS_BAR, FALSE, 0);
-      PostMessageW(hwnd, TDM_SET_PROGRESS_BAR_RANGE, 0, MAKELPARAM(0, 1000));
-      PostMessageW(
-          hwnd, TDM_SET_PROGRESS_BAR_POS,
-          static_cast<WPARAM>(std::clamp(state_.progress, 0.0, 1.0) * 1000.0), 0);
+  }
+
+  void RefreshExtended() {
+    if (HWND hwnd = dialog_hwnd_.load()) {
+      ApplyProgress(hwnd, state_.progress, /*async=*/true);
     }
   }
 
@@ -182,15 +190,7 @@ class MessageDialog::Impl {
     }
     if (msg == TDN_CREATED) {
       self->dialog_hwnd_.store(hwnd);
-      if (self->state_.progress == -1) {
-        SendMessageW(hwnd, TDM_SET_MARQUEE_PROGRESS_BAR, TRUE, 0);
-        SendMessageW(hwnd, TDM_SET_PROGRESS_BAR_MARQUEE, TRUE, 0);
-      } else if (self->state_.progress >= 0) {
-        SendMessageW(hwnd, TDM_SET_PROGRESS_BAR_RANGE, 0, MAKELPARAM(0, 1000));
-        SendMessageW(
-            hwnd, TDM_SET_PROGRESS_BAR_POS,
-            static_cast<WPARAM>(std::clamp(self->state_.progress, 0.0, 1.0) * 1000.0), 0);
-      }
+      ApplyProgress(hwnd, self->state_.progress, /*async=*/false);
     } else if (msg == TDN_DESTROYED) {
       self->dialog_hwnd_.store(nullptr);
     }

@@ -265,6 +265,17 @@ static bool IsReportableWindow(HWND hwnd) {
   return !(GetWindowLongPtr(hwnd, GWL_EXSTYLE) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE));
 }
 
+static void DispatchWindowChange(DWORD event, HWND hwnd) {
+  PendingDispatch dispatch;
+  WithObserver([&] {
+    if (g_window_changed_fn && g_window_changed_context) {
+      dispatch.lifetime = g_observer_lifetime;
+      g_window_changed_fn(g_window_changed_context, event, hwnd, dispatch);
+    }
+  });
+  DispatchPending(dispatch);
+}
+
 static LRESULT CALLBACK
 WindowGeometryProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp, UINT_PTR subclass_id, DWORD_PTR) {
   if (message == WM_NCDESTROY) {
@@ -276,14 +287,7 @@ WindowGeometryProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp, UINT_PTR subcl
   if (message == WM_TIMER && wp == GeometryTimerId()) {
     KillTimer(hwnd, GeometryTimerId());
     if (g_has_window_listeners.load(std::memory_order_relaxed)) {
-      PendingDispatch dispatch;
-      WithObserver([&] {
-        if (g_window_changed_fn && g_window_changed_context) {
-          dispatch.lifetime = g_observer_lifetime;
-          g_window_changed_fn(g_window_changed_context, kEventGeometryFlushTimer, hwnd, dispatch);
-        }
-      });
-      DispatchPending(dispatch);
+      DispatchWindowChange(kEventGeometryFlushTimer, hwnd);
     }
     return 0;
   }
@@ -294,38 +298,14 @@ WindowGeometryProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp, UINT_PTR subcl
     return DefSubclassProc(hwnd, message, wp, lp);
   }
   if (message == WM_ENTERSIZEMOVE) {
-    PendingDispatch dispatch;
-    WithObserver([&] {
-      if (g_window_changed_fn && g_window_changed_context) {
-        dispatch.lifetime = g_observer_lifetime;
-        g_window_changed_fn(g_window_changed_context, kEventGeometryEnterSizeMove, hwnd, dispatch);
-      }
-    });
-    DispatchPending(dispatch);
+    DispatchWindowChange(kEventGeometryEnterSizeMove, hwnd);
     return DefSubclassProc(hwnd, message, wp, lp);
   }
-  if (message == WM_EXITSIZEMOVE) {
+  if (message == WM_EXITSIZEMOVE || message == WM_WINDOWPOSCHANGED || message == WM_DPICHANGED) {
     const LRESULT result = DefSubclassProc(hwnd, message, wp, lp);
-    PendingDispatch dispatch;
-    WithObserver([&] {
-      if (g_window_changed_fn && g_window_changed_context) {
-        dispatch.lifetime = g_observer_lifetime;
-        g_window_changed_fn(g_window_changed_context, kEventGeometryExitSizeMove, hwnd, dispatch);
-      }
-    });
-    DispatchPending(dispatch);
-    return result;
-  }
-  if (message == WM_WINDOWPOSCHANGED || message == WM_DPICHANGED) {
-    const LRESULT result = DefSubclassProc(hwnd, message, wp, lp);
-    PendingDispatch dispatch;
-    WithObserver([&] {
-      if (g_window_changed_fn && g_window_changed_context) {
-        dispatch.lifetime = g_observer_lifetime;
-        g_window_changed_fn(g_window_changed_context, EVENT_OBJECT_LOCATIONCHANGE, hwnd, dispatch);
-      }
-    });
-    DispatchPending(dispatch);
+    DispatchWindowChange(message == WM_EXITSIZEMOVE ? kEventGeometryExitSizeMove
+                                                    : EVENT_OBJECT_LOCATIONCHANGE,
+                         hwnd);
     return result;
   }
   return DefSubclassProc(hwnd, message, wp, lp);
@@ -358,14 +338,7 @@ static void CALLBACK WindowChangedEventProc(HWINEVENTHOOK hook,
   if (id_object != OBJID_WINDOW || id_child != CHILDID_SELF || !hwnd) {
     return;
   }
-  PendingDispatch dispatch;
-  WithObserver([&] {
-    if (g_window_changed_fn && g_window_changed_context) {
-      dispatch.lifetime = g_observer_lifetime;
-      g_window_changed_fn(g_window_changed_context, event, hwnd, dispatch);
-    }
-  });
-  DispatchPending(dispatch);
+  DispatchWindowChange(event, hwnd);
 }
 
 using PFN_ShowWindow = BOOL(WINAPI*)(HWND, int);
@@ -454,11 +427,8 @@ static bool CaseInsensitiveEquals(const char* a, const char* b) {
   return *a == *b;
 }
 
-static void PatchIATInModule(HMODULE module,
-                             FARPROC target,
-                             FARPROC replacement,
-                             const char* func_name) {
-  if (!module)
+static void RewriteIATInModule(HMODULE module, FARPROC replacement, const char* func_name) {
+  if (!module || !replacement)
     return;
 
   auto base = reinterpret_cast<BYTE*>(module);
@@ -478,9 +448,7 @@ static void PatchIATInModule(HMODULE module,
   for (; import_desc->Name != 0; ++import_desc) {
     auto dll_name = reinterpret_cast<const char*>(base + import_desc->Name);
     // Only hook USER32.dll to reduce risk
-    if (!dll_name)
-      continue;
-    if (!(CaseInsensitiveEquals(dll_name, "user32.dll")))
+    if (!dll_name || !CaseInsensitiveEquals(dll_name, "user32.dll"))
       continue;
 
     auto orig_thunk = reinterpret_cast<PIMAGE_THUNK_DATA>(base + import_desc->OriginalFirstThunk);
@@ -489,73 +457,17 @@ static void PatchIATInModule(HMODULE module,
       continue;
 
     for (; orig_thunk->u1.AddressOfData != 0; ++orig_thunk, ++thunk) {
-      if (IMAGE_SNAP_BY_ORDINAL(orig_thunk->u1.Ordinal)) {
-        continue;  // Skip ordinals
-      }
+      if (IMAGE_SNAP_BY_ORDINAL(orig_thunk->u1.Ordinal))
+        continue;
       auto import = reinterpret_cast<PIMAGE_IMPORT_BY_NAME>(base + orig_thunk->u1.AddressOfData);
       if (!import || !import->Name)
         continue;
-      const char* name = reinterpret_cast<const char*>(import->Name);
-      if (!CaseInsensitiveEquals(name, func_name))
+      if (!CaseInsensitiveEquals(reinterpret_cast<const char*>(import->Name), func_name))
         continue;
 
-      // Change protection and write new function pointer
       DWORD old_protect;
       if (VirtualProtect(&thunk->u1.Function, sizeof(void*), PAGE_READWRITE, &old_protect)) {
-        // Store original (first time only)
-        (void)target;  // target kept for symmetry; not used here
         thunk->u1.Function = reinterpret_cast<ULONG_PTR>(replacement);
-        VirtualProtect(&thunk->u1.Function, sizeof(void*), old_protect, &old_protect);
-        FlushInstructionCache(GetCurrentProcess(), &thunk->u1.Function, sizeof(void*));
-      }
-    }
-  }
-}
-
-static void RestoreIATInModule(HMODULE module, FARPROC original, const char* func_name) {
-  if (!module || !original)
-    return;
-
-  auto base = reinterpret_cast<BYTE*>(module);
-  auto dos = reinterpret_cast<PIMAGE_DOS_HEADER>(base);
-  if (!dos || dos->e_magic != IMAGE_DOS_SIGNATURE)
-    return;
-
-  auto nt = reinterpret_cast<PIMAGE_NT_HEADERS>(base + dos->e_lfanew);
-  if (!nt || nt->Signature != IMAGE_NT_SIGNATURE)
-    return;
-
-  auto& import_dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-  if (import_dir.VirtualAddress == 0)
-    return;
-
-  auto import_desc = reinterpret_cast<PIMAGE_IMPORT_DESCRIPTOR>(base + import_dir.VirtualAddress);
-  for (; import_desc->Name != 0; ++import_desc) {
-    auto dll_name = reinterpret_cast<const char*>(base + import_desc->Name);
-    if (!dll_name)
-      continue;
-    if (!(CaseInsensitiveEquals(dll_name, "user32.dll")))
-      continue;
-
-    auto orig_thunk = reinterpret_cast<PIMAGE_THUNK_DATA>(base + import_desc->OriginalFirstThunk);
-    auto thunk = reinterpret_cast<PIMAGE_THUNK_DATA>(base + import_desc->FirstThunk);
-    if (!orig_thunk || !thunk)
-      continue;
-
-    for (; orig_thunk->u1.AddressOfData != 0; ++orig_thunk, ++thunk) {
-      if (IMAGE_SNAP_BY_ORDINAL(orig_thunk->u1.Ordinal)) {
-        continue;
-      }
-      auto import = reinterpret_cast<PIMAGE_IMPORT_BY_NAME>(base + orig_thunk->u1.AddressOfData);
-      if (!import || !import->Name)
-        continue;
-      const char* name = reinterpret_cast<const char*>(import->Name);
-      if (!CaseInsensitiveEquals(name, func_name))
-        continue;
-
-      DWORD old_protect;
-      if (VirtualProtect(&thunk->u1.Function, sizeof(void*), PAGE_READWRITE, &old_protect)) {
-        thunk->u1.Function = reinterpret_cast<ULONG_PTR>(original);
         VirtualProtect(&thunk->u1.Function, sizeof(void*), old_protect, &old_protect);
         FlushInstructionCache(GetCurrentProcess(), &thunk->u1.Function, sizeof(void*));
       }
@@ -594,11 +506,9 @@ static void InstallHooks() {
     return;
 
   ForEachProcessModule([](HMODULE m) {
-    PatchIATInModule(m, reinterpret_cast<FARPROC>(g_original_show_window),
-                     reinterpret_cast<FARPROC>(HookedShowWindow), "ShowWindow");
+    RewriteIATInModule(m, reinterpret_cast<FARPROC>(HookedShowWindow), "ShowWindow");
     if (g_original_show_window_async) {
-      PatchIATInModule(m, reinterpret_cast<FARPROC>(g_original_show_window_async),
-                       reinterpret_cast<FARPROC>(HookedShowWindowAsync), "ShowWindowAsync");
+      RewriteIATInModule(m, reinterpret_cast<FARPROC>(HookedShowWindowAsync), "ShowWindowAsync");
     }
   });
 
@@ -610,13 +520,9 @@ static void UninstallHooks() {
     return;
 
   ForEachProcessModule([](HMODULE m) {
-    if (g_original_show_window) {
-      RestoreIATInModule(m, reinterpret_cast<FARPROC>(g_original_show_window), "ShowWindow");
-    }
-    if (g_original_show_window_async) {
-      RestoreIATInModule(m, reinterpret_cast<FARPROC>(g_original_show_window_async),
-                         "ShowWindowAsync");
-    }
+    RewriteIATInModule(m, reinterpret_cast<FARPROC>(g_original_show_window), "ShowWindow");
+    RewriteIATInModule(m, reinterpret_cast<FARPROC>(g_original_show_window_async),
+                       "ShowWindowAsync");
   });
   g_hooks_installed = false;
 }
@@ -887,8 +793,12 @@ class WindowManager::Impl {
       g_full_screen_changed_context = this;
       g_full_screen_changed_fn = [](void* impl, HWND hwnd, bool is_full_screen,
                                     PendingDispatch& out) {
-        static_cast<Impl*>(impl)->OnWindowEventLocked(
-            hwnd, is_full_screen ? "entered_full_screen" : "exited_full_screen", out);
+        auto* self = static_cast<Impl*>(impl);
+        if (is_full_screen) {
+          self->QueueEventLocked<WindowEnteredFullScreenEvent>(hwnd, out);
+        } else {
+          self->QueueEventLocked<WindowExitedFullScreenEvent>(hwnd, out);
+        }
       };
     }
 
@@ -1173,20 +1083,24 @@ class WindowManager::Impl {
       }
       it->second.minimized = true;
       if (!previous.minimized) {
-        OnWindowEventLocked(hwnd, "minimized", out);
+        QueueEventLocked<WindowMinimizedEvent>(hwnd, out);
       }
       return;
     }
     it->second = current;
 
     if (previous.minimized) {
-      OnWindowEventLocked(hwnd, "restored", out);
+      QueueEventLocked<WindowRestoredEvent>(hwnd, out);
     }
     if (std::abs(current.scale_factor - previous.scale_factor) > 1e-6) {
-      OnWindowEventLocked(hwnd, "scale_factor_changed", out);
+      QueueEventLocked<WindowScaleFactorChangedEvent>(hwnd, out, GetScaleFactorForWindow(hwnd));
     }
     if (current.maximized != previous.maximized) {
-      OnWindowEventLocked(hwnd, current.maximized ? "maximized" : "restored", out);
+      if (current.maximized) {
+        QueueEventLocked<WindowMaximizedEvent>(hwnd, out);
+      } else {
+        QueueEventLocked<WindowRestoredEvent>(hwnd, out);
+      }
     }
     const bool moved =
         current.rect.left != previous.rect.left || current.rect.top != previous.rect.top;
@@ -1238,40 +1152,22 @@ class WindowManager::Impl {
     g_focused_hwnd = IsOwnProcessWindow(hwnd) ? hwnd : nullptr;
 
     if (previous && IsWindow(previous)) {
-      OnWindowEventLocked(previous, "blurred", out);
+      QueueEventLocked<WindowBlurredEvent>(previous, out);
     }
     if (g_focused_hwnd) {
-      OnWindowEventLocked(g_focused_hwnd, "focused", out);
+      QueueEventLocked<WindowFocusedEvent>(g_focused_hwnd, out);
     }
   }
 
-  void OnWindowEventLocked(HWND hwnd, const std::string& event_type, PendingDispatch& out) {
-    // Get window ID, first trying custom property, then creating Window if needed
-    WindowId window_id = GetWindowIdFromHwnd(hwnd);
+  template <typename EventT, typename... Args>
+  void QueueEventLocked(HWND hwnd, PendingDispatch& out, Args&&... args) {
+    const WindowId window_id = GetWindowIdFromHwnd(hwnd);
     if (window_id == IdAllocator::kInvalidId) {
       return;
     }
-
     out.manager = manager_;
     out.dispatch_fn = &DispatchOneEvent;
-    if (event_type == "focused") {
-      out.events.push_back(std::make_unique<WindowFocusedEvent>(window_id));
-    } else if (event_type == "blurred") {
-      out.events.push_back(std::make_unique<WindowBlurredEvent>(window_id));
-    } else if (event_type == "minimized") {
-      out.events.push_back(std::make_unique<WindowMinimizedEvent>(window_id));
-    } else if (event_type == "restored") {
-      out.events.push_back(std::make_unique<WindowRestoredEvent>(window_id));
-    } else if (event_type == "maximized") {
-      out.events.push_back(std::make_unique<WindowMaximizedEvent>(window_id));
-    } else if (event_type == "entered_full_screen") {
-      out.events.push_back(std::make_unique<WindowEnteredFullScreenEvent>(window_id));
-    } else if (event_type == "exited_full_screen") {
-      out.events.push_back(std::make_unique<WindowExitedFullScreenEvent>(window_id));
-    } else if (event_type == "scale_factor_changed") {
-      out.events.push_back(
-          std::make_unique<WindowScaleFactorChangedEvent>(window_id, GetScaleFactorForWindow(hwnd)));
-    }
+    out.events.push_back(std::make_unique<EventT>(window_id, std::forward<Args>(args)...));
   }
 
  private:
@@ -1616,38 +1512,18 @@ void WindowManager::HandleWillHide(WindowId id) {
   }
 }
 
+static bool CallOriginalShowCommand(WindowManager& manager, WindowId id, int cmd) {
+  auto window = manager.Get(id);
+  HWND hwnd = window ? static_cast<HWND>(window->GetNativeObject()) : nullptr;
+  return hwnd && g_original_show_window && g_original_show_window(hwnd, cmd) != FALSE;
+}
+
 bool WindowManager::CallOriginalShow(WindowId id) {
-  auto window = Get(id);
-  if (!window) {
-    return false;
-  }
-  void* native = window->GetNativeObject();
-  if (!native) {
-    return false;
-  }
-  HWND hwnd = static_cast<HWND>(native);
-  // On Windows, call the original ShowWindow through the function pointer
-  if (g_original_show_window) {
-    return g_original_show_window(hwnd, SW_SHOW) != FALSE;
-  }
-  return false;
+  return CallOriginalShowCommand(*this, id, SW_SHOW);
 }
 
 bool WindowManager::CallOriginalHide(WindowId id) {
-  auto window = Get(id);
-  if (!window) {
-    return false;
-  }
-  void* native = window->GetNativeObject();
-  if (!native) {
-    return false;
-  }
-  HWND hwnd = static_cast<HWND>(native);
-  // On Windows, call the original ShowWindow through the function pointer
-  if (g_original_show_window) {
-    return g_original_show_window(hwnd, SW_HIDE) != FALSE;
-  }
-  return false;
+  return CallOriginalShowCommand(*this, id, SW_HIDE);
 }
 
 void WindowManager::StartEventListening() {

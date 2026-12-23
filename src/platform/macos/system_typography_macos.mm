@@ -4,18 +4,14 @@
 #include <cmath>
 
 #import <Cocoa/Cocoa.h>
+#include <utility>
+#include <vector>
+#include "drag_drop_utils_macos.h"
+#include "string_utils_macos.h"
 
 namespace nativeapi {
 
 namespace {
-
-std::string NSStringToStdString(NSString* str) {
-  if (!str) {
-    return {};
-  }
-  const char* utf8 = [str UTF8String];
-  return utf8 ? std::string(utf8) : std::string();
-}
 
 int NSFontWeightToNumeric(NSFont* font) {
   if (!font) {
@@ -45,7 +41,7 @@ SystemFontInfo ExtractFontInfo(NSFont* font, double fallback_size) {
     info.weight = 400;
     return info;
   }
-  info.family_name = NSStringToStdString(font.familyName);
+  info.family_name = ToStdString(font.familyName);
   info.size = font.pointSize > 0.0 ? static_cast<double>(font.pointSize) : fallback_size;
   info.weight = NSFontWeightToNumeric(font);
   info.italic = (font.fontDescriptor.symbolicTraits & NSFontDescriptorTraitItalic) != 0;
@@ -83,41 +79,22 @@ ControlSizingMetrics MakeMacControlSizing(ControlSize tier,
 }  // namespace
 
 struct SystemTypography::Impl::Platform {
-  id screen_observer = nil;
-  id defaults_observer = nil;
-  id colors_observer = nil;
-  id accessibility_observer = nil;
+  std::vector<std::pair<NSNotificationCenter*, id>> observers;
+
+  void AddObserver(NSNotificationCenter* center,
+                   NSNotificationName name,
+                   void (^handler)(NSNotification*)) {
+    if (id obs = [center addObserverForName:name object:nil queue:nil usingBlock:handler]) {
+      observers.emplace_back(center, RetainIfManual(obs));
+    }
+  }
 
   void ClearObservers() {
-    NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
-    if (screen_observer) {
-      [center removeObserver:screen_observer];
-#if !__has_feature(objc_arc)
-      [screen_observer release];
-#endif
-      screen_observer = nil;
+    for (auto& [center, obs] : observers) {
+      [center removeObserver:obs];
+      ReleaseIfManual(obs);
     }
-    if (defaults_observer) {
-      [center removeObserver:defaults_observer];
-#if !__has_feature(objc_arc)
-      [defaults_observer release];
-#endif
-      defaults_observer = nil;
-    }
-    if (colors_observer) {
-      [center removeObserver:colors_observer];
-#if !__has_feature(objc_arc)
-      [colors_observer release];
-#endif
-      colors_observer = nil;
-    }
-    if (accessibility_observer) {
-      [[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver:accessibility_observer];
-#if !__has_feature(objc_arc)
-      [accessibility_observer release];
-#endif
-      accessibility_observer = nil;
-    }
+    observers.clear();
   }
 
   ~Platform() { ClearObservers(); }
@@ -217,33 +194,11 @@ void SystemTypography::Impl::StartNativeListening() {
     };
 
     NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
-    platform->screen_observer =
-        [center addObserverForName:NSApplicationDidChangeScreenParametersNotification
-                            object:nil
-                             queue:nil
-                        usingBlock:on_change];
-    platform->defaults_observer =
-        [center addObserverForName:NSUserDefaultsDidChangeNotification
-                            object:nil
-                             queue:nil
-                        usingBlock:on_change];
-    platform->colors_observer =
-        [center addObserverForName:NSSystemColorsDidChangeNotification
-                            object:nil
-                             queue:nil
-                        usingBlock:on_change];
-    platform->accessibility_observer =
-        [[[NSWorkspace sharedWorkspace] notificationCenter]
-            addObserverForName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
-                        object:nil
-                         queue:nil
-                    usingBlock:on_change];
-#if !__has_feature(objc_arc)
-    [platform->screen_observer retain];
-    [platform->defaults_observer retain];
-    [platform->colors_observer retain];
-    [platform->accessibility_observer retain];
-#endif
+    platform->AddObserver(center, NSApplicationDidChangeScreenParametersNotification, on_change);
+    platform->AddObserver(center, NSUserDefaultsDidChangeNotification, on_change);
+    platform->AddObserver(center, NSSystemColorsDidChangeNotification, on_change);
+    platform->AddObserver([[NSWorkspace sharedWorkspace] notificationCenter],
+                          NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, on_change);
   }
 }
 

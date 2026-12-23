@@ -2,29 +2,15 @@
 // Any manual changes WILL BE LOST when this file is regenerated.
 
 #include "clipboard_c.h"
-
-#include <cstdio>
-#include <exception>
-#include <memory>
-#include <new>
-#include <optional>
-#include <string>
-#include <utility>
-#include <vector>
-
-#include "string_utils_c.h"
-#include "user_data.h"
-#include "../foundation/log.h"
 #include "event_delivery.h"
-#include "../foundation/handle_table.h"
+#define NATIVEAPI_CAPI_HAS_EVENT_DELIVERY 1
+#include "capi_helpers.h"
 #include "../image.h"
 #include "image_c.h"
 #include "../clipboard.h"
 
 void native_clipboard_data_free(native_clipboard_data_t* value) {
-  if (!value) {
-    return;
-  }
+  if (!value) return;
   free_c_str(value->text);
   value->text = nullptr;
   free_c_str(value->html);
@@ -36,32 +22,16 @@ void native_clipboard_data_free(native_clipboard_data_t* value) {
 }
 
 bool native_clipboard_is_supported(void) {
-  try {
-    return nativeapi::Clipboard::GetInstance().IsSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_is_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_is_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_clipboard_is_supported", false, [&]() -> bool { return nativeapi::Clipboard::GetInstance().IsSupported(); });
 }
 
 bool native_clipboard_is_change_monitoring_supported(void) {
-  try {
-    return nativeapi::Clipboard::GetInstance().IsChangeMonitoringSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_is_change_monitoring_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_is_change_monitoring_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_clipboard_is_change_monitoring_supported", false, [&]() -> bool { return nativeapi::Clipboard::GetInstance().IsChangeMonitoringSupported(); });
 }
 
 void native_clipboard_read(native_clipboard_read_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
   auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
-  try {
+  nativeapi::capi::CallVoid("native_clipboard_read", [&]() {
     std::function<void(bool, nativeapi::ClipboardData)> callback_cpp;
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, nativeapi::ClipboardData arg1) {
@@ -88,19 +58,12 @@ void native_clipboard_read(native_clipboard_read_callback_t callback, void* call
       };
     }
     nativeapi::Clipboard::GetInstance().Read(callback_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_read: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_read: unexpected exception");
-    return;
-  }
+  });
 }
 
 void native_clipboard_read_text(native_clipboard_read_text_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
   auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
-  try {
+  nativeapi::capi::CallVoid("native_clipboard_read_text", [&]() {
     std::function<void(bool, std::optional<std::string>)> callback_cpp;
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::optional<std::string> arg1) {
@@ -128,19 +91,12 @@ void native_clipboard_read_text(native_clipboard_read_text_callback_t callback, 
       };
     }
     nativeapi::Clipboard::GetInstance().ReadText(callback_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_read_text: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_read_text: unexpected exception");
-    return;
-  }
+  });
 }
 
 void native_clipboard_read_html(native_clipboard_read_html_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
   auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
-  try {
+  nativeapi::capi::CallVoid("native_clipboard_read_html", [&]() {
     std::function<void(bool, std::optional<std::string>)> callback_cpp;
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::optional<std::string> arg1) {
@@ -168,19 +124,12 @@ void native_clipboard_read_html(native_clipboard_read_html_callback_t callback, 
       };
     }
     nativeapi::Clipboard::GetInstance().ReadHtml(callback_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_read_html: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_read_html: unexpected exception");
-    return;
-  }
+  });
 }
 
 void native_clipboard_read_rtf(native_clipboard_read_rtf_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
   auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
-  try {
+  nativeapi::capi::CallVoid("native_clipboard_read_rtf", [&]() {
     std::function<void(bool, std::optional<std::string>)> callback_cpp;
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::optional<std::string> arg1) {
@@ -208,19 +157,12 @@ void native_clipboard_read_rtf(native_clipboard_read_rtf_callback_t callback, vo
       };
     }
     nativeapi::Clipboard::GetInstance().ReadRtf(callback_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_read_rtf: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_read_rtf: unexpected exception");
-    return;
-  }
+  });
 }
 
 void native_clipboard_read_image(native_clipboard_read_image_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
   auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
-  try {
+  nativeapi::capi::CallVoid("native_clipboard_read_image", [&]() {
     std::function<void(bool, std::shared_ptr<nativeapi::Image>)> callback_cpp;
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::shared_ptr<nativeapi::Image> arg1) {
@@ -247,19 +189,12 @@ void native_clipboard_read_image(native_clipboard_read_image_callback_t callback
       };
     }
     nativeapi::Clipboard::GetInstance().ReadImage(callback_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_read_image: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_read_image: unexpected exception");
-    return;
-  }
+  });
 }
 
 void native_clipboard_read_file_paths(native_clipboard_read_file_paths_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
   auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
-  try {
+  nativeapi::capi::CallVoid("native_clipboard_read_file_paths", [&]() {
     std::function<void(bool, std::vector<std::string>)> callback_cpp;
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::vector<std::string> arg1) {
@@ -286,19 +221,12 @@ void native_clipboard_read_file_paths(native_clipboard_read_file_paths_callback_
       };
     }
     nativeapi::Clipboard::GetInstance().ReadFilePaths(callback_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_read_file_paths: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_read_file_paths: unexpected exception");
-    return;
-  }
+  });
 }
 
 void native_clipboard_read_format_base64(const char* format, native_clipboard_read_format_base64_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
   auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
-  try {
+  nativeapi::capi::CallVoid("native_clipboard_read_format_base64", [&]() {
     std::function<void(bool, std::optional<std::string>)> callback_cpp;
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::optional<std::string> arg1) {
@@ -326,47 +254,26 @@ void native_clipboard_read_format_base64(const char* format, native_clipboard_re
       };
     }
     nativeapi::Clipboard::GetInstance().ReadFormatBase64(std::string(format ? format : ""), callback_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_read_format_base64: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_read_format_base64: unexpected exception");
-    return;
-  }
+  });
 }
 
 bool native_clipboard_write(native_clipboard_data_t data) {
-  try {
+  return nativeapi::capi::Call<bool>("native_clipboard_write", false, [&]() -> bool {
     nativeapi::ClipboardData data_cpp = {};
     if (!try_to_cpp_clipboard_data(data, data_cpp)) {
         return false;
     }
     return nativeapi::Clipboard::GetInstance().Write(data_cpp);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_write: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_write: unexpected exception");
-    return false;
-  }
+  });
 }
 
 bool native_clipboard_write_text(const char* text) {
-  try {
-    return nativeapi::Clipboard::GetInstance().WriteText(std::string(text ? text : ""));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_write_text: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_write_text: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_clipboard_write_text", false, [&]() -> bool { return nativeapi::Clipboard::GetInstance().WriteText(std::string(text ? text : "")); });
 }
 
 void native_clipboard_write_async(native_clipboard_data_t data, native_clipboard_write_async_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
   auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
-  try {
+  nativeapi::capi::CallVoid("native_clipboard_write_async", [&]() {
     nativeapi::ClipboardData data_cpp = {};
     if (!try_to_cpp_clipboard_data(data, data_cpp)) {
         return;
@@ -376,76 +283,40 @@ void native_clipboard_write_async(native_clipboard_data_t data, native_clipboard
       callback_cpp = [callback, callback_holder](bool arg0) { if (!callback_holder->revoked()) callback(arg0, callback_holder->get()); };
     }
     nativeapi::Clipboard::GetInstance().WriteAsync(data_cpp, callback_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_write_async: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_write_async: unexpected exception");
-    return;
-  }
+  });
 }
 
 void native_clipboard_write_text_async(const char* text, native_clipboard_write_text_async_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
   auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
-  try {
+  nativeapi::capi::CallVoid("native_clipboard_write_text_async", [&]() {
     std::function<void(bool)> callback_cpp;
     if (callback) {
       callback_cpp = [callback, callback_holder](bool arg0) { if (!callback_holder->revoked()) callback(arg0, callback_holder->get()); };
     }
     nativeapi::Clipboard::GetInstance().WriteTextAsync(std::string(text ? text : ""), callback_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_write_text_async: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_write_text_async: unexpected exception");
-    return;
-  }
+  });
 }
 
 bool native_clipboard_write_html(const char* html) {
-  try {
-    return nativeapi::Clipboard::GetInstance().WriteHtml(std::string(html ? html : ""));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_write_html: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_write_html: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_clipboard_write_html", false, [&]() -> bool { return nativeapi::Clipboard::GetInstance().WriteHtml(std::string(html ? html : "")); });
 }
 
 bool native_clipboard_write_rtf(const char* rtf) {
-  try {
-    return nativeapi::Clipboard::GetInstance().WriteRtf(std::string(rtf ? rtf : ""));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_write_rtf: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_write_rtf: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_clipboard_write_rtf", false, [&]() -> bool { return nativeapi::Clipboard::GetInstance().WriteRtf(std::string(rtf ? rtf : "")); });
 }
 
 bool native_clipboard_write_image(native_image_t image) {
-  try {
+  return nativeapi::capi::Call<bool>("native_clipboard_write_image", false, [&]() -> bool {
     auto image_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Image>(image);
     if (image && !image_cpp) {
         return false;
     }
     return nativeapi::Clipboard::GetInstance().WriteImage(image_cpp);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_write_image: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_write_image: unexpected exception");
-    return false;
-  }
+  });
 }
 
 bool native_clipboard_write_file_paths(native_string_list_t file_paths) {
-  try {
+  return nativeapi::capi::Call<bool>("native_clipboard_write_file_paths", false, [&]() -> bool {
     if (file_paths.count < 0 || (file_paths.count > 0 && !file_paths.items)) {
         return false;
     }
@@ -459,315 +330,98 @@ bool native_clipboard_write_file_paths(native_string_list_t file_paths) {
       file_paths_cpp.emplace_back(file_paths.items[i] ? file_paths.items[i] : "");
     }
     return nativeapi::Clipboard::GetInstance().WriteFilePaths(file_paths_cpp);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_write_file_paths: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_write_file_paths: unexpected exception");
-    return false;
-  }
+  });
 }
 
 bool native_clipboard_write_format_base64(const char* format, const char* base64_data) {
-  try {
-    return nativeapi::Clipboard::GetInstance().WriteFormatBase64(std::string(format ? format : ""), std::string(base64_data ? base64_data : ""));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_write_format_base64: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_write_format_base64: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_clipboard_write_format_base64", false, [&]() -> bool { return nativeapi::Clipboard::GetInstance().WriteFormatBase64(std::string(format ? format : ""), std::string(base64_data ? base64_data : "")); });
 }
 
 bool native_clipboard_clear(void) {
-  try {
-    return nativeapi::Clipboard::GetInstance().Clear();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_clear: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_clear: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_clipboard_clear", false, [&]() -> bool { return nativeapi::Clipboard::GetInstance().Clear(); });
 }
 
 long long native_clipboard_get_change_count(void) {
-  try {
-    return nativeapi::Clipboard::GetInstance().GetChangeCount();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_get_change_count: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_get_change_count: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::Call<long long>("native_clipboard_get_change_count", 0, [&]() -> long long { return nativeapi::Clipboard::GetInstance().GetChangeCount(); });
 }
 
 bool native_clipboard_is_concealed(void) {
-  try {
-    return nativeapi::Clipboard::GetInstance().IsConcealed();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_is_concealed: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_is_concealed: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_clipboard_is_concealed", false, [&]() -> bool { return nativeapi::Clipboard::GetInstance().IsConcealed(); });
 }
 
 bool native_clipboard_has_text(void) {
-  try {
-    return nativeapi::Clipboard::GetInstance().HasText();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_has_text: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_has_text: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_clipboard_has_text", false, [&]() -> bool { return nativeapi::Clipboard::GetInstance().HasText(); });
 }
 
 bool native_clipboard_has_html(void) {
-  try {
-    return nativeapi::Clipboard::GetInstance().HasHtml();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_has_html: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_has_html: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_clipboard_has_html", false, [&]() -> bool { return nativeapi::Clipboard::GetInstance().HasHtml(); });
 }
 
 bool native_clipboard_has_rtf(void) {
-  try {
-    return nativeapi::Clipboard::GetInstance().HasRtf();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_has_rtf: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_has_rtf: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_clipboard_has_rtf", false, [&]() -> bool { return nativeapi::Clipboard::GetInstance().HasRtf(); });
 }
 
 bool native_clipboard_has_image(void) {
-  try {
-    return nativeapi::Clipboard::GetInstance().HasImage();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_has_image: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_has_image: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_clipboard_has_image", false, [&]() -> bool { return nativeapi::Clipboard::GetInstance().HasImage(); });
 }
 
 bool native_clipboard_has_file_paths(void) {
-  try {
-    return nativeapi::Clipboard::GetInstance().HasFilePaths();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_has_file_paths: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_has_file_paths: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_clipboard_has_file_paths", false, [&]() -> bool { return nativeapi::Clipboard::GetInstance().HasFilePaths(); });
 }
 
 bool native_clipboard_has_format(const char* format) {
-  try {
-    return nativeapi::Clipboard::GetInstance().HasFormat(std::string(format ? format : ""));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_has_format: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_has_format: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_clipboard_has_format", false, [&]() -> bool { return nativeapi::Clipboard::GetInstance().HasFormat(std::string(format ? format : "")); });
 }
 
 bool native_clipboard_is_monitoring(void) {
-  try {
-    return nativeapi::Clipboard::GetInstance().IsMonitoring();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_is_monitoring: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_is_monitoring: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_clipboard_is_monitoring", false, [&]() -> bool { return nativeapi::Clipboard::GetInstance().IsMonitoring(); });
 }
 
 native_listener_id_t native_clipboard_add_listener(native_clipboard_event_callback_t callback, void* user_data, native_release_user_data_t release_user_data) {
   auto holder = nativeapi::capi::UserData::Make(user_data, release_user_data);
-  if (!callback) {
-    return 0;
-  }
-  try {
-    return static_cast<native_listener_id_t>(nativeapi::Clipboard::GetInstance().AddListener<nativeapi::ClipboardEvent>(
-        [callback, holder](const nativeapi::ClipboardEvent& event) {
-          if (holder->revoked()) return;
-          native_clipboard_event_t c_event = {};
-          struct EventGuard {
-            native_clipboard_event_t* value;
-            ~EventGuard() { free_c_clipboard_event(value); }
-          } guard{&c_event};
-          if (!to_c_clipboard_event(event, &c_event)) {
-            return;
-          }
-          callback(&c_event, holder->get());
-        }));
-  } catch (...) {
-    return 0;
-  }
+  return nativeapi::capi::AddSyncListener<nativeapi::ClipboardEvent, native_clipboard_event_t, to_c_clipboard_event, free_c_clipboard_event>(nativeapi::Clipboard::GetInstance(), callback, std::move(holder));
 }
 
 native_listener_id_t native_clipboard_add_listener_async(native_clipboard_event_callback_t_async callback, void* user_data, native_release_user_data_t release_user_data) {
   auto holder = nativeapi::capi::UserData::Make(user_data, release_user_data);
-  if (!callback) return 0;
-  try {
-    auto registration = std::make_shared<nativeapi::capi::EventDeliveryRegistration>(holder);
-    return static_cast<native_listener_id_t>(nativeapi::detail::EventListenerDispatch::AddListener<nativeapi::ClipboardEvent>(nativeapi::Clipboard::GetInstance(),
-        [callback, registration](const nativeapi::ClipboardEvent& event) {
-          if (registration->context->holder->revoked()) return;
-          std::shared_ptr<nativeapi::EventRequest> request;
-          auto vote = request && request->IsCancelable() ? request->Defer() : nullptr;
-          native_event_delivery_t delivery = 0;
-          try {
-            auto payload = std::shared_ptr<native_clipboard_event_t>(new native_clipboard_event_t{}, [](native_clipboard_event_t* value) { free_c_clipboard_event(value); delete value; });
-            if (!to_c_clipboard_event(event, payload.get())) { if (request) request->Cancel(); return; }
-            auto* event_pointer = payload.get();
-            auto lease = std::make_shared<nativeapi::capi::EventDelivery>(registration->context, std::move(payload), std::move(vote));
-            delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-            callback(event_pointer, delivery, registration->context->holder->get());
-          } catch (...) {
-            if (request) request->Cancel();
-            if (delivery) native_event_delivery_complete(delivery, false);
-          }
-        }, registration->context->active));
-  } catch (...) {
-    return 0;
-  }
+  return nativeapi::capi::AddAsyncListener<nativeapi::ClipboardEvent, native_clipboard_event_t, to_c_clipboard_event, free_c_clipboard_event>(nativeapi::Clipboard::GetInstance(), callback, std::move(holder), [](const nativeapi::ClipboardEvent&) -> std::shared_ptr<nativeapi::EventRequest> { return nullptr; });
 }
 
 bool native_clipboard_remove_listener(native_listener_id_t listener_id) {
-  try {
-    return nativeapi::Clipboard::GetInstance().RemoveListener(static_cast<size_t>(listener_id));
-  } catch (...) {
-    return false;
-  }
+  return nativeapi::capi::RemoveListener(nativeapi::Clipboard::GetInstance(), listener_id);
 }
 
 bool native_clipboard_scope_is_supported(void) {
-  try {
-    return nativeapi::ClipboardScope::IsSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_is_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_is_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_clipboard_scope_is_supported", false, [&]() -> bool { return nativeapi::ClipboardScope::IsSupported(); });
 }
 
 native_clipboard_scope_t native_clipboard_scope_create_unique(void) {
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(nativeapi::ClipboardScope::CreateUnique());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_create_unique: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_create_unique: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::Call<native_clipboard_scope_t>("native_clipboard_scope_create_unique", 0, [&]() -> native_clipboard_scope_t { return nativeapi::capi::Insert(nativeapi::ClipboardScope::CreateUnique()); });
 }
 
 native_clipboard_scope_t native_clipboard_scope_from_name(const char* name) {
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(nativeapi::ClipboardScope::FromName(std::string(name ? name : "")));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_from_name: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_from_name: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::Call<native_clipboard_scope_t>("native_clipboard_scope_from_name", 0, [&]() -> native_clipboard_scope_t { return nativeapi::capi::Insert(nativeapi::ClipboardScope::FromName(std::string(name ? name : ""))); });
 }
 
 char* native_clipboard_scope_get_name(native_clipboard_scope_t clipboard_scope) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return nullptr;
-  }
-  try {
-    return to_c_str(self->GetName());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_get_name: unexpected exception: " << e.what());
-    return nullptr;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_get_name: unexpected exception");
-    return nullptr;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ClipboardScope, char*>(clipboard_scope, "native_clipboard_scope_get_name", nullptr, [&](const auto& self) -> char* { return to_c_str(self->GetName()); });
 }
 
 bool native_clipboard_scope_is_unique(native_clipboard_scope_t clipboard_scope) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsUnique();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_is_unique: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_is_unique: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ClipboardScope, bool>(clipboard_scope, "native_clipboard_scope_is_unique", false, [&](const auto& self) -> bool { return self->IsUnique(); });
 }
 
 bool native_clipboard_scope_is_released(native_clipboard_scope_t clipboard_scope) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsReleased();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_is_released: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_is_released: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ClipboardScope, bool>(clipboard_scope, "native_clipboard_scope_is_released", false, [&](const auto& self) -> bool { return self->IsReleased(); });
 }
 
 void native_clipboard_scope_release(native_clipboard_scope_t clipboard_scope) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return;
-  }
-  try {
-    self->Release();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_release: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_release: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::ClipboardScope>(clipboard_scope, "native_clipboard_scope_release", [&](const auto& self) { self->Release(); });
 }
 
 void native_clipboard_scope_read(native_clipboard_scope_t clipboard_scope, native_clipboard_scope_read_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
   auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::ClipboardScope>(clipboard_scope, "native_clipboard_scope_read", [&](const auto& self) {
     std::function<void(bool, nativeapi::ClipboardData)> callback_cpp;
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, nativeapi::ClipboardData arg1) {
@@ -794,23 +448,12 @@ void native_clipboard_scope_read(native_clipboard_scope_t clipboard_scope, nativ
       };
     }
     self->Read(callback_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_read: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_read: unexpected exception");
-    return;
-  }
+  });
 }
 
 void native_clipboard_scope_read_text(native_clipboard_scope_t clipboard_scope, native_clipboard_scope_read_text_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
   auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::ClipboardScope>(clipboard_scope, "native_clipboard_scope_read_text", [&](const auto& self) {
     std::function<void(bool, std::optional<std::string>)> callback_cpp;
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::optional<std::string> arg1) {
@@ -838,23 +481,12 @@ void native_clipboard_scope_read_text(native_clipboard_scope_t clipboard_scope, 
       };
     }
     self->ReadText(callback_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_read_text: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_read_text: unexpected exception");
-    return;
-  }
+  });
 }
 
 void native_clipboard_scope_read_html(native_clipboard_scope_t clipboard_scope, native_clipboard_scope_read_html_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
   auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::ClipboardScope>(clipboard_scope, "native_clipboard_scope_read_html", [&](const auto& self) {
     std::function<void(bool, std::optional<std::string>)> callback_cpp;
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::optional<std::string> arg1) {
@@ -882,23 +514,12 @@ void native_clipboard_scope_read_html(native_clipboard_scope_t clipboard_scope, 
       };
     }
     self->ReadHtml(callback_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_read_html: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_read_html: unexpected exception");
-    return;
-  }
+  });
 }
 
 void native_clipboard_scope_read_rtf(native_clipboard_scope_t clipboard_scope, native_clipboard_scope_read_rtf_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
   auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::ClipboardScope>(clipboard_scope, "native_clipboard_scope_read_rtf", [&](const auto& self) {
     std::function<void(bool, std::optional<std::string>)> callback_cpp;
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::optional<std::string> arg1) {
@@ -926,23 +547,12 @@ void native_clipboard_scope_read_rtf(native_clipboard_scope_t clipboard_scope, n
       };
     }
     self->ReadRtf(callback_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_read_rtf: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_read_rtf: unexpected exception");
-    return;
-  }
+  });
 }
 
 void native_clipboard_scope_read_image(native_clipboard_scope_t clipboard_scope, native_clipboard_scope_read_image_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
   auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::ClipboardScope>(clipboard_scope, "native_clipboard_scope_read_image", [&](const auto& self) {
     std::function<void(bool, std::shared_ptr<nativeapi::Image>)> callback_cpp;
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::shared_ptr<nativeapi::Image> arg1) {
@@ -969,23 +579,12 @@ void native_clipboard_scope_read_image(native_clipboard_scope_t clipboard_scope,
       };
     }
     self->ReadImage(callback_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_read_image: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_read_image: unexpected exception");
-    return;
-  }
+  });
 }
 
 void native_clipboard_scope_read_file_paths(native_clipboard_scope_t clipboard_scope, native_clipboard_scope_read_file_paths_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
   auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::ClipboardScope>(clipboard_scope, "native_clipboard_scope_read_file_paths", [&](const auto& self) {
     std::function<void(bool, std::vector<std::string>)> callback_cpp;
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::vector<std::string> arg1) {
@@ -1012,23 +611,12 @@ void native_clipboard_scope_read_file_paths(native_clipboard_scope_t clipboard_s
       };
     }
     self->ReadFilePaths(callback_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_read_file_paths: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_read_file_paths: unexpected exception");
-    return;
-  }
+  });
 }
 
 void native_clipboard_scope_read_format_base64(native_clipboard_scope_t clipboard_scope, const char* format, native_clipboard_scope_read_format_base64_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
   auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::ClipboardScope>(clipboard_scope, "native_clipboard_scope_read_format_base64", [&](const auto& self) {
     std::function<void(bool, std::optional<std::string>)> callback_cpp;
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::optional<std::string> arg1) {
@@ -1056,110 +644,43 @@ void native_clipboard_scope_read_format_base64(native_clipboard_scope_t clipboar
       };
     }
     self->ReadFormatBase64(std::string(format ? format : ""), callback_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_read_format_base64: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_read_format_base64: unexpected exception");
-    return;
-  }
+  });
 }
 
 bool native_clipboard_scope_write(native_clipboard_scope_t clipboard_scope, native_clipboard_data_t data) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return false;
-  }
-  try {
+  return nativeapi::capi::WithHandle<nativeapi::ClipboardScope, bool>(clipboard_scope, "native_clipboard_scope_write", false, [&](const auto& self) -> bool {
     nativeapi::ClipboardData data_cpp = {};
     if (!try_to_cpp_clipboard_data(data, data_cpp)) {
         return false;
     }
     return self->Write(data_cpp);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_write: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_write: unexpected exception");
-    return false;
-  }
+  });
 }
 
 bool native_clipboard_scope_write_text(native_clipboard_scope_t clipboard_scope, const char* text) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->WriteText(std::string(text ? text : ""));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_write_text: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_write_text: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ClipboardScope, bool>(clipboard_scope, "native_clipboard_scope_write_text", false, [&](const auto& self) -> bool { return self->WriteText(std::string(text ? text : "")); });
 }
 
 bool native_clipboard_scope_write_html(native_clipboard_scope_t clipboard_scope, const char* html) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->WriteHtml(std::string(html ? html : ""));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_write_html: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_write_html: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ClipboardScope, bool>(clipboard_scope, "native_clipboard_scope_write_html", false, [&](const auto& self) -> bool { return self->WriteHtml(std::string(html ? html : "")); });
 }
 
 bool native_clipboard_scope_write_rtf(native_clipboard_scope_t clipboard_scope, const char* rtf) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->WriteRtf(std::string(rtf ? rtf : ""));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_write_rtf: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_write_rtf: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ClipboardScope, bool>(clipboard_scope, "native_clipboard_scope_write_rtf", false, [&](const auto& self) -> bool { return self->WriteRtf(std::string(rtf ? rtf : "")); });
 }
 
 bool native_clipboard_scope_write_image(native_clipboard_scope_t clipboard_scope, native_image_t image) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return false;
-  }
-  try {
+  return nativeapi::capi::WithHandle<nativeapi::ClipboardScope, bool>(clipboard_scope, "native_clipboard_scope_write_image", false, [&](const auto& self) -> bool {
     auto image_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Image>(image);
     if (image && !image_cpp) {
         return false;
     }
     return self->WriteImage(image_cpp);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_write_image: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_write_image: unexpected exception");
-    return false;
-  }
+  });
 }
 
 bool native_clipboard_scope_write_file_paths(native_clipboard_scope_t clipboard_scope, native_string_list_t file_paths) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return false;
-  }
-  try {
+  return nativeapi::capi::WithHandle<nativeapi::ClipboardScope, bool>(clipboard_scope, "native_clipboard_scope_write_file_paths", false, [&](const auto& self) -> bool {
     if (file_paths.count < 0 || (file_paths.count > 0 && !file_paths.items)) {
         return false;
     }
@@ -1173,267 +694,70 @@ bool native_clipboard_scope_write_file_paths(native_clipboard_scope_t clipboard_
       file_paths_cpp.emplace_back(file_paths.items[i] ? file_paths.items[i] : "");
     }
     return self->WriteFilePaths(file_paths_cpp);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_write_file_paths: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_write_file_paths: unexpected exception");
-    return false;
-  }
+  });
 }
 
 bool native_clipboard_scope_write_format_base64(native_clipboard_scope_t clipboard_scope, const char* format, const char* base64_data) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->WriteFormatBase64(std::string(format ? format : ""), std::string(base64_data ? base64_data : ""));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_write_format_base64: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_write_format_base64: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ClipboardScope, bool>(clipboard_scope, "native_clipboard_scope_write_format_base64", false, [&](const auto& self) -> bool { return self->WriteFormatBase64(std::string(format ? format : ""), std::string(base64_data ? base64_data : "")); });
 }
 
 bool native_clipboard_scope_clear(native_clipboard_scope_t clipboard_scope) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->Clear();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_clear: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_clear: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ClipboardScope, bool>(clipboard_scope, "native_clipboard_scope_clear", false, [&](const auto& self) -> bool { return self->Clear(); });
 }
 
 long long native_clipboard_scope_get_change_count(native_clipboard_scope_t clipboard_scope) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetChangeCount();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_get_change_count: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_get_change_count: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ClipboardScope, long long>(clipboard_scope, "native_clipboard_scope_get_change_count", 0, [&](const auto& self) -> long long { return self->GetChangeCount(); });
 }
 
 bool native_clipboard_scope_is_concealed(native_clipboard_scope_t clipboard_scope) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsConcealed();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_is_concealed: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_is_concealed: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ClipboardScope, bool>(clipboard_scope, "native_clipboard_scope_is_concealed", false, [&](const auto& self) -> bool { return self->IsConcealed(); });
 }
 
 bool native_clipboard_scope_has_text(native_clipboard_scope_t clipboard_scope) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->HasText();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_has_text: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_has_text: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ClipboardScope, bool>(clipboard_scope, "native_clipboard_scope_has_text", false, [&](const auto& self) -> bool { return self->HasText(); });
 }
 
 bool native_clipboard_scope_has_html(native_clipboard_scope_t clipboard_scope) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->HasHtml();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_has_html: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_has_html: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ClipboardScope, bool>(clipboard_scope, "native_clipboard_scope_has_html", false, [&](const auto& self) -> bool { return self->HasHtml(); });
 }
 
 bool native_clipboard_scope_has_rtf(native_clipboard_scope_t clipboard_scope) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->HasRtf();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_has_rtf: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_has_rtf: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ClipboardScope, bool>(clipboard_scope, "native_clipboard_scope_has_rtf", false, [&](const auto& self) -> bool { return self->HasRtf(); });
 }
 
 bool native_clipboard_scope_has_image(native_clipboard_scope_t clipboard_scope) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->HasImage();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_has_image: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_has_image: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ClipboardScope, bool>(clipboard_scope, "native_clipboard_scope_has_image", false, [&](const auto& self) -> bool { return self->HasImage(); });
 }
 
 bool native_clipboard_scope_has_file_paths(native_clipboard_scope_t clipboard_scope) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->HasFilePaths();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_has_file_paths: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_has_file_paths: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ClipboardScope, bool>(clipboard_scope, "native_clipboard_scope_has_file_paths", false, [&](const auto& self) -> bool { return self->HasFilePaths(); });
 }
 
 bool native_clipboard_scope_has_format(native_clipboard_scope_t clipboard_scope, const char* format) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->HasFormat(std::string(format ? format : ""));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_has_format: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_has_format: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ClipboardScope, bool>(clipboard_scope, "native_clipboard_scope_has_format", false, [&](const auto& self) -> bool { return self->HasFormat(std::string(format ? format : "")); });
 }
 
 bool native_clipboard_scope_is_monitoring(native_clipboard_scope_t clipboard_scope) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsMonitoring();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_is_monitoring: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_clipboard_scope_is_monitoring: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ClipboardScope, bool>(clipboard_scope, "native_clipboard_scope_is_monitoring", false, [&](const auto& self) -> bool { return self->IsMonitoring(); });
 }
 
-void native_clipboard_scope_free(native_clipboard_scope_t clipboard_scope) {
-  // The table invalidates the handle itself, so releasing an unknown or
-  // already-released one is a no-op rather than a double free.
-  nativeapi::HandleTable::GetInstance().Release(clipboard_scope);
-}
+void native_clipboard_scope_free(native_clipboard_scope_t clipboard_scope) { nativeapi::capi::Release(clipboard_scope); }
 
 native_listener_id_t native_clipboard_scope_add_listener(native_clipboard_scope_t clipboard_scope, native_clipboard_event_callback_t callback, void* user_data, native_release_user_data_t release_user_data) {
   auto holder = nativeapi::capi::UserData::Make(user_data, release_user_data);
-  if (!callback) {
-    return 0;
-  }
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return static_cast<native_listener_id_t>(self->AddListener<nativeapi::ClipboardEvent>(
-        [callback, holder](const nativeapi::ClipboardEvent& event) {
-          if (holder->revoked()) return;
-          native_clipboard_event_t c_event = {};
-          struct EventGuard {
-            native_clipboard_event_t* value;
-            ~EventGuard() { free_c_clipboard_event(value); }
-          } guard{&c_event};
-          if (!to_c_clipboard_event(event, &c_event)) {
-            return;
-          }
-          callback(&c_event, holder->get());
-        }));
-  } catch (...) {
-    return 0;
-  }
+  return self ? nativeapi::capi::AddSyncListener<nativeapi::ClipboardEvent, native_clipboard_event_t, to_c_clipboard_event, free_c_clipboard_event>(*self, callback, std::move(holder)) : 0;
 }
 
 native_listener_id_t native_clipboard_scope_add_listener_async(native_clipboard_scope_t clipboard_scope, native_clipboard_event_callback_t_async callback, void* user_data, native_release_user_data_t release_user_data) {
   auto holder = nativeapi::capi::UserData::Make(user_data, release_user_data);
-  if (!callback) return 0;
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return 0;
-  }
-  try {
-    auto registration = std::make_shared<nativeapi::capi::EventDeliveryRegistration>(holder);
-    return static_cast<native_listener_id_t>(nativeapi::detail::EventListenerDispatch::AddListener<nativeapi::ClipboardEvent>(*self,
-        [callback, registration](const nativeapi::ClipboardEvent& event) {
-          if (registration->context->holder->revoked()) return;
-          std::shared_ptr<nativeapi::EventRequest> request;
-          auto vote = request && request->IsCancelable() ? request->Defer() : nullptr;
-          native_event_delivery_t delivery = 0;
-          try {
-            auto payload = std::shared_ptr<native_clipboard_event_t>(new native_clipboard_event_t{}, [](native_clipboard_event_t* value) { free_c_clipboard_event(value); delete value; });
-            if (!to_c_clipboard_event(event, payload.get())) { if (request) request->Cancel(); return; }
-            auto* event_pointer = payload.get();
-            auto lease = std::make_shared<nativeapi::capi::EventDelivery>(registration->context, std::move(payload), std::move(vote));
-            delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-            callback(event_pointer, delivery, registration->context->holder->get());
-          } catch (...) {
-            if (request) request->Cancel();
-            if (delivery) native_event_delivery_complete(delivery, false);
-          }
-        }, registration->context->active));
-  } catch (...) {
-    return 0;
-  }
+  return self ? nativeapi::capi::AddAsyncListener<nativeapi::ClipboardEvent, native_clipboard_event_t, to_c_clipboard_event, free_c_clipboard_event>(*self, callback, std::move(holder), [](const nativeapi::ClipboardEvent&) -> std::shared_ptr<nativeapi::EventRequest> { return nullptr; }) : 0;
 }
 
 bool native_clipboard_scope_remove_listener(native_clipboard_scope_t clipboard_scope, native_listener_id_t listener_id) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ClipboardScope>(clipboard_scope);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->RemoveListener(static_cast<size_t>(listener_id));
-  } catch (...) {
-    return false;
-  }
+  return self ? nativeapi::capi::RemoveListener(*self, listener_id) : false;
 }
 
 bool to_c_clipboard_event(const nativeapi::ClipboardEvent& event, native_clipboard_event_t* out) {

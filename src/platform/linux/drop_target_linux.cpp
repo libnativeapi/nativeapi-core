@@ -9,6 +9,9 @@
 namespace nativeapi {
 namespace {
 
+constexpr GdkDragAction kSupportedDragActions =
+    static_cast<GdkDragAction>(GDK_ACTION_COPY | GDK_ACTION_MOVE | GDK_ACTION_LINK);
+
 GdkDragAction ToGdkAction(DragOperation operation) {
   switch (operation) {
     case DragOperation::Copy:
@@ -23,24 +26,27 @@ GdkDragAction ToGdkAction(DragOperation operation) {
   return static_cast<GdkDragAction>(0);
 }
 
+unsigned SourceOperationsFromActions(GdkDragAction actions) {
+  unsigned result = 0;
+  for (DragOperation operation :
+       {DragOperation::Copy, DragOperation::Move, DragOperation::Link}) {
+    if (actions & ToGdkAction(operation)) {
+      result |= OperationBit(operation);
+    }
+  }
+  return result;
+}
+
+#if !NATIVEAPI_GTK4
+enum TargetInfo : guint { kUriList = 0, kText = 1 };
+#endif
+
 }  // namespace
 
-#if NATIVEAPI_GTK4
 struct DropTarget::Impl::Platform {
   explicit Platform(Impl* impl) : impl(impl) {}
 
-  static unsigned SourceOperations(GdkDrop* drop) {
-    const GdkDragAction actions = gdk_drop_get_actions(drop);
-    unsigned result = 0;
-    for (DragOperation operation :
-         {DragOperation::Copy, DragOperation::Move, DragOperation::Link}) {
-      if (actions & ToGdkAction(operation)) {
-        result |= OperationBit(operation);
-      }
-    }
-    return result;
-  }
-
+#if NATIVEAPI_GTK4
   static bool HasFiles(GdkDrop* drop) {
     GdkContentFormats* formats = gdk_drop_get_formats(drop);
     return formats && (gdk_content_formats_contain_gtype(formats, GDK_TYPE_FILE_LIST) ||
@@ -62,8 +68,8 @@ struct DropTarget::Impl::Platform {
     auto* self = static_cast<Platform*>(user_data);
     self->inside = true;
     const bool has_data = HasFiles(drop) || HasText(drop);
-    const DragOperation operation =
-        self->impl->Entered({x, y}, SourceOperations(drop), has_data);
+    const DragOperation operation = self->impl->Entered(
+        {x, y}, SourceOperationsFromActions(gdk_drop_get_actions(drop)), has_data);
     return ToGdkAction(operation);
   }
 
@@ -73,7 +79,8 @@ struct DropTarget::Impl::Platform {
                                 double y,
                                 gpointer user_data) {
     auto* self = static_cast<Platform*>(user_data);
-    const DragOperation operation = self->impl->Moved({x, y}, SourceOperations(drop));
+    const DragOperation operation =
+        self->impl->Moved({x, y}, SourceOperationsFromActions(gdk_drop_get_actions(drop)));
     return ToGdkAction(operation);
   }
 
@@ -101,8 +108,7 @@ struct DropTarget::Impl::Platform {
     std::string text;
     if (value) {
       if (ctx->gtype == GDK_TYPE_FILE_LIST && G_VALUE_HOLDS(value, GDK_TYPE_FILE_LIST)) {
-        auto* list = static_cast<GdkFileList*>(g_value_get_boxed(value));
-        if (list) {
+        if (auto* list = static_cast<GdkFileList*>(g_value_get_boxed(value))) {
           GSList* files = gdk_file_list_get_files(list);
           for (GSList* item = files; item; item = item->next) {
             if (auto* file = G_FILE(item->data)) {
@@ -154,88 +160,8 @@ struct DropTarget::Impl::Platform {
     return TRUE;
   }
 
-  Impl* impl;
-  GtkWidget* widget = nullptr;
   GtkDropTargetAsync* controller = nullptr;
-  bool inside = false;
-};
-
-bool DropTarget::IsSupported() { return true; }
-
-DropTarget::Impl::Impl(DropTarget* owner, std::shared_ptr<Window> window)
-    : owner(owner),
-      window(std::move(window)),
-      window_id(this->window ? this->window->GetId() : 0),
-      platform(std::make_unique<Platform>(this)) {}
-
-DropTarget::Impl::~Impl() = default;
-
-bool DropTarget::Impl::Register() {
-  GtkWidget* widget = static_cast<GtkWidget*>(window->GetNativeObject());
-  if (!widget || !GTK_IS_WIDGET(widget)) {
-    return false;
-  }
-
-  GdkContentFormatsBuilder* builder = gdk_content_formats_builder_new();
-  gdk_content_formats_builder_add_gtype(builder, GDK_TYPE_FILE_LIST);
-  gdk_content_formats_builder_add_gtype(builder, G_TYPE_STRING);
-  gdk_content_formats_builder_add_mime_type(builder, "text/uri-list");
-  gdk_content_formats_builder_add_mime_type(builder, "text/plain;charset=utf-8");
-  gdk_content_formats_builder_add_mime_type(builder, "text/plain");
-  GdkContentFormats* formats = gdk_content_formats_builder_free_to_formats(builder);
-
-  GtkDropTargetAsync* target = gtk_drop_target_async_new(
-      formats,
-      static_cast<GdkDragAction>(GDK_ACTION_COPY | GDK_ACTION_MOVE | GDK_ACTION_LINK));
-  gdk_content_formats_unref(formats);
-
-  auto* p = platform.get();
-  g_signal_connect(target, "drag-enter", G_CALLBACK(&Platform::OnEnter), p);
-  g_signal_connect(target, "drag-motion", G_CALLBACK(&Platform::OnMotion), p);
-  g_signal_connect(target, "drag-leave", G_CALLBACK(&Platform::OnLeave), p);
-  g_signal_connect(target, "drop", G_CALLBACK(&Platform::OnDrop), p);
-
-  g_object_ref(widget);
-  p->widget = widget;
-  p->controller = target;
-  gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(target));
-  return true;
-}
-
-void DropTarget::Impl::Unregister() {
-  platform->inside = false;
-  GtkWidget* widget = platform->widget;
-  GtkDropTargetAsync* controller = platform->controller;
-  platform->widget = nullptr;
-  platform->controller = nullptr;
-  if (!widget) {
-    return;
-  }
-  if (controller) {
-    gtk_widget_remove_controller(widget, GTK_EVENT_CONTROLLER(controller));
-  }
-  g_object_unref(widget);
-}
 #else
-namespace {
-enum TargetInfo : guint { kUriList = 0, kText = 1 };
-}  // namespace
-
-struct DropTarget::Impl::Platform {
-  explicit Platform(Impl* impl) : impl(impl) {}
-
-  static unsigned SourceOperations(GdkDragContext* context) {
-    const GdkDragAction actions = gdk_drag_context_get_actions(context);
-    unsigned result = 0;
-    for (DragOperation operation :
-         {DragOperation::Copy, DragOperation::Move, DragOperation::Link}) {
-      if (actions & ToGdkAction(operation)) {
-        result |= OperationBit(operation);
-      }
-    }
-    return result;
-  }
-
   static GdkAtom FindTarget(GtkWidget* widget, GdkDragContext* context) {
     // Prefer files over text when the source offers both.
     GtkTargetList* files = gtk_target_list_new(nullptr, 0);
@@ -265,13 +191,14 @@ struct DropTarget::Impl::Platform {
     // A leave followed by a motion is a drag moving between child widgets.
     self->CancelPendingLeave();
     const Point position{static_cast<double>(x), static_cast<double>(y)};
+    const unsigned ops = SourceOperationsFromActions(gdk_drag_context_get_actions(context));
     DragOperation operation;
     if (!self->inside) {
       self->inside = true;
       const bool has_data = FindTarget(widget, context) != GDK_NONE;
-      operation = self->impl->Entered(position, SourceOperations(context), has_data);
+      operation = self->impl->Entered(position, ops, has_data);
     } else {
-      operation = self->impl->Moved(position, SourceOperations(context));
+      operation = self->impl->Moved(position, ops);
     }
     gdk_drag_status(context, ToGdkAction(operation), time);
     return TRUE;
@@ -347,17 +274,17 @@ struct DropTarget::Impl::Platform {
     }
   }
 
-  Impl* impl;
-  GtkWidget* widget = nullptr;
   std::vector<gulong> handler_ids;
   guint leave_source_id = 0;
-  bool inside = false;
   Point drop_position{0, 0};
+#endif
+
+  Impl* impl;
+  GtkWidget* widget = nullptr;
+  bool inside = false;
 };
 
-bool DropTarget::IsSupported() {
-  return true;
-}
+bool DropTarget::IsSupported() { return true; }
 
 DropTarget::Impl::Impl(DropTarget* owner, std::shared_ptr<Window> window)
     : owner(owner),
@@ -372,42 +299,72 @@ bool DropTarget::Impl::Register() {
   if (!widget || !GTK_IS_WIDGET(widget)) {
     return false;
   }
+  auto* p = platform.get();
+#if NATIVEAPI_GTK4
+  GdkContentFormatsBuilder* builder = gdk_content_formats_builder_new();
+  gdk_content_formats_builder_add_gtype(builder, GDK_TYPE_FILE_LIST);
+  gdk_content_formats_builder_add_gtype(builder, G_TYPE_STRING);
+  gdk_content_formats_builder_add_mime_type(builder, "text/uri-list");
+  gdk_content_formats_builder_add_mime_type(builder, "text/plain;charset=utf-8");
+  gdk_content_formats_builder_add_mime_type(builder, "text/plain");
+  GdkContentFormats* formats = gdk_content_formats_builder_free_to_formats(builder);
+
+  GtkDropTargetAsync* target = gtk_drop_target_async_new(formats, kSupportedDragActions);
+  gdk_content_formats_unref(formats);
+
+  g_signal_connect(target, "drag-enter", G_CALLBACK(&Platform::OnEnter), p);
+  g_signal_connect(target, "drag-motion", G_CALLBACK(&Platform::OnMotion), p);
+  g_signal_connect(target, "drag-leave", G_CALLBACK(&Platform::OnLeave), p);
+  g_signal_connect(target, "drop", G_CALLBACK(&Platform::OnDrop), p);
+
+  p->controller = target;
+  gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(target));
+#else
   // No GTK_DEST_DEFAULT_* flags: acceptance depends on the offered operation,
   // which the handlers decide.
-  gtk_drag_dest_set(widget, static_cast<GtkDestDefaults>(0), nullptr, 0,
-                    static_cast<GdkDragAction>(GDK_ACTION_COPY | GDK_ACTION_MOVE |
-                                               GDK_ACTION_LINK));
+  gtk_drag_dest_set(widget, static_cast<GtkDestDefaults>(0), nullptr, 0, kSupportedDragActions);
   gtk_drag_dest_add_uri_targets(widget);
   GtkTargetList* targets = gtk_drag_dest_get_target_list(widget);
   gtk_target_list_add_text_targets(targets, kText);
 
-  g_object_ref(widget);
-  platform->widget = widget;
-  auto* p = platform.get();
   p->handler_ids = {
       g_signal_connect(widget, "drag-motion", G_CALLBACK(&Platform::OnMotion), p),
       g_signal_connect(widget, "drag-leave", G_CALLBACK(&Platform::OnLeave), p),
       g_signal_connect(widget, "drag-drop", G_CALLBACK(&Platform::OnDrop), p),
       g_signal_connect(widget, "drag-data-received", G_CALLBACK(&Platform::OnDataReceived), p),
   };
+#endif
+  g_object_ref(widget);
+  p->widget = widget;
   return true;
 }
 
 void DropTarget::Impl::Unregister() {
+#if !NATIVEAPI_GTK4
   platform->CancelPendingLeave();
+#endif
   platform->inside = false;
   GtkWidget* widget = platform->widget;
   platform->widget = nullptr;
+#if NATIVEAPI_GTK4
+  GtkDropTargetAsync* controller = platform->controller;
+  platform->controller = nullptr;
+#endif
   if (!widget) {
     return;
   }
+#if NATIVEAPI_GTK4
+  if (controller) {
+    gtk_widget_remove_controller(widget, GTK_EVENT_CONTROLLER(controller));
+  }
+#else
   for (gulong id : platform->handler_ids) {
     g_signal_handler_disconnect(widget, id);
   }
   platform->handler_ids.clear();
   gtk_drag_dest_unset(widget);
+#endif
   g_object_unref(widget);
 }
-#endif
 
 }  // namespace nativeapi

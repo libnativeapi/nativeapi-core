@@ -25,94 +25,63 @@ struct PlacementParts {
   CrossAlignment alignment;
 };
 
+struct PlacementEntry {
+  Placement placement;
+  PrimaryEdge edge;
+  CrossAlignment alignment;
+};
+
+constexpr PlacementEntry kPlacementTable[] = {
+    {Placement::Top, PrimaryEdge::Top, CrossAlignment::Center},
+    {Placement::TopStart, PrimaryEdge::Top, CrossAlignment::Start},
+    {Placement::TopEnd, PrimaryEdge::Top, CrossAlignment::End},
+    {Placement::Right, PrimaryEdge::Right, CrossAlignment::Center},
+    {Placement::RightStart, PrimaryEdge::Right, CrossAlignment::Start},
+    {Placement::RightEnd, PrimaryEdge::Right, CrossAlignment::End},
+    {Placement::Bottom, PrimaryEdge::Bottom, CrossAlignment::Center},
+    {Placement::BottomStart, PrimaryEdge::Bottom, CrossAlignment::Start},
+    {Placement::BottomEnd, PrimaryEdge::Bottom, CrossAlignment::End},
+    {Placement::Left, PrimaryEdge::Left, CrossAlignment::Center},
+    {Placement::LeftStart, PrimaryEdge::Left, CrossAlignment::Start},
+    {Placement::LeftEnd, PrimaryEdge::Left, CrossAlignment::End},
+};
+
 PlacementParts SplitPlacement(Placement placement) {
-  switch (placement) {
-    case Placement::Top:
-      return {PrimaryEdge::Top, CrossAlignment::Center};
-    case Placement::TopStart:
-      return {PrimaryEdge::Top, CrossAlignment::Start};
-    case Placement::TopEnd:
-      return {PrimaryEdge::Top, CrossAlignment::End};
-    case Placement::Right:
-      return {PrimaryEdge::Right, CrossAlignment::Center};
-    case Placement::RightStart:
-      return {PrimaryEdge::Right, CrossAlignment::Start};
-    case Placement::RightEnd:
-      return {PrimaryEdge::Right, CrossAlignment::End};
-    case Placement::Bottom:
-      return {PrimaryEdge::Bottom, CrossAlignment::Center};
-    case Placement::BottomStart:
-      return {PrimaryEdge::Bottom, CrossAlignment::Start};
-    case Placement::BottomEnd:
-      return {PrimaryEdge::Bottom, CrossAlignment::End};
-    case Placement::Left:
-      return {PrimaryEdge::Left, CrossAlignment::Center};
-    case Placement::LeftStart:
-      return {PrimaryEdge::Left, CrossAlignment::Start};
-    case Placement::LeftEnd:
-      return {PrimaryEdge::Left, CrossAlignment::End};
+  for (const auto& entry : kPlacementTable) {
+    if (entry.placement == placement)
+      return {entry.edge, entry.alignment};
   }
   return {PrimaryEdge::Bottom, CrossAlignment::Center};
 }
 
 PrimaryEdge OppositeEdge(PrimaryEdge edge) {
   switch (edge) {
-    case PrimaryEdge::Top:
-      return PrimaryEdge::Bottom;
-    case PrimaryEdge::Bottom:
-      return PrimaryEdge::Top;
-    case PrimaryEdge::Left:
-      return PrimaryEdge::Right;
-    case PrimaryEdge::Right:
-      return PrimaryEdge::Left;
+    case PrimaryEdge::Top: return PrimaryEdge::Bottom;
+    case PrimaryEdge::Bottom: return PrimaryEdge::Top;
+    case PrimaryEdge::Left: return PrimaryEdge::Right;
+    case PrimaryEdge::Right: return PrimaryEdge::Left;
   }
   return PrimaryEdge::Bottom;
 }
 
 Placement CombinePlacement(PrimaryEdge edge, CrossAlignment alignment) {
-  switch (edge) {
-    case PrimaryEdge::Top:
-      switch (alignment) {
-        case CrossAlignment::Start:
-          return Placement::TopStart;
-        case CrossAlignment::Center:
-          return Placement::Top;
-        case CrossAlignment::End:
-          return Placement::TopEnd;
-      }
-      break;
-    case PrimaryEdge::Right:
-      switch (alignment) {
-        case CrossAlignment::Start:
-          return Placement::RightStart;
-        case CrossAlignment::Center:
-          return Placement::Right;
-        case CrossAlignment::End:
-          return Placement::RightEnd;
-      }
-      break;
-    case PrimaryEdge::Bottom:
-      switch (alignment) {
-        case CrossAlignment::Start:
-          return Placement::BottomStart;
-        case CrossAlignment::Center:
-          return Placement::Bottom;
-        case CrossAlignment::End:
-          return Placement::BottomEnd;
-      }
-      break;
-    case PrimaryEdge::Left:
-      switch (alignment) {
-        case CrossAlignment::Start:
-          return Placement::LeftStart;
-        case CrossAlignment::Center:
-          return Placement::Left;
-        case CrossAlignment::End:
-          return Placement::LeftEnd;
-      }
-      break;
+  for (const auto& entry : kPlacementTable) {
+    if (entry.edge == edge && entry.alignment == alignment)
+      return entry.placement;
   }
   return Placement::Bottom;
+}
+
+double AlignCrossAxis(double anchor_start,
+                      double anchor_extent,
+                      double popup_extent,
+                      CrossAlignment alignment) {
+  switch (alignment) {
+    case CrossAlignment::Start: return anchor_start;
+    case CrossAlignment::Center: return anchor_start + (anchor_extent - popup_extent) * 0.5;
+    case CrossAlignment::End: return anchor_start + anchor_extent - popup_extent;
+  }
+  return anchor_start;
 }
 
 double AvailableSpaceForEdge(PrimaryEdge edge,
@@ -238,32 +207,12 @@ PopupLayoutResult PositioningStrategy::ComputeAnchoredPopupLayout(
     y = (resolved_primary == PrimaryEdge::Top)
             ? (anchor.y - gap - popup_h)
             : (anchor.y + anchor.height + gap);
-    switch (preferred.alignment) {
-      case CrossAlignment::Start:
-        x = anchor.x;
-        break;
-      case CrossAlignment::Center:
-        x = anchor.x + (anchor.width - popup_w) * 0.5;
-        break;
-      case CrossAlignment::End:
-        x = anchor.x + anchor.width - popup_w;
-        break;
-    }
+    x = AlignCrossAxis(anchor.x, anchor.width, popup_w, preferred.alignment);
   } else {
     x = (resolved_primary == PrimaryEdge::Left)
             ? (anchor.x - gap - popup_w)
             : (anchor.x + anchor.width + gap);
-    switch (preferred.alignment) {
-      case CrossAlignment::Start:
-        y = anchor.y;
-        break;
-      case CrossAlignment::Center:
-        y = anchor.y + (anchor.height - popup_h) * 0.5;
-        break;
-      case CrossAlignment::End:
-        y = anchor.y + anchor.height - popup_h;
-        break;
-    }
+    y = AlignCrossAxis(anchor.y, anchor.height, popup_h, preferred.alignment);
   }
 
   x = ClampAxis(x, popup_w, safe_left, safe_right);

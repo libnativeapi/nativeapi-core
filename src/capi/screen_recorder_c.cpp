@@ -2,21 +2,9 @@
 // Any manual changes WILL BE LOST when this file is regenerated.
 
 #include "screen_recorder_c.h"
-
-#include <cstdio>
-#include <exception>
-#include <memory>
-#include <new>
-#include <optional>
-#include <string>
-#include <utility>
-#include <vector>
-
-#include "string_utils_c.h"
-#include "user_data.h"
-#include "../foundation/log.h"
 #include "event_delivery.h"
-#include "../foundation/handle_table.h"
+#define NATIVEAPI_CAPI_HAS_EVENT_DELIVERY 1
+#include "capi_helpers.h"
 #include "../foundation/geometry.h"
 #include "geometry_c.h"
 #include "../capture_source.h"
@@ -26,230 +14,70 @@
 #include "../screen_recorder.h"
 
 void native_screen_recording_options_free(native_screen_recording_options_t* value) {
-  if (!value) {
-    return;
-  }
+  if (!value) return;
   native_screen_capture_options_free(&value->capture);
 }
 
 native_screen_recorder_t native_screen_recorder_create(void) {
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(
-        std::make_shared<nativeapi::ScreenRecorder>());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_create: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_create: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::Call<native_screen_recorder_t>("native_screen_recorder_create", 0, [&]() -> native_screen_recorder_t { return nativeapi::capi::Insert(std::make_shared<nativeapi::ScreenRecorder>()); });
 }
 
 bool native_screen_recorder_is_supported(void) {
-  try {
-    return nativeapi::ScreenRecorder::IsSupported();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_is_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_is_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_screen_recorder_is_supported", false, [&]() -> bool { return nativeapi::ScreenRecorder::IsSupported(); });
 }
 
 bool native_screen_recorder_start(native_screen_recorder_t screen_recorder, native_capture_source_t source, const char* file_path, native_screen_recording_options_t options) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ScreenRecorder>(screen_recorder);
-  if (!self) {
-    return false;
-  }
-  try {
+  return nativeapi::capi::WithHandle<nativeapi::ScreenRecorder, bool>(screen_recorder, "native_screen_recorder_start", false, [&](const auto& self) -> bool {
     auto source_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::CaptureSource>(source);
     nativeapi::ScreenRecordingOptions options_cpp = {};
     if (!try_to_cpp_screen_recording_options(options, options_cpp)) {
         return false;
     }
     return self->Start(source_cpp, std::string(file_path ? file_path : ""), options_cpp);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_start: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_start: unexpected exception");
-    return false;
-  }
+  });
 }
 
 bool native_screen_recorder_stop(native_screen_recorder_t screen_recorder) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ScreenRecorder>(screen_recorder);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->Stop();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_stop: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_stop: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ScreenRecorder, bool>(screen_recorder, "native_screen_recorder_stop", false, [&](const auto& self) -> bool { return self->Stop(); });
 }
 
 bool native_screen_recorder_cancel(native_screen_recorder_t screen_recorder) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ScreenRecorder>(screen_recorder);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->Cancel();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_cancel: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_cancel: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ScreenRecorder, bool>(screen_recorder, "native_screen_recorder_cancel", false, [&](const auto& self) -> bool { return self->Cancel(); });
 }
 
 native_screen_recording_state_t native_screen_recorder_get_state(native_screen_recorder_t screen_recorder) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ScreenRecorder>(screen_recorder);
-  if (!self) {
-    return (native_screen_recording_state_t)NATIVE_SCREEN_RECORDING_STATE_IDLE;
-  }
-  try {
-    return to_c_screen_recording_state(self->GetState());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_get_state: unexpected exception: " << e.what());
-    return (native_screen_recording_state_t)NATIVE_SCREEN_RECORDING_STATE_IDLE;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_get_state: unexpected exception");
-    return (native_screen_recording_state_t)NATIVE_SCREEN_RECORDING_STATE_IDLE;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ScreenRecorder, native_screen_recording_state_t>(screen_recorder, "native_screen_recorder_get_state", static_cast<native_screen_recording_state_t>(NATIVE_SCREEN_RECORDING_STATE_IDLE), [&](const auto& self) -> native_screen_recording_state_t { return to_c_screen_recording_state(self->GetState()); });
 }
 
 bool native_screen_recorder_is_active(native_screen_recorder_t screen_recorder) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ScreenRecorder>(screen_recorder);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsActive();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_is_active: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_is_active: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ScreenRecorder, bool>(screen_recorder, "native_screen_recorder_is_active", false, [&](const auto& self) -> bool { return self->IsActive(); });
 }
 
 double native_screen_recorder_get_duration(native_screen_recorder_t screen_recorder) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ScreenRecorder>(screen_recorder);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetDuration();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_get_duration: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_get_duration: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ScreenRecorder, double>(screen_recorder, "native_screen_recorder_get_duration", 0, [&](const auto& self) -> double { return self->GetDuration(); });
 }
 
 char* native_screen_recorder_get_file_path(native_screen_recorder_t screen_recorder) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ScreenRecorder>(screen_recorder);
-  if (!self) {
-    return nullptr;
-  }
-  try {
-    return to_c_str(self->GetFilePath());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_get_file_path: unexpected exception: " << e.what());
-    return nullptr;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_screen_recorder_get_file_path: unexpected exception");
-    return nullptr;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::ScreenRecorder, char*>(screen_recorder, "native_screen_recorder_get_file_path", nullptr, [&](const auto& self) -> char* { return to_c_str(self->GetFilePath()); });
 }
 
-void native_screen_recorder_free(native_screen_recorder_t screen_recorder) {
-  // The table invalidates the handle itself, so releasing an unknown or
-  // already-released one is a no-op rather than a double free.
-  nativeapi::HandleTable::GetInstance().Release(screen_recorder);
-}
+void native_screen_recorder_free(native_screen_recorder_t screen_recorder) { nativeapi::capi::Release(screen_recorder); }
 
 native_listener_id_t native_screen_recorder_add_listener(native_screen_recorder_t screen_recorder, native_screen_recording_event_callback_t callback, void* user_data, native_release_user_data_t release_user_data) {
   auto holder = nativeapi::capi::UserData::Make(user_data, release_user_data);
-  if (!callback) {
-    return 0;
-  }
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ScreenRecorder>(screen_recorder);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return static_cast<native_listener_id_t>(self->AddListener<nativeapi::ScreenRecordingEvent>(
-        [callback, holder](const nativeapi::ScreenRecordingEvent& event) {
-          if (holder->revoked()) return;
-          native_screen_recording_event_t c_event = {};
-          struct EventGuard {
-            native_screen_recording_event_t* value;
-            ~EventGuard() { free_c_screen_recording_event(value); }
-          } guard{&c_event};
-          if (!to_c_screen_recording_event(event, &c_event)) {
-            return;
-          }
-          callback(&c_event, holder->get());
-        }));
-  } catch (...) {
-    return 0;
-  }
+  return self ? nativeapi::capi::AddSyncListener<nativeapi::ScreenRecordingEvent, native_screen_recording_event_t, to_c_screen_recording_event, free_c_screen_recording_event>(*self, callback, std::move(holder)) : 0;
 }
 
 native_listener_id_t native_screen_recorder_add_listener_async(native_screen_recorder_t screen_recorder, native_screen_recording_event_callback_t_async callback, void* user_data, native_release_user_data_t release_user_data) {
   auto holder = nativeapi::capi::UserData::Make(user_data, release_user_data);
-  if (!callback) return 0;
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ScreenRecorder>(screen_recorder);
-  if (!self) {
-    return 0;
-  }
-  try {
-    auto registration = std::make_shared<nativeapi::capi::EventDeliveryRegistration>(holder);
-    return static_cast<native_listener_id_t>(nativeapi::detail::EventListenerDispatch::AddListener<nativeapi::ScreenRecordingEvent>(*self,
-        [callback, registration](const nativeapi::ScreenRecordingEvent& event) {
-          if (registration->context->holder->revoked()) return;
-          std::shared_ptr<nativeapi::EventRequest> request;
-          auto vote = request && request->IsCancelable() ? request->Defer() : nullptr;
-          native_event_delivery_t delivery = 0;
-          try {
-            auto payload = std::shared_ptr<native_screen_recording_event_t>(new native_screen_recording_event_t{}, [](native_screen_recording_event_t* value) { free_c_screen_recording_event(value); delete value; });
-            if (!to_c_screen_recording_event(event, payload.get())) { if (request) request->Cancel(); return; }
-            auto* event_pointer = payload.get();
-            auto lease = std::make_shared<nativeapi::capi::EventDelivery>(registration->context, std::move(payload), std::move(vote));
-            delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-            callback(event_pointer, delivery, registration->context->holder->get());
-          } catch (...) {
-            if (request) request->Cancel();
-            if (delivery) native_event_delivery_complete(delivery, false);
-          }
-        }, registration->context->active));
-  } catch (...) {
-    return 0;
-  }
+  return self ? nativeapi::capi::AddAsyncListener<nativeapi::ScreenRecordingEvent, native_screen_recording_event_t, to_c_screen_recording_event, free_c_screen_recording_event>(*self, callback, std::move(holder), [](const nativeapi::ScreenRecordingEvent&) -> std::shared_ptr<nativeapi::EventRequest> { return nullptr; }) : 0;
 }
 
 bool native_screen_recorder_remove_listener(native_screen_recorder_t screen_recorder, native_listener_id_t listener_id) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::ScreenRecorder>(screen_recorder);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->RemoveListener(static_cast<size_t>(listener_id));
-  } catch (...) {
-    return false;
-  }
+  return self ? nativeapi::capi::RemoveListener(*self, listener_id) : false;
 }
 
 bool to_c_screen_recording_event(const nativeapi::ScreenRecordingEvent& event, native_screen_recording_event_t* out) {

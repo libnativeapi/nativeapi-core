@@ -18,22 +18,13 @@
 
 #include "../../file_manager.h"
 #include "../../foundation/log.h"
+#include "string_utils_windows.h"
 
 namespace nativeapi {
 namespace {
 
 std::wstring Utf8ToWide(const std::string& input) {
-  if (input.empty()) {
-    return {};
-  }
-  const int size = MultiByteToWideChar(
-      CP_UTF8, 0, input.data(), static_cast<int>(input.size()), nullptr, 0);
-  if (size <= 0) {
-    return {};
-  }
-  std::wstring output(static_cast<size_t>(size), L'\0');
-  MultiByteToWideChar(
-      CP_UTF8, 0, input.data(), static_cast<int>(input.size()), output.data(), size);
+  std::wstring output = StringToWString(input);
   for (wchar_t& ch : output) {
     if (ch == L'/') {
       ch = L'\\';
@@ -192,19 +183,6 @@ void RunWindowsWatchLoop(const std::shared_ptr<WindowsWatchEntry>& entry) {
   }
 
   CloseHandle(io_event);
-}
-
-std::string WideToUtf8(const wchar_t* input) {
-  if (!input || *input == L'\0') {
-    return {};
-  }
-  const int size = WideCharToMultiByte(CP_UTF8, 0, input, -1, nullptr, 0, nullptr, nullptr);
-  if (size <= 1) {
-    return {};
-  }
-  std::string output(static_cast<size_t>(size - 1), '\0');
-  WideCharToMultiByte(CP_UTF8, 0, input, -1, output.data(), size, nullptr, nullptr);
-  return output;
 }
 
 std::string QueryKnownFolder(REFKNOWNFOLDERID folder_id) {

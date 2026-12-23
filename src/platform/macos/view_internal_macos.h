@@ -71,22 +71,6 @@ struct View::Impl::Platform {
   bool pointer_captured = false;
   bool listening = false;
 
-  // Text controls remember what "default" was so a zero-alpha colour or a
-  // zero size can restore it.
-  Color text_color{0, 0, 0, 0};
-  double font_size = 0.0;
-  std::optional<std::string> font_family;
-  int font_weight = 0;
-  int line_limit = 0;
-  double line_height = 0.0;
-  double line_spacing = 0.0;
-  double tracking = 0.0;
-  std::vector<TextRun> text_runs;
-  bool bordered = true;
-  bool secure = false;
-  bool multiline = false;
-  std::shared_ptr<Image> image;
-
   /// Swaps the native control for `replacement`, keeping frame, superview,
   /// z-order and the listening state. Used when a text field turns secure.
   void ReplaceView(NSView* replacement);

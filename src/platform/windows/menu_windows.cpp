@@ -18,6 +18,7 @@
 #include "../../window.h"
 #include "application_theme_windows.h"
 #include "dpi_utils_windows.h"
+#include "image_windows.h"
 #include "string_utils_windows.h"
 #include "window_message_dispatcher.h"
 #ifdef NATIVEAPI_ENABLE_WINUI3
@@ -152,16 +153,107 @@ class MenuThemeScope {
   bool previous_window_dark_ = false;
 };
 
-// Single O(1) WM_COMMAND router for all live non-separator MenuItems so creating
-// menu items never installs per-item wildcard handlers on WindowMessageDispatcher.
-class MenuCommandRouter {
+// Shared O(1) host-window message router backing MenuCommandRouter and MenuLifecycleRouter.
+template <typename Key, typename Callback>
+class HostKeyedRouter {
  public:
   struct Entry {
     HWND host_hwnd = nullptr;
     std::shared_ptr<std::atomic<bool>> alive;
-    std::function<void(MenuItemId)> callback;
+    Callback callback;
   };
 
+  template <typename DispatcherHandler>
+  void Register(HWND host_hwnd,
+                Key key,
+                std::shared_ptr<std::atomic<bool>> alive,
+                Callback callback,
+                std::initializer_list<UINT> messages,
+                DispatcherHandler&& dispatcher_handler) {
+    if (!host_hwnd) {
+      return;
+    }
+    bool needs_hook = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      entries_[key] = {host_hwnd, std::move(alive), std::move(callback)};
+      needs_hook = (++host_refcounts_[host_hwnd] == 1);
+    }
+    if (!needs_hook) {
+      return;
+    }
+    const int handler_id = WindowMessageDispatcher::GetInstance().RegisterHandler(
+        host_hwnd, messages, std::forward<DispatcherHandler>(dispatcher_handler));
+    int stale = -1;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (host_refcounts_.count(host_hwnd)) {
+        host_handlers_[host_hwnd] = handler_id;
+      } else {
+        stale = handler_id;
+      }
+    }
+    if (stale != -1) {
+      WindowMessageDispatcher::GetInstance().UnregisterHandler(stale);
+    }
+  }
+
+  void Unregister(Key key) {
+    int handler_to_unregister = -1;
+    Callback doomed;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      auto it = entries_.find(key);
+      if (it == entries_.end()) {
+        return;
+      }
+      HWND host_hwnd = it->second.host_hwnd;
+      doomed = std::move(it->second.callback);
+      entries_.erase(it);
+      auto rit = host_refcounts_.find(host_hwnd);
+      if (rit != host_refcounts_.end() && --rit->second == 0) {
+        host_refcounts_.erase(rit);
+        if (auto hit = host_handlers_.find(host_hwnd); hit != host_handlers_.end()) {
+          handler_to_unregister = hit->second;
+          host_handlers_.erase(hit);
+        }
+      }
+    }
+    doomed = {};
+    if (handler_to_unregister != -1) {
+      WindowMessageDispatcher::GetInstance().UnregisterHandler(handler_to_unregister);
+    }
+  }
+
+  template <typename... Args>
+  bool Dispatch(Key key, Args&&... args) {
+    std::shared_ptr<std::atomic<bool>> alive;
+    Callback callback;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      auto it = entries_.find(key);
+      if (it == entries_.end()) {
+        return false;
+      }
+      alive = it->second.alive;
+      callback = it->second.callback;
+    }
+    if (alive && alive->load(std::memory_order_acquire) && callback) {
+      callback(std::forward<Args>(args)...);
+    }
+    return true;
+  }
+
+ private:
+  std::mutex mutex_;
+  std::unordered_map<Key, Entry> entries_;
+  std::unordered_map<HWND, size_t> host_refcounts_;
+  std::unordered_map<HWND, int> host_handlers_;
+};
+
+// Single O(1) WM_COMMAND router for all live non-separator MenuItems.
+class MenuCommandRouter {
+ public:
   static MenuCommandRouter& GetInstance() {
     static auto* instance = new MenuCommandRouter();
     return *instance;
@@ -171,104 +263,26 @@ class MenuCommandRouter {
                 MenuItemId id,
                 std::shared_ptr<std::atomic<bool>> alive,
                 std::function<void(MenuItemId)> callback) {
-    if (!host_hwnd) {
-      return;
-    }
-    bool needs_hook = false;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      items_[id] = {host_hwnd, std::move(alive), std::move(callback)};
-      if (++host_refcounts_[host_hwnd] == 1) {
-        needs_hook = true;
-      }
-    }
-    if (needs_hook) {
-      const int handler_id = WindowMessageDispatcher::GetInstance().RegisterHandler(
-          host_hwnd, {WM_COMMAND},
-          [this](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-            return HandleCommand(hwnd, msg, wp, lp);
-          });
-      int stale = -1;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (host_refcounts_.find(host_hwnd) != host_refcounts_.end()) {
-          host_handlers_[host_hwnd] = handler_id;
-        } else {
-          stale = handler_id;
-        }
-      }
-      if (stale != -1) {
-        WindowMessageDispatcher::GetInstance().UnregisterHandler(stale);
-      }
-    }
+    router_.Register(host_hwnd, id, std::move(alive), std::move(callback), {WM_COMMAND},
+                     [this](HWND, UINT message, WPARAM wp, LPARAM lp) -> std::optional<LRESULT> {
+                       if (message != WM_COMMAND || lp != 0) {
+                         return std::nullopt;
+                       }
+                       const auto item_id = static_cast<MenuItemId>(wp);
+                       return router_.Dispatch(item_id, item_id) ? std::make_optional<LRESULT>(0)
+                                                                 : std::nullopt;
+                     });
   }
 
-  void Unregister(MenuItemId id) {
-    int handler_to_unregister = -1;
-    std::function<void(MenuItemId)> doomed_callback;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      auto it = items_.find(id);
-      if (it == items_.end()) {
-        return;
-      }
-      HWND host_hwnd = it->second.host_hwnd;
-      doomed_callback = std::move(it->second.callback);
-      items_.erase(it);
-      auto rit = host_refcounts_.find(host_hwnd);
-      if (rit != host_refcounts_.end() && --rit->second == 0) {
-        host_refcounts_.erase(rit);
-        auto hit = host_handlers_.find(host_hwnd);
-        if (hit != host_handlers_.end()) {
-          handler_to_unregister = hit->second;
-          host_handlers_.erase(hit);
-        }
-      }
-    }
-    doomed_callback = {};
-    if (handler_to_unregister != -1) {
-      WindowMessageDispatcher::GetInstance().UnregisterHandler(handler_to_unregister);
-    }
-  }
+  void Unregister(MenuItemId id) { router_.Unregister(id); }
 
  private:
-  std::optional<LRESULT> HandleCommand(HWND, UINT message, WPARAM wparam, LPARAM lparam) {
-    if (message != WM_COMMAND || lparam != 0) {
-      return std::nullopt;
-    }
-    const MenuItemId menu_item_id = static_cast<MenuItemId>(wparam);
-    std::shared_ptr<std::atomic<bool>> alive;
-    std::function<void(MenuItemId)> callback;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      auto it = items_.find(menu_item_id);
-      if (it == items_.end()) {
-        return std::nullopt;
-      }
-      alive = it->second.alive;
-      callback = it->second.callback;
-    }
-    if (alive && alive->load(std::memory_order_acquire) && callback) {
-      callback(menu_item_id);
-    }
-    return 0;
-  }
-
-  std::mutex mutex_;
-  std::unordered_map<MenuItemId, Entry> items_;
-  std::unordered_map<HWND, size_t> host_refcounts_;
-  std::unordered_map<HWND, int> host_handlers_;
+  HostKeyedRouter<MenuItemId, std::function<void(MenuItemId)>> router_;
 };
 
 // Single O(1) WM_INITMENUPOPUP / WM_UNINITMENUPOPUP router for all live Menus.
 class MenuLifecycleRouter {
  public:
-  struct Entry {
-    HWND host_hwnd = nullptr;
-    std::shared_ptr<std::atomic<bool>> alive;
-    std::function<void(UINT)> handler;
-  };
-
   static MenuLifecycleRouter& GetInstance() {
     static auto* instance = new MenuLifecycleRouter();
     return *instance;
@@ -278,174 +292,60 @@ class MenuLifecycleRouter {
                 HMENU hmenu,
                 std::shared_ptr<std::atomic<bool>> alive,
                 std::function<void(UINT)> handler) {
-    if (!host_hwnd || !hmenu) {
-      return;
-    }
-    bool needs_hook = false;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      menus_[hmenu] = {host_hwnd, std::move(alive), std::move(handler)};
-      if (++host_refcounts_[host_hwnd] == 1) {
-        needs_hook = true;
-      }
-    }
-    if (needs_hook) {
-      const int handler_id = WindowMessageDispatcher::GetInstance().RegisterHandler(
-          host_hwnd, {WM_INITMENUPOPUP, WM_UNINITMENUPOPUP},
-          [this](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-            return HandleLifecycle(hwnd, msg, wp, lp);
-          });
-      int stale = -1;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (host_refcounts_.find(host_hwnd) != host_refcounts_.end()) {
-          host_handlers_[host_hwnd] = handler_id;
-        } else {
-          stale = handler_id;
-        }
-      }
-      if (stale != -1) {
-        WindowMessageDispatcher::GetInstance().UnregisterHandler(stale);
-      }
-    }
-  }
-
-  void Unregister(HMENU hmenu) {
     if (!hmenu) {
       return;
     }
-    int handler_to_unregister = -1;
-    std::function<void(UINT)> doomed_handler;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      auto it = menus_.find(hmenu);
-      if (it == menus_.end()) {
-        return;
-      }
-      HWND host_hwnd = it->second.host_hwnd;
-      doomed_handler = std::move(it->second.handler);
-      menus_.erase(it);
-      auto rit = host_refcounts_.find(host_hwnd);
-      if (rit != host_refcounts_.end() && --rit->second == 0) {
-        host_refcounts_.erase(rit);
-        auto hit = host_handlers_.find(host_hwnd);
-        if (hit != host_handlers_.end()) {
-          handler_to_unregister = hit->second;
-          host_handlers_.erase(hit);
-        }
-      }
-    }
-    doomed_handler = {};
-    if (handler_to_unregister != -1) {
-      WindowMessageDispatcher::GetInstance().UnregisterHandler(handler_to_unregister);
+    router_.Register(host_hwnd, hmenu, std::move(alive), std::move(handler),
+                     {WM_INITMENUPOPUP, WM_UNINITMENUPOPUP},
+                     [this](HWND, UINT message, WPARAM wp, LPARAM) -> std::optional<LRESULT> {
+                       if (message == WM_INITMENUPOPUP || message == WM_UNINITMENUPOPUP) {
+                         router_.Dispatch(reinterpret_cast<HMENU>(wp), message);
+                       }
+                       return std::nullopt;
+                     });
+  }
+
+  void Unregister(HMENU hmenu) {
+    if (hmenu) {
+      router_.Unregister(hmenu);
     }
   }
 
  private:
-  std::optional<LRESULT> HandleLifecycle(HWND, UINT message, WPARAM wparam, LPARAM) {
-    if (message != WM_INITMENUPOPUP && message != WM_UNINITMENUPOPUP) {
-      return std::nullopt;
-    }
-    HMENU popup_menu = reinterpret_cast<HMENU>(wparam);
-    std::shared_ptr<std::atomic<bool>> alive;
-    std::function<void(UINT)> handler;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      auto it = menus_.find(popup_menu);
-      if (it == menus_.end()) {
-        return std::nullopt;
-      }
-      alive = it->second.alive;
-      handler = it->second.handler;
-    }
-    if (alive && alive->load(std::memory_order_acquire) && handler) {
-      handler(message);
-    }
-    return std::nullopt;
-  }
-
-  std::mutex mutex_;
-  std::unordered_map<HMENU, Entry> menus_;
-  std::unordered_map<HWND, size_t> host_refcounts_;
-  std::unordered_map<HWND, int> host_handlers_;
+  HostKeyedRouter<HMENU, std::function<void(UINT)>> router_;
 };
 
 }  // namespace
 
-HICON ImageToHICON(const Image* image, int width, int height);
-
 // Helper function to convert KeyboardAccelerator to Windows accelerator
 std::pair<UINT, UINT> ConvertAccelerator(const KeyboardAccelerator& accelerator) {
+  static constexpr std::pair<const char*, UINT> kSpecialKeys[] = {
+      {"F1", VK_F1},           {"F2", VK_F2},         {"F3", VK_F3},
+      {"F4", VK_F4},           {"F5", VK_F5},         {"F6", VK_F6},
+      {"F7", VK_F7},           {"F8", VK_F8},         {"F9", VK_F9},
+      {"F10", VK_F10},         {"F11", VK_F11},       {"F12", VK_F12},
+      {"Enter", VK_RETURN},    {"Return", VK_RETURN}, {"Tab", VK_TAB},
+      {"Space", VK_SPACE},     {"Escape", VK_ESCAPE}, {"Delete", VK_BACK},
+      {"Backspace", VK_BACK},  {"ArrowUp", VK_UP},    {"ArrowDown", VK_DOWN},
+      {"ArrowLeft", VK_LEFT},  {"ArrowRight", VK_RIGHT},
+  };
   UINT key = 0;
-  UINT modifiers = 0;
-
-  // Convert key
-  if (!accelerator.key.empty()) {
-    if (accelerator.key.length() == 1) {
-      // Single character key
-      char c = std::toupper(accelerator.key[0]);
-      key = static_cast<UINT>(c);
-    } else {
-      // Special keys
-      std::string key_str = accelerator.key;
-      if (key_str == "F1")
-        key = VK_F1;
-      else if (key_str == "F2")
-        key = VK_F2;
-      else if (key_str == "F3")
-        key = VK_F3;
-      else if (key_str == "F4")
-        key = VK_F4;
-      else if (key_str == "F5")
-        key = VK_F5;
-      else if (key_str == "F6")
-        key = VK_F6;
-      else if (key_str == "F7")
-        key = VK_F7;
-      else if (key_str == "F8")
-        key = VK_F8;
-      else if (key_str == "F9")
-        key = VK_F9;
-      else if (key_str == "F10")
-        key = VK_F10;
-      else if (key_str == "F11")
-        key = VK_F11;
-      else if (key_str == "F12")
-        key = VK_F12;
-      else if (key_str == "Enter" || key_str == "Return")
-        key = VK_RETURN;
-      else if (key_str == "Tab")
-        key = VK_TAB;
-      else if (key_str == "Space")
-        key = VK_SPACE;
-      else if (key_str == "Escape")
-        key = VK_ESCAPE;
-      else if (key_str == "Delete" || key_str == "Backspace")
-        key = VK_BACK;
-      else if (key_str == "ArrowUp")
-        key = VK_UP;
-      else if (key_str == "ArrowDown")
-        key = VK_DOWN;
-      else if (key_str == "ArrowLeft")
-        key = VK_LEFT;
-      else if (key_str == "ArrowRight")
-        key = VK_RIGHT;
+  if (accelerator.key.length() == 1) {
+    key = static_cast<UINT>(std::toupper(static_cast<unsigned char>(accelerator.key[0])));
+  } else if (!accelerator.key.empty()) {
+    for (const auto& [name, vk] : kSpecialKeys) {
+      if (accelerator.key == name) {
+        key = vk;
+        break;
+      }
     }
   }
 
-  // Convert modifiers
-  if ((accelerator.modifiers & ModifierKey::Ctrl) != ModifierKey::None) {
-    modifiers |= FCONTROL;
-  }
-  if ((accelerator.modifiers & ModifierKey::Alt) != ModifierKey::None) {
-    modifiers |= FALT;
-  }
-  if ((accelerator.modifiers & ModifierKey::Shift) != ModifierKey::None) {
-    modifiers |= FSHIFT;
-  }
-  // Note: Windows doesn't have a direct equivalent for Meta key in accelerators
-
-  return std::make_pair(key, modifiers);
+  UINT modifiers = 0;
+  if ((accelerator.modifiers & ModifierKey::Ctrl) != ModifierKey::None) modifiers |= FCONTROL;
+  if ((accelerator.modifiers & ModifierKey::Alt) != ModifierKey::None) modifiers |= FALT;
+  if ((accelerator.modifiers & ModifierKey::Shift) != ModifierKey::None) modifiers |= FSHIFT;
+  return {key, modifiers};
 }
 
 // MenuItem::Impl implementation
@@ -599,40 +499,29 @@ class MenuItem::Impl {
     menu_bitmap_ = new_bitmap;
   }
 
+  void RegisterCommand(MenuItem* owner) {
+    clicked_callback_ = [owner](MenuItemId id) { owner->Emit<MenuItemClickedEvent>(id); };
+    if (type_ == MenuItemType::Separator) {
+      return;
+    }
+    if (HWND host = WindowMessageDispatcher::GetInstance().GetHostWindow()) {
+      MenuCommandRouter::GetInstance().Register(host, id_, alive_, clicked_callback_);
+      command_registered_ = true;
+    }
+  }
 };
 
-MenuItem::MenuItem(void* native_item)
+MenuItem::MenuItem(void* /*native_item*/)
     : pimpl_(std::make_unique<Impl>(IdAllocator::Allocate<MenuItem>(),
                                     nullptr,
                                     MenuItemType::Normal)) {
-  // Set clicked callback to emit event
-  pimpl_->clicked_callback_ = [this](MenuItemId id) { Emit<MenuItemClickedEvent>(id); };
-
-  // Register in O(1) WM_COMMAND router (non-separator items only).
-  HWND host_window = WindowMessageDispatcher::GetInstance().GetHostWindow();
-  if (host_window) {
-    MenuCommandRouter::GetInstance().Register(host_window, pimpl_->id_, pimpl_->alive_,
-                                              pimpl_->clicked_callback_);
-    pimpl_->command_registered_ = true;
-  }
+  pimpl_->RegisterCommand(this);
 }
 
 MenuItem::MenuItem(const std::string& label, MenuItemType type)
     : pimpl_(std::make_unique<Impl>(IdAllocator::Allocate<MenuItem>(), nullptr, type)) {
   pimpl_->label_ = label;
-
-  // Set clicked callback to emit event
-  pimpl_->clicked_callback_ = [this](MenuItemId id) { Emit<MenuItemClickedEvent>(id); };
-
-  // Separators never emit WM_COMMAND; skip command router registration for them.
-  if (type != MenuItemType::Separator) {
-    HWND host_window = WindowMessageDispatcher::GetInstance().GetHostWindow();
-    if (host_window) {
-      MenuCommandRouter::GetInstance().Register(host_window, pimpl_->id_, pimpl_->alive_,
-                                                pimpl_->clicked_callback_);
-      pimpl_->command_registered_ = true;
-    }
-  }
+  pimpl_->RegisterCommand(this);
 }
 
 MenuItem::~MenuItem() {}
@@ -901,6 +790,18 @@ class Menu::Impl {
       }
     }
   }
+  void InitCallbacksAndRouter(Menu* owner) {
+    opened_callback_ = [owner](MenuId id) {
+      detail::ValidateMenuItems(*owner);
+      owner->Emit<MenuOpenedEvent>(id);
+    };
+    closed_callback_ = [owner](MenuId id) { owner->Emit<MenuClosedEvent>(id); };
+    if (HWND host = WindowMessageDispatcher::GetInstance().GetHostWindow(); host && hmenu_) {
+      MenuLifecycleRouter::GetInstance().Register(
+          host, hmenu_, alive_, [this](UINT message) { HandleLifecycleMessage(message); });
+      lifecycle_registered_ = true;
+    }
+  }
 };
 
 Menu::Menu(void* native_menu)
@@ -908,44 +809,14 @@ Menu::Menu(void* native_menu)
           std::make_unique<Impl>(IdAllocator::Allocate<Menu>(), static_cast<HMENU>(native_menu))) {
   pimpl_->wraps_native_ = true;
   pimpl_->backend_ = MenuBackend::Native;
-  // Set callbacks to emit events
-  pimpl_->opened_callback_ = [this](MenuId id) {
-    detail::ValidateMenuItems(*this);
-    Emit<MenuOpenedEvent>(id);
-  };
-  pimpl_->closed_callback_ = [this](MenuId id) { Emit<MenuClosedEvent>(id); };
-
-  // Register in O(1) WM_INITMENUPOPUP / WM_UNINITMENUPOPUP router.
-  HWND host_window = WindowMessageDispatcher::GetInstance().GetHostWindow();
-  if (host_window && pimpl_->hmenu_) {
-    Impl* impl = pimpl_.get();
-    MenuLifecycleRouter::GetInstance().Register(
-        host_window, pimpl_->hmenu_, pimpl_->alive_,
-        [impl](UINT message) { impl->HandleLifecycleMessage(message); });
-    pimpl_->lifecycle_registered_ = true;
-  }
+  pimpl_->InitCallbacksAndRouter(this);
 }
 
 Menu::Menu() : pimpl_(std::make_unique<Impl>(IdAllocator::Allocate<Menu>(), CreatePopupMenu())) {
   if (!pimpl_->hmenu_) {
     NATIVEAPI_LOG_ERROR("Menu", "CreatePopupMenu failed, error=" << GetLastError());
   }
-  // Set callbacks to emit events
-  pimpl_->opened_callback_ = [this](MenuId id) {
-    detail::ValidateMenuItems(*this);
-    Emit<MenuOpenedEvent>(id);
-  };
-  pimpl_->closed_callback_ = [this](MenuId id) { Emit<MenuClosedEvent>(id); };
-
-  // Register in O(1) WM_INITMENUPOPUP / WM_UNINITMENUPOPUP router.
-  HWND host_window = WindowMessageDispatcher::GetInstance().GetHostWindow();
-  if (host_window && pimpl_->hmenu_) {
-    Impl* impl = pimpl_.get();
-    MenuLifecycleRouter::GetInstance().Register(
-        host_window, pimpl_->hmenu_, pimpl_->alive_,
-        [impl](UINT message) { impl->HandleLifecycleMessage(message); });
-    pimpl_->lifecycle_registered_ = true;
-  }
+  pimpl_->InitCallbacksAndRouter(this);
 }
 
 Menu::~Menu() {}
@@ -988,32 +859,14 @@ void InsertNativeMenuItem(HMENU hmenu, UINT position, const std::shared_ptr<Menu
 }  // namespace
 
 void Menu::AddItem(std::shared_ptr<MenuItem> item) {
-  if (!item)
-    return;
-
-  UINT position = static_cast<UINT>(pimpl_->items_.size());
-  pimpl_->items_.push_back(item);
-  InsertNativeMenuItem(pimpl_->hmenu_, position, item);
-
-  // Update the item's impl with menu info and apply any icon set before attachment.
-  item->pimpl_->parent_menu_ = pimpl_->hmenu_;
-  if (item->pimpl_->image_) {
-    item->pimpl_->ApplyIconToMenu();
-  }
+  InsertItem(pimpl_->items_.size(), std::move(item));
 }
 
 void Menu::InsertItem(size_t index, std::shared_ptr<MenuItem> item) {
-  if (!item)
-    return;
-
-  if (index >= pimpl_->items_.size()) {
-    AddItem(item);
-    return;
-  }
-
-  pimpl_->items_.insert(pimpl_->items_.begin() + index, item);
+  if (!item) return;
+  if (index > pimpl_->items_.size()) index = pimpl_->items_.size();
+  pimpl_->items_.insert(pimpl_->items_.begin() + static_cast<ptrdiff_t>(index), item);
   InsertNativeMenuItem(pimpl_->hmenu_, static_cast<UINT>(index), item);
-
   item->pimpl_->parent_menu_ = pimpl_->hmenu_;
   if (item->pimpl_->image_) {
     item->pimpl_->ApplyIconToMenu();
@@ -1021,17 +874,7 @@ void Menu::InsertItem(size_t index, std::shared_ptr<MenuItem> item) {
 }
 
 bool Menu::RemoveItem(std::shared_ptr<MenuItem> item) {
-  if (!item)
-    return false;
-
-  auto it = std::find(pimpl_->items_.begin(), pimpl_->items_.end(), item);
-  if (it != pimpl_->items_.end()) {
-    RemoveMenu(pimpl_->hmenu_, item->GetId(), MF_BYCOMMAND);
-    item->pimpl_->parent_menu_ = nullptr;
-    pimpl_->items_.erase(it);
-    return true;
-  }
-  return false;
+  return item && RemoveItemById(item->GetId());
 }
 
 bool Menu::RemoveItemById(MenuItemId item_id) {
@@ -1157,47 +1000,20 @@ bool Menu::Open(const PositioningStrategy& strategy, Placement placement) {
 
   if (has_relative_window && GetForegroundWindow() != owner) return false;
 
-  // Determine alignment flags based on placement (both axes)
-  // Horizontal:  TPM_LEFTALIGN | TPM_CENTERALIGN | TPM_RIGHTALIGN
-  // Vertical:    TPM_TOPALIGN  | TPM_VCENTERALIGN | TPM_BOTTOMALIGN
   UINT uFlags = 0;
   switch (placement) {
-    case Placement::Top:
-      uFlags = TPM_BOTTOMALIGN | TPM_CENTERALIGN;  // above anchor, horizontally centered
-      break;
-    case Placement::TopStart:
-      uFlags = TPM_BOTTOMALIGN | TPM_LEFTALIGN;  // above anchor, align left
-      break;
-    case Placement::TopEnd:
-      uFlags = TPM_BOTTOMALIGN | TPM_RIGHTALIGN;  // above anchor, align right
-      break;
-    case Placement::Right:
-      uFlags = TPM_LEFTALIGN | TPM_VCENTERALIGN;  // right of anchor, vertically centered
-      break;
-    case Placement::RightStart:
-      uFlags = TPM_LEFTALIGN | TPM_TOPALIGN;  // right of anchor, align top
-      break;
-    case Placement::RightEnd:
-      uFlags = TPM_LEFTALIGN | TPM_BOTTOMALIGN;  // right of anchor, align bottom
-      break;
-    case Placement::Bottom:
-      uFlags = TPM_TOPALIGN | TPM_CENTERALIGN;  // below anchor, horizontally centered
-      break;
-    case Placement::BottomStart:
-      uFlags = TPM_TOPALIGN | TPM_LEFTALIGN;  // below anchor, align left
-      break;
-    case Placement::BottomEnd:
-      uFlags = TPM_TOPALIGN | TPM_RIGHTALIGN;  // below anchor, align right
-      break;
-    case Placement::Left:
-      uFlags = TPM_RIGHTALIGN | TPM_VCENTERALIGN;  // left of anchor, vertically centered
-      break;
-    case Placement::LeftStart:
-      uFlags = TPM_RIGHTALIGN | TPM_TOPALIGN;  // left of anchor, align top
-      break;
-    case Placement::LeftEnd:
-      uFlags = TPM_RIGHTALIGN | TPM_BOTTOMALIGN;  // left of anchor, align bottom
-      break;
+    case Placement::Top:         uFlags = TPM_BOTTOMALIGN | TPM_CENTERALIGN; break;
+    case Placement::TopStart:    uFlags = TPM_BOTTOMALIGN | TPM_LEFTALIGN;   break;
+    case Placement::TopEnd:      uFlags = TPM_BOTTOMALIGN | TPM_RIGHTALIGN;  break;
+    case Placement::Right:       uFlags = TPM_LEFTALIGN   | TPM_VCENTERALIGN; break;
+    case Placement::RightStart:  uFlags = TPM_LEFTALIGN   | TPM_TOPALIGN;    break;
+    case Placement::RightEnd:    uFlags = TPM_LEFTALIGN   | TPM_BOTTOMALIGN; break;
+    case Placement::Bottom:      uFlags = TPM_TOPALIGN    | TPM_CENTERALIGN; break;
+    case Placement::BottomStart: uFlags = TPM_TOPALIGN    | TPM_LEFTALIGN;   break;
+    case Placement::BottomEnd:   uFlags = TPM_TOPALIGN    | TPM_RIGHTALIGN;  break;
+    case Placement::Left:        uFlags = TPM_RIGHTALIGN  | TPM_VCENTERALIGN; break;
+    case Placement::LeftStart:   uFlags = TPM_RIGHTALIGN  | TPM_TOPALIGN;    break;
+    case Placement::LeftEnd:     uFlags = TPM_RIGHTALIGN  | TPM_BOTTOMALIGN; break;
   }
 
   // Show the context menu using its owner.

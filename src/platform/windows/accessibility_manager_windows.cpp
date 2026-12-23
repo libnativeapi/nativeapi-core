@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "../../accessibility_manager.h"
+#include "string_utils_windows.h"
 
 namespace nativeapi {
 
@@ -148,21 +149,6 @@ HWND FindAnnouncementWindow() {
   ctx.process_id = GetCurrentProcessId();
   EnumWindows(FindProcessWindowProc, reinterpret_cast<LPARAM>(&ctx));
   return ctx.visible_hwnd ? ctx.visible_hwnd : ctx.any_hwnd;
-}
-
-std::wstring Utf8ToWide(const std::string& utf8) {
-  if (utf8.empty()) {
-    return {};
-  }
-  int len = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()),
-                                nullptr, 0);
-  if (len <= 0) {
-    return {};
-  }
-  std::wstring wide(static_cast<size_t>(len), L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), wide.data(),
-                      len);
-  return wide;
 }
 
 }  // namespace
@@ -358,7 +344,7 @@ bool AccessibilityManager::Announce(const std::string& message,
     return false;
   }
 
-  std::wstring wide_message = Utf8ToWide(message);
+  std::wstring wide_message = StringToWString(message);
   if (wide_message.empty()) {
     return false;
   }

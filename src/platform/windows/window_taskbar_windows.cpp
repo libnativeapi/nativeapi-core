@@ -22,6 +22,7 @@
 #include "../../foundation/log.h"
 #include "../../window_taskbar_impl.h"
 #include "dpi_utils_windows.h"
+#include "image_windows.h"
 #include "string_utils_windows.h"
 #include "ui_thread_windows.h"
 #include "window_taskbar_windows.h"
@@ -40,9 +41,6 @@
 #endif
 
 namespace nativeapi {
-
-// Defined in image_windows.cpp.
-HICON ImageToHICON(const Image* image, int width, int height);
 
 namespace {
 
@@ -156,60 +154,47 @@ std::unique_ptr<Gdiplus::Bitmap> CloneImageBitmap(const Image* image) {
   return copy;
 }
 
-// Renders the thumbnail onto a 32bpp DIB over an opaque black background so DWM
-// always receives valid alpha instead of compositing transparent pixels.
-HBITMAP RenderThumbnailToDib(Gdiplus::Bitmap* bitmap, int width, int height) {
-  if (!bitmap || width <= 0 || height <= 0) {
-    return nullptr;
-  }
+template <typename DrawFn>
+HBITMAP RenderToTopDownDib(int width, int height, Gdiplus::Color clear_color, DrawFn&& draw) {
+  if (width <= 0 || height <= 0) return nullptr;
   void* bits = nullptr;
   HBITMAP hbmp = CreateTopDownDib(width, height, &bits);
-  if (!hbmp) {
-    return nullptr;
-  }
+  if (!hbmp) return nullptr;
   {
     Gdiplus::Bitmap canvas(width, height, width * 4, PixelFormat32bppARGB,
                            static_cast<BYTE*>(bits));
     Gdiplus::Graphics g(&canvas);
-    g.Clear(Gdiplus::Color(255, 0, 0, 0));
+    g.Clear(clear_color);
     g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-    g.DrawImage(bitmap, 0, 0, width, height);
+    draw(g);
   }
   GdiFlush();
   return hbmp;
 }
 
+// Renders the thumbnail onto a 32bpp DIB over an opaque black background so DWM
+// always receives valid alpha instead of compositing transparent pixels.
+HBITMAP RenderThumbnailToDib(Gdiplus::Bitmap* bitmap, int width, int height) {
+  if (!bitmap) return nullptr;
+  return RenderToTopDownDib(width, height, Gdiplus::Color(255, 0, 0, 0),
+                            [&](Gdiplus::Graphics& g) { g.DrawImage(bitmap, 0, 0, width, height); });
+}
+
 // Fallback Aero Peek live preview when the window is minimized or live capture
 // fails: draws the custom thumbnail centered on an opaque dark backdrop.
 HBITMAP ComposeCoverPreviewDib(Gdiplus::Bitmap* bitmap, int width, int height) {
-  if (width <= 0 || height <= 0) {
-    return nullptr;
-  }
-  void* bits = nullptr;
-  HBITMAP hbmp = CreateTopDownDib(width, height, &bits);
-  if (!hbmp) {
-    return nullptr;
-  }
-  {
-    Gdiplus::Bitmap canvas(width, height, width * 4, PixelFormat32bppARGB,
-                           static_cast<BYTE*>(bits));
-    Gdiplus::Graphics g(&canvas);
-    g.Clear(Gdiplus::Color(255, 32, 32, 32));
-    if (bitmap) {
-      g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-      const float img_w = static_cast<float>(bitmap->GetWidth());
-      const float img_h = static_cast<float>(bitmap->GetHeight());
-      if (img_w > 0.0f && img_h > 0.0f) {
-        const float box = static_cast<float>((std::min)(width, height)) * 0.4f;
-        const float scale = (std::min)(box / img_w, box / img_h);
-        const int dw = (std::max)(1, static_cast<int>(img_w * scale));
-        const int dh = (std::max)(1, static_cast<int>(img_h * scale));
-        g.DrawImage(bitmap, (width - dw) / 2, (height - dh) / 2, dw, dh);
-      }
-    }
-  }
-  GdiFlush();
-  return hbmp;
+  return RenderToTopDownDib(width, height, Gdiplus::Color(255, 32, 32, 32),
+                            [&](Gdiplus::Graphics& g) {
+                              if (!bitmap) return;
+                              const float img_w = static_cast<float>(bitmap->GetWidth());
+                              const float img_h = static_cast<float>(bitmap->GetHeight());
+                              if (img_w <= 0.0f || img_h <= 0.0f) return;
+                              const float box = static_cast<float>((std::min)(width, height)) * 0.4f;
+                              const float scale = (std::min)(box / img_w, box / img_h);
+                              const int dw = (std::max)(1, static_cast<int>(img_w * scale));
+                              const int dh = (std::max)(1, static_cast<int>(img_h * scale));
+                              g.DrawImage(bitmap, (width - dw) / 2, (height - dh) / 2, dw, dh);
+                            });
 }
 
 // Normalizes alpha on PrintWindow captures; returns false if the entire buffer
@@ -694,77 +679,41 @@ class TaskbarState : public std::enable_shared_from_this<TaskbarState> {
     });
   }
 
-  bool RemoveThumbnailButton(const std::shared_ptr<TaskbarThumbnailButton>& button) {
+  template <typename Picker>
+  bool RemoveThumbnailButtonMatching(Picker&& pick) {
     auto self = shared_from_this();
-    return RunOnWindowThread(hwnd_, [self, button] {
-      if (!self->EnsureReadyOnWindowThread()) {
-        return false;
-      }
+    return RunOnWindowThread(hwnd_, [self, pick = std::forward<Picker>(pick)]() mutable {
+      if (!self->EnsureReadyOnWindowThread()) return false;
       std::shared_ptr<TaskbarThumbnailButton> removed;
       {
         std::lock_guard<std::mutex> lock(self->mutex_);
-        auto it = std::find(self->buttons_.begin(), self->buttons_.end(), button);
-        if (it == self->buttons_.end()) {
-          return false;
-        }
+        auto it = pick(self->buttons_);
+        if (it == self->buttons_.end()) return false;
         removed = std::move(*it);
         self->buttons_.erase(it);
       }
-      if (removed && Hooks().detach) {
-        Hooks().detach(*removed, self.get());
-      }
+      if (removed && Hooks().detach) Hooks().detach(*removed, self.get());
       self->SyncThumbnailToolbarOnWindowThread();
       return true;
     });
   }
 
+  bool RemoveThumbnailButton(const std::shared_ptr<TaskbarThumbnailButton>& button) {
+    return RemoveThumbnailButtonMatching(
+        [button](auto& buttons) { return std::find(buttons.begin(), buttons.end(), button); });
+  }
+
   bool RemoveThumbnailButtonById(TaskbarThumbnailButtonId button_id) {
-    auto self = shared_from_this();
-    return RunOnWindowThread(hwnd_, [self, button_id] {
-      if (!self->EnsureReadyOnWindowThread()) {
-        return false;
-      }
-      std::shared_ptr<TaskbarThumbnailButton> removed;
-      {
-        std::lock_guard<std::mutex> lock(self->mutex_);
-        auto it = std::find_if(self->buttons_.begin(), self->buttons_.end(),
-                               [button_id](const std::shared_ptr<TaskbarThumbnailButton>& b) {
-                                 return b && b->GetId() == button_id;
-                               });
-        if (it == self->buttons_.end()) {
-          return false;
-        }
-        removed = std::move(*it);
-        self->buttons_.erase(it);
-      }
-      if (removed && Hooks().detach) {
-        Hooks().detach(*removed, self.get());
-      }
-      self->SyncThumbnailToolbarOnWindowThread();
-      return true;
+    return RemoveThumbnailButtonMatching([button_id](auto& buttons) {
+      return std::find_if(buttons.begin(), buttons.end(),
+                          [button_id](const auto& b) { return b && b->GetId() == button_id; });
     });
   }
 
   bool RemoveThumbnailButtonAt(size_t index) {
-    auto self = shared_from_this();
-    return RunOnWindowThread(hwnd_, [self, index] {
-      if (!self->EnsureReadyOnWindowThread()) {
-        return false;
-      }
-      std::shared_ptr<TaskbarThumbnailButton> removed;
-      {
-        std::lock_guard<std::mutex> lock(self->mutex_);
-        if (index >= self->buttons_.size()) {
-          return false;
-        }
-        removed = std::move(self->buttons_[index]);
-        self->buttons_.erase(self->buttons_.begin() + static_cast<ptrdiff_t>(index));
-      }
-      if (removed && Hooks().detach) {
-        Hooks().detach(*removed, self.get());
-      }
-      self->SyncThumbnailToolbarOnWindowThread();
-      return true;
+    return RemoveThumbnailButtonMatching([index](auto& buttons) {
+      return index < buttons.size() ? buttons.begin() + static_cast<ptrdiff_t>(index)
+                                    : buttons.end();
     });
   }
 
@@ -939,10 +888,7 @@ class TaskbarState : public std::enable_shared_from_this<TaskbarState> {
     if (FAILED(hr) || !list) {
       NATIVEAPI_LOG_ERROR("Window", "CoCreateInstance(CLSID_TaskbarList) failed, hr=0x"
                                         << std::hex << static_cast<unsigned long>(hr) << std::dec);
-      if (com_initialized_) {
-        CoUninitialize();
-        com_initialized_ = false;
-      }
+      ReleaseComOnCurrentThread();
       return nullptr;
     }
     hr = list->HrInit();
@@ -950,10 +896,7 @@ class TaskbarState : public std::enable_shared_from_this<TaskbarState> {
       NATIVEAPI_LOG_ERROR("Window", "ITaskbarList3::HrInit failed, hr=0x"
                                         << std::hex << static_cast<unsigned long>(hr) << std::dec);
       list->Release();
-      if (com_initialized_) {
-        CoUninitialize();
-        com_initialized_ = false;
-      }
+      ReleaseComOnCurrentThread();
       return nullptr;
     }
     taskbar_ = list;

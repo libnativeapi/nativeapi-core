@@ -60,38 +60,59 @@ inline void Position(HWND target, State* state) {
                SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
+struct ScopedTopDownDib {
+  HDC dc = nullptr;
+  HBITMAP bitmap = nullptr;
+  HGDIOBJ old = nullptr;
+  DWORD* bits = nullptr;
+
+  ScopedTopDownDib(int width, int height) {
+    dc = CreateCompatibleDC(nullptr);
+    if (!dc) return;
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    void* raw = nullptr;
+    bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &raw, nullptr, 0);
+    if (!bitmap) {
+      DeleteDC(dc);
+      dc = nullptr;
+      return;
+    }
+    old = SelectObject(dc, bitmap);
+    bits = static_cast<DWORD*>(raw);
+  }
+  ~ScopedTopDownDib() {
+    if (dc) {
+      if (old) SelectObject(dc, old);
+      if (bitmap) DeleteObject(bitmap);
+      DeleteDC(dc);
+    }
+  }
+  ScopedTopDownDib(const ScopedTopDownDib&) = delete;
+  ScopedTopDownDib& operator=(const ScopedTopDownDib&) = delete;
+  explicit operator bool() const { return dc && bitmap && bits; }
+};
+
 inline void Render(RasterJob& job) {
   const size_t count = static_cast<size_t>(job.width) * job.height;
   std::vector<unsigned char> alpha(count);
-  HDC dc = CreateCompatibleDC(nullptr);
-  if (!dc)
-    return;
-  BITMAPINFO info{};
-  info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-  info.bmiHeader.biWidth = job.width;
-  info.bmiHeader.biHeight = -job.height;
-  info.bmiHeader.biPlanes = 1;
-  info.bmiHeader.biBitCount = 32;
-  info.bmiHeader.biCompression = BI_RGB;
-  void* bits = nullptr;
-  HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-  if (!bitmap) {
-    DeleteDC(dc);
-    return;
+  {
+    ScopedTopDownDib dib(job.width, job.height);
+    if (!dib) return;
+    std::fill(dib.bits, dib.bits + count, 0);
+    const auto offset = job.options.GetOffset();
+    OffsetRgn(job.region, job.margin + static_cast<int>(std::lround(offset.x * job.scale)),
+              job.margin + static_cast<int>(std::lround(offset.y * job.scale)));
+    FillRgn(dib.dc, job.region, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+    GdiFlush();
+    for (size_t i = 0; i < count; ++i)
+      alpha[i] = dib.bits[i] & 0xff;
   }
-  auto old = SelectObject(dc, bitmap);
-  auto* rgba = static_cast<DWORD*>(bits);
-  std::fill(rgba, rgba + count, 0);
-  const auto offset = job.options.GetOffset();
-  OffsetRgn(job.region, job.margin + static_cast<int>(std::lround(offset.x * job.scale)),
-            job.margin + static_cast<int>(std::lround(offset.y * job.scale)));
-  FillRgn(dc, job.region, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
-  GdiFlush();
-  for (size_t i = 0; i < count; ++i)
-    alpha[i] = rgba[i] & 0xff;
-  SelectObject(dc, old);
-  DeleteObject(bitmap);
-  DeleteDC(dc);
   window_shadow::Blur(alpha, job.width, job.height, window_shadow::Radius(job.options, job.scale));
   job.pixels.resize(count);
   const auto color = job.options.GetColor();
@@ -114,37 +135,18 @@ inline DWORD WINAPI RasterWorker(void* data) {
 }
 
 inline bool Publish(State* state, const RasterJob& job) {
-  if (job.pixels.empty())
-    return false;
-  HDC dc = CreateCompatibleDC(nullptr);
-  if (!dc)
-    return false;
-  BITMAPINFO info{};
-  info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-  info.bmiHeader.biWidth = job.width;
-  info.bmiHeader.biHeight = -job.height;
-  info.bmiHeader.biPlanes = 1;
-  info.bmiHeader.biBitCount = 32;
-  info.bmiHeader.biCompression = BI_RGB;
-  void* bits = nullptr;
-  HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-  if (!bitmap) {
-    DeleteDC(dc);
-    return false;
-  }
-  auto old = SelectObject(dc, bitmap);
-  std::memcpy(bits, job.pixels.data(), job.pixels.size() * sizeof(DWORD));
+  if (job.pixels.empty()) return false;
+  ScopedTopDownDib dib(job.width, job.height);
+  if (!dib) return false;
+  std::memcpy(dib.bits, job.pixels.data(), job.pixels.size() * sizeof(DWORD));
   RECT bounds{};
   GetWindowRect(state->target, &bounds);
   POINT destination{bounds.left - job.margin, bounds.top - job.margin};
   POINT source{};
   SIZE size{job.width, job.height};
   BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-  const bool ok = UpdateLayeredWindow(state->layer, nullptr, &destination, &size, dc, &source, 0,
-                                      &blend, ULW_ALPHA) != FALSE;
-  SelectObject(dc, old);
-  DeleteObject(bitmap);
-  DeleteDC(dc);
+  const bool ok = UpdateLayeredWindow(state->layer, nullptr, &destination, &size, dib.dc, &source,
+                                      0, &blend, ULW_ALPHA) != FALSE;
   if (ok) {
     state->margin = job.margin;
     Position(state->target, state);

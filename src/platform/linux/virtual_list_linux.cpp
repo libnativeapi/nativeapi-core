@@ -212,31 +212,52 @@ void OnGtk3SizeAllocate(GtkWidget*, GtkAllocation*, gpointer user_data) {
 }
 #endif
 
+void AttachAdjustment(GtkAdjustment* adj,
+                      gulong& value_id,
+                      gulong& page_id,
+                      VirtualListLinuxHost* host) {
+  if (!adj) return;
+  g_object_ref(adj);
+  value_id = g_signal_connect(adj, "value-changed", G_CALLBACK(OnViewportChanged), host);
+  page_id =
+      g_signal_connect(adj, "notify::page-size", G_CALLBACK(OnAdjustmentPageSizeChanged), host);
+}
+
+void DetachAdjustment(GtkAdjustment*& adj, gulong& value_id, gulong& page_id) {
+  if (!adj) return;
+  if (G_IS_OBJECT(adj)) {
+    DisconnectSignal(adj, value_id);
+    DisconnectSignal(adj, page_id);
+    g_object_unref(adj);
+  }
+  adj = nullptr;
+}
+
+GtkWidget* FindSlotBox(VirtualListLinuxHost* host, int64_t slot_id) {
+  auto it = host->slot_containers.find(slot_id);
+  return (it != host->slot_containers.end() && it->second && GTK_IS_FIXED(it->second)) ? it->second
+                                                                                       : nullptr;
+}
+
 }  // namespace
 
 View::NativeControl VirtualList::CreateNativeList() {
 #if NATIVEAPI_GTK4
   GtkWidget* scrolled = gtk_scrolled_window_new();
-  if (scrolled) {
-    g_object_ref_sink(scrolled);
-    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scrolled), FALSE);
-    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scrolled), FALSE);
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_EXTERNAL,
-                                   GTK_POLICY_AUTOMATIC);
-  }
-  return ViewInternal::NativeControl{scrolled};
 #else
   GtkWidget* scrolled = gtk_scrolled_window_new(nullptr, nullptr);
+#endif
   if (scrolled) {
     g_object_ref_sink(scrolled);
     gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scrolled), FALSE);
     gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scrolled), FALSE);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_EXTERNAL,
                                    GTK_POLICY_AUTOMATIC);
+#if !NATIVEAPI_GTK4
     gtk_widget_show(scrolled);
+#endif
   }
   return ViewInternal::NativeControl{scrolled};
-#endif
 }
 
 void VirtualList::AttachNativeList() {
@@ -292,20 +313,8 @@ void VirtualList::AttachNativeList() {
     } while (h->needs_resync && h->owner != nullptr);
     h->syncing = false;
   };
-  if (host->vadj) {
-    g_object_ref(host->vadj);
-    host->vadj_value_id =
-        g_signal_connect(host->vadj, "value-changed", G_CALLBACK(OnViewportChanged), host);
-    host->vadj_page_id = g_signal_connect(host->vadj, "notify::page-size",
-                                          G_CALLBACK(OnAdjustmentPageSizeChanged), host);
-  }
-  if (host->hadj) {
-    g_object_ref(host->hadj);
-    host->hadj_value_id =
-        g_signal_connect(host->hadj, "value-changed", G_CALLBACK(OnViewportChanged), host);
-    host->hadj_page_id = g_signal_connect(host->hadj, "notify::page-size",
-                                          G_CALLBACK(OnAdjustmentPageSizeChanged), host);
-  }
+  AttachAdjustment(host->vadj, host->vadj_value_id, host->vadj_page_id, host);
+  AttachAdjustment(host->hadj, host->hadj_value_id, host->hadj_page_id, host);
 #if !NATIVEAPI_GTK4
   host->size_id =
       g_signal_connect(host->scrolled, "size-allocate", G_CALLBACK(OnGtk3SizeAllocate), host);
@@ -321,22 +330,8 @@ void VirtualList::DetachNativeList() {
       g_source_remove(host->sync_source_id);
       host->sync_source_id = 0;
     }
-    if (host->vadj) {
-      if (G_IS_OBJECT(host->vadj)) {
-        DisconnectSignal(host->vadj, host->vadj_value_id);
-        DisconnectSignal(host->vadj, host->vadj_page_id);
-        g_object_unref(host->vadj);
-      }
-      host->vadj = nullptr;
-    }
-    if (host->hadj) {
-      if (G_IS_OBJECT(host->hadj)) {
-        DisconnectSignal(host->hadj, host->hadj_value_id);
-        DisconnectSignal(host->hadj, host->hadj_page_id);
-        g_object_unref(host->hadj);
-      }
-      host->hadj = nullptr;
-    }
+    DetachAdjustment(host->vadj, host->vadj_value_id, host->vadj_page_id);
+    DetachAdjustment(host->hadj, host->hadj_value_id, host->hadj_page_id);
 #if NATIVEAPI_GTK4
     if (host->scrolled && GTK_IS_SCROLLED_WINDOW(host->scrolled)) {
       GtkWidget* child = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(host->scrolled));
@@ -418,11 +413,8 @@ void VirtualList::NativeAttachSlotView(int64_t slot_id,
   // Wrap each slot inside its own GtkFixed container so the outer host->fixed
   // owns the row's (x, y) position even if a later SetFrame({0, 0, w, h})
   // updates the row content view's local frame.
-  GtkWidget* slot_box = nullptr;
-  auto box_it = host->slot_containers.find(slot_id);
-  if (box_it != host->slot_containers.end() && box_it->second && GTK_IS_FIXED(box_it->second)) {
-    slot_box = box_it->second;
-  } else {
+  GtkWidget* slot_box = FindSlotBox(host, slot_id);
+  if (!slot_box) {
     slot_box = gtk_fixed_new();
 #if NATIVEAPI_GTK4
     gtk_widget_set_overflow(slot_box, GTK_OVERFLOW_HIDDEN);
@@ -513,11 +505,7 @@ void VirtualList::NativePositionSlotView(int64_t slot_id, Rectangle frame, bool 
     return;
   }
   GtkWidget* child = child_impl.platform->widget;
-  GtkWidget* slot_box = nullptr;
-  auto box_it = host->slot_containers.find(slot_id);
-  if (box_it != host->slot_containers.end() && box_it->second && GTK_IS_FIXED(box_it->second)) {
-    slot_box = box_it->second;
-  }
+  GtkWidget* slot_box = FindSlotBox(host, slot_id);
   GtkWidget* positioned = slot_box ? slot_box : child;
   auto& cache = host->slot_layout_cache[slot_id];
   const bool child_changed = cache.child != child;

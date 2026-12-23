@@ -12,6 +12,7 @@
 
 #include "foundation/dispatcher.h"
 #include "foundation/event_request_dispatch.h"
+#include "image.h"
 #include "view_impl.h"
 #include "view_layout.h"
 
@@ -302,42 +303,29 @@ void View::Impl::RequestLayout() {
 }
 
 void View::Impl::InvalidateIntrinsicSize() {
+  auto apply_intrinsic_frame = [this]() {
+    const Rectangle target = AbsoluteFrame();
+    const Rectangle before = GetNativeFrame();
+    if (SameFrame(before, target)) return;
+    SetNativeFrame(target);
+    if (before.width != target.width || before.height != target.height) {
+      EmitResizedIfNeeded();
+      if (!subviews.empty()) RequestLayout();
+    }
+  };
   auto parent_view = parent.lock();
   if (!parent_view) {
     if (host_layout) {
       RequestLayout();
     } else if (!is_root && !has_frame) {
-      const Rectangle target = AbsoluteFrame();
-      const Rectangle before = GetNativeFrame();
-      if (!SameFrame(before, target)) {
-        SetNativeFrame(target);
-        if (before.width != target.width || before.height != target.height) {
-          EmitResizedIfNeeded();
-          if (!subviews.empty()) {
-            RequestLayout();
-          }
-        }
-      }
+      apply_intrinsic_frame();
     }
     return;
   }
   if (parent_view->pimpl_->layout == ViewLayout::Absolute && !parent_view->pimpl_->host_layout) {
     // An Absolute parent's layout and intrinsic size never depend on a child's
     // intrinsic size. If this view has an explicit frame, nothing can change.
-    if (has_frame) {
-      return;
-    }
-    const Rectangle target = AbsoluteFrame();
-    const Rectangle before = GetNativeFrame();
-    if (!SameFrame(before, target)) {
-      SetNativeFrame(target);
-      if (before.width != target.width || before.height != target.height) {
-        EmitResizedIfNeeded();
-        if (!subviews.empty()) {
-          RequestLayout();
-        }
-      }
-    }
+    if (!has_frame) apply_intrinsic_frame();
     return;
   }
   RelayoutTree();
@@ -569,46 +557,42 @@ void View::SetFrames(const std::vector<ViewFrameUpdate>& updates) {
   EndUpdates();
 }
 
+namespace {
+
+void NormalizeFontSizeAndWeight(double& font_size, int& font_weight) {
+  if (!std::isfinite(font_size) || font_size < 0.0) font_size = 0.0;
+  font_weight = font_weight <= 0 ? 400 : std::clamp(font_weight, 100, 900);
+}
+
+}  // namespace
+
 Size View::MeasureText(const std::string& text, const TextMeasureOptions& options) {
   if (text.empty()) {
     return Size{0.0, 0.0};
   }
   TextMeasureOptions normalized = options;
-  if (!std::isfinite(normalized.font_size) || normalized.font_size < 0.0) {
-    normalized.font_size = 0.0;
-  }
-  if (normalized.font_weight <= 0) {
-    normalized.font_weight = 400;
-  } else {
-    normalized.font_weight = std::clamp(normalized.font_weight, 100, 900);
-  }
-  if (!std::isfinite(normalized.max_width) || normalized.max_width <= 0.0) {
-    normalized.max_width = 0.0;
-  }
-  if (normalized.line_limit < 0) {
-    normalized.line_limit = 0;
-  }
-  if (!std::isfinite(normalized.line_spacing)) {
-    normalized.line_spacing = 0.0;
-  }
-  if (!std::isfinite(normalized.tracking)) {
-    normalized.tracking = 0.0;
-  }
+  NormalizeFontSizeAndWeight(normalized.font_size, normalized.font_weight);
+  if (!std::isfinite(normalized.max_width) || normalized.max_width <= 0.0) normalized.max_width = 0.0;
+  if (normalized.line_limit < 0) normalized.line_limit = 0;
+  if (!std::isfinite(normalized.line_spacing)) normalized.line_spacing = 0.0;
+  if (!std::isfinite(normalized.tracking)) normalized.tracking = 0.0;
   constexpr size_t kMaxCachedTextBytes = 4096;
   const bool cacheable = text.size() <= kMaxCachedTextBytes;
   TextMeasureCacheKey key;
   if (cacheable) {
-    key.epoch = g_text_metrics_cache_epoch.load(std::memory_order_acquire);
-    key.backend = static_cast<int>(View::GetDefaultBackend());
-    key.text = text;
-    key.font_family = normalized.font_family;
-    key.font_size_bits = CanonicalDoubleBits(normalized.font_size);
-    key.font_weight = normalized.font_weight;
-    key.italic = normalized.italic;
-    key.max_width_bits = CanonicalDoubleBits(normalized.max_width);
-    key.line_limit = normalized.line_limit;
-    key.line_spacing_bits = CanonicalDoubleBits(normalized.line_spacing);
-    key.tracking_bits = CanonicalDoubleBits(normalized.tracking);
+    key = TextMeasureCacheKey{
+        g_text_metrics_cache_epoch.load(std::memory_order_acquire),
+        static_cast<int>(View::GetDefaultBackend()),
+        text,
+        normalized.font_family,
+        CanonicalDoubleBits(normalized.font_size),
+        normalized.font_weight,
+        normalized.italic,
+        CanonicalDoubleBits(normalized.max_width),
+        normalized.line_limit,
+        CanonicalDoubleBits(normalized.line_spacing),
+        CanonicalDoubleBits(normalized.tracking),
+    };
     Size cached{0.0, 0.0};
     if (TextMeasureCache().Get(key, &cached)) {
       return cached;
@@ -623,21 +607,15 @@ Size View::MeasureText(const std::string& text, const TextMeasureOptions& option
 
 FontMetrics View::MeasureFontMetrics(const FontMetricsOptions& options) {
   FontMetricsOptions normalized = options;
-  if (!std::isfinite(normalized.font_size) || normalized.font_size < 0.0) {
-    normalized.font_size = 0.0;
-  }
-  if (normalized.font_weight <= 0) {
-    normalized.font_weight = 400;
-  } else {
-    normalized.font_weight = std::clamp(normalized.font_weight, 100, 900);
-  }
-  FontMetricsCacheKey key;
-  key.epoch = g_text_metrics_cache_epoch.load(std::memory_order_acquire);
-  key.backend = static_cast<int>(View::GetDefaultBackend());
-  key.font_family = normalized.font_family;
-  key.font_size_bits = CanonicalDoubleBits(normalized.font_size);
-  key.font_weight = normalized.font_weight;
-  key.italic = normalized.italic;
+  NormalizeFontSizeAndWeight(normalized.font_size, normalized.font_weight);
+  const FontMetricsCacheKey key{
+      g_text_metrics_cache_epoch.load(std::memory_order_acquire),
+      static_cast<int>(View::GetDefaultBackend()),
+      normalized.font_family,
+      CanonicalDoubleBits(normalized.font_size),
+      normalized.font_weight,
+      normalized.italic,
+  };
   FontMetrics cached{};
   if (FontMetricsCache().Get(key, &cached)) {
     return cached;
@@ -992,72 +970,53 @@ Size View::GetIntrinsicSize() const {
 
 void View::SetFlex(double flex) {
   flex = std::max(0.0, flex);
-  if (pimpl_->flex == flex)
-    return;
-  pimpl_->flex = flex < 0.0 ? 0.0 : flex;
-  if (auto parent = pimpl_->parent.lock();
-      parent && parent->pimpl_->layout != ViewLayout::Absolute) {
+  if (pimpl_->flex == flex) return;
+  pimpl_->flex = flex;
+  if (auto p = pimpl_->parent.lock(); p && p->pimpl_->layout != ViewLayout::Absolute) {
     pimpl_->RelayoutTree();
   }
 }
 
-double View::GetFlex() const {
-  return pimpl_->flex;
-}
+double View::GetFlex() const { return pimpl_->flex; }
 
 void View::SetAlignment(ViewAlignment alignment) {
-  if (pimpl_->alignment == alignment)
-    return;
+  if (pimpl_->alignment == alignment) return;
   pimpl_->alignment = alignment;
-  if (auto parent = pimpl_->parent.lock();
-      parent && parent->pimpl_->layout != ViewLayout::Absolute) {
+  if (auto p = pimpl_->parent.lock(); p && p->pimpl_->layout != ViewLayout::Absolute) {
     pimpl_->RelayoutTree();
   }
 }
 
-ViewAlignment View::GetAlignment() const {
-  return pimpl_->alignment;
-}
+ViewAlignment View::GetAlignment() const { return pimpl_->alignment; }
 
 void View::SetLayout(ViewLayout layout) {
-  if (pimpl_->layout == layout)
-    return;
+  if (pimpl_->layout == layout) return;
   pimpl_->layout = layout;
   pimpl_->RelayoutTree();
 }
 
-ViewLayout View::GetLayout() const {
-  return pimpl_->layout;
-}
+ViewLayout View::GetLayout() const { return pimpl_->layout; }
 
 void View::SetSpacing(double spacing) {
   spacing = std::max(0.0, spacing);
-  if (pimpl_->spacing == spacing)
-    return;
-  pimpl_->spacing = spacing < 0.0 ? 0.0 : spacing;
-  if (pimpl_->layout != ViewLayout::Absolute) {
-    pimpl_->RelayoutTree();
-  }
+  if (pimpl_->spacing == spacing) return;
+  pimpl_->spacing = spacing;
+  if (pimpl_->layout != ViewLayout::Absolute) pimpl_->RelayoutTree();
 }
 
-double View::GetSpacing() const {
-  return pimpl_->spacing;
-}
+double View::GetSpacing() const { return pimpl_->spacing; }
 
 void View::SetPadding(EdgeInsets padding) {
   const auto old = pimpl_->padding;
   if (old.top == padding.top && old.right == padding.right && old.bottom == padding.bottom &&
-      old.left == padding.left)
+      old.left == padding.left) {
     return;
-  pimpl_->padding = padding;
-  if (pimpl_->layout != ViewLayout::Absolute) {
-    pimpl_->RelayoutTree();
   }
+  pimpl_->padding = padding;
+  if (pimpl_->layout != ViewLayout::Absolute) pimpl_->RelayoutTree();
 }
 
-EdgeInsets View::GetPadding() const {
-  return pimpl_->padding;
-}
+EdgeInsets View::GetPadding() const { return pimpl_->padding; }
 
 // === Appearance & state ===
 
@@ -1339,13 +1298,113 @@ std::shared_ptr<View> Window::ContentViewFor(void* native_content_view) const {
   return view;
 }
 
-// The controls' constructors and methods are platform code; only the
-// destructors are shared.
+// Shared control state helpers, getters, and typography/alignment setters.
+
+void View::Impl::SetControlTextColor(Color color) {
+  if (text_color.ToRGBA() == color.ToRGBA()) return;
+  text_color = color;
+  ApplyNativeTextColor();
+}
+
+void View::Impl::SetControlFontSize(double size) {
+  if (!std::isfinite(size)) return;
+  const double clamped = size < 0.0 ? 0.0 : size;
+  if (font_size == clamped) return;
+  font_size = clamped;
+  ApplyNativeFont();
+  InvalidateIntrinsicSize();
+}
+
+void View::Impl::SetControlFontFamily(const std::optional<std::string>& family) {
+  if ((family && family->find('\0') != std::string::npos) || font_family == family) return;
+  font_family = family;
+  ApplyNativeFont();
+  InvalidateIntrinsicSize();
+}
+
+void View::Impl::SetControlFontWeight(int weight) {
+  const int clamped = weight <= 0 ? 0 : std::clamp(weight, 100, 900);
+  if (font_weight == clamped) return;
+  font_weight = clamped;
+  ApplyNativeFont();
+  InvalidateIntrinsicSize();
+}
+
+void View::Impl::SetControlTextAlignment(TextAlignment alignment) {
+  if (text_alignment == alignment) return;
+  text_alignment = alignment;
+  ApplyNativeTextAlignment();
+}
 
 Label::~Label() = default;
+void Label::SetTextColor(Color color) { pimpl_->SetControlTextColor(color); }
+Color Label::GetTextColor() const { return pimpl_->text_color; }
+void Label::SetFontSize(double size) { pimpl_->SetControlFontSize(size); }
+double Label::GetFontSize() const { return pimpl_->font_size; }
+void Label::SetFontFamily(const std::optional<std::string>& family) { pimpl_->SetControlFontFamily(family); }
+std::optional<std::string> Label::GetFontFamily() const { return pimpl_->font_family; }
+void Label::SetFontWeight(int weight) { pimpl_->SetControlFontWeight(weight); }
+int Label::GetFontWeight() const { return pimpl_->font_weight; }
+void Label::SetTextAlignment(TextAlignment alignment) { pimpl_->SetControlTextAlignment(alignment); }
+TextAlignment Label::GetTextAlignment() const { return pimpl_->text_alignment; }
+void Label::SetLineLimit(int limit) {
+  const int normalized = limit > 0 ? limit : 0;
+  if (pimpl_->line_limit == normalized) return;
+  pimpl_->line_limit = normalized;
+  pimpl_->ApplyNativeLabelTypography(pimpl_->line_spacing);
+  pimpl_->InvalidateIntrinsicSize();
+}
+int Label::GetLineLimit() const { return pimpl_->line_limit; }
+void Label::SetLineHeight(double height) {
+  if (!std::isfinite(height) || height < 0.0 || pimpl_->line_height == height) return;
+  pimpl_->line_height = height;
+  pimpl_->ApplyNativeLabelTypography(pimpl_->line_spacing);
+  pimpl_->InvalidateIntrinsicSize();
+}
+double Label::GetLineHeight() const { return pimpl_->line_height; }
+void Label::SetLineSpacing(double spacing) {
+  if (!std::isfinite(spacing) || pimpl_->line_spacing == spacing) return;
+  const double prev = pimpl_->line_spacing;
+  pimpl_->line_spacing = spacing;
+  pimpl_->ApplyNativeLabelTypography(prev);
+  pimpl_->InvalidateIntrinsicSize();
+}
+double Label::GetLineSpacing() const { return pimpl_->line_spacing; }
+void Label::SetTracking(double tracking) {
+  if (!std::isfinite(tracking) || pimpl_->tracking == tracking) return;
+  pimpl_->tracking = tracking;
+  pimpl_->ApplyNativeLabelTypography(pimpl_->line_spacing);
+  pimpl_->InvalidateIntrinsicSize();
+}
+double Label::GetTracking() const { return pimpl_->tracking; }
+
 Button::~Button() = default;
+void Button::SetFontSize(double size) { pimpl_->SetControlFontSize(size); }
+double Button::GetFontSize() const { return pimpl_->font_size; }
+void Button::SetFontFamily(const std::optional<std::string>& family) { pimpl_->SetControlFontFamily(family); }
+std::optional<std::string> Button::GetFontFamily() const { return pimpl_->font_family; }
+void Button::SetFontWeight(int weight) { pimpl_->SetControlFontWeight(weight); }
+int Button::GetFontWeight() const { return pimpl_->font_weight; }
+
 TextField::~TextField() = default;
+void TextField::SetTextColor(Color color) { pimpl_->SetControlTextColor(color); }
+Color TextField::GetTextColor() const { return pimpl_->text_color; }
+void TextField::SetFontSize(double size) { pimpl_->SetControlFontSize(size); }
+double TextField::GetFontSize() const { return pimpl_->font_size; }
+void TextField::SetFontFamily(const std::optional<std::string>& family) { pimpl_->SetControlFontFamily(family); }
+std::optional<std::string> TextField::GetFontFamily() const { return pimpl_->font_family; }
+void TextField::SetFontWeight(int weight) { pimpl_->SetControlFontWeight(weight); }
+int TextField::GetFontWeight() const { return pimpl_->font_weight; }
+void TextField::SetTextAlignment(TextAlignment alignment) { pimpl_->SetControlTextAlignment(alignment); }
+TextAlignment TextField::GetTextAlignment() const { return pimpl_->text_alignment; }
+std::optional<std::string> TextField::GetPlaceholder() const { return pimpl_->placeholder; }
+bool TextField::IsEditable() const { return pimpl_->editable; }
+bool TextField::IsSecure() const { return pimpl_->secure; }
+bool TextField::IsMultiline() const { return pimpl_->multiline; }
+bool TextField::IsBordered() const { return pimpl_->bordered; }
+
 ImageView::~ImageView() = default;
+std::shared_ptr<Image> ImageView::GetImage() const { return pimpl_->image; }
 
 void TextEditor::ReportHeight() {
   if (!measure || !impl->listening_events) return;

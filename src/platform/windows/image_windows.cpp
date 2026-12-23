@@ -14,23 +14,11 @@
 #include "../../foundation/log.h"
 #include "../../image.h"
 #include "image_windows.h"
+#include "string_utils_windows.h"
 
 #pragma comment(lib, "gdiplus.lib")
 
 namespace nativeapi {
-
-// Forward declaration for Windows-specific helper function
-HICON ImageToHICON(const Image* image, int width, int height);
-
-// Helper function to convert std::string to std::wstring
-static std::wstring StringToWString(const std::string& str) {
-  if (str.empty())
-    return std::wstring();
-  int size_needed = MultiByteToWideChar(CP_UTF8, 0, &str[0], (int)str.size(), NULL, 0);
-  std::wstring wstrTo(size_needed, 0);
-  MultiByteToWideChar(CP_UTF8, 0, &str[0], (int)str.size(), &wstrTo[0], size_needed);
-  return wstrTo;
-}
 
 // Thread-safe GDI+ initialization
 static ULONG_PTR g_gdiplus_token = 0;
@@ -85,6 +73,35 @@ FromBgraFn g_from_bgra_fn = nullptr;
 FromEncodedBytesFn g_from_encoded_bytes_fn = nullptr;
 }  // namespace
 
+struct ImageFormatEntry {
+  const char* ext;
+  const char* format_name;
+  const WCHAR* mime_type;
+};
+
+static const ImageFormatEntry* LookupImageFormat(const std::string& file_path) {
+  static constexpr ImageFormatEntry kFormats[] = {
+      {"png", "PNG", L"image/png"},   {"jpg", "JPEG", L"image/jpeg"},
+      {"jpeg", "JPEG", L"image/jpeg"}, {"gif", "GIF", L"image/gif"},
+      {"bmp", "BMP", L"image/bmp"},   {"tiff", "TIFF", L"image/tiff"},
+      {"tif", "TIFF", L"image/tiff"}, {"ico", "ICO", nullptr},
+  };
+  const size_t dot = file_path.find_last_of('.');
+  if (dot == std::string::npos) return nullptr;
+  std::string ext = file_path.substr(dot + 1);
+  for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  for (const auto& entry : kFormats) {
+    if (ext == entry.ext) return &entry;
+  }
+  return nullptr;
+}
+
+static Gdiplus::Bitmap* CloneBitmap(Gdiplus::Bitmap* bitmap) {
+  return bitmap ? bitmap->Clone(0, 0, bitmap->GetWidth(), bitmap->GetHeight(),
+                                bitmap->GetPixelFormat())
+                : nullptr;
+}
+
 // Windows-specific implementation of Image class using GDI+
 class Image::Impl {
  public:
@@ -95,33 +112,21 @@ class Image::Impl {
 
   Impl() : bitmap_(nullptr), size_({0, 0}), format_("Unknown") {}
 
-  ~Impl() {
-    if (bitmap_) {
-      delete bitmap_;
-    }
-  }
+  ~Impl() { delete bitmap_; }
 
   Impl(const Impl& other)
-      : bitmap_(nullptr), source_(other.source_), size_(other.size_), format_(other.format_) {
-    if (other.bitmap_) {
-      bitmap_ = other.bitmap_->Clone(0, 0, other.bitmap_->GetWidth(), other.bitmap_->GetHeight(),
-                                     other.bitmap_->GetPixelFormat());
-    }
-  }
+      : bitmap_(CloneBitmap(other.bitmap_)),
+        source_(other.source_),
+        size_(other.size_),
+        format_(other.format_) {}
 
   Impl& operator=(const Impl& other) {
     if (this != &other) {
-      if (bitmap_) {
-        delete bitmap_;
-      }
-      bitmap_ = nullptr;
+      delete bitmap_;
+      bitmap_ = CloneBitmap(other.bitmap_);
       source_ = other.source_;
       size_ = other.size_;
       format_ = other.format_;
-      if (other.bitmap_) {
-        bitmap_ = other.bitmap_->Clone(0, 0, other.bitmap_->GetWidth(), other.bitmap_->GetHeight(),
-                                       other.bitmap_->GetPixelFormat());
-      }
     }
     return *this;
   }
@@ -305,56 +310,16 @@ Image::Image(Image&& other) noexcept : pimpl_(std::move(other.pimpl_)) {}
 
 std::shared_ptr<Image> Image::FromFile(const std::string& file_path) {
   EnsureGdiplusInitialized();
-  auto image = std::shared_ptr<Image>(new Image());
-
-  std::wstring wFilePath = StringToWString(file_path);
-  Gdiplus::Bitmap* bitmap = Gdiplus::Bitmap::FromFile(wFilePath.c_str());
-
-  if (bitmap && bitmap->GetLastStatus() == Gdiplus::Ok) {
-    image->pimpl_->bitmap_ = bitmap;
-    image->pimpl_->source_ = file_path;
-
-    // Get actual image size
-    UINT width = bitmap->GetWidth();
-    UINT height = bitmap->GetHeight();
-    image->pimpl_->size_ = {static_cast<double>(width), static_cast<double>(height)};
-
-    // Determine format from file extension
-    size_t dotPos = file_path.find_last_of('.');
-    if (dotPos != std::string::npos) {
-      std::string extension = file_path.substr(dotPos + 1);
-      // Convert to lowercase
-      for (auto& c : extension) {
-        c = std::tolower(c);
-      }
-
-      if (extension == "png") {
-        image->pimpl_->format_ = "PNG";
-      } else if (extension == "jpg" || extension == "jpeg") {
-        image->pimpl_->format_ = "JPEG";
-      } else if (extension == "gif") {
-        image->pimpl_->format_ = "GIF";
-      } else if (extension == "bmp") {
-        image->pimpl_->format_ = "BMP";
-      } else if (extension == "tiff" || extension == "tif") {
-        image->pimpl_->format_ = "TIFF";
-      } else if (extension == "ico") {
-        image->pimpl_->format_ = "ICO";
-      } else {
-        image->pimpl_->format_ = "Unknown";
-      }
-    }
-  } else {
+  Gdiplus::Bitmap* bitmap = Gdiplus::Bitmap::FromFile(StringToWString(file_path).c_str());
+  if (!bitmap || bitmap->GetLastStatus() != Gdiplus::Ok) {
     NATIVEAPI_LOG_WARN("Image", "Bitmap::FromFile failed for '"
                                     << file_path << "', status="
                                     << (bitmap ? static_cast<int>(bitmap->GetLastStatus()) : -1));
-    if (bitmap) {
-      delete bitmap;
-    }
+    delete bitmap;
     return nullptr;
   }
-
-  return image;
+  const auto* entry = LookupImageFormat(file_path);
+  return Impl::WrapBitmap(bitmap, entry ? entry->format_name : "Unknown", file_path);
 }
 
 // Helper function to decode base64
@@ -439,57 +404,28 @@ bool Image::SaveToFile(const std::string& file_path) const {
   if (!pimpl_->bitmap_) {
     return false;
   }
+  const auto* entry = LookupImageFormat(file_path);
+  const WCHAR* mimeType = (entry && entry->mime_type) ? entry->mime_type : L"image/png";
 
-  // Determine file type from extension
-  size_t dotPos = file_path.find_last_of('.');
-  std::wstring mimeType = L"image/png";  // default
-
-  if (dotPos != std::string::npos) {
-    std::string extension = file_path.substr(dotPos + 1);
-    // Convert to lowercase
-    for (auto& c : extension) {
-      c = std::tolower(c);
-    }
-
-    if (extension == "jpg" || extension == "jpeg") {
-      mimeType = L"image/jpeg";
-    } else if (extension == "png") {
-      mimeType = L"image/png";
-    } else if (extension == "bmp") {
-      mimeType = L"image/bmp";
-    } else if (extension == "gif") {
-      mimeType = L"image/gif";
-    } else if (extension == "tiff" || extension == "tif") {
-      mimeType = L"image/tiff";
-    }
-  }
-
-  // Get encoder CLSID
   CLSID encoderClsid;
-  if (!GetEncoderClsid(mimeType.c_str(), &encoderClsid)) {
+  if (!GetEncoderClsid(mimeType, &encoderClsid)) {
     NATIVEAPI_LOG_WARN("Image", "SaveToFile failed: no GDI+ encoder for '" << file_path << "'");
     return false;
   }
 
-  // Convert file path to wide string
-  std::wstring wFilePath = StringToWString(file_path);
-
-  // Set quality for JPEG
-  Gdiplus::EncoderParameters encoderParams;
+  const std::wstring wFilePath = StringToWString(file_path);
+  Gdiplus::EncoderParameters encoderParams{};
   ULONG quality = 90;
-
-  Gdiplus::Status status;
-  if (mimeType == L"image/jpeg") {
+  Gdiplus::EncoderParameters* params_ptr = nullptr;
+  if (std::wcscmp(mimeType, L"image/jpeg") == 0) {
     encoderParams.Count = 1;
     encoderParams.Parameter[0].Guid = Gdiplus::EncoderQuality;
     encoderParams.Parameter[0].Type = Gdiplus::EncoderParameterValueTypeLong;
     encoderParams.Parameter[0].NumberOfValues = 1;
     encoderParams.Parameter[0].Value = &quality;
-
-    status = pimpl_->bitmap_->Save(wFilePath.c_str(), &encoderClsid, &encoderParams);
-  } else {
-    status = pimpl_->bitmap_->Save(wFilePath.c_str(), &encoderClsid, NULL);
+    params_ptr = &encoderParams;
   }
+  const Gdiplus::Status status = pimpl_->bitmap_->Save(wFilePath.c_str(), &encoderClsid, params_ptr);
   if (status != Gdiplus::Ok) {
     NATIVEAPI_LOG_WARN("Image", "Bitmap::Save failed for '" << file_path << "', status="
                                                             << static_cast<int>(status));
@@ -502,41 +438,22 @@ void* Image::GetNativeObjectInternal() const {
   return pimpl_->bitmap_;
 }
 
-// Windows-specific helper function to convert Image to HICON
-// Uses only the public GetNativeObject() API to avoid private access
 HICON ImageToHICON(const Image* image, int width, int height) {
-  if (!image) {
-    return nullptr;
-  }
+  auto* bitmap = image ? static_cast<Gdiplus::Bitmap*>(image->GetNativeObject()) : nullptr;
+  if (!bitmap) return nullptr;
 
-  // Retrieve native bitmap via public API
-  void* native = image->GetNativeObject();
-  Gdiplus::Bitmap* bitmap = static_cast<Gdiplus::Bitmap*>(native);
-  if (!bitmap) {
-    return nullptr;
-  }
-
-  // Scale bitmap if necessary
-  Gdiplus::Bitmap* scaledBitmap = bitmap;
-  bool needsScaling = (bitmap->GetWidth() != static_cast<UINT>(width) ||
-                       bitmap->GetHeight() != static_cast<UINT>(height));
-
-  if (needsScaling) {
-    scaledBitmap = new Gdiplus::Bitmap(width, height, bitmap->GetPixelFormat());
-    Gdiplus::Graphics graphics(scaledBitmap);
+  std::unique_ptr<Gdiplus::Bitmap> owned_scaled;
+  Gdiplus::Bitmap* target = bitmap;
+  if (bitmap->GetWidth() != static_cast<UINT>(width) ||
+      bitmap->GetHeight() != static_cast<UINT>(height)) {
+    owned_scaled = std::make_unique<Gdiplus::Bitmap>(width, height, bitmap->GetPixelFormat());
+    Gdiplus::Graphics graphics(owned_scaled.get());
     graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
     graphics.DrawImage(bitmap, 0, 0, width, height);
+    target = owned_scaled.get();
   }
-
-  // Convert to HICON
   HICON hIcon = nullptr;
-  scaledBitmap->GetHICON(&hIcon);
-
-  // Clean up scaled bitmap if we created one
-  if (needsScaling && scaledBitmap) {
-    delete scaledBitmap;
-  }
-
+  target->GetHICON(&hIcon);
   return hIcon;
 }
 

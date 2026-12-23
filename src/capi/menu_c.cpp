@@ -2,21 +2,9 @@
 // Any manual changes WILL BE LOST when this file is regenerated.
 
 #include "menu_c.h"
-
-#include <cstdio>
-#include <exception>
-#include <memory>
-#include <new>
-#include <optional>
-#include <string>
-#include <utility>
-#include <vector>
-
-#include "string_utils_c.h"
-#include "user_data.h"
-#include "../foundation/log.h"
 #include "event_delivery.h"
-#include "../foundation/handle_table.h"
+#define NATIVEAPI_CAPI_HAS_EVENT_DELIVERY 1
+#include "capi_helpers.h"
 #include "../foundation/keyboard.h"
 #include "keyboard_c.h"
 #include "../placement.h"
@@ -28,179 +16,62 @@
 #include "../menu.h"
 
 native_menu_item_t native_menu_item_create_with_label_and_type(const char* label, native_menu_item_type_t type) {
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(
-        std::make_shared<nativeapi::MenuItem>(std::string(label ? label : ""), to_cpp_menu_item_type(type)));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_create_with_label_and_type: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_create_with_label_and_type: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::Call<native_menu_item_t>("native_menu_item_create_with_label_and_type", 0, [&]() -> native_menu_item_t { return nativeapi::capi::Insert(std::make_shared<nativeapi::MenuItem>(std::string(label ? label : ""), to_cpp_menu_item_type(type))); });
 }
 
 native_menu_item_t native_menu_item_create_with_native_item(void* native_item) {
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(
-        std::make_shared<nativeapi::MenuItem>(native_item));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_create_with_native_item: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_create_with_native_item: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::Call<native_menu_item_t>("native_menu_item_create_with_native_item", 0, [&]() -> native_menu_item_t { return nativeapi::capi::Insert(std::make_shared<nativeapi::MenuItem>(native_item)); });
 }
 
 native_menu_item_id_t native_menu_item_get_id(native_menu_item_t menu_item) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetId();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_id: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_id: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::MenuItem, native_menu_item_id_t>(menu_item, "native_menu_item_get_id", 0, [&](const auto& self) -> native_menu_item_id_t { return self->GetId(); });
 }
 
 native_menu_item_type_t native_menu_item_get_type(native_menu_item_t menu_item) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    return (native_menu_item_type_t)NATIVE_MENU_ITEM_TYPE_NORMAL;
-  }
-  try {
-    return to_c_menu_item_type(self->GetType());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_type: unexpected exception: " << e.what());
-    return (native_menu_item_type_t)NATIVE_MENU_ITEM_TYPE_NORMAL;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_type: unexpected exception");
-    return (native_menu_item_type_t)NATIVE_MENU_ITEM_TYPE_NORMAL;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::MenuItem, native_menu_item_type_t>(menu_item, "native_menu_item_get_type", static_cast<native_menu_item_type_t>(NATIVE_MENU_ITEM_TYPE_NORMAL), [&](const auto& self) -> native_menu_item_type_t { return to_c_menu_item_type(self->GetType()); });
 }
 
 void native_menu_item_set_label(native_menu_item_t menu_item, const char* label) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::MenuItem>(menu_item, "native_menu_item_set_label", [&](const auto& self) {
     std::optional<std::string> label_cpp;
     if (label) {
       label_cpp = std::string(label);
     }
     self->SetLabel(label_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_set_label: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_set_label: unexpected exception");
-    return;
-  }
+  });
 }
 
 char* native_menu_item_get_label(native_menu_item_t menu_item) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    return nullptr;
-  }
-  try {
-    const auto cpp_result = self->GetLabel();
-    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_label: unexpected exception: " << e.what());
-    return nullptr;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_label: unexpected exception");
-    return nullptr;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::MenuItem, char*>(menu_item, "native_menu_item_get_label", nullptr, [&](const auto& self) -> char* { return nativeapi::capi::OptionalToCStr(self->GetLabel()); });
 }
 
 void native_menu_item_set_icon(native_menu_item_t menu_item, native_image_t image) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::MenuItem>(menu_item, "native_menu_item_set_icon", [&](const auto& self) {
     auto image_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Image>(image);
     self->SetIcon(image_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_set_icon: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_set_icon: unexpected exception");
-    return;
-  }
+  });
 }
 
 native_image_t native_menu_item_get_icon(native_menu_item_t menu_item) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(self->GetIcon());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_icon: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_icon: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::MenuItem, native_image_t>(menu_item, "native_menu_item_get_icon", 0, [&](const auto& self) -> native_image_t { return nativeapi::capi::Insert(self->GetIcon()); });
 }
 
 void native_menu_item_set_tooltip(native_menu_item_t menu_item, const char* tooltip) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::MenuItem>(menu_item, "native_menu_item_set_tooltip", [&](const auto& self) {
     std::optional<std::string> tooltip_cpp;
     if (tooltip) {
       tooltip_cpp = std::string(tooltip);
     }
     self->SetTooltip(tooltip_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_set_tooltip: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_set_tooltip: unexpected exception");
-    return;
-  }
+  });
 }
 
 char* native_menu_item_get_tooltip(native_menu_item_t menu_item) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    return nullptr;
-  }
-  try {
-    const auto cpp_result = self->GetTooltip();
-    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_tooltip: unexpected exception: " << e.what());
-    return nullptr;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_tooltip: unexpected exception");
-    return nullptr;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::MenuItem, char*>(menu_item, "native_menu_item_get_tooltip", nullptr, [&](const auto& self) -> char* { return nativeapi::capi::OptionalToCStr(self->GetTooltip()); });
 }
 
 void native_menu_item_set_accelerator(native_menu_item_t menu_item, const native_keyboard_accelerator_t* accelerator) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::MenuItem>(menu_item, "native_menu_item_set_accelerator", [&](const auto& self) {
     std::optional<nativeapi::KeyboardAccelerator> accelerator_cpp;
     if (accelerator) {
       nativeapi::KeyboardAccelerator accelerator_value = {};
@@ -210,742 +81,191 @@ void native_menu_item_set_accelerator(native_menu_item_t menu_item, const native
       accelerator_cpp = std::move(accelerator_value);
     }
     self->SetAccelerator(accelerator_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_set_accelerator: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_set_accelerator: unexpected exception");
-    return;
-  }
+  });
 }
 
 native_keyboard_accelerator_t native_menu_item_get_accelerator(native_menu_item_t menu_item) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    native_keyboard_accelerator_t result = {};
-    return result;
-  }
-  try {
-    const auto cpp_result = self->GetAccelerator();
-    return to_c_keyboard_accelerator(cpp_result);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_accelerator: unexpected exception: " << e.what());
-    native_keyboard_accelerator_t result = {};
-    return result;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_accelerator: unexpected exception");
-    native_keyboard_accelerator_t result = {};
-    return result;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::MenuItem, native_keyboard_accelerator_t>(menu_item, "native_menu_item_get_accelerator", native_keyboard_accelerator_t{}, [&](const auto& self) -> native_keyboard_accelerator_t { return to_c_keyboard_accelerator(self->GetAccelerator()); });
 }
 
 void native_menu_item_set_enabled(native_menu_item_t menu_item, bool enabled) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetEnabled(enabled);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_set_enabled: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_set_enabled: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::MenuItem>(menu_item, "native_menu_item_set_enabled", [&](const auto& self) { self->SetEnabled(enabled); });
 }
 
 bool native_menu_item_is_enabled(native_menu_item_t menu_item) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->IsEnabled();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_is_enabled: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_is_enabled: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::MenuItem, bool>(menu_item, "native_menu_item_is_enabled", false, [&](const auto& self) -> bool { return self->IsEnabled(); });
 }
 
 bool native_menu_item_set_role(native_menu_item_t menu_item, native_menu_item_role_t role) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->SetRole(to_cpp_menu_item_role(role));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_set_role: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_set_role: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::MenuItem, bool>(menu_item, "native_menu_item_set_role", false, [&](const auto& self) -> bool { return self->SetRole(to_cpp_menu_item_role(role)); });
 }
 
 native_menu_item_role_t native_menu_item_get_role(native_menu_item_t menu_item) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    return (native_menu_item_role_t)NATIVE_MENU_ITEM_ROLE_NONE;
-  }
-  try {
-    return to_c_menu_item_role(self->GetRole());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_role: unexpected exception: " << e.what());
-    return (native_menu_item_role_t)NATIVE_MENU_ITEM_ROLE_NONE;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_role: unexpected exception");
-    return (native_menu_item_role_t)NATIVE_MENU_ITEM_ROLE_NONE;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::MenuItem, native_menu_item_role_t>(menu_item, "native_menu_item_get_role", static_cast<native_menu_item_role_t>(NATIVE_MENU_ITEM_ROLE_NONE), [&](const auto& self) -> native_menu_item_role_t { return to_c_menu_item_role(self->GetRole()); });
 }
 
 void native_menu_item_set_state(native_menu_item_t menu_item, native_menu_item_state_t state) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetState(to_cpp_menu_item_state(state));
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_set_state: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_set_state: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::MenuItem>(menu_item, "native_menu_item_set_state", [&](const auto& self) { self->SetState(to_cpp_menu_item_state(state)); });
 }
 
 native_menu_item_state_t native_menu_item_get_state(native_menu_item_t menu_item) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    return (native_menu_item_state_t)NATIVE_MENU_ITEM_STATE_UNCHECKED;
-  }
-  try {
-    return to_c_menu_item_state(self->GetState());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_state: unexpected exception: " << e.what());
-    return (native_menu_item_state_t)NATIVE_MENU_ITEM_STATE_UNCHECKED;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_state: unexpected exception");
-    return (native_menu_item_state_t)NATIVE_MENU_ITEM_STATE_UNCHECKED;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::MenuItem, native_menu_item_state_t>(menu_item, "native_menu_item_get_state", static_cast<native_menu_item_state_t>(NATIVE_MENU_ITEM_STATE_UNCHECKED), [&](const auto& self) -> native_menu_item_state_t { return to_c_menu_item_state(self->GetState()); });
 }
 
 void native_menu_item_set_radio_group(native_menu_item_t menu_item, int group_id) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    return;
-  }
-  try {
-    self->SetRadioGroup(group_id);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_set_radio_group: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_set_radio_group: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::MenuItem>(menu_item, "native_menu_item_set_radio_group", [&](const auto& self) { self->SetRadioGroup(group_id); });
 }
 
 int native_menu_item_get_radio_group(native_menu_item_t menu_item) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetRadioGroup();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_radio_group: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_radio_group: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::MenuItem, int>(menu_item, "native_menu_item_get_radio_group", 0, [&](const auto& self) -> int { return self->GetRadioGroup(); });
 }
 
 void native_menu_item_set_submenu(native_menu_item_t menu_item, native_menu_t submenu) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::MenuItem>(menu_item, "native_menu_item_set_submenu", [&](const auto& self) {
     auto submenu_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(submenu);
     self->SetSubmenu(submenu_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_set_submenu: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_set_submenu: unexpected exception");
-    return;
-  }
+  });
 }
 
 native_menu_t native_menu_item_get_submenu(native_menu_item_t menu_item) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(self->GetSubmenu());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_submenu: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_submenu: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::MenuItem, native_menu_t>(menu_item, "native_menu_item_get_submenu", 0, [&](const auto& self) -> native_menu_t { return nativeapi::capi::Insert(self->GetSubmenu()); });
 }
 
-void* native_menu_item_get_native_object(native_menu_item_t menu_item) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    return nullptr;
-  }
-  return self->GetNativeObject();
-}
-
-void native_menu_item_free(native_menu_item_t menu_item) {
-  // The table invalidates the handle itself, so releasing an unknown or
-  // already-released one is a no-op rather than a double free.
-  nativeapi::HandleTable::GetInstance().Release(menu_item);
-}
-
-void native_menu_item_list_free(native_menu_item_list_t* list) {
-  if (!list || !list->menu_items) {
-    return;
-  }
-  for (long i = 0; i < list->count; ++i) {
-    nativeapi::HandleTable::GetInstance().Release(list->menu_items[i]);
-  }
-  delete[] list->menu_items;
-  list->menu_items = nullptr;
-  list->count = 0;
-}
-
-void native_menu_item_list_release(native_menu_item_list_t* list) {
-  if (!list) {
-    return;
-  }
-  delete[] list->menu_items;
-  list->menu_items = nullptr;
-  list->count = 0;
-}
+void* native_menu_item_get_native_object(native_menu_item_t menu_item) { return nativeapi::capi::GetNativeObject<nativeapi::MenuItem>(menu_item); }
+void native_menu_item_free(native_menu_item_t menu_item) { nativeapi::capi::Release(menu_item); }
+void native_menu_item_list_free(native_menu_item_list_t* list) { nativeapi::capi::FreeHandleList<native_menu_item_list_t, native_menu_item_t, &native_menu_item_list_t::menu_items>(list); }
+void native_menu_item_list_release(native_menu_item_list_t* list) { nativeapi::capi::ReleaseHandleList<native_menu_item_list_t, native_menu_item_t, &native_menu_item_list_t::menu_items>(list); }
 
 native_listener_id_t native_menu_item_add_listener(native_menu_item_t menu_item, native_menu_event_callback_t callback, void* user_data, native_release_user_data_t release_user_data) {
   auto holder = nativeapi::capi::UserData::Make(user_data, release_user_data);
-  if (!callback) {
-    return 0;
-  }
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return static_cast<native_listener_id_t>(self->AddListener<nativeapi::MenuEvent>(
-        [callback, holder](const nativeapi::MenuEvent& event) {
-          if (holder->revoked()) return;
-          native_menu_event_t c_event = {};
-          struct EventGuard {
-            native_menu_event_t* value;
-            ~EventGuard() { free_c_menu_event(value); }
-          } guard{&c_event};
-          if (!to_c_menu_event(event, &c_event)) {
-            return;
-          }
-          callback(&c_event, holder->get());
-        }));
-  } catch (...) {
-    return 0;
-  }
+  return self ? nativeapi::capi::AddSyncListener<nativeapi::MenuEvent, native_menu_event_t, to_c_menu_event, free_c_menu_event>(*self, callback, std::move(holder)) : 0;
 }
 
 native_listener_id_t native_menu_item_add_listener_async(native_menu_item_t menu_item, native_menu_event_callback_t_async callback, void* user_data, native_release_user_data_t release_user_data) {
   auto holder = nativeapi::capi::UserData::Make(user_data, release_user_data);
-  if (!callback) return 0;
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    return 0;
-  }
-  try {
-    auto registration = std::make_shared<nativeapi::capi::EventDeliveryRegistration>(holder);
-    return static_cast<native_listener_id_t>(nativeapi::detail::EventListenerDispatch::AddListener<nativeapi::MenuEvent>(*self,
-        [callback, registration](const nativeapi::MenuEvent& event) {
-          if (registration->context->holder->revoked()) return;
-          std::shared_ptr<nativeapi::EventRequest> request;
-          auto vote = request && request->IsCancelable() ? request->Defer() : nullptr;
-          native_event_delivery_t delivery = 0;
-          try {
-            auto payload = std::shared_ptr<native_menu_event_t>(new native_menu_event_t{}, [](native_menu_event_t* value) { free_c_menu_event(value); delete value; });
-            if (!to_c_menu_event(event, payload.get())) { if (request) request->Cancel(); return; }
-            auto* event_pointer = payload.get();
-            auto lease = std::make_shared<nativeapi::capi::EventDelivery>(registration->context, std::move(payload), std::move(vote));
-            delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-            callback(event_pointer, delivery, registration->context->holder->get());
-          } catch (...) {
-            if (request) request->Cancel();
-            if (delivery) native_event_delivery_complete(delivery, false);
-          }
-        }, registration->context->active));
-  } catch (...) {
-    return 0;
-  }
+  return self ? nativeapi::capi::AddAsyncListener<nativeapi::MenuEvent, native_menu_event_t, to_c_menu_event, free_c_menu_event>(*self, callback, std::move(holder), [](const nativeapi::MenuEvent&) -> std::shared_ptr<nativeapi::EventRequest> { return nullptr; }) : 0;
 }
 
 bool native_menu_item_remove_listener(native_menu_item_t menu_item, native_listener_id_t listener_id) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(menu_item);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->RemoveListener(static_cast<size_t>(listener_id));
-  } catch (...) {
-    return false;
-  }
+  return self ? nativeapi::capi::RemoveListener(*self, listener_id) : false;
 }
 
 native_menu_t native_menu_create(void) {
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(
-        std::make_shared<nativeapi::Menu>());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_create: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_create: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::Call<native_menu_t>("native_menu_create", 0, [&]() -> native_menu_t { return nativeapi::capi::Insert(std::make_shared<nativeapi::Menu>()); });
 }
 
 native_menu_t native_menu_create_with_native_menu(void* native_menu) {
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(
-        std::make_shared<nativeapi::Menu>(native_menu));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_create_with_native_menu: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_create_with_native_menu: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::Call<native_menu_t>("native_menu_create_with_native_menu", 0, [&]() -> native_menu_t { return nativeapi::capi::Insert(std::make_shared<nativeapi::Menu>(native_menu)); });
 }
 
 native_menu_id_t native_menu_get_id(native_menu_t menu) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(menu);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetId();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_get_id: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_get_id: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Menu, native_menu_id_t>(menu, "native_menu_get_id", 0, [&](const auto& self) -> native_menu_id_t { return self->GetId(); });
 }
 
 bool native_menu_set_backend(native_menu_t menu, native_menu_backend_t backend) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(menu);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->SetBackend(to_cpp_menu_backend(backend));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_set_backend: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_set_backend: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Menu, bool>(menu, "native_menu_set_backend", false, [&](const auto& self) -> bool { return self->SetBackend(to_cpp_menu_backend(backend)); });
 }
 
 native_menu_backend_t native_menu_get_backend(native_menu_t menu) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(menu);
-  if (!self) {
-    return (native_menu_backend_t)NATIVE_MENU_BACKEND_NATIVE;
-  }
-  try {
-    return to_c_menu_backend(self->GetBackend());
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_get_backend: unexpected exception: " << e.what());
-    return (native_menu_backend_t)NATIVE_MENU_BACKEND_NATIVE;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_get_backend: unexpected exception");
-    return (native_menu_backend_t)NATIVE_MENU_BACKEND_NATIVE;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Menu, native_menu_backend_t>(menu, "native_menu_get_backend", static_cast<native_menu_backend_t>(NATIVE_MENU_BACKEND_NATIVE), [&](const auto& self) -> native_menu_backend_t { return to_c_menu_backend(self->GetBackend()); });
 }
 
 bool native_menu_is_backend_supported(native_menu_backend_t backend) {
-  try {
-    return nativeapi::Menu::IsBackendSupported(to_cpp_menu_backend(backend));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_is_backend_supported: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_is_backend_supported: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::Call<bool>("native_menu_is_backend_supported", false, [&]() -> bool { return nativeapi::Menu::IsBackendSupported(to_cpp_menu_backend(backend)); });
 }
 
 void native_menu_add_item(native_menu_t menu, native_menu_item_t item) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(menu);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::Menu>(menu, "native_menu_add_item", [&](const auto& self) {
     auto item_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(item);
     self->AddItem(item_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_add_item: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_add_item: unexpected exception");
-    return;
-  }
+  });
 }
 
 void native_menu_insert_item(native_menu_t menu, unsigned long index, native_menu_item_t item) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(menu);
-  if (!self) {
-    return;
-  }
-  try {
+  nativeapi::capi::WithHandleVoid<nativeapi::Menu>(menu, "native_menu_insert_item", [&](const auto& self) {
     auto item_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(item);
     self->InsertItem(index, item_cpp);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_insert_item: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_insert_item: unexpected exception");
-    return;
-  }
+  });
 }
 
 bool native_menu_remove_item(native_menu_t menu, native_menu_item_t item) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(menu);
-  if (!self) {
-    return false;
-  }
-  try {
+  return nativeapi::capi::WithHandle<nativeapi::Menu, bool>(menu, "native_menu_remove_item", false, [&](const auto& self) -> bool {
     auto item_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::MenuItem>(item);
     return self->RemoveItem(item_cpp);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_remove_item: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_remove_item: unexpected exception");
-    return false;
-  }
+  });
 }
 
 bool native_menu_remove_item_by_id(native_menu_t menu, native_menu_item_id_t item_id) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(menu);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->RemoveItemById(item_id);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_remove_item_by_id: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_remove_item_by_id: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Menu, bool>(menu, "native_menu_remove_item_by_id", false, [&](const auto& self) -> bool { return self->RemoveItemById(item_id); });
 }
 
 bool native_menu_remove_item_at(native_menu_t menu, unsigned long index) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(menu);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->RemoveItemAt(index);
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_remove_item_at: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_remove_item_at: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Menu, bool>(menu, "native_menu_remove_item_at", false, [&](const auto& self) -> bool { return self->RemoveItemAt(index); });
 }
 
 void native_menu_clear(native_menu_t menu) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(menu);
-  if (!self) {
-    return;
-  }
-  try {
-    self->Clear();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_clear: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_clear: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Menu>(menu, "native_menu_clear", [&](const auto& self) { self->Clear(); });
 }
 
 void native_menu_add_separator(native_menu_t menu) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(menu);
-  if (!self) {
-    return;
-  }
-  try {
-    self->AddSeparator();
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_add_separator: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_add_separator: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Menu>(menu, "native_menu_add_separator", [&](const auto& self) { self->AddSeparator(); });
 }
 
 void native_menu_insert_separator(native_menu_t menu, unsigned long index) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(menu);
-  if (!self) {
-    return;
-  }
-  try {
-    self->InsertSeparator(index);
-    return;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_insert_separator: unexpected exception: " << e.what());
-    return;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_insert_separator: unexpected exception");
-    return;
-  }
+  nativeapi::capi::WithHandleVoid<nativeapi::Menu>(menu, "native_menu_insert_separator", [&](const auto& self) { self->InsertSeparator(index); });
 }
 
 unsigned long native_menu_get_item_count(native_menu_t menu) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(menu);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return self->GetItemCount();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_get_item_count: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_get_item_count: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Menu, unsigned long>(menu, "native_menu_get_item_count", 0, [&](const auto& self) -> unsigned long { return self->GetItemCount(); });
 }
 
 native_menu_item_t native_menu_get_item_at(native_menu_t menu, unsigned long index) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(menu);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(self->GetItemAt(index));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_get_item_at: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_get_item_at: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Menu, native_menu_item_t>(menu, "native_menu_get_item_at", 0, [&](const auto& self) -> native_menu_item_t { return nativeapi::capi::Insert(self->GetItemAt(index)); });
 }
 
 native_menu_item_t native_menu_get_item_by_id(native_menu_t menu, native_menu_item_id_t item_id) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(menu);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return nativeapi::HandleTable::GetInstance().Insert(self->GetItemById(item_id));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_get_item_by_id: unexpected exception: " << e.what());
-    return 0;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_get_item_by_id: unexpected exception");
-    return 0;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Menu, native_menu_item_t>(menu, "native_menu_get_item_by_id", 0, [&](const auto& self) -> native_menu_item_t { return nativeapi::capi::Insert(self->GetItemById(item_id)); });
 }
 
 native_menu_item_list_t native_menu_get_all_items(native_menu_t menu) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(menu);
-  if (!self) {
-    native_menu_item_list_t empty = {};
-    return empty;
-  }
-  try {
-    const auto items = self->GetAllItems();
-    native_menu_item_list_t list = {};
-    if (items.empty()) {
-      return list;
-    }
-    list.menu_items = new (std::nothrow) native_menu_item_t[items.size()]();
-    if (!list.menu_items) {
-      return list;
-    }
-    size_t inserted = 0;
-    try {
-      for (size_t i = 0; i < items.size(); ++i) {
-        list.menu_items[i] = nativeapi::HandleTable::GetInstance().Insert(items[i]);
-        ++inserted;
-      }
-    } catch (...) {
-      for (size_t i = 0; i < inserted; ++i) {
-        nativeapi::HandleTable::GetInstance().Release(list.menu_items[i]);
-      }
-      delete[] list.menu_items;
-      list.menu_items = nullptr;
-      list.count = 0;
-      throw;
-    }
-    list.count = static_cast<long>(items.size());
-    return list;
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_get_all_items: unexpected exception: " << e.what());
-    native_menu_item_list_t empty = {};
-    return empty;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_get_all_items: unexpected exception");
-    native_menu_item_list_t empty = {};
-    return empty;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Menu, native_menu_item_list_t>(menu, "native_menu_get_all_items", native_menu_item_list_t{}, [&](const auto& self) -> native_menu_item_list_t { return nativeapi::capi::MakeSharedHandleList<native_menu_item_list_t, native_menu_item_t, &native_menu_item_list_t::menu_items>(self->GetAllItems()); });
 }
 
 bool native_menu_open(native_menu_t menu, native_positioning_strategy_t strategy, native_placement_t placement) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(menu);
-  if (!self) {
-    return false;
-  }
-  try {
+  return nativeapi::capi::WithHandle<nativeapi::Menu, bool>(menu, "native_menu_open", false, [&](const auto& self) -> bool {
     auto strategy_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::PositioningStrategy>(strategy);
     if (!strategy_cpp) {
       return false;
     }
     return self->Open(*strategy_cpp, to_cpp_placement(placement));
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_open: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_open: unexpected exception");
-    return false;
-  }
+  });
 }
 
 bool native_menu_close(native_menu_t menu) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(menu);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->Close();
-  } catch (const std::exception& e) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_close: unexpected exception: " << e.what());
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_ERROR("CApi", "native_menu_close: unexpected exception");
-    return false;
-  }
+  return nativeapi::capi::WithHandle<nativeapi::Menu, bool>(menu, "native_menu_close", false, [&](const auto& self) -> bool { return self->Close(); });
 }
 
-void* native_menu_get_native_object(native_menu_t menu) {
-  auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(menu);
-  if (!self) {
-    return nullptr;
-  }
-  return self->GetNativeObject();
-}
-
-void native_menu_free(native_menu_t menu) {
-  // The table invalidates the handle itself, so releasing an unknown or
-  // already-released one is a no-op rather than a double free.
-  nativeapi::HandleTable::GetInstance().Release(menu);
-}
+void* native_menu_get_native_object(native_menu_t menu) { return nativeapi::capi::GetNativeObject<nativeapi::Menu>(menu); }
+void native_menu_free(native_menu_t menu) { nativeapi::capi::Release(menu); }
 
 native_listener_id_t native_menu_add_listener(native_menu_t menu, native_menu_event_callback_t callback, void* user_data, native_release_user_data_t release_user_data) {
   auto holder = nativeapi::capi::UserData::Make(user_data, release_user_data);
-  if (!callback) {
-    return 0;
-  }
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(menu);
-  if (!self) {
-    return 0;
-  }
-  try {
-    return static_cast<native_listener_id_t>(self->AddListener<nativeapi::MenuEvent>(
-        [callback, holder](const nativeapi::MenuEvent& event) {
-          if (holder->revoked()) return;
-          native_menu_event_t c_event = {};
-          struct EventGuard {
-            native_menu_event_t* value;
-            ~EventGuard() { free_c_menu_event(value); }
-          } guard{&c_event};
-          if (!to_c_menu_event(event, &c_event)) {
-            return;
-          }
-          callback(&c_event, holder->get());
-        }));
-  } catch (...) {
-    return 0;
-  }
+  return self ? nativeapi::capi::AddSyncListener<nativeapi::MenuEvent, native_menu_event_t, to_c_menu_event, free_c_menu_event>(*self, callback, std::move(holder)) : 0;
 }
 
 native_listener_id_t native_menu_add_listener_async(native_menu_t menu, native_menu_event_callback_t_async callback, void* user_data, native_release_user_data_t release_user_data) {
   auto holder = nativeapi::capi::UserData::Make(user_data, release_user_data);
-  if (!callback) return 0;
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(menu);
-  if (!self) {
-    return 0;
-  }
-  try {
-    auto registration = std::make_shared<nativeapi::capi::EventDeliveryRegistration>(holder);
-    return static_cast<native_listener_id_t>(nativeapi::detail::EventListenerDispatch::AddListener<nativeapi::MenuEvent>(*self,
-        [callback, registration](const nativeapi::MenuEvent& event) {
-          if (registration->context->holder->revoked()) return;
-          std::shared_ptr<nativeapi::EventRequest> request;
-          auto vote = request && request->IsCancelable() ? request->Defer() : nullptr;
-          native_event_delivery_t delivery = 0;
-          try {
-            auto payload = std::shared_ptr<native_menu_event_t>(new native_menu_event_t{}, [](native_menu_event_t* value) { free_c_menu_event(value); delete value; });
-            if (!to_c_menu_event(event, payload.get())) { if (request) request->Cancel(); return; }
-            auto* event_pointer = payload.get();
-            auto lease = std::make_shared<nativeapi::capi::EventDelivery>(registration->context, std::move(payload), std::move(vote));
-            delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-            callback(event_pointer, delivery, registration->context->holder->get());
-          } catch (...) {
-            if (request) request->Cancel();
-            if (delivery) native_event_delivery_complete(delivery, false);
-          }
-        }, registration->context->active));
-  } catch (...) {
-    return 0;
-  }
+  return self ? nativeapi::capi::AddAsyncListener<nativeapi::MenuEvent, native_menu_event_t, to_c_menu_event, free_c_menu_event>(*self, callback, std::move(holder), [](const nativeapi::MenuEvent&) -> std::shared_ptr<nativeapi::EventRequest> { return nullptr; }) : 0;
 }
 
 bool native_menu_remove_listener(native_menu_t menu, native_listener_id_t listener_id) {
   auto self = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Menu>(menu);
-  if (!self) {
-    return false;
-  }
-  try {
-    return self->RemoveListener(static_cast<size_t>(listener_id));
-  } catch (...) {
-    return false;
-  }
+  return self ? nativeapi::capi::RemoveListener(*self, listener_id) : false;
 }
 
 bool to_c_menu_event(const nativeapi::MenuEvent& event, native_menu_event_t* out) {

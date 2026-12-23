@@ -5,6 +5,7 @@
 
 namespace nativeapi {
 namespace {
+
 // GTK globs are case-sensitive; ".txt" must still match "README.TXT".
 std::string CaseInsensitiveGlob(const std::string& extension) {
   if (extension == "*") return "*";
@@ -21,6 +22,7 @@ std::string CaseInsensitiveGlob(const std::string& extension) {
   }
   return glob;
 }
+
 GtkWindow* ParentToplevel(const std::shared_ptr<Window>& parent) {
   auto* widget = parent ? static_cast<GtkWidget*>(parent->GetNativeObject()) : nullptr;
   if (!widget || !GTK_IS_WIDGET(widget)) return nullptr;
@@ -33,12 +35,50 @@ GtkWindow* ParentToplevel(const std::shared_ptr<Window>& parent) {
 #endif
 }
 
+const char* DialogTitleForMode(FileDialogMode mode) {
+  switch (mode) {
+    case FileDialogMode::OpenFiles:
+      return "Open Files";
+    case FileDialogMode::SaveFile:
+      return "Save File";
+    case FileDialogMode::SelectFolder:
+      return "Select Folder";
+    case FileDialogMode::SelectFolders:
+      return "Select Folders";
+    case FileDialogMode::OpenFile:
+    default:
+      return "Open File";
+  }
+}
+
+std::string ResolveSaveName(const std::string& suggested_name,
+                            const std::vector<std::string>& extensions) {
+  std::string name = suggested_name;
+  // Mirror IFileDialog::SetDefaultExtension: a bare name gets the first type.
+  if (!extensions.empty() && extensions.front() != "*" && name.find('.') == std::string::npos) {
+    name = (name.empty() ? "Untitled" : name) + extensions.front();
+  }
+  return name;
+}
+
+GtkFileFilter* BuildFileFilter(const std::vector<std::string>& extensions) {
+  GtkFileFilter* filter = gtk_file_filter_new();
+  std::string label;
+  for (const auto& ext : extensions) {
+    gtk_file_filter_add_pattern(filter, CaseInsensitiveGlob(ext).c_str());
+    label += (label.empty() ? "" : ", ") + (ext == "*" ? std::string("*") : "*" + ext);
+  }
+  gtk_file_filter_set_name(filter, label.c_str());
+  return filter;
+}
+
 #if !NATIVEAPI_GTK4
 struct Session {
   GMainLoop* loop = nullptr;
   gint response = GTK_RESPONSE_NONE;
   bool done = false;
 };
+
 void OnResponse(GtkNativeDialog*, gint response, gpointer data) {
   auto* session = static_cast<Session*>(data);
   session->response = response;
@@ -46,6 +86,7 @@ void OnResponse(GtkNativeDialog*, gint response, gpointer data) {
   g_main_loop_quit(session->loop);
 }
 #endif
+
 }  // namespace
 
 bool FileDialog::IsSupported() { return true; }
@@ -53,10 +94,8 @@ bool FileDialog::IsModeSupported(FileDialogMode mode) {
   return mode >= FileDialogMode::OpenFile && mode <= FileDialogMode::SelectFolders;
 }
 FileDialog::Impl::~Impl() = default;
-
 bool FileDialog::Impl::Close() { return open && cancel && cancel(); }
 
-#if NATIVEAPI_GTK4
 bool FileDialog::Impl::Open() {
   if (!gdk_display_get_default() && !linux_gtk::InitCheck()) {
     NATIVEAPI_LOG_ERROR("FileDialog", "Cannot open a GTK display");
@@ -64,45 +103,31 @@ bool FileDialog::Impl::Open() {
     result = FileDialogResult::Failed;
     return false;
   }
-  if (parent && !ParentToplevel(parent)) {
+  GtkWindow* owner = ParentToplevel(parent);
+  if (parent && !owner) {
     error = "Invalid picker parent";
     result = FileDialogResult::Failed;
     return false;
   }
 
-  GtkWindow* owner = ParentToplevel(parent);
-  GtkFileDialog* dialog = gtk_file_dialog_new();
-  gtk_file_dialog_set_modal(dialog, TRUE);
-
   const bool is_folder_mode =
       mode == FileDialogMode::SelectFolder || mode == FileDialogMode::SelectFolders;
-  const char* title = mode == FileDialogMode::OpenFiles ? "Open Files" : "Open File";
-  if (mode == FileDialogMode::SaveFile) {
-    title = "Save File";
-  } else if (mode == FileDialogMode::SelectFolder) {
-    title = "Select Folder";
-  } else if (mode == FileDialogMode::SelectFolders) {
-    title = "Select Folders";
-  }
+  const char* title = DialogTitleForMode(mode);
+  GMainContext* context = g_main_context_default();
+
+#if NATIVEAPI_GTK4
+  GtkFileDialog* dialog = gtk_file_dialog_new();
+  gtk_file_dialog_set_modal(dialog, TRUE);
   gtk_file_dialog_set_title(dialog, title);
   if (!prompt.empty()) gtk_file_dialog_set_accept_label(dialog, prompt.c_str());
 
   if (mode == FileDialogMode::SaveFile) {
-    std::string name = suggested_name;
-    // Mirror IFileDialog::SetDefaultExtension: a bare name gets the first type.
-    if (!extensions.empty() && extensions.front() != "*" && name.find('.') == std::string::npos)
-      name = (name.empty() ? "Untitled" : name) + extensions.front();
+    const std::string name = ResolveSaveName(suggested_name, extensions);
     if (!name.empty()) gtk_file_dialog_set_initial_name(dialog, name.c_str());
   }
 
   if (!extensions.empty() && !is_folder_mode) {
-    GtkFileFilter* filter = gtk_file_filter_new();
-    std::string label;
-    for (const auto& ext : extensions) {
-      gtk_file_filter_add_pattern(filter, CaseInsensitiveGlob(ext).c_str());
-      label += (label.empty() ? "" : ", ") + (ext == "*" ? std::string("*") : "*" + ext);
-    }
-    gtk_file_filter_set_name(filter, label.c_str());
+    GtkFileFilter* filter = BuildFileFilter(extensions);
     GListStore* filters = g_list_store_new(GTK_TYPE_FILE_FILTER);
     g_list_store_append(filters, filter);
     gtk_file_dialog_set_filters(dialog, G_LIST_MODEL(filters));
@@ -172,7 +197,6 @@ bool FileDialog::Impl::Open() {
     g_main_loop_quit(s->loop);
   };
 
-  GMainContext* context = g_main_context_default();
   open = true;
   cancel = [&session, context] {
     if (!g_main_context_is_owner(context) || session.done) return false;
@@ -208,45 +232,21 @@ bool FileDialog::Impl::Open() {
     return false;
   }
   paths = std::move(session.paths);
-  result = paths.empty() ? FileDialogResult::Cancelled : FileDialogResult::Accepted;
-  return true;
-}
 #else
-// GtkFileChooserNative goes through xdg-desktop-portal when GTK picks it
-// (Flatpak, GTK_USE_PORTAL=1) and exports the parent's Wayland/X11 handle for
-// it; otherwise it shows an in-process GtkFileChooserDialog transient for the
-// parent toplevel.
-bool FileDialog::Impl::Open() {
-  if (!gdk_display_get_default() && !gtk_init_check(nullptr, nullptr)) {
-    NATIVEAPI_LOG_ERROR("FileDialog", "Cannot open a GTK display");
-    error = "Cannot open a GTK display";
-    result = FileDialogResult::Failed;
-    return false;
-  }
-  if (parent && !ParentToplevel(parent)) {
-    error = "Invalid picker parent";
-    result = FileDialogResult::Failed;
-    return false;
-  }
-  const bool is_folder_mode =
-      mode == FileDialogMode::SelectFolder || mode == FileDialogMode::SelectFolders;
   const bool is_multi_mode =
       mode == FileDialogMode::OpenFiles || mode == FileDialogMode::SelectFolders;
   GtkFileChooserAction action = GTK_FILE_CHOOSER_ACTION_OPEN;
   const char* accept = "_Open";
-  const char* title = mode == FileDialogMode::OpenFiles ? "Open Files" : "Open File";
   if (mode == FileDialogMode::SaveFile) {
     action = GTK_FILE_CHOOSER_ACTION_SAVE;
     accept = "_Save";
-    title = "Save File";
   } else if (is_folder_mode) {
     action = GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER;
     accept = "_Select";
-    title = mode == FileDialogMode::SelectFolders ? "Select Folders" : "Select Folder";
   }
-  GtkWindow* owner = ParentToplevel(parent);
   const char* accept_label = prompt.empty() ? accept : prompt.c_str();
-  GtkFileChooserNative* dialog = gtk_file_chooser_native_new(title, owner, action, accept_label, "_Cancel");
+  GtkFileChooserNative* dialog =
+      gtk_file_chooser_native_new(title, owner, action, accept_label, "_Cancel");
   auto* chooser = GTK_FILE_CHOOSER(dialog);
   gtk_native_dialog_set_modal(GTK_NATIVE_DIALOG(dialog), TRUE);
   gtk_file_chooser_set_local_only(chooser, TRUE);
@@ -256,31 +256,19 @@ bool FileDialog::Impl::Open() {
   }
   if (mode == FileDialogMode::SaveFile) {
     gtk_file_chooser_set_do_overwrite_confirmation(chooser, TRUE);
-    std::string name = suggested_name;
-    // Mirror IFileDialog::SetDefaultExtension: a bare name gets the first type.
-    if (!extensions.empty() && extensions.front() != "*" && name.find('.') == std::string::npos)
-      name = (name.empty() ? "Untitled" : name) + extensions.front();
+    const std::string name = ResolveSaveName(suggested_name, extensions);
     if (!name.empty()) gtk_file_chooser_set_current_name(chooser, name.c_str());
   }
   if (!extensions.empty() && !is_folder_mode) {
-    GtkFileFilter* filter = gtk_file_filter_new();
-    std::string label;
-    for (const auto& ext : extensions) {
-      gtk_file_filter_add_pattern(filter, CaseInsensitiveGlob(ext).c_str());
-      label += (label.empty() ? "" : ", ") + (ext == "*" ? std::string("*") : "*" + ext);
-    }
-    gtk_file_filter_set_name(filter, label.c_str());
-    gtk_file_chooser_add_filter(chooser, filter);  // takes the floating ref
+    gtk_file_chooser_add_filter(chooser, BuildFileFilter(extensions));
   }
 
   Session session;
   session.loop = g_main_loop_new(nullptr, FALSE);
   const gulong handler = g_signal_connect(dialog, "response", G_CALLBACK(OnResponse), &session);
-  GMainContext* context = g_main_context_default();
   open = true;
   cancel = [dialog, &session, context] {
     if (!g_main_context_is_owner(context) || session.done) return false;
-    // hide aborts the interaction without emitting "response".
     gtk_native_dialog_hide(GTK_NATIVE_DIALOG(dialog));
     session.response = GTK_RESPONSE_CANCEL;
     session.done = true;
@@ -288,8 +276,6 @@ bool FileDialog::Impl::Open() {
     return true;
   };
   gtk_native_dialog_show(GTK_NATIVE_DIALOG(dialog));
-  // Nested loop like gtk_native_dialog_run, but Close() can end it without a
-  // response (run would keep waiting for one).
   if (!session.done) g_main_loop_run(session.loop);
   cancel = {};
   open = false;
@@ -309,8 +295,10 @@ bool FileDialog::Impl::Open() {
   gtk_native_dialog_destroy(GTK_NATIVE_DIALOG(dialog));
   g_object_unref(dialog);
   g_main_loop_unref(session.loop);
+#endif
+
   result = paths.empty() ? FileDialogResult::Cancelled : FileDialogResult::Accepted;
   return true;
 }
-#endif
+
 }  // namespace nativeapi

@@ -38,9 +38,6 @@ Window::Window(void* token) : pimpl_(std::make_unique<Impl>(token)) {}
 Window::~Window() {
   ShutdownEmitter();
 }
-WindowNumber Window::GetNativeNumber() const {
-  return 0;
-}
 
 WindowId Window::GetId() const {
   return pimpl_->state_ ? pimpl_->state_->id : IdAllocator::kInvalidId;
@@ -215,36 +212,6 @@ void Window::Blur() {
 
 bool Window::IsFocused() const {
   return ohos::WindowBoolean(pimpl_->state_, "isFocused");
-}
-
-uint32_t Window::GetCurrentModifiers() const {
-  return 0;
-}
-
-bool Window::IsCapsLockOn() const {
-  return false;
-}
-
-void Window::StartModifierObservation() {}
-
-void Window::StopModifierObservation() {}
-
-WindowFocusId Window::SaveFocus() {
-  return IdAllocator::kInvalidId;
-}
-
-void Window::ClearFocus() {}
-
-bool Window::RestoreFocus(WindowFocusId /*focus_id*/) {
-  return false;
-}
-
-bool Window::DiscardSavedFocus(WindowFocusId /*focus_id*/) {
-  return false;
-}
-
-bool Window::IsTextComposing() const {
-  return false;
 }
 
 void Window::Show() {
@@ -525,22 +492,6 @@ bool Window::IsAlwaysOnTop() const {
   return Cached(pimpl_->state_, &ohos::WindowState::always_on_top);
 }
 
-bool Window::SetLevel(WindowLevel /*level*/) {
-  return false;
-}
-
-WindowLevel Window::GetLevel() const {
-  return WindowLevel::Normal;
-}
-
-void Window::SetAlwaysOnBottom(bool is_always_on_bottom) {
-  // not supported on OpenHarmony
-}
-
-bool Window::IsAlwaysOnBottom() const {
-  return false;
-}
-
 namespace {
 State ParentState(const State& state) {
   if (!state || !state->alive || state->primary)
@@ -670,14 +621,6 @@ bool Window::IsNonActivating() const {
   return Cached(pimpl_->state_, &ohos::WindowState::non_activating);
 }
 
-bool Window::SetLightDismiss(bool /*is_light_dismiss*/) {
-  return false;
-}
-
-bool Window::IsLightDismiss() const {
-  return false;
-}
-
 void Window::SetPosition(Point point) {
   auto state = pimpl_->state_;
   ohos::UseWindow(state, [&] {
@@ -723,12 +666,6 @@ std::string Window::GetTitle() const {
   std::string title;
   ohos::UseWindow(pimpl_->state_, [&] { title = pimpl_->state_->title; });
   return title;
-}
-
-bool Window::SetFrameless(bool /*is_frameless*/) { return false; }
-
-bool Window::IsFrameless() const {
-  return false;
 }
 
 void Window::SetTitleBarStyle(TitleBarStyle style) {
@@ -910,42 +847,6 @@ bool Window::HasShadow() const {
   return Cached(pimpl_->state_, &ohos::WindowState::shadow);
 }
 
-void Window::SetOpacity(float opacity) {
-  // SetOpacity not supported on OpenHarmony
-}
-
-float Window::GetOpacity() const {
-  return 1.0f;
-}
-
-bool Window::SetVisualEffect(VisualEffect effect) {
-  return effect == VisualEffect::None;
-}
-
-VisualEffect Window::GetVisualEffect() const {
-  return VisualEffect::None;
-}
-
-bool Window::IsVisualEffectSupported(VisualEffect effect) {
-  return effect == VisualEffect::None;
-}
-
-bool Window::SetBrightness(Brightness /*brightness*/) {
-  return false;
-}
-
-Brightness Window::GetBrightness() const {
-  return Brightness::System;
-}
-
-bool Window::IsBrightnessSupported() {
-  return false;
-}
-
-bool Window::IsStatusBarWindow() const {
-  return false;
-}
-
 void Window::SetBackgroundColor(const Color& color) {
   auto state = pimpl_->state_;
   ohos::UseWindow(state, [&] {
@@ -966,22 +867,6 @@ Color Window::GetBackgroundColor() const {
   Color result{};
   ohos::UseWindow(pimpl_->state_, [&] { result = pimpl_->state_->background; });
   return result;
-}
-
-void Window::SetVisibleOnAllWorkspaces(bool is_visible_on_all_workspaces) {
-  // SetVisibleOnAllWorkspaces not supported on OpenHarmony
-}
-
-bool Window::IsVisibleOnAllWorkspaces() const {
-  return false;
-}
-
-void Window::SetVisibleInTaskbar(bool is_visible_in_taskbar) {
-  // SetVisibleInTaskbar not supported on OpenHarmony
-}
-
-bool Window::IsVisibleInTaskbar() const {
-  return false;
 }
 
 bool Window::SetIgnoreMouseEvents(bool is_ignore_mouse_events, bool forward) {
@@ -1005,12 +890,6 @@ bool Window::IsIgnoreMouseEvents() const {
   WindowManager_WindowProperties p{};
   return ohos::ReadWindow(pimpl_->state_, p) && !p.touchable;
 }
-bool Window::IsMouseMoveForwardingEnabled() const {
-  return false;
-}
-bool Window::IsMouseMoveForwardingSupported() {
-  return false;
-}
 
 void Window::SetFocusable(bool is_focusable) {
   ohos::UseWindow(pimpl_->state_, [&] {
@@ -1026,26 +905,6 @@ void Window::SetFocusable(bool is_focusable) {
 
 bool Window::IsFocusable() const {
   return Property(pimpl_->state_, &WindowManager_WindowProperties::focusable);
-}
-
-bool Window::ShowSystemMenu(Point /*position*/) {
-  return false;
-}
-
-bool Window::IsSystemMenuSupported() {
-  return false;
-}
-
-bool Window::SetMaximizeButtonBounds(Rectangle) {
-  return false;
-}
-
-Rectangle Window::GetMaximizeButtonBounds() const {
-  return {0, 0, 0, 0};
-}
-
-bool Window::IsMaximizeButtonBoundsSupported() {
-  return false;
 }
 
 bool Window::PerformTitleBarDoubleClick() try {
@@ -1094,10 +953,6 @@ void Window::StartDragging() {
     if (!pimpl_->state_->destroying)
       ohos::CallWindow(pimpl_->state_, "startMoving");
   });
-}
-
-void Window::StartResizing(ResizeEdge edge) {
-  // StartResizing not supported on OpenHarmony
 }
 
 void* Window::GetNativeObjectInternal() const {
@@ -1220,28 +1075,6 @@ bool Window::IsShapeSupported() {
   return supported;
 }
 
-bool Window::SetInputShape(std::shared_ptr<WindowShape> shape) {
-  return false;
-}
-bool Window::IsInputShaped() const {
-  return false;
-}
-bool Window::IsInputShapeSupported() {
-  return false;
-}
-
-}  // namespace nativeapi
-
-namespace nativeapi {
-bool Window::SetTitleBarColors(const Color&, const Color&) {
-  return false;
-}
-bool Window::ResetTitleBarColors() {
-  return false;
-}
-}  // namespace nativeapi
-
-namespace nativeapi {
 bool Window::SetCustomShadow(std::shared_ptr<WindowShadow> shadow) {
   return ohos::SetWindowCustomShadow(pimpl_->state_, std::move(shadow));
 }
@@ -1249,22 +1082,29 @@ std::shared_ptr<WindowShadow> Window::GetCustomShadow() const {
   return ohos::WindowCustomShadow(pimpl_->state_);
 }
 
-// Optional desktop window capabilities.
-bool Window::SetMaximizedVertically(bool) { return false; }
-bool Window::IsMaximizedVertically() const { return false; }
-bool Window::IsVerticalMaximizeSupported() { return false; }
-bool Window::Dock(WindowDockSide, double) { return false; }
-bool Window::Undock() { return false; }
-WindowDockSide Window::GetDockSide() const { return WindowDockSide::None; }
-bool Window::IsDockingSupported() { return false; }
-bool Window::AnimateBounds(Rectangle) { return false; }
-bool Window::IsBoundsAnimationSupported() { return false; }
-bool Window::SetVisibleOnFullScreen(bool) { return false; }
-bool Window::IsVisibleOnFullScreen() const { return false; }
-bool Window::IsVisibleOnFullScreenSupported() { return false; }
-bool Window::GrabKeyboard() { return false; }
-bool Window::UngrabKeyboard() { return false; }
-bool Window::IsKeyboardGrabbed() const { return false; }
-bool Window::IsKeyboardGrabSupported() { return false; }
+#define NATIVEAPI_WINDOW_CUSTOM_OCCLUSION
+#define NATIVEAPI_WINDOW_CUSTOM_MAXIMIZE
+#define NATIVEAPI_WINDOW_CUSTOM_CONTENT_BOUNDS
+#define NATIVEAPI_WINDOW_CUSTOM_FRAME_INSETS
+#define NATIVEAPI_WINDOW_CUSTOM_MIN_SIZE
+#define NATIVEAPI_WINDOW_CUSTOM_MAX_SIZE
+#define NATIVEAPI_WINDOW_CUSTOM_WINDOW_FLAGS
+#define NATIVEAPI_WINDOW_CUSTOM_FULLSCREENABLE
+#define NATIVEAPI_WINDOW_CUSTOM_PARENT
+#define NATIVEAPI_WINDOW_CUSTOM_ASPECT_RATIO
+#define NATIVEAPI_WINDOW_CUSTOM_NON_ACTIVATING
+#define NATIVEAPI_WINDOW_CUSTOM_TITLE_BAR_STYLE
+#define NATIVEAPI_WINDOW_CUSTOM_CONTENT_UNDER_TITLE_BAR
+#define NATIVEAPI_WINDOW_CUSTOM_CONTENT_PROTECTION
+#define NATIVEAPI_WINDOW_CUSTOM_CORNER_PREFERENCE
+#define NATIVEAPI_WINDOW_CUSTOM_SHADOW
+#define NATIVEAPI_WINDOW_CUSTOM_BACKGROUND_COLOR
+#define NATIVEAPI_WINDOW_CUSTOM_IGNORE_MOUSE_EVENTS
+#define NATIVEAPI_WINDOW_CUSTOM_FOCUSABLE
+#define NATIVEAPI_WINDOW_CUSTOM_TITLE_BAR_DOUBLE_CLICK
+#define NATIVEAPI_WINDOW_CUSTOM_START_DRAGGING
+#define NATIVEAPI_WINDOW_CUSTOM_SHAPE
+#define NATIVEAPI_WINDOW_CUSTOM_CUSTOM_SHADOW
+#include "../shared/stubs/window_desktop_noop.inl"
 
 }  // namespace nativeapi
