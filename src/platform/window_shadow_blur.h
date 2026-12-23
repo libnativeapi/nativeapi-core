@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <vector>
 
 namespace nativeapi::window_shadow {
@@ -12,6 +13,19 @@ inline void Blur(std::vector<unsigned char>& pixels, int width, int height, int 
   auto* data = pixels.data();
   auto* scratch = temp.data();
   const int diameter = radius * 2 + 1;
+  // Exact 32-bit fixed-point reciprocal: for all 0 <= sum <= 255 * diameter
+  // and 1 <= diameter <= 4000, ((uint64_t)sum * recip) >> 32 == sum / diameter.
+  const bool use_recip = diameter <= 4000;
+  const uint64_t recip =
+      use_recip ? ((uint64_t{1} << 32) + static_cast<uint64_t>(diameter) - 1u) /
+                      static_cast<uint64_t>(diameter)
+                : 0u;
+  auto divide = [use_recip, recip, diameter](int value) -> unsigned char {
+    if (use_recip) {
+      return static_cast<unsigned char>((static_cast<uint64_t>(value) * recip) >> 32);
+    }
+    return static_cast<unsigned char>(value / diameter);
+  };
   for (int pass = 0; pass < 3; ++pass) {
     for (int y = 0; y < height; ++y) {
       const auto* row = data + y * width;
@@ -20,7 +34,7 @@ inline void Blur(std::vector<unsigned char>& pixels, int width, int height, int 
       for (int x = 0; x < width + radius; ++x) {
         if (x < width) sum += row[x];
         if (x >= diameter) sum -= row[x - diameter];
-        if (x >= radius) out[x - radius] = sum / diameter;
+        if (x >= radius) out[x - radius] = divide(sum);
       }
     }
     // Traverse rows in both passes. Walking a whole column per pixel stream
@@ -39,7 +53,7 @@ inline void Blur(std::vector<unsigned char>& pixels, int width, int height, int 
       }
       if (y >= radius) {
         auto* out = data + (y - radius) * width;
-        for (int x = 0; x < width; ++x) out[x] = sum[x] / diameter;
+        for (int x = 0; x < width; ++x) out[x] = divide(sum[x]);
       }
     }
   }
@@ -109,9 +123,14 @@ inline std::vector<uint32_t> Render(int content_width,
   }
   if (Radius(options, scale) > 0)
     Blur(alpha, width, height, Radius(options, scale));
+  uint32_t lut[256];
+  const Color color = options.GetColor();
+  for (unsigned int mask = 0; mask < 256; ++mask) {
+    lut[mask] = Pixel(static_cast<unsigned char>(mask), color);
+  }
   std::vector<uint32_t> result(alpha.size());
   for (size_t i = 0; i < alpha.size(); ++i)
-    result[i] = Pixel(alpha[i], options.GetColor());
+    result[i] = lut[alpha[i]];
   return result;
 }
 }  // namespace nativeapi::window_shadow

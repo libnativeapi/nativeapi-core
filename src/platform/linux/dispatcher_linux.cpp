@@ -3,16 +3,44 @@
 
 #include <glib.h>
 
+#include <deque>
+#include <mutex>
+
 namespace nativeapi {
 namespace dispatcher_platform {
 
 namespace {
 
-gboolean InvokeDispatchedWork(gpointer data) {
-  auto* work = static_cast<std::function<void()>*>(data);
-  if (work) {
-    (*work)();
-    delete work;
+struct MainThreadQueue {
+  std::mutex mutex;
+  std::deque<std::function<void()>> tasks;
+  bool wake_pending = false;
+};
+
+MainThreadQueue& Queue() {
+  // Heap-allocated so background posts during shutdown cannot race static teardown.
+  static auto* queue = new MainThreadQueue();
+  return *queue;
+}
+
+gboolean DrainMainThreadQueue(gpointer) {
+  std::deque<std::function<void()>> batch;
+  {
+    auto& q = Queue();
+    std::lock_guard<std::mutex> lock(q.mutex);
+    batch.swap(q.tasks);
+    q.wake_pending = false;
+  }
+
+  for (auto& work : batch) {
+    if (!work) {
+      continue;
+    }
+    try {
+      work();
+    } catch (...) {
+      // Never unwind C++ exceptions across GLib C callback boundaries.
+    }
   }
   return G_SOURCE_REMOVE;
 }
@@ -36,24 +64,60 @@ bool PlatformRunOnMainThread(std::function<void()> fn) {
     return true;
   }
 
-  // g_idle_add() is thread-safe and attaches the source to the default main
-  // context, which is the context the GTK main loop runs on the main thread.
-  g_idle_add(InvokeDispatchedWork, new std::function<void()>(std::move(fn)));
+  bool should_schedule = false;
+  {
+    auto& q = Queue();
+    std::lock_guard<std::mutex> lock(q.mutex);
+    q.tasks.push_back(std::move(fn));
+    if (!q.wake_pending) {
+      q.wake_pending = true;
+      should_schedule = true;
+    }
+  }
+
+  if (should_schedule) {
+    // g_idle_add() is thread-safe and attaches the source to the default main
+    // context, waking any blocked g_main_context_iteration() on the main thread.
+    g_idle_add(DrainMainThreadQueue, nullptr);
+  }
   return true;
 }
 
 bool PlatformRunMainThreadLoopFor(int timeout_ms) {
   GMainContext* context = g_main_context_default();
-  const gint64 deadline = g_get_monotonic_time() + (gint64)timeout_ms * 1000;
-  do {
-    // may_block=FALSE so an empty queue does not stall for the whole budget.
+  if (timeout_ms <= 0) {
     while (g_main_context_iteration(context, FALSE)) {
     }
-    if (timeout_ms <= 0) {
-      break;
-    }
-    g_usleep(1000);
-  } while (g_get_monotonic_time() < deadline);
+    return true;
+  }
+
+  const gint64 deadline = g_get_monotonic_time() + static_cast<gint64>(timeout_ms) * 1000;
+  while (g_main_context_iteration(context, FALSE)) {
+  }
+
+  const gint64 now = g_get_monotonic_time();
+  if (now >= deadline) {
+    return true;
+  }
+
+  bool timed_out = false;
+  const guint remaining_ms = static_cast<guint>((deadline - now + 999) / 1000);
+  GSource* timer = g_timeout_source_new(remaining_ms);
+  g_source_set_callback(
+      timer,
+      [](gpointer data) -> gboolean {
+        *static_cast<bool*>(data) = true;
+        return G_SOURCE_REMOVE;
+      },
+      &timed_out, nullptr);
+  g_source_attach(timer, context);
+
+  while (!timed_out && g_get_monotonic_time() < deadline) {
+    g_main_context_iteration(context, TRUE);
+  }
+
+  g_source_destroy(timer);
+  g_source_unref(timer);
   return true;
 }
 

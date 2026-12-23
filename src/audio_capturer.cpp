@@ -1,6 +1,7 @@
 #include "audio_capturer_impl.h"
 
 #include <limits>
+#include <mutex>
 #include <thread>
 
 #include "foundation/base64.h"
@@ -57,6 +58,23 @@ void detail::AudioSession::Samples(const void* bytes, size_t length) {
 class AudioCapturer::Impl {
  public:
   std::shared_ptr<detail::AudioSession> session = std::make_shared<detail::AudioSession>();
+  std::mutex worker_mutex;
+  std::thread worker;
+
+  void JoinWorker() {
+    std::thread to_join;
+    {
+      std::lock_guard<std::mutex> lock(worker_mutex);
+      to_join.swap(worker);
+    }
+    if (to_join.joinable()) {
+      if (to_join.get_id() == std::this_thread::get_id()) {
+        to_join.detach();
+      } else {
+        to_join.join();
+      }
+    }
+  }
 };
 
 AudioCapturer::AudioCapturer() : pimpl_(std::make_unique<Impl>()) {
@@ -72,6 +90,7 @@ AudioCapturer::AudioCapturer() : pimpl_(std::make_unique<Impl>()) {
 AudioCapturer::~AudioCapturer() {
   ShutdownEmitter();
   Stop();
+  pimpl_->JoinWorker();
 }
 
 bool AudioCapturer::IsSupported() {
@@ -81,7 +100,12 @@ bool AudioCapturer::IsApplicationCaptureSupported() {
   return IsMainThreadDispatchSupported() && detail::AudioBackend().process;
 }
 bool AudioCapturer::IsOwnAudioExclusionSupported() {
+#if defined(__linux__) && !defined(__ANDROID__)
+  // Linux PipeWire backend never sets exclude_self; avoid triggering a pw-dump probe.
+  return false;
+#else
   return IsMainThreadDispatchSupported() && detail::AudioBackend().exclude_self;
+#endif
 }
 
 std::vector<std::shared_ptr<RunningApplication>> AudioCapturer::GetRunningApplications() try {
@@ -105,7 +129,9 @@ bool AudioCapturer::Start(size_t pid, bool exclude) {
     return false;
 #if !defined(__wasi__)
   try {
-    std::thread([session, pid, exclude] {
+    pimpl_->JoinWorker();
+    std::lock_guard<std::mutex> lock(pimpl_->worker_mutex);
+    pimpl_->worker = std::thread([session, pid, exclude] {
       std::string error;
       try {
         if (!session->Finished())
@@ -117,8 +143,14 @@ bool AudioCapturer::Start(size_t pid, bool exclude) {
         error.clear();
       else if (error.empty())
         error = "Audio stream ended unexpectedly";
-      RunOnMainThread([session, error = std::move(error)] { session->notify(error, true); });
-    }).detach();
+      if (!RunOnMainThread([session, error]() mutable {
+            session->notify(std::move(error), true);
+          })) {
+        if (!IsMainThreadDispatchSupported()) {
+          session->notify(std::move(error), true);
+        }
+      }
+    });
     return true;
   } catch (...) {
   }

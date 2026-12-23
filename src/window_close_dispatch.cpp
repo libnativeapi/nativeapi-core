@@ -1,6 +1,7 @@
 #include "window_close_dispatch.h"
 #include <algorithm>
 #include <exception>
+#include <thread>
 #include <unordered_map>
 #include "foundation/event_request_dispatch.h"
 #include "window_manager.h"
@@ -284,11 +285,22 @@ bool Window::Close() try {
     return false;
   void* native = GetNativeObject();
   const WindowId id = GetId();
+  if (!native || id == IdAllocator::kInvalidId)
+    return false;
+  {
+    auto& registry = detail::Registry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    auto entry = registry.items.find(id);
+    if (entry != registry.items.end()) {
+      if (auto state = entry->second.lock(); state && !state->IsAlive())
+        return false;
+    }
+  }
   auto result = std::make_shared<std::atomic<bool>>(true);
-  return DispatchWindowTask([native, id, result] {
-           *result = detail::RequestNativeWindowClose(native, id);
-         }) &&
-         result->load();
+  auto task = CreateGuardedCallback<>(std::function<void()>([native, id, result] {
+    *result = detail::RequestNativeWindowClose(native, id);
+  }));
+  return DispatchWindowTask(std::move(task)) && result->load();
 } catch (...) {
   return false;
 }
@@ -316,16 +328,45 @@ void Window::StartEventListening() {
         });
     // Reuse platform notification monitors for this object's observations.
     subscription->Monitor(WindowManager::GetInstance());
+    if (!subscription->active->load())
+      return;
     StartModifierObservation();
+    if (!subscription->active->load()) {
+      StopModifierObservation();
+    }
   }));
   if (!DispatchWindowTask(std::move(setup)))
     StopEventListening();
 }
 void Window::StopEventListening() {
-  StopModifierObservation();
   auto subscription = std::atomic_exchange(&event_subscription_,
                                            std::shared_ptr<detail::WindowEventSubscription>{});
   if (subscription)
     *subscription->active = false;
+  // Serialize StopModifierObservation() on the window's UI thread in FIFO order
+  // with StartEventListening()'s setup task. If DispatchWindowTask runs inline
+  // on this thread while StopEventListening() is on the stack (including during
+  // ~Window() -> ShutdownEmitter()), run directly; if posted asynchronously,
+  // guard against ~Window() teardown and avoid clobbering a newer subscription.
+  const auto caller_thread = std::this_thread::get_id();
+  auto in_call = std::make_shared<std::atomic<bool>>(true);
+  auto guarded = CreateGuardedCallback<>(std::function<void()>([this] {
+    if (!std::atomic_load(&event_subscription_)) {
+      StopModifierObservation();
+    }
+  }));
+  const bool dispatched = DispatchWindowTask([this, caller_thread, in_call, guarded] {
+    if (in_call->load(std::memory_order_acquire) && std::this_thread::get_id() == caller_thread) {
+      if (!std::atomic_load(&event_subscription_)) {
+        StopModifierObservation();
+      }
+    } else {
+      guarded();
+    }
+  });
+  in_call->store(false, std::memory_order_release);
+  if (!dispatched) {
+    StopModifierObservation();
+  }
 }
 }  // namespace nativeapi

@@ -36,33 +36,41 @@ std::vector<std::shared_ptr<Display>> DisplayManager::Reconcile(
   std::vector<std::shared_ptr<Display>> current;
   current.reserve(natives.size());
 
-  std::unordered_map<std::string, std::shared_ptr<Display>> next;
-  next.reserve(natives.size());
+  // Defer releasing dropped Display instances outside displays_mutex_.
+  std::unordered_map<std::string, std::shared_ptr<Display>> previous;
+  {
+    std::lock_guard<std::mutex> lock(displays_mutex_);
 
-  for (const auto& native : natives) {
-    auto it = displays_.find(native.key);
-    std::shared_ptr<Display> display;
-    if (it != displays_.end()) {
-      display = it->second;
-    } else {
-      display = std::make_shared<Display>(native.native);
-      if (added) {
-        added->push_back(display);
+    std::unordered_map<std::string, std::shared_ptr<Display>> next;
+    next.reserve(natives.size());
+
+    for (const auto& native : natives) {
+      auto it = displays_.find(native.key);
+      std::shared_ptr<Display> display;
+      if (it != displays_.end()) {
+        display = it->second;
+      } else {
+        display = std::make_shared<Display>(native.native);
+        if (added) {
+          added->push_back(display);
+        }
+      }
+      next.emplace(native.key, display);
+      current.push_back(std::move(display));
+    }
+
+    if (removed) {
+      for (const auto& entry : displays_) {
+        if (next.find(entry.first) == next.end()) {
+          removed->push_back(entry.second);
+        }
       }
     }
-    next.emplace(native.key, display);
-    current.push_back(std::move(display));
+
+    previous = std::move(displays_);
+    displays_ = std::move(next);
   }
 
-  if (removed) {
-    for (const auto& entry : displays_) {
-      if (next.find(entry.first) == next.end()) {
-        removed->push_back(entry.second);
-      }
-    }
-  }
-
-  displays_ = std::move(next);
   return current;
 }
 

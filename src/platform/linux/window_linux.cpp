@@ -821,7 +821,7 @@ Gtk4WaylandPopoverState* GetGtk4WaylandPopoverState(GtkWidget* widget) {
 
 class Window::Impl {
  public:
-  explicit Impl(GtkWidget* widget, WindowId window_id) : widget_(widget) {
+  explicit Impl(GtkWidget* widget, WindowId window_id) : widget_(widget), id_(window_id) {
     if (widget_) {
       g_object_add_weak_pointer(G_OBJECT(widget_), reinterpret_cast<gpointer*>(&widget_));
       map_handler_id_ = g_signal_connect(widget_, "map", G_CALLBACK(OnMap), this);
@@ -1064,6 +1064,7 @@ class Window::Impl {
   }
 
   GtkWidget* widget_ = nullptr;
+  WindowId id_ = IdAllocator::kInvalidId;
   gulong map_handler_id_ = 0;
   std::string window_css_class_;
   GtkCssProvider* bg_css_provider_ = nullptr;
@@ -1299,6 +1300,24 @@ static void ObserveGtk4WindowProperties(GtkWidget* widget) {
   gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(press_tracker));
 }
 
+static void AttachGtk4RegistryCleanup(GtkWidget* widget, WindowId id) {
+  static const char* kRegistryCleanupKey = "NativeAPIRegistryCleanup";
+  if (!widget || id == IdAllocator::kInvalidId ||
+      g_object_get_data(G_OBJECT(widget), kRegistryCleanupKey)) {
+    return;
+  }
+  g_object_set_data(G_OBJECT(widget), kRegistryCleanupKey, GINT_TO_POINTER(1));
+  g_signal_connect(widget, "destroy",
+                   G_CALLBACK(+[](GtkWidget*, gpointer data) {
+                     const WindowId window_id =
+                         static_cast<WindowId>(reinterpret_cast<uintptr_t>(data));
+                     if (window_id != IdAllocator::kInvalidId) {
+                       WindowRegistry::GetInstance().Remove(window_id);
+                     }
+                   }),
+                   reinterpret_cast<gpointer>(static_cast<uintptr_t>(id)));
+}
+
 Window::Window() : Window(nullptr) {}
 
 Window::Window(void* native_window) {
@@ -1361,6 +1380,7 @@ Window::Window(void* native_window) {
   }
 
   pimpl_ = std::make_unique<Impl>(widget, allocated_id);
+  AttachGtk4RegistryCleanup(widget, allocated_id);
   if (created_new_window) {
     pimpl_->SyncHeaderBar();
   }
@@ -1374,6 +1394,9 @@ Window::~Window() { ShutdownEmitter(); }
 WindowNumber Window::GetNativeNumber() const { return 0; }
 
 WindowId Window::GetId() const {
+  if (pimpl_->id_ != IdAllocator::kInvalidId) {
+    return pimpl_->id_;
+  }
   if (pimpl_->widget_) {
     gpointer data = g_object_get_data(G_OBJECT(pimpl_->widget_), kWindowIdKey);
     if (data) {
@@ -3319,9 +3342,10 @@ constexpr char kMinimumSizeRequest[] = "NativeAPIMinimumSizeRequest";
 // Private implementation class
 class Window::Impl {
  public:
-  Impl(GtkWidget* widget, GdkWindow* gdk_window)
+  Impl(GtkWidget* widget, GdkWindow* gdk_window, WindowId id = IdAllocator::kInvalidId)
       : widget_(widget),
         gdk_window_(gdk_window),
+        id_(id),
         title_bar_style_(TitleBarStyle::Normal),
         background_color_(Color::White) {
     if (widget_)
@@ -3527,6 +3551,7 @@ class Window::Impl {
   double surface_aspect_ratio_ = 0.0;  // GDK_HINT_ASPECT; 0 until measured.
   GtkWidget* widget_;
   GdkWindow* gdk_window_;
+  WindowId id_ = IdAllocator::kInvalidId;
   TitleBarStyle title_bar_style_;
   Color background_color_;
   double aspect_ratio_ = 0.0;
@@ -3625,6 +3650,41 @@ static bool ObserveWindowProperties(GtkWidget* widget) {
   return true;
 }
 
+static void AttachGtk3RegistryCleanup(GtkWidget* widget, GdkWindow* gdk_window, WindowId id) {
+  static const char* kRegistryCleanupKey = "NativeAPIRegistryCleanup";
+  if (id == IdAllocator::kInvalidId) {
+    return;
+  }
+  if (widget && GTK_IS_WIDGET(widget)) {
+    if (!g_object_get_data(G_OBJECT(widget), kRegistryCleanupKey)) {
+      g_object_set_data(G_OBJECT(widget), kRegistryCleanupKey, GINT_TO_POINTER(1));
+      g_signal_connect(widget, "destroy",
+                       G_CALLBACK(+[](GtkWidget*, gpointer data) {
+                         const WindowId window_id =
+                             static_cast<WindowId>(reinterpret_cast<uintptr_t>(data));
+                         if (window_id != IdAllocator::kInvalidId) {
+                           WindowRegistry::GetInstance().Remove(window_id);
+                         }
+                       }),
+                       reinterpret_cast<gpointer>(static_cast<uintptr_t>(id)));
+    }
+  } else if (gdk_window) {
+    if (!g_object_get_data(G_OBJECT(gdk_window), kRegistryCleanupKey)) {
+      g_object_set_data(G_OBJECT(gdk_window), kRegistryCleanupKey, GINT_TO_POINTER(1));
+      g_object_weak_ref(
+          G_OBJECT(gdk_window),
+          +[](gpointer data, GObject*) {
+            const WindowId window_id =
+                static_cast<WindowId>(reinterpret_cast<uintptr_t>(data));
+            if (window_id != IdAllocator::kInvalidId) {
+              WindowRegistry::GetInstance().Remove(window_id);
+            }
+          },
+          reinterpret_cast<gpointer>(static_cast<uintptr_t>(id)));
+    }
+  }
+}
+
 Window::Window() {
   // Check if GTK is available
   GdkDisplay* display = gdk_display_get_default();
@@ -3666,7 +3726,8 @@ Window::Window() {
   }
 
   // Only create the instance, don't show the window
-  pimpl_ = std::make_unique<Impl>(widget, gdk_window);
+  pimpl_ = std::make_unique<Impl>(widget, gdk_window, id);
+  AttachGtk3RegistryCleanup(widget, gdk_window, id);
   if (ObserveWindowProperties(widget)) {
     // The values later changes are compared with.
     detail::WindowPropertyDispatch::Refresh(*this);
@@ -3710,7 +3771,9 @@ Window::Window(void* native_window) {
   if (!existing_id && gdk_window) {
     existing_id = g_object_get_data(G_OBJECT(gdk_window), kWindowIdKey);
   }
+  WindowId allocated_id = IdAllocator::kInvalidId;
   if (existing_id) {
+    allocated_id = static_cast<WindowId>(reinterpret_cast<uintptr_t>(existing_id));
     if (gdk_window) {
       g_object_set_data(G_OBJECT(gdk_window), kWindowIdKey, existing_id);
     }
@@ -3719,6 +3782,7 @@ Window::Window(void* native_window) {
     }
   } else if (gdk_window || widget) {
     WindowId id = IdAllocator::Allocate<Window>();
+    allocated_id = id;
     if (id != IdAllocator::kInvalidId) {
       gpointer data = reinterpret_cast<gpointer>(static_cast<uintptr_t>(id));
       if (gdk_window) {
@@ -3730,7 +3794,8 @@ Window::Window(void* native_window) {
     }
   }
 
-  pimpl_ = std::make_unique<Impl>(widget, gdk_window);
+  pimpl_ = std::make_unique<Impl>(widget, gdk_window, allocated_id);
+  AttachGtk3RegistryCleanup(widget, gdk_window, allocated_id);
   if (ObserveWindowProperties(widget)) {
     // The values later changes are compared with.
     detail::WindowPropertyDispatch::Refresh(*this);
@@ -3747,6 +3812,9 @@ WindowNumber Window::GetNativeNumber() const {
 }
 
 WindowId Window::GetId() const {
+  if (pimpl_->id_ != IdAllocator::kInvalidId) {
+    return pimpl_->id_;
+  }
   // Prefer reading ID stored on the native objects
   if (pimpl_->gdk_window_) {
     gpointer data = g_object_get_data(G_OBJECT(pimpl_->gdk_window_), kWindowIdKey);

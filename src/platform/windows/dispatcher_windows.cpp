@@ -5,6 +5,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <deque>
 #include <mutex>
 
@@ -17,16 +18,16 @@ namespace {
 constexpr UINT kDispatchMessage = WM_APP + 0x51;
 constexpr wchar_t kDispatchWindowClass[] = L"NativeApiDispatcherWindow";
 
-HWND g_dispatch_window = nullptr;
+std::atomic<HWND> g_dispatch_window{nullptr};
 std::once_flag g_dispatch_window_once;
 
 // The Win32 id of the thread that loaded this library, or of the one SetMainThread()
 // declared. dispatcher_common.h holds the same thread as a std::thread::id; this
 // copy can be compared with the ids Win32 hands out.
-DWORD g_captured_thread_id = GetCurrentThreadId();
+std::atomic<DWORD> g_captured_thread_id{GetCurrentThreadId()};
 // SetMainThread() is an explicit statement about the host's loop and wins over the
 // detection below.
-bool g_main_thread_declared = false;
+std::atomic<bool> g_main_thread_declared{false};
 
 /**
  * The thread that owns this process's windows, when it is not the captured thread.
@@ -39,11 +40,13 @@ bool g_main_thread_declared = false;
  * this process yet, the captured thread is all there is.
  */
 DWORD UiThreadIfNotCaptured() {
-  if (g_main_thread_declared) {
+  if (g_main_thread_declared.load(std::memory_order_acquire)) {
     return 0;
   }
   const DWORD ui_thread = detail::FindUiThreadId();
-  return ui_thread && ui_thread != g_captured_thread_id ? ui_thread : 0;
+  return ui_thread && ui_thread != g_captured_thread_id.load(std::memory_order_relaxed)
+             ? ui_thread
+             : 0;
 }
 
 struct DispatchQueue {
@@ -118,8 +121,9 @@ void EnsureDispatchWindowOnMainThread() {
     wc.lpszClassName = kDispatchWindowClass;
     RegisterClassExW(&wc);
 
-    g_dispatch_window = CreateWindowExW(0, kDispatchWindowClass, L"", 0, 0, 0, 0, 0, HWND_MESSAGE,
-                                        nullptr, wc.hInstance, nullptr);
+    HWND hwnd = CreateWindowExW(0, kDispatchWindowClass, L"", 0, 0, 0, 0, 0, HWND_MESSAGE,
+                                nullptr, wc.hInstance, nullptr);
+    g_dispatch_window.store(hwnd, std::memory_order_release);
   });
 }
 
@@ -141,8 +145,8 @@ bool PlatformIsMainThread() {
 
 void PlatformSetMainThread() {
   dispatcher_internal::CaptureCallerAsMainThread();
-  g_captured_thread_id = GetCurrentThreadId();
-  g_main_thread_declared = true;
+  g_captured_thread_id.store(GetCurrentThreadId(), std::memory_order_relaxed);
+  g_main_thread_declared.store(true, std::memory_order_release);
   EnsureDispatchWindowOnMainThread();
 }
 
@@ -166,7 +170,8 @@ bool PlatformRunOnMainThread(std::function<void()> fn) {
     EnsureDispatchWindowOnMainThread();
   }
 
-  if (!g_dispatch_window) {
+  HWND dispatch_window = g_dispatch_window.load(std::memory_order_acquire);
+  if (!dispatch_window) {
     // A worker thread asked to dispatch before the main thread ever touched the
     // library, so there is no window yet and we must not create one here.
     // Report the failure instead of silently dropping the work; callers should
@@ -181,7 +186,7 @@ bool PlatformRunOnMainThread(std::function<void()> fn) {
     queue.tasks.push_back(std::move(fn));
     if (queue.wake_pending)
       return true;
-    if (PostMessageW(g_dispatch_window, kDispatchMessage, 0, 0)) {
+    if (PostMessageW(dispatch_window, kDispatchMessage, 0, 0)) {
       queue.wake_pending = true;
       return true;
     }
@@ -192,18 +197,27 @@ bool PlatformRunOnMainThread(std::function<void()> fn) {
 }
 
 bool PlatformRunMainThreadLoopFor(int timeout_ms) {
-  const DWORD deadline = GetTickCount() + static_cast<DWORD>(timeout_ms);
+  const ULONGLONG deadline =
+      timeout_ms > 0 ? GetTickCount64() + static_cast<ULONGLONG>(timeout_ms) : 0;
   MSG msg;
   for (;;) {
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
       TranslateMessage(&msg);
       DispatchMessageW(&msg);
     }
-    if (timeout_ms <= 0 || GetTickCount() >= deadline) {
+    if (timeout_ms <= 0) {
       return true;
     }
+    const ULONGLONG now = GetTickCount64();
+    if (now >= deadline) {
+      return true;
+    }
+    const ULONGLONG remaining64 = deadline - now;
+    const DWORD remaining = remaining64 >= static_cast<ULONGLONG>(INFINITE)
+                                ? (INFINITE - 1)
+                                : static_cast<DWORD>(remaining64);
     // Sleep until a message arrives or the budget expires, whichever is first.
-    MsgWaitForMultipleObjects(0, nullptr, FALSE, deadline - GetTickCount(), QS_ALLINPUT);
+    MsgWaitForMultipleObjects(0, nullptr, FALSE, remaining, QS_ALLINPUT);
   }
 }
 

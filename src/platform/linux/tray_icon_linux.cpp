@@ -8,8 +8,10 @@
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include <glib.h>
 #include "gtk_compat_linux.h"
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <iostream>
@@ -32,6 +34,11 @@
 #undef None
 
 namespace nativeapi {
+
+namespace detail {
+void RegisterLinuxTrayIcon(TrayIconId id, std::shared_ptr<TrayIcon> tray);
+void UnregisterLinuxTrayIcon(TrayIconId id);
+}  // namespace detail
 
 namespace {
 std::string DefaultTrayIdentifier() {
@@ -262,15 +269,35 @@ static GVariant* PixbufToSniIconPixmaps(GdkPixbuf* pixbuf, const GdkRGBA* foregr
 
 class TrayIcon::Impl {
  public:
-  TrayIcon* owner_;
-  TrayIconId id_;
-  const std::string identifier_;
+  struct State : std::enable_shared_from_this<State> {
+    struct WrapperEntry {
+      TrayIcon* ptr = nullptr;
+      std::shared_ptr<std::atomic<bool>> alive;
+    };
+
+    TrayIcon* owner_ = nullptr;
+    std::mutex wrappers_mutex_;
+    std::vector<WrapperEntry> wrappers_;
+    TrayIconId id_;
+    const std::string identifier_;
 
   std::shared_ptr<Image> image_;
   bool icon_template_ = false;
   GdkRGBA foreground_{1, 1, 1, 1};
   guint appearance_timer_ = 0;
   guint appearance_subscription_ = 0;
+  GFileMonitor* palette_monitor_ = nullptr;
+  gulong palette_monitor_handler_ = 0;
+  std::string monitored_palette_path_;
+  mutable std::string cached_palette_path_;
+  mutable bool palette_stat_valid_ = false;
+  mutable bool palette_exists_ = false;
+  mutable dev_t cached_palette_dev_ = 0;
+  mutable ino_t cached_palette_ino_ = 0;
+  mutable off_t cached_palette_size_ = 0;
+  mutable struct timespec cached_palette_mtim_{0, 0};
+  mutable struct timespec cached_palette_ctim_{0, 0};
+  mutable std::optional<GdkRGBA> cached_palette_color_;
   guint32 color_scheme_ = 0;
   Size icon_size_ = Size{18, 18};
   TrayIconPosition icon_position_ = TrayIconPosition::Left;
@@ -322,7 +349,7 @@ class TrayIcon::Impl {
   gint64 last_activate_us_ = 0;
   std::unordered_map<std::string, bool> gnome_shell_callers_;
 
-  explicit Impl(TrayIcon* owner, const std::string& identifier)
+  explicit State(TrayIcon* owner, const std::string& identifier)
       : owner_(owner),
         identifier_(AcquireIdentifier(identifier)),
         image_(nullptr),
@@ -340,19 +367,91 @@ class TrayIcon::Impl {
     id_ = IdAllocator::Allocate<TrayIcon>();
   }
 
-  ~Impl() {
+  ~State() {
     Cleanup();
     ReleaseIdentifier(identifier_);
   }
 
-  GdkRGBA ReadForeground() const {
-    // Omarchy's bar uses this palette rather than GTK's application theme.
+  std::shared_ptr<std::atomic<bool>> AttachWrapper(TrayIcon* wrapper) {
+    auto alive = std::make_shared<std::atomic<bool>>(true);
+    std::lock_guard<std::mutex> lock(wrappers_mutex_);
+    wrappers_.push_back({wrapper, alive});
+    return alive;
+  }
+
+  void DetachWrapper(TrayIcon* wrapper, const std::shared_ptr<std::atomic<bool>>& alive) {
+    if (alive) {
+      alive->store(false, std::memory_order_release);
+    }
+    std::lock_guard<std::mutex> lock(wrappers_mutex_);
+    wrappers_.erase(
+        std::remove_if(wrappers_.begin(), wrappers_.end(),
+                       [wrapper](const WrapperEntry& entry) { return entry.ptr == wrapper; }),
+        wrappers_.end());
+    if (owner_ == wrapper) {
+      owner_ = nullptr;
+    }
+  }
+
+  template <typename EventType>
+  void EmitTrayEvent() {
+    auto keep_alive = shared_from_this();
+    const TrayIconId id = id_;
+    std::vector<WrapperEntry> snapshot;
+    {
+      std::lock_guard<std::mutex> lock(wrappers_mutex_);
+      snapshot = wrappers_;
+    }
+    for (const auto& entry : snapshot) {
+      if (entry.alive && entry.alive->load(std::memory_order_acquire) && entry.ptr) {
+        entry.ptr->Emit<EventType>(id);
+      }
+    }
+  }
+
+  std::string PalettePath() const {
     const char* override_dir = g_getenv("OMARCHY_STATE_DIR");
     const char* state_dir = g_getenv("XDG_STATE_HOME");
     const std::string state =
         state_dir ? state_dir : std::string(g_get_home_dir()) + "/.local/state";
-    const std::string palette = override_dir ? std::string(override_dir) + "/theme/colors.toml"
-                                             : state + "/omarchy/current/theme/colors.toml";
+    return override_dir ? std::string(override_dir) + "/theme/colors.toml"
+                        : state + "/omarchy/current/theme/colors.toml";
+  }
+
+  std::optional<GdkRGBA> ReadPaletteForeground() const {
+    // Omarchy's bar uses this palette rather than GTK's application theme.
+    // Stat before reading so idle timer ticks never re-open or parse colors.toml.
+    const std::string palette = PalettePath();
+    struct stat st{};
+    const bool exists = (stat(palette.c_str(), &st) == 0);
+    if (!exists) {
+      cached_palette_path_ = palette;
+      palette_stat_valid_ = true;
+      palette_exists_ = false;
+      cached_palette_color_.reset();
+      return std::nullopt;
+    }
+
+    if (palette_stat_valid_ && palette_exists_ && cached_palette_path_ == palette &&
+        st.st_dev == cached_palette_dev_ && st.st_ino == cached_palette_ino_ &&
+        st.st_size == cached_palette_size_ &&
+        st.st_mtim.tv_sec == cached_palette_mtim_.tv_sec &&
+        st.st_mtim.tv_nsec == cached_palette_mtim_.tv_nsec &&
+        st.st_ctim.tv_sec == cached_palette_ctim_.tv_sec &&
+        st.st_ctim.tv_nsec == cached_palette_ctim_.tv_nsec) {
+      return cached_palette_color_;
+    }
+
+    cached_palette_path_ = palette;
+    palette_stat_valid_ = true;
+    palette_exists_ = true;
+    cached_palette_dev_ = st.st_dev;
+    cached_palette_ino_ = st.st_ino;
+    cached_palette_size_ = st.st_size;
+    cached_palette_mtim_ = st.st_mtim;
+    cached_palette_ctim_ = st.st_ctim;
+    cached_palette_color_.reset();
+
     gchar* contents = nullptr;
     if (g_file_get_contents(palette.c_str(), &contents, nullptr, nullptr)) {
       std::istringstream lines(contents);
@@ -364,7 +463,10 @@ class TrayIcon::Impl {
         if (equal == std::string::npos)
           continue;
         std::string key = line.substr(0, equal);
-        key.erase(0, key.find_first_not_of(" \t"));
+        const auto first = key.find_first_not_of(" \t");
+        if (first == std::string::npos)
+          continue;
+        key.erase(0, first);
         key.erase(key.find_last_not_of(" \t") + 1);
         const auto quote = line.find_first_of("\"'", equal + 1);
         if (quote == std::string::npos)
@@ -374,10 +476,20 @@ class TrayIcon::Impl {
           colors[key] = line.substr(quote + 1, end - quote - 1);
       }
       for (const char* key : {"foreground", "fg", "color7"}) {
+        auto it = colors.find(key);
         GdkRGBA color;
-        if (gdk_rgba_parse(&color, colors[key].c_str()))
-          return color;
+        if (it != colors.end() && gdk_rgba_parse(&color, it->second.c_str())) {
+          cached_palette_color_ = color;
+          break;
+        }
       }
+    }
+    return cached_palette_color_;
+  }
+
+  GdkRGBA ReadForeground() const {
+    if (auto palette_color = ReadPaletteForeground()) {
+      return *palette_color;
     }
     if (color_scheme_ == 1)
       return GdkRGBA{1, 1, 1, 1};
@@ -431,8 +543,19 @@ class TrayIcon::Impl {
     RefreshAppearance();
   }
 
+  static void OnPaletteFileChanged(GFileMonitor*,
+                                   GFile*,
+                                   GFile*,
+                                   GFileMonitorEvent,
+                                   gpointer data) {
+    if (auto* self = static_cast<State*>(data)) {
+      self->palette_stat_valid_ = false;
+      self->RefreshAppearance();
+    }
+  }
+
   void WatchAppearance() {
-    if (appearance_timer_)
+    if (appearance_timer_ || palette_monitor_)
       return;
     if (connection_) {
       appearance_subscription_ = g_dbus_connection_signal_subscribe(
@@ -446,7 +569,7 @@ class TrayIcon::Impl {
             g_variant_get(parameters, "(&s&sv)", &ns, &key, &value);
             if (g_strcmp0(ns, "org.freedesktop.appearance") == 0 &&
                 g_strcmp0(key, "color-scheme") == 0) {
-              static_cast<Impl*>(data)->SetColorScheme(value);
+              static_cast<State*>(data)->SetColorScheme(value);
             }
             g_variant_unref(value);
           },
@@ -463,13 +586,25 @@ class TrayIcon::Impl {
         g_variant_unref(result);
       }
     }
+
+    monitored_palette_path_ = PalettePath();
+    if (GFile* palette_file = g_file_new_for_path(monitored_palette_path_.c_str())) {
+      palette_monitor_ = g_file_monitor_file(palette_file, G_FILE_MONITOR_NONE, nullptr, nullptr);
+      g_object_unref(palette_file);
+      if (palette_monitor_) {
+        palette_monitor_handler_ = g_signal_connect(
+            palette_monitor_, "changed", G_CALLBACK(&State::OnPaletteFileChanged), this);
+      }
+    }
+
     foreground_ = ReadForeground();
-    // Resolve atomically replaced Omarchy palette files and GTK changes even
-    // on desktops which don't provide a settings portal. Only template icons poll.
+    // Lightweight fallback for ancestor symlink swaps (e.g. omarchy/current) and
+    // desktops without a settings portal. ReadPaletteForeground() checks stat()
+    // metadata and skips reading colors.toml unless it actually changed.
     appearance_timer_ = g_timeout_add_seconds(
         1,
         [](gpointer data) -> gboolean {
-          static_cast<Impl*>(data)->RefreshAppearance();
+          static_cast<State*>(data)->RefreshAppearance();
           return G_SOURCE_CONTINUE;
         },
         this);
@@ -479,6 +614,16 @@ class TrayIcon::Impl {
     if (appearance_timer_)
       g_source_remove(appearance_timer_);
     appearance_timer_ = 0;
+    if (palette_monitor_) {
+      if (palette_monitor_handler_) {
+        g_signal_handler_disconnect(palette_monitor_, palette_monitor_handler_);
+        palette_monitor_handler_ = 0;
+      }
+      g_file_monitor_cancel(palette_monitor_);
+      g_object_unref(palette_monitor_);
+      palette_monitor_ = nullptr;
+    }
+    monitored_palette_path_.clear();
     if (connection_ && appearance_subscription_) {
       g_dbus_connection_signal_unsubscribe(connection_, appearance_subscription_);
     }
@@ -533,8 +678,8 @@ class TrayIcon::Impl {
         g_dbus_node_info_lookup_interface(node_info, "org.kde.StatusNotifierItem");
 
     static const GDBusInterfaceVTable vtable = {
-        &Impl::OnMethodCall,
-        &Impl::OnGetProperty,
+        &State::OnMethodCall,
+        &State::OnGetProperty,
         nullptr  // no writable properties
     };
 
@@ -567,8 +712,8 @@ class TrayIcon::Impl {
         g_dbus_node_info_lookup_interface(menu_node_info, "com.canonical.dbusmenu");
 
     static const GDBusInterfaceVTable menu_vtable = {
-        &Impl::OnMenuMethodCall,
-        &Impl::OnMenuGetProperty,
+        &State::OnMenuMethodCall,
+        &State::OnMenuGetProperty,
         nullptr  // no writable properties
     };
 
@@ -586,11 +731,12 @@ class TrayIcon::Impl {
     }
 
     name_owner_id_ = g_bus_own_name_on_connection(connection_, service_name_.c_str(),
-                                                   G_BUS_NAME_OWNER_FLAGS_NONE, &Impl::OnNameAcquired,
-                                                   &Impl::OnNameLost, this, nullptr);
+                                                   G_BUS_NAME_OWNER_FLAGS_NONE,
+                                                   &State::OnNameAcquired,
+                                                   &State::OnNameLost, this, nullptr);
     watcher_watch_id_ = g_bus_watch_name_on_connection(
-        connection_, kKdeWatcher, G_BUS_NAME_WATCHER_FLAGS_NONE, &Impl::OnWatcherAppeared,
-        &Impl::OnWatcherVanished, this, nullptr);
+        connection_, kKdeWatcher, G_BUS_NAME_WATCHER_FLAGS_NONE,
+        &State::OnWatcherAppeared, &State::OnWatcherVanished, this, nullptr);
     return true;
   }
 
@@ -703,28 +849,28 @@ class TrayIcon::Impl {
   // ── D-Bus name callbacks ──────────────────────────────────────────────────
 
   static void OnNameAcquired(GDBusConnection* conn, const gchar* name, gpointer user_data) {
-    Impl* self = static_cast<Impl*>(user_data);
+    State* self = static_cast<State*>(user_data);
     if (!self) return;
     self->name_acquired_ = true;
     self->RegisterWithWatcher(conn, name);
   }
 
   static void OnNameLost(GDBusConnection*, const gchar* name, gpointer user_data) {
-    Impl* self = static_cast<Impl*>(user_data);
+    State* self = static_cast<State*>(user_data);
     if (self) self->name_acquired_ = false;
     NATIVEAPI_LOG_WARN("TrayIcon", "SNI: lost D-Bus name " << (name ? name : "(null)"));
   }
 
   static void OnWatcherAppeared(GDBusConnection* conn, const gchar*, const gchar* name_owner,
                                 gpointer user_data) {
-    Impl* self = static_cast<Impl*>(user_data);
+    State* self = static_cast<State*>(user_data);
     if (!self || !self->name_acquired_ || !name_owner) return;
     if (self->registered_watcher_owner_ == name_owner) return;
     self->RegisterWithWatcher(conn, self->service_name_.c_str());
   }
 
   static void OnWatcherVanished(GDBusConnection*, const gchar*, gpointer user_data) {
-    Impl* self = static_cast<Impl*>(user_data);
+    State* self = static_cast<State*>(user_data);
     if (self) self->registered_watcher_owner_.clear();
   }
 
@@ -760,7 +906,7 @@ class TrayIcon::Impl {
   static void OnMethodCall(GDBusConnection*, const gchar*, const gchar*, const gchar*,
                            const gchar* method_name, GVariant*,
                            GDBusMethodInvocation* invocation, gpointer user_data) {
-    Impl* self = static_cast<Impl*>(user_data);
+    State* self = static_cast<State*>(user_data);
     if (!self) {
       g_dbus_method_invocation_return_error(invocation, G_DBUS_ERROR, G_DBUS_ERROR_FAILED,
                                              "Internal error");
@@ -782,7 +928,7 @@ class TrayIcon::Impl {
       self->OnActivate(sender);
     } else if (g_strcmp0(method_name, "ContextMenu") == 0) {
       g_dbus_method_invocation_return_value(invocation, nullptr);
-      if (self->owner_) self->owner_->Emit<TrayIconRightClickedEvent>(self->id_);
+      self->EmitTrayEvent<TrayIconRightClickedEvent>();
     } else if (g_strcmp0(method_name, "SecondaryActivate") == 0 ||
                g_strcmp0(method_name, "Scroll") == 0) {
       g_dbus_method_invocation_return_value(invocation, nullptr);
@@ -799,14 +945,17 @@ class TrayIcon::Impl {
   // of a second click, as NSEvent.clickCount does.
   void OnDoubleClicked() {
     // Event listeners may destroy the tray or replace its menu/trigger.
+    auto keep_alive = shared_from_this();
     std::weak_ptr<int> lifetime = lifetime_;
-    owner_->Emit<TrayIconDoubleClickedEvent>(id_);
-    if (!lifetime.expired() && context_menu_trigger_ == ContextMenuTrigger::DoubleClicked) {
+    EmitTrayEvent<TrayIconDoubleClickedEvent>();
+    if (!lifetime.expired() && owner_ &&
+        context_menu_trigger_ == ContextMenuTrigger::DoubleClicked) {
       owner_->OpenContextMenu();
     }
   }
 
   void OnActivate(const std::string& sender) {
+    auto keep_alive = shared_from_this();
     if (!owner_) return;
     if (IsGnomeShell(sender)) {
       OnDoubleClicked();
@@ -824,7 +973,7 @@ class TrayIcon::Impl {
     if (is_double) {
       OnDoubleClicked();
     } else {
-      owner_->Emit<TrayIconClickedEvent>(id_);
+      EmitTrayEvent<TrayIconClickedEvent>();
     }
   }
 
@@ -859,7 +1008,7 @@ class TrayIcon::Impl {
   static GVariant* OnGetProperty(GDBusConnection*, const gchar*, const gchar*, const gchar*,
                                   const gchar* property_name, GError** error,
                                   gpointer user_data) {
-    Impl* self = static_cast<Impl*>(user_data);
+    State* self = static_cast<State*>(user_data);
     if (!self) return nullptr;
 
     if (g_strcmp0(property_name, "Category") == 0)
@@ -1270,6 +1419,7 @@ class TrayIcon::Impl {
   // events: "clicked" on an item, "opened" / "closed" on the root (id 0) or on the
   // item that holds a submenu. They become the events the GTK menu would emit.
   void HandleDbusMenuEvent(int id, const char* event_id) {
+    auto keep_alive = shared_from_this();
     if (g_strcmp0(event_id, "clicked") == 0 || g_strcmp0(event_id, "activated") == 0) {
       ActivateDbusMenuItem(id);
       return;
@@ -1311,7 +1461,7 @@ class TrayIcon::Impl {
   static void OnMenuMethodCall(GDBusConnection*, const gchar*, const gchar*, const gchar*,
                                const gchar* method_name, GVariant* parameters,
                                GDBusMethodInvocation* invocation, gpointer user_data) {
-    Impl* self = static_cast<Impl*>(user_data);
+    State* self = static_cast<State*>(user_data);
     if (!self) {
       g_dbus_method_invocation_return_error(invocation, G_DBUS_ERROR, G_DBUS_ERROR_FAILED,
                                              "Internal error");
@@ -1502,120 +1652,169 @@ class TrayIcon::Impl {
     }
     return nullptr;
   }
+  };
+
+  inline static thread_local std::shared_ptr<State> pending_wrap_state_;
+
+  std::shared_ptr<State> state;
+  TrayIcon* owner = nullptr;
+  std::shared_ptr<std::atomic<bool>> alive;
+  bool is_owner = false;
+
+  Impl(TrayIcon* owner_tray, std::shared_ptr<State> shared_state, bool owns_registration)
+      : state(std::move(shared_state)), owner(owner_tray), is_owner(owns_registration) {
+    if (state) {
+      alive = state->AttachWrapper(owner);
+    }
+  }
+
+  ~Impl() {
+    if (state) {
+      state->DetachWrapper(owner, alive);
+      if (is_owner) {
+        detail::UnregisterLinuxTrayIcon(state->id_);
+        state->Cleanup();
+      }
+    }
+  }
 };
 
 // ── TrayIcon public interface ─────────────────────────────────────────────────
 
 TrayIcon::TrayIcon() : TrayIcon(std::string()) {}
 
-TrayIcon::TrayIcon(const std::string& identifier)
-    : pimpl_(std::make_unique<Impl>(this, identifier)) {
-  if (pimpl_->Init()) {
-    pimpl_->visible_ = true;
+TrayIcon::TrayIcon(const std::string& identifier) {
+  auto state = std::make_shared<Impl::State>(this, identifier);
+  pimpl_ = std::make_unique<Impl>(this, state, /*owns_registration=*/true);
+  if (state->Init()) {
+    state->visible_ = true;
   } else {
     NATIVEAPI_LOG_WARN("TrayIcon", "D-Bus initialisation failed; icon will not appear");
   }
+  Impl::pending_wrap_state_ = state;
+  auto manager_wrapper = std::make_shared<TrayIcon>(static_cast<void*>(nullptr));
+  Impl::pending_wrap_state_.reset();
+  detail::RegisterLinuxTrayIcon(state->id_, std::move(manager_wrapper));
 }
 
-// Linux has no native pointer to wrap; create a fresh SNI item.
-TrayIcon::TrayIcon(void* /*tray*/) : TrayIcon() {}
+// Linux has no native pointer to wrap; create a fresh SNI item unless
+// constructing an internal TrayManager wrapper for an existing state.
+TrayIcon::TrayIcon(void* /*tray*/) {
+  if (Impl::pending_wrap_state_) {
+    auto state = std::move(Impl::pending_wrap_state_);
+    pimpl_ = std::make_unique<Impl>(this, std::move(state), /*owns_registration=*/false);
+    return;
+  }
+  auto state = std::make_shared<Impl::State>(this, std::string());
+  pimpl_ = std::make_unique<Impl>(this, state, /*owns_registration=*/true);
+  if (state->Init()) {
+    state->visible_ = true;
+  } else {
+    NATIVEAPI_LOG_WARN("TrayIcon", "D-Bus initialisation failed; icon will not appear");
+  }
+  Impl::pending_wrap_state_ = state;
+  auto manager_wrapper = std::make_shared<TrayIcon>(static_cast<void*>(nullptr));
+  Impl::pending_wrap_state_.reset();
+  detail::RegisterLinuxTrayIcon(state->id_, std::move(manager_wrapper));
+}
 
 TrayIcon::~TrayIcon() {
-  // Impl::~Impl calls Cleanup(), which unregisters the D-Bus object and
-  // releases the connection before pimpl_ is destroyed.
+  ShutdownEmitter();
+  // Impl::~Impl unregisters from TrayManager and cleans up D-Bus resources
+  // for the owning TrayIcon before pimpl_ is destroyed.
 }
 
 TrayIconId TrayIcon::GetId() {
-  return pimpl_->id_;
+  return pimpl_->state->id_;
 }
 
 std::string TrayIcon::GetIdentifier() const {
-  return pimpl_->identifier_;
+  return pimpl_->state->identifier_;
 }
 
 void TrayIcon::SetIcon(std::shared_ptr<Image> image) {
-  pimpl_->image_ = image;
-  pimpl_->EmitSignal("NewIcon");
+  pimpl_->state->image_ = image;
+  pimpl_->state->EmitSignal("NewIcon");
 }
 
 std::shared_ptr<Image> TrayIcon::GetIcon() const {
-  return pimpl_->image_;
+  return pimpl_->state->image_;
 }
 
 void TrayIcon::SetIconTemplate(bool is_icon_template) {
-  pimpl_->icon_template_ = is_icon_template;
+  pimpl_->state->icon_template_ = is_icon_template;
   if (is_icon_template) {
-    pimpl_->WatchAppearance();
+    pimpl_->state->WatchAppearance();
   } else {
-    pimpl_->StopWatchingAppearance();
+    pimpl_->state->StopWatchingAppearance();
   }
-  pimpl_->EmitSignal("NewIcon");
+  pimpl_->state->EmitSignal("NewIcon");
 }
 
 bool TrayIcon::IsIconTemplate() const {
-  return pimpl_->icon_template_;
+  return pimpl_->state->icon_template_;
 }
 
 void TrayIcon::SetIconSize(Size size) {
   // Recorded only: the panel dictates the icon size.
-  pimpl_->icon_size_ = size;
+  pimpl_->state->icon_size_ = size;
 }
 
 Size TrayIcon::GetIconSize() const {
-  return pimpl_->icon_size_;
+  return pimpl_->state->icon_size_;
 }
 
 void TrayIcon::SetIconPosition(TrayIconPosition position) {
   // Recorded only: the panel decides the layout.
-  pimpl_->icon_position_ = position;
+  pimpl_->state->icon_position_ = position;
 }
 
 TrayIconPosition TrayIcon::GetIconPosition() const {
-  return pimpl_->icon_position_;
+  return pimpl_->state->icon_position_;
 }
 
 void TrayIcon::SetContentView(std::shared_ptr<View> view) {
   // Recorded only: a StatusNotifierItem shows only an icon.
-  pimpl_->content_view_ = std::move(view);
+  pimpl_->state->content_view_ = std::move(view);
 }
 
 std::shared_ptr<View> TrayIcon::GetContentView() const {
-  return pimpl_->content_view_;
+  return pimpl_->state->content_view_;
 }
 
 void TrayIcon::SetTitle(std::optional<std::string> title) {
-  pimpl_->title_ = title;
-  pimpl_->EmitSignal("XAyatanaNewLabel",
-                     g_variant_new("(ss)", pimpl_->title_.value_or("").c_str(), ""));
+  pimpl_->state->title_ = title;
+  pimpl_->state->EmitSignal("XAyatanaNewLabel",
+                            g_variant_new("(ss)", pimpl_->state->title_.value_or("").c_str(), ""));
 }
 
 std::optional<std::string> TrayIcon::GetTitle() {
-  return pimpl_->title_;
+  return pimpl_->state->title_;
 }
 
 void TrayIcon::SetTooltip(std::optional<std::string> tooltip) {
-  pimpl_->tooltip_ = tooltip;
-  pimpl_->EmitSignal("NewToolTip");
+  pimpl_->state->tooltip_ = tooltip;
+  pimpl_->state->EmitSignal("NewToolTip");
 }
 
 std::optional<std::string> TrayIcon::GetTooltip() {
-  return pimpl_->tooltip_;
+  return pimpl_->state->tooltip_;
 }
 
 void TrayIcon::SetContextMenu(std::shared_ptr<Menu> menu) {
-  auto popup = pimpl_->local_popup_.lock();
-  pimpl_->local_popup_.reset();
-  pimpl_->context_menu_ = menu;
-  ++pimpl_->menu_revision_;
-  pimpl_->ClearDbusMenuItems();
-  pimpl_->open_dbusmenus_.clear();
-  pimpl_->EmitSignal("NewStatus",
-                     g_variant_new("(s)", pimpl_->visible_ ? "Active" : "Passive"));
-  pimpl_->EmitMenuPropertiesChanged();
-  if (pimpl_->connection_ && pimpl_->menu_registration_id_ != 0) {
-    g_dbus_connection_emit_signal(pimpl_->connection_, nullptr, "/StatusNotifierItem/Menu",
+  auto& st = *pimpl_->state;
+  auto popup = st.local_popup_.lock();
+  st.local_popup_.reset();
+  st.context_menu_ = menu;
+  ++st.menu_revision_;
+  st.ClearDbusMenuItems();
+  st.open_dbusmenus_.clear();
+  st.EmitSignal("NewStatus", g_variant_new("(s)", st.visible_ ? "Active" : "Passive"));
+  st.EmitMenuPropertiesChanged();
+  if (st.connection_ && st.menu_registration_id_ != 0) {
+    g_dbus_connection_emit_signal(st.connection_, nullptr, "/StatusNotifierItem/Menu",
                                   "com.canonical.dbusmenu", "LayoutUpdated",
-                                  g_variant_new("(ui)", pimpl_->menu_revision_, 0), nullptr);
+                                  g_variant_new("(ui)", st.menu_revision_, 0), nullptr);
   }
 #if NATIVEAPI_GTK4
   if (popup) popup->Close();
@@ -1625,7 +1824,7 @@ void TrayIcon::SetContextMenu(std::shared_ptr<Menu> menu) {
 }
 
 std::shared_ptr<Menu> TrayIcon::GetContextMenu() {
-  return pimpl_->context_menu_;
+  return pimpl_->state->context_menu_;
 }
 
 Rectangle TrayIcon::GetBounds() {
@@ -1634,19 +1833,20 @@ Rectangle TrayIcon::GetBounds() {
 }
 
 bool TrayIcon::SetVisible(bool visible) {
-  pimpl_->visible_ = visible;
+  pimpl_->state->visible_ = visible;
   const char* status = visible ? "Active" : "Passive";
-  pimpl_->EmitSignal("NewStatus", g_variant_new("(s)", status));
+  pimpl_->state->EmitSignal("NewStatus", g_variant_new("(s)", status));
   return true;
 }
 
 bool TrayIcon::IsVisible() {
-  return pimpl_->visible_;
+  return pimpl_->state->visible_;
 }
 
 bool TrayIcon::OpenContextMenu() {
   // GTK operations, like the other tray setters, belong on the UI thread.
-  auto menu = pimpl_->context_menu_;
+  auto& st = *pimpl_->state;
+  auto menu = st.context_menu_;
   if (!menu) return false;
 #if NATIVEAPI_GTK4
   GdkDisplay* display = gdk_display_get_default();
@@ -1656,7 +1856,7 @@ bool TrayIcon::OpenContextMenu() {
                                    "displays the menu");
     return false;
   }
-  pimpl_->local_popup_ = menu;
+  st.local_popup_ = menu;
   return menu->Open(PositioningStrategy::CursorPosition(), Placement::BottomStart);
 #else
   GdkDisplay* display = gdk_display_get_default();
@@ -1672,7 +1872,7 @@ bool TrayIcon::OpenContextMenu() {
   GdkSeat* seat = gdk_display_get_default_seat(display);
   GdkDevice* pointer = seat ? gdk_seat_get_pointer(seat) : nullptr;
   if (!pointer) return false;
-  pimpl_->local_popup_ = menu;
+  st.local_popup_ = menu;
   gtk_widget_show_all(widget);
   // SNI activation is a D-Bus call, not a GdkEvent. The newer popup_at_*
   // functions require an event/parent; this X11 path supports neither being present.
@@ -1686,8 +1886,9 @@ bool TrayIcon::OpenContextMenu() {
 }
 
 bool TrayIcon::CloseContextMenu() {
-  auto popup = pimpl_->local_popup_.lock();
-  pimpl_->local_popup_.reset();
+  auto& st = *pimpl_->state;
+  auto popup = st.local_popup_.lock();
+  st.local_popup_.reset();
   if (popup) {
 #if NATIVEAPI_GTK4
     return popup->Close();
@@ -1698,22 +1899,22 @@ bool TrayIcon::CloseContextMenu() {
 #endif
   }
   // Host-rendered dbusmenus have no SNI close operation.
-  return pimpl_->open_dbusmenus_.empty();
+  return st.open_dbusmenus_.empty();
 }
 
 void TrayIcon::SetContextMenuTrigger(ContextMenuTrigger trigger) {
-  pimpl_->context_menu_trigger_ = trigger;
-  pimpl_->EmitSignal("NewStatus",
-                     g_variant_new("(s)", pimpl_->visible_ ? "Active" : "Passive"));
-  pimpl_->EmitMenuPropertiesChanged();
+  auto& st = *pimpl_->state;
+  st.context_menu_trigger_ = trigger;
+  st.EmitSignal("NewStatus", g_variant_new("(s)", st.visible_ ? "Active" : "Passive"));
+  st.EmitMenuPropertiesChanged();
 }
 
 ContextMenuTrigger TrayIcon::GetContextMenuTrigger() {
-  return pimpl_->context_menu_trigger_;
+  return pimpl_->state->context_menu_trigger_;
 }
 
 void* TrayIcon::GetNativeObjectInternal() const {
-  return static_cast<void*>(pimpl_->connection_);
+  return static_cast<void*>(pimpl_->state->connection_);
 }
 
 void TrayIcon::StartEventListening() {

@@ -11,6 +11,8 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <thread>
+#include <vector>
 
 #include "../src/shortcut_manager.h"
 
@@ -50,6 +52,22 @@ int main() {
   }
 
   auto& manager = nativeapi::ShortcutManager::GetInstance();
+
+  // C6 regression: concurrent AddListener / Register must not double-spawn the
+  // hotkey thread inside EnsureThread().
+  {
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 4; ++i) {
+      threads.emplace_back([&manager] {
+        const size_t lid = manager.AddListener<nativeapi::ShortcutActivatedEvent>([](const auto&) {});
+        manager.RemoveListener(lid);
+      });
+    }
+    for (auto& t : threads) {
+      t.join();
+    }
+  }
+
   for (int round = 0; round < 3; ++round) {
     auto shortcut = manager.Register("Ctrl+Alt+Shift+F9", [] {});
     Check(shortcut != nullptr, "Register failed");

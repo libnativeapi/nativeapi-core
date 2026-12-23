@@ -1,10 +1,12 @@
 #include "gtk_compat_linux.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 
 #include "../../clipboard_impl.h"
 #include "../../foundation/log.h"
+#include "image_linux.h"
 
 namespace nativeapi {
 namespace {
@@ -238,16 +240,51 @@ struct ReadState : std::enable_shared_from_this<ReadState> {
               return;
             }
             g_clear_error(&err);
-            GBytes* png = gdk_texture_save_to_png_bytes(texture);
-            g_object_unref(texture);
-            if (!png) {
-              self->Finish(false);
-              return;
+            const int tex_w = gdk_texture_get_width(texture);
+            const int tex_h = gdk_texture_get_height(texture);
+            GdkPixbuf* pixbuf =
+                (tex_w > 0 && tex_h > 0) ? gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, tex_w, tex_h)
+                                         : nullptr;
+            if (pixbuf) {
+              const gsize src_stride = static_cast<gsize>(tex_w) * 4;
+              std::vector<guchar> bgra(src_stride * static_cast<gsize>(tex_h));
+              gdk_texture_download(texture, bgra.data(), src_stride);
+              guchar* dst_pixels = gdk_pixbuf_get_pixels(pixbuf);
+              const int dst_stride = gdk_pixbuf_get_rowstride(pixbuf);
+              for (int y = 0; y < tex_h; ++y) {
+                const uint32_t* src = reinterpret_cast<const uint32_t*>(
+                    bgra.data() + static_cast<size_t>(y) * src_stride);
+                guchar* dst = dst_pixels + static_cast<size_t>(y) * static_cast<size_t>(dst_stride);
+                for (int x = 0; x < tex_w; ++x) {
+                  const uint32_t px = src[x];
+                  const uint8_t a = static_cast<uint8_t>((px >> 24) & 0xFFu);
+                  const uint8_t r = static_cast<uint8_t>((px >> 16) & 0xFFu);
+                  const uint8_t g = static_cast<uint8_t>((px >> 8) & 0xFFu);
+                  const uint8_t b = static_cast<uint8_t>(px & 0xFFu);
+                  if (a == 0) {
+                    dst[x * 4 + 0] = 0;
+                    dst[x * 4 + 1] = 0;
+                    dst[x * 4 + 2] = 0;
+                    dst[x * 4 + 3] = 0;
+                  } else if (a == 255) {
+                    dst[x * 4 + 0] = r;
+                    dst[x * 4 + 1] = g;
+                    dst[x * 4 + 2] = b;
+                    dst[x * 4 + 3] = 255;
+                  } else {
+                    dst[x * 4 + 0] =
+                        static_cast<guchar>(std::min<unsigned>(255, (r * 255u + a / 2u) / a));
+                    dst[x * 4 + 1] =
+                        static_cast<guchar>(std::min<unsigned>(255, (g * 255u + a / 2u) / a));
+                    dst[x * 4 + 2] =
+                        static_cast<guchar>(std::min<unsigned>(255, (b * 255u + a / 2u) / a));
+                    dst[x * 4 + 3] = a;
+                  }
+                }
+              }
+              self->data.image = CreateImageFromGdkPixbuf(pixbuf, /*adopt_ref=*/true, "PNG");
             }
-            gsize size = 0;
-            const auto* raw = static_cast<const unsigned char*>(g_bytes_get_data(png, &size));
-            self->data.image = Image::FromBase64(clipboard_internal::Base64(raw, size));
-            g_bytes_unref(png);
+            g_object_unref(texture);
             if (!self->data.image) {
               self->Finish(false);
               return;
@@ -475,16 +512,11 @@ struct ReadState : std::enable_shared_from_this<ReadState> {
             auto self = Take(ptr);
             if (self->done)
               return;
-            gchar* bytes = nullptr;
-            gsize size = 0;
-            if (!image ||
-                !gdk_pixbuf_save_to_buffer(image, &bytes, &size, "png", nullptr, nullptr)) {
+            if (!image) {
               self->Finish(false);
               return;
             }
-            self->data.image = Image::FromBase64(
-                clipboard_internal::Base64(reinterpret_cast<unsigned char*>(bytes), size));
-            g_free(bytes);
+            self->data.image = CreateImageFromGdkPixbuf(image, /*adopt_ref=*/false, "PNG");
             if (!self->data.image) {
               self->Finish(false);
               return;
@@ -622,8 +654,8 @@ bool Clipboard::Impl::Write(const ClipboardData& data) {
     add_bytes("text/rtf", data.rtf->data(), data.rtf->size());
   }
   if (data.image) {
-    auto png = clipboard_internal::DecodeBase64(data.image->ToBase64());
-    if (png.empty() || png.size() > G_MAXINT) {
+    std::vector<unsigned char> png;
+    if (!EncodeImageToPngBytes(*data.image, png) || png.empty() || png.size() > G_MAXINT) {
       for (auto* p : providers)
         g_object_unref(p);
       return false;
@@ -794,8 +826,8 @@ bool Clipboard::Impl::Write(const ClipboardData& data) {
     add("text/rtf", 6);
   }
   if (data.image) {
-    state->png = clipboard_internal::DecodeBase64(data.image->ToBase64());
-    if (state->png.empty() || state->png.size() > G_MAXINT)
+    if (!EncodeImageToPngBytes(*data.image, state->png) || state->png.empty() ||
+        state->png.size() > G_MAXINT)
       return false;
     state->data.image.reset();
     add("image/png", 3);

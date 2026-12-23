@@ -26,7 +26,14 @@ struct RecordingSession {
 void Notify(const std::shared_ptr<RecordingSession>& session, ScreenRecordingState state,
             const std::string& message = {}) {
   auto notify = session->notify;
-  RunOnMainThread([notify, state, message] { notify(state, message); });
+  if (!RunOnMainThread([notify, state, message] { notify(state, message); })) {
+    if (!IsMainThreadDispatchSupported()) {
+      notify(state, message);
+    } else {
+      NATIVEAPI_LOG_WARN("ScreenRecorder",
+                         "Failed to dispatch recording state notification to main thread");
+    }
+  }
 }
 
 void Record(const std::shared_ptr<RecordingSession>& session,
@@ -50,6 +57,7 @@ void Record(const std::shared_ptr<RecordingSession>& session,
       stream = lease->target->Open(options.capture, options.frame_rate, session->cancel, error);
     if (!stream && error.empty() && !session->cancel) error = "Cannot open the capture stream";
     auto deadline = CaptureClock::now() + std::chrono::seconds(15);
+    detail::CaptureFrame cropped, fitted;
     while (stream && error.empty() && !session->cancel && !session->stop) {
       auto frame = stream->NextFrame(100, error);
       if (!frame) {
@@ -58,18 +66,34 @@ void Record(const std::shared_ptr<RecordingSession>& session,
       }
       double seconds = have_frame ? std::chrono::duration<double>(frame->time - first_time).count() : 0;
       if (have_frame && seconds < last_time + 1.0 / options.frame_rate) continue;
-      detail::CaptureFrame cropped, fitted;
-      if (!detail::CropCaptureFrame(*frame, options.capture, cropped)) {
-        error = "Capture crop is outside the current source image"; break;
+      const detail::CaptureFrame* cropped_frame = nullptr;
+      if (!options.capture.crop_enabled) {
+        if (frame->width <= 0 || frame->height <= 0 ||
+            frame->pixels.size() != size_t(frame->width) * size_t(frame->height) * 4) {
+          error = "Capture crop is outside the current source image"; break;
+        }
+        cropped_frame = frame.get();
+      } else {
+        if (!detail::CropCaptureFrame(*frame, options.capture, cropped)) {
+          error = "Capture crop is outside the current source image"; break;
+        }
+        cropped_frame = &cropped;
       }
       if (!encoder) {
-        width = (cropped.width + 1) & ~1;
-        height = (cropped.height + 1) & ~1;
+        width = (cropped_frame->width + 1) & ~1;
+        height = (cropped_frame->height + 1) & ~1;
         encoder = detail::CreateCaptureEncoder(output.TemporaryPath(), width, height, options, error);
         if (!encoder) { if (error.empty()) error = "Cannot create an H.264 encoder"; break; }
       }
-      if (!detail::FitCaptureFrame(cropped, width, height, fitted) ||
-          !encoder->Append(fitted, seconds, error)) {
+      const detail::CaptureFrame* encode_frame = cropped_frame;
+      if (cropped_frame->width != width || cropped_frame->height != height) {
+        if (!detail::FitCaptureFrame(*cropped_frame, width, height, fitted)) {
+          if (error.empty()) error = "Cannot encode a video frame";
+          break;
+        }
+        encode_frame = &fitted;
+      }
+      if (!encoder->Append(*encode_frame, seconds, error)) {
         if (error.empty()) error = "Cannot encode a video frame";
         break;
       }
@@ -148,6 +172,23 @@ void Record(const std::shared_ptr<RecordingSession>& session,
 class ScreenRecorder::Impl {
  public:
   std::shared_ptr<RecordingSession> session = std::make_shared<RecordingSession>();
+  std::mutex worker_mutex;
+  std::thread worker;
+
+  void JoinWorker() {
+    std::thread to_join;
+    {
+      std::lock_guard<std::mutex> lock(worker_mutex);
+      to_join.swap(worker);
+    }
+    if (to_join.joinable()) {
+      if (to_join.get_id() == std::this_thread::get_id()) {
+        to_join.detach();
+      } else {
+        to_join.join();
+      }
+    }
+  }
 };
 ScreenRecorder::ScreenRecorder() : pimpl_(std::make_unique<Impl>()) {
   std::function<void(ScreenRecordingState, std::string)> notify =
@@ -166,9 +207,12 @@ ScreenRecorder::ScreenRecorder() : pimpl_(std::make_unique<Impl>()) {
 ScreenRecorder::~ScreenRecorder() {
   ShutdownEmitter();
   auto session = pimpl_->session;
-  std::lock_guard<std::mutex> lock(session->mutex);
-  session->destroyed = true;
-  session->cancel = true;
+  {
+    std::lock_guard<std::mutex> lock(session->mutex);
+    session->destroyed = true;
+    session->cancel = true;
+  }
+  pimpl_->JoinWorker();
 }
 bool ScreenRecorder::IsSupported() {
   try { return ScreenCapturer::IsSupported() && detail::CaptureEncodingSupported(); }
@@ -180,14 +224,26 @@ bool ScreenRecorder::Start(std::shared_ptr<CaptureSource> source, const std::str
     if (!IsSupported() || !detail::ValidRecordingPath(path) ||
         !detail::ValidRecordingOptions(options)) return false;
     auto session = pimpl_->session;
-    std::lock_guard<std::mutex> lock(session->mutex);
-    if (session->state != ScreenRecordingState::Idle) return false;
-    auto lease = std::make_shared<detail::CaptureLease>(std::move(source));
-    if (!lease->target) return false;
-    session->path = path;
-    session->state = ScreenRecordingState::Starting;
-    try { std::thread(Record, session, std::move(lease), options).detach(); }
-    catch (...) { session->state = ScreenRecordingState::Idle; session->path.clear(); return false; }
+    std::shared_ptr<detail::CaptureLease> lease;
+    {
+      std::lock_guard<std::mutex> lock(session->mutex);
+      if (session->state != ScreenRecordingState::Idle) return false;
+      lease = std::make_shared<detail::CaptureLease>(std::move(source));
+      if (!lease->target) return false;
+      session->path = path;
+      session->state = ScreenRecordingState::Starting;
+    }
+    // Always join outside session->mutex (which Record() acquires before exiting).
+    pimpl_->JoinWorker();
+    try {
+      std::lock_guard<std::mutex> worker_lock(pimpl_->worker_mutex);
+      pimpl_->worker = std::thread(Record, session, std::move(lease), options);
+    } catch (...) {
+      std::lock_guard<std::mutex> lock(session->mutex);
+      session->state = ScreenRecordingState::Idle;
+      session->path.clear();
+      return false;
+    }
     return true;
   } catch (...) { return false; }
 }

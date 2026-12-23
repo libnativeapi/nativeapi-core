@@ -303,6 +303,23 @@ class VirtualList : public View {
     bool active = false;
   };
 
+  struct ExtentFenwick {
+    struct Node {
+      double sum = 0.0;
+      int32_t count = 0;
+    };
+
+    std::vector<Node> bit;  // 1-indexed; bit.size() == 0 or (power_of_two + 1)
+    double total_sum = 0.0;
+    int32_t total_count = 0;
+
+    void Clear();
+    void EnsureCapacity(int row_index);
+    void Add(int row_index, double delta_sum, int32_t delta_count);
+    Node Prefix(int count_rows) const;
+    int Capacity() const { return bit.empty() ? 0 : static_cast<int>(bit.size() - 1); }
+  };
+
   struct State {
     int item_count = 0;
     bool vertical = true;
@@ -317,6 +334,7 @@ class VirtualList : public View {
 
     int64_t next_slot_id = 1;
     std::unordered_map<int, double> measured_extents;
+    ExtentFenwick extent_tree;
     std::unordered_map<int64_t, SlotRecord> slots;
     std::vector<int64_t> free_slots;
 
@@ -331,6 +349,7 @@ class VirtualList : public View {
   double ExtentForRow(int row_index) const;
   double OffsetForRow(int row_index) const;
   double TotalContentExtent() const;
+  int FindFirstVisibleRow(double scroll_offset) const;
   int64_t AllocateSlotId();
 
   void NotifyBindSlot(int64_t slot_id, int row_index);

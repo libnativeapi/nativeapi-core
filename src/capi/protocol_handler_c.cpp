@@ -46,7 +46,7 @@ bool native_protocol_handler_register(const char* scheme) {
 char* native_protocol_handler_get_initial_url(void) {
   try {
     const auto cpp_result = nativeapi::ProtocolHandler::GetInstance().GetInitialUrl();
-    return cpp_result ? to_c_str(*cpp_result) : nullptr;
+    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_protocol_handler_get_initial_url: unexpected exception: " << e.what());
     return nullptr;
@@ -66,11 +66,14 @@ native_listener_id_t native_protocol_handler_add_listener(native_protocol_handle
         [callback, holder](const nativeapi::ProtocolHandlerEvent& event) {
           if (holder->revoked()) return;
           native_protocol_handler_event_t c_event = {};
+          struct EventGuard {
+            native_protocol_handler_event_t* value;
+            ~EventGuard() { free_c_protocol_handler_event(value); }
+          } guard{&c_event};
           if (!to_c_protocol_handler_event(event, &c_event)) {
             return;
           }
           callback(&c_event, holder->get());
-          free_c_protocol_handler_event(&c_event);
         }));
   } catch (...) {
     return 0;

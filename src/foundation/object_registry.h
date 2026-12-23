@@ -39,8 +39,15 @@ class ObjectRegistry {
    * @param object The object to store; moved into the registry.
    */
   void Add(TId id, std::shared_ptr<TObject> object) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    objects_[id] = std::move(object);
+    // Defer destroying a replaced entry past mutex_ so a re-entrant destructor
+    // cannot self-deadlock on the registry.
+    std::shared_ptr<TObject> previous;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      auto& slot = objects_[id];
+      previous = std::move(slot);
+      slot = std::move(object);
+    }
   }
 
   /**
@@ -103,8 +110,17 @@ class ObjectRegistry {
    * @return false If no entry existed for the given ID.
    */
   bool Remove(TId id) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return objects_.erase(id) > 0;
+    std::shared_ptr<TObject> doomed;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      auto it = objects_.find(id);
+      if (it == objects_.end()) {
+        return false;
+      }
+      doomed = std::move(it->second);
+      objects_.erase(it);
+    }
+    return true;
   }
 
   /**
@@ -113,8 +129,11 @@ class ObjectRegistry {
    * Complexity: O(N) to destroy or release stored shared pointers.
    */
   void Clear() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    objects_.clear();
+    std::unordered_map<TId, std::shared_ptr<TObject>> doomed;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      doomed.swap(objects_);
+    }
   }
 
  private:

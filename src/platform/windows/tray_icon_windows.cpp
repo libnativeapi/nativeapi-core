@@ -2,6 +2,8 @@
 #include <windows.h>
 #include <shellapi.h>
 // clang-format on
+#include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <functional>
 #include <iostream>
@@ -337,29 +339,269 @@ class TaskbarRestartWatcher {
 
 constexpr UINT TaskbarRestartWatcher::kRetryDelaysMs[];
 
+// Single shared {kTrayCallbackMessage} router per host HWND so tray icons never
+// install wildcard handlers on WindowMessageDispatcher and clicks dispatch in O(1).
+class TrayCallbackRouter {
+ public:
+  struct Entry {
+    int token = 0;
+    HWND hwnd = nullptr;
+    TrayIconId tray_id = 0;
+    std::shared_ptr<std::atomic<bool>> alive;
+    std::function<void(TrayIconId)> clicked;
+    std::function<void(TrayIconId)> right_clicked;
+    std::function<void(TrayIconId)> double_clicked;
+  };
+
+  static TrayCallbackRouter& GetInstance() {
+    static auto* instance = new TrayCallbackRouter();
+    return *instance;
+  }
+
+  int Add(HWND hwnd,
+          TrayIconId tray_id,
+          std::shared_ptr<std::atomic<bool>> alive,
+          std::function<void(TrayIconId)> clicked,
+          std::function<void(TrayIconId)> right_clicked,
+          std::function<void(TrayIconId)> double_clicked) {
+    if (!hwnd) {
+      return 0;
+    }
+    int token = 0;
+    bool needs_dispatcher_hook = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      token = next_token_++;
+      auto entry = std::make_shared<Entry>();
+      entry->token = token;
+      entry->hwnd = hwnd;
+      entry->tray_id = tray_id;
+      entry->alive = std::move(alive);
+      entry->clicked = std::move(clicked);
+      entry->right_clicked = std::move(right_clicked);
+      entry->double_clicked = std::move(double_clicked);
+      by_token_[token] = entry;
+      by_tray_id_[tray_id].push_back(entry);
+      if (++hwnd_refcounts_[hwnd] == 1) {
+        needs_dispatcher_hook = true;
+      }
+    }
+    if (needs_dispatcher_hook) {
+      const int handler_id = WindowMessageDispatcher::GetInstance().RegisterHandler(
+          hwnd, {kTrayCallbackMessage},
+          [this](HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+            return HandleMessage(h, msg, wp, lp);
+          });
+      int stale_handler = -1;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (hwnd_refcounts_.find(hwnd) != hwnd_refcounts_.end()) {
+          hwnd_handlers_[hwnd] = handler_id;
+        } else {
+          stale_handler = handler_id;
+        }
+      }
+      if (stale_handler != -1) {
+        WindowMessageDispatcher::GetInstance().UnregisterHandler(stale_handler);
+      }
+    }
+    return token;
+  }
+
+  void Remove(int token) {
+    if (token == 0) {
+      return;
+    }
+    int handler_to_unregister = -1;
+    std::shared_ptr<Entry> removed;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      auto it = by_token_.find(token);
+      if (it == by_token_.end()) {
+        return;
+      }
+      removed = std::move(it->second);
+      by_token_.erase(it);
+
+      auto tid_it = by_tray_id_.find(removed->tray_id);
+      if (tid_it != by_tray_id_.end()) {
+        auto& list = tid_it->second;
+        list.erase(std::remove_if(list.begin(), list.end(),
+                                  [token](const std::shared_ptr<Entry>& e) {
+                                    return e->token == token;
+                                  }),
+                   list.end());
+        if (list.empty()) {
+          by_tray_id_.erase(tid_it);
+        }
+      }
+
+      auto rit = hwnd_refcounts_.find(removed->hwnd);
+      if (rit != hwnd_refcounts_.end() && --rit->second == 0) {
+        hwnd_refcounts_.erase(rit);
+        auto hit = hwnd_handlers_.find(removed->hwnd);
+        if (hit != hwnd_handlers_.end()) {
+          handler_to_unregister = hit->second;
+          hwnd_handlers_.erase(hit);
+        }
+      }
+    }
+    removed.reset();
+    if (handler_to_unregister != -1) {
+      WindowMessageDispatcher::GetInstance().UnregisterHandler(handler_to_unregister);
+    }
+  }
+
+ private:
+  std::optional<LRESULT> HandleMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message != kTrayCallbackMessage) {
+      return std::nullopt;
+    }
+    const TrayIconId tray_id = static_cast<TrayIconId>(wparam);
+    std::vector<std::shared_ptr<Entry>> targets;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      auto it = by_tray_id_.find(tray_id);
+      if (it == by_tray_id_.end()) {
+        return std::nullopt;
+      }
+      targets = it->second;
+    }
+    bool matched = false;
+    for (const auto& entry : targets) {
+      if (entry->hwnd != hwnd || !entry->alive->load(std::memory_order_acquire)) {
+        continue;
+      }
+      matched = true;
+      if (lparam == WM_LBUTTONUP && entry->clicked) {
+        entry->clicked(tray_id);
+      } else if (lparam == WM_RBUTTONUP && entry->right_clicked) {
+        entry->right_clicked(tray_id);
+      } else if (lparam == WM_LBUTTONDBLCLK && entry->double_clicked) {
+        entry->double_clicked(tray_id);
+      }
+    }
+    return matched ? std::make_optional<LRESULT>(0) : std::nullopt;
+  }
+
+  std::mutex mutex_;
+  int next_token_ = 1;
+  std::unordered_map<int, std::shared_ptr<Entry>> by_token_;
+  std::unordered_map<TrayIconId, std::vector<std::shared_ptr<Entry>>> by_tray_id_;
+  std::unordered_map<HWND, size_t> hwnd_refcounts_;
+  std::unordered_map<HWND, int> hwnd_handlers_;
+};
+
 }  // namespace
 
 // Private implementation class
-class TrayIcon::Impl {
- public:
-  struct State {
-    std::mutex mutex;
-    HWND hwnd = nullptr;
-    TrayIconId tray_icon_id = 0;
-    NOTIFYICONDATAW nid{};
-    HICON icon_handle = nullptr;
-    std::shared_ptr<Image> image;
-    bool icon_template = false;
-    // What SetVisible() last asked for; the shell's own answer is lost when
-    // Explorer restarts.
-    bool visible = false;
-    // Whether the shell currently holds this icon (shown or hidden).
-    bool registered = false;
-    // Whether this icon should be registered with the shell (set once SetIcon
-    // or SetVisible is called so an initial failure while Explorer is absent
-    // still recovers once the taskbar appears).
-    bool should_register = false;
-    bool destroyed = false;
+namespace detail {
+
+struct WindowsTrayState;
+
+// Weak registry of live Windows tray icons keyed by TrayIconId so
+// TrayManager::Get() and GetAll() return live wrappers without keeping
+// destroyed TrayIcon instances alive.
+struct WindowsTrayRegistry {
+  std::mutex mutex;
+  std::unordered_map<TrayIconId, std::weak_ptr<WindowsTrayState>> by_id;
+
+  static WindowsTrayRegistry& GetInstance() {
+    static auto* instance = new WindowsTrayRegistry();
+    return *instance;
+  }
+
+  void Register(TrayIconId id, const std::shared_ptr<WindowsTrayState>& state) {
+    std::lock_guard<std::mutex> lock(mutex);
+    by_id[id] = state;
+  }
+
+  void Unregister(TrayIconId id, const WindowsTrayState* state_ptr) {
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = by_id.find(id);
+    if (it != by_id.end()) {
+      auto locked = it->second.lock();
+      if (!locked || locked.get() == state_ptr) {
+        by_id.erase(it);
+      }
+    }
+  }
+
+  std::shared_ptr<WindowsTrayState> Find(TrayIconId id) {
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = by_id.find(id);
+    if (it == by_id.end()) {
+      return nullptr;
+    }
+    auto state = it->second.lock();
+    if (!state) {
+      by_id.erase(it);
+    }
+    return state;
+  }
+
+  std::vector<TrayIconId> AllLiveIds() {
+    std::lock_guard<std::mutex> lock(mutex);
+    std::vector<TrayIconId> ids;
+    for (auto it = by_id.begin(); it != by_id.end();) {
+      if (it->second.expired()) {
+        it = by_id.erase(it);
+      } else {
+        ids.push_back(it->first);
+        ++it;
+      }
+    }
+    return ids;
+  }
+};
+
+struct WindowsTrayState {
+  std::mutex mutex;
+  HWND hwnd = nullptr;
+  TrayIconId tray_icon_id = 0;
+  NOTIFYICONDATAW nid{};
+  HICON icon_handle = nullptr;
+  std::shared_ptr<Image> image;
+  bool icon_template = false;
+  std::string identifier;
+  Size icon_size = Size{18, 18};
+  TrayIconPosition icon_position = TrayIconPosition::Left;
+  std::shared_ptr<View> content_view;
+  std::shared_ptr<Menu> context_menu;
+  ContextMenuTrigger context_menu_trigger = ContextMenuTrigger::None;
+  int taskbar_watch_id = 0;
+  // What SetVisible() last asked for; the shell's own answer is lost when
+  // Explorer restarts.
+  bool visible = false;
+  // Whether the shell currently holds this icon (shown or hidden).
+  bool registered = false;
+  // Whether this icon should be registered with the shell (set once SetIcon
+  // or SetVisible is called so an initial failure while Explorer is absent
+  // still recovers once the taskbar appears).
+  bool should_register = false;
+  bool destroyed = false;
+
+  ~WindowsTrayState() {
+    if (tray_icon_id != 0) {
+      WindowsTrayRegistry::GetInstance().Unregister(tray_icon_id, this);
+    }
+    if (taskbar_watch_id != 0) {
+      TaskbarRestartWatcher::GetInstance().Remove(taskbar_watch_id);
+      taskbar_watch_id = 0;
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    destroyed = true;
+    if (hwnd) {
+      Shell_NotifyIconW(NIM_DELETE, &nid);
+      // Note: We don't destroy the shared host window
+    }
+    if (icon_handle) {
+      DestroyIcon(icon_handle);
+      icon_handle = nullptr;
+      nid.hIcon = nullptr;
+    }
+    registered = false;
+  }
 
     static HICON LoadDefaultAppSmallIcon() {
       HICON app_icon = static_cast<HICON>(LoadImageW(
@@ -493,12 +735,14 @@ class TrayIcon::Impl {
       }
       return true;
     }
-  };
+};
 
-  std::string identifier_;
-  Size icon_size_ = Size{18, 18};
-  TrayIconPosition icon_position_ = TrayIconPosition::Left;
-  std::shared_ptr<View> content_view_;
+}  // namespace detail
+
+class TrayIcon::Impl {
+ public:
+  using State = detail::WindowsTrayState;
+  using TrayRegistry = detail::WindowsTrayRegistry;
 
   // Callback function types
   using ClickedCallback = std::function<void(TrayIconId)>;
@@ -506,24 +750,25 @@ class TrayIcon::Impl {
   using DoubleClickedCallback = std::function<void(TrayIconId)>;
 
   Impl()
-      : window_proc_handle_id_(-1),
+      : router_token_(0),
         event_monitoring_setup_(false),
-        context_menu_trigger_(ContextMenuTrigger::None),
+        alive_(std::make_shared<std::atomic<bool>>(true)),
         state_(std::make_shared<State>()) {
     state_->tray_icon_id = IdAllocator::Allocate<TrayIcon>();
   }
 
   Impl(HWND hwnd,
+       std::shared_ptr<std::atomic<bool>> alive,
        ClickedCallback clicked_callback,
        RightClickedCallback right_clicked_callback,
        DoubleClickedCallback double_clicked_callback)
-      : window_proc_handle_id_(-1),
+      : router_token_(0),
+        event_monitoring_setup_(false),
+        alive_(std::move(alive)),
+        state_(std::make_shared<State>()),
         clicked_callback_(std::move(clicked_callback)),
         right_clicked_callback_(std::move(right_clicked_callback)),
-        double_clicked_callback_(std::move(double_clicked_callback)),
-        event_monitoring_setup_(false),
-        context_menu_trigger_(ContextMenuTrigger::None),
-        state_(std::make_shared<State>()) {
+        double_clicked_callback_(std::move(double_clicked_callback)) {
     state_->hwnd = hwnd;
     state_->tray_icon_id = IdAllocator::Allocate<TrayIcon>();
     // Initialize NOTIFYICONDATA structure
@@ -541,38 +786,41 @@ class TrayIcon::Impl {
     ChangeWindowMessageFilterEx(hwnd, kTrayCallbackMessage, MSGFLT_ALLOW, nullptr);
 
     std::weak_ptr<State> weak_state = state_;
-    taskbar_watch_id_ = TaskbarRestartWatcher::GetInstance().Add(
+    state_->taskbar_watch_id = TaskbarRestartWatcher::GetInstance().Add(
         [weak_state](bool restarted) -> bool {
           auto state = weak_state.lock();
           return state ? state->OnWatcherEvent(restarted) : true;
         });
 
+    TrayRegistry::GetInstance().Register(state_->tray_icon_id, state_);
+
     // Event monitoring will be set up when first listener is added
-    // via StartEventListening() override
+    // via StartEventListening() override or when a ContextMenuTrigger is set.
   }
 
+  // Wrapper constructor sharing an existing live tray icon's State (for TrayManager::Get/GetAll).
+  Impl(std::shared_ptr<State> existing_state,
+       std::shared_ptr<std::atomic<bool>> alive,
+       ClickedCallback clicked_callback,
+       RightClickedCallback right_clicked_callback,
+       DoubleClickedCallback double_clicked_callback)
+      : router_token_(0),
+        event_monitoring_setup_(false),
+        alive_(std::move(alive)),
+        state_(std::move(existing_state)),
+        clicked_callback_(std::move(clicked_callback)),
+        right_clicked_callback_(std::move(right_clicked_callback)),
+        double_clicked_callback_(std::move(double_clicked_callback)) {}
+
   ~Impl() {
-    if (taskbar_watch_id_ != 0) {
-      TaskbarRestartWatcher::GetInstance().Remove(taskbar_watch_id_);
+    if (alive_) {
+      alive_->store(false, std::memory_order_release);
     }
 
     // Clean up event monitoring if it was set up
     if (event_monitoring_setup_) {
       CleanupEventMonitoring();
     }
-
-    std::lock_guard<std::mutex> lock(state_->mutex);
-    state_->destroyed = true;
-    if (state_->hwnd) {
-      Shell_NotifyIconW(NIM_DELETE, &state_->nid);
-      // Note: We don't destroy the shared host window
-    }
-    if (state_->icon_handle) {
-      DestroyIcon(state_->icon_handle);
-      state_->icon_handle = nullptr;
-      state_->nid.hIcon = nullptr;
-    }
-    state_->registered = false;
   }
 
   void UpdateIcon() {
@@ -597,30 +845,6 @@ class TrayIcon::Impl {
     }
   }
 
-  // Handle window procedure delegate
-  std::optional<LRESULT> HandleWindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
-    if (message == kTrayCallbackMessage && wparam == static_cast<WPARAM>(state_->tray_icon_id)) {
-      if (lparam == WM_LBUTTONUP) {
-        // Call clicked callback
-        if (clicked_callback_) {
-          clicked_callback_(state_->tray_icon_id);
-        }
-      } else if (lparam == WM_RBUTTONUP) {
-        // Call right clicked callback
-        if (right_clicked_callback_) {
-          right_clicked_callback_(state_->tray_icon_id);
-        }
-      } else if (lparam == WM_LBUTTONDBLCLK) {
-        // Call double clicked callback
-        if (double_clicked_callback_) {
-          double_clicked_callback_(state_->tray_icon_id);
-        }
-      }
-      return 0;
-    }
-    return std::nullopt;  // Let default window procedure handle it
-  }
-
   void SetupEventMonitoring() {
     if (event_monitoring_setup_) {
       return;  // Already set up
@@ -630,13 +854,10 @@ class TrayIcon::Impl {
       return;
     }
 
-    // Register window procedure handler
-    window_proc_handle_id_ = WindowMessageDispatcher::GetInstance().RegisterHandler(
-        state_->hwnd, [this](HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
-          return HandleWindowProc(hwnd, message, wparam, lparam);
-        });
-
-    event_monitoring_setup_ = true;
+    router_token_ = TrayCallbackRouter::GetInstance().Add(
+        state_->hwnd, state_->tray_icon_id, alive_, clicked_callback_, right_clicked_callback_,
+        double_clicked_callback_);
+    event_monitoring_setup_ = (router_token_ != 0);
   }
 
   void CleanupEventMonitoring() {
@@ -644,20 +865,30 @@ class TrayIcon::Impl {
       return;  // Not set up
     }
 
-    // Unregister window procedure handler
-    if (window_proc_handle_id_ != -1) {
-      WindowMessageDispatcher::GetInstance().UnregisterHandler(window_proc_handle_id_);
-      window_proc_handle_id_ = -1;
+    if (router_token_ != 0) {
+      TrayCallbackRouter::GetInstance().Remove(router_token_);
+      router_token_ = 0;
     }
 
     event_monitoring_setup_ = false;
   }
 
-  int window_proc_handle_id_;
-  std::shared_ptr<Menu> context_menu_;
+  void SyncEventMonitoring(bool has_listeners) {
+    ContextMenuTrigger trigger = ContextMenuTrigger::None;
+    {
+      std::lock_guard<std::mutex> lock(state_->mutex);
+      trigger = state_->context_menu_trigger;
+    }
+    if (has_listeners || trigger != ContextMenuTrigger::None) {
+      SetupEventMonitoring();
+    } else {
+      CleanupEventMonitoring();
+    }
+  }
+
+  int router_token_;
   bool event_monitoring_setup_;
-  ContextMenuTrigger context_menu_trigger_;
-  int taskbar_watch_id_ = 0;
+  std::shared_ptr<std::atomic<bool>> alive_;
   std::shared_ptr<State> state_;
 
   // Callback functions for event emission
@@ -669,74 +900,83 @@ class TrayIcon::Impl {
 TrayIcon::TrayIcon() : TrayIcon(nullptr) {}
 
 TrayIcon::TrayIcon(const std::string& identifier) : TrayIcon(nullptr) {
-  pimpl_->identifier_ = identifier;
+  std::lock_guard<std::mutex> lock(pimpl_->state_->mutex);
+  pimpl_->state_->identifier = identifier;
 }
 
 TrayIcon::TrayIcon(void* native_tray_icon) {
-  HWND hwnd = nullptr;
+  auto alive = std::make_shared<std::atomic<bool>>(true);
 
-  if (native_tray_icon == nullptr) {
-    // Use the shared host window from WindowMessageDispatcher
-    hwnd = WindowMessageDispatcher::GetInstance().GetHostWindow();
-  } else {
-    // Wrap existing native tray icon
-    // In a real implementation, you'd extract HWND from the tray parameter
-    // For now, this is mainly used by TrayManager for creating uninitialized
-    // icons
+  auto make_callback = [this, alive](ContextMenuTrigger expected_trigger, auto emit_event) {
+    return [this, alive, expected_trigger, emit_event](TrayIconId id) {
+      emit_event(this, id);
+      // A listener may destroy this TrayIcon during Emit(). Check `alive`
+      // before touching `this` or `pimpl_` to prevent use-after-free.
+      if (!alive->load(std::memory_order_acquire)) {
+        return;
+      }
+      ContextMenuTrigger trigger = ContextMenuTrigger::None;
+      if (pimpl_ && pimpl_->state_) {
+        std::lock_guard<std::mutex> lock(pimpl_->state_->mutex);
+        trigger = pimpl_->state_->context_menu_trigger;
+      }
+      if (trigger == expected_trigger) {
+        this->OpenContextMenu();
+      }
+    };
+  };
+
+  auto clicked_callback = make_callback(
+      ContextMenuTrigger::Clicked,
+      [](TrayIcon* self, TrayIconId id) { self->Emit<TrayIconClickedEvent>(id); });
+  auto right_clicked_callback = make_callback(
+      ContextMenuTrigger::RightClicked,
+      [](TrayIcon* self, TrayIconId id) { self->Emit<TrayIconRightClickedEvent>(id); });
+  auto double_clicked_callback = make_callback(
+      ContextMenuTrigger::DoubleClicked,
+      [](TrayIcon* self, TrayIconId id) { self->Emit<TrayIconDoubleClickedEvent>(id); });
+
+  if (native_tray_icon != nullptr) {
+    const TrayIconId existing_id =
+        static_cast<TrayIconId>(reinterpret_cast<uintptr_t>(native_tray_icon));
+    if (auto existing_state = Impl::TrayRegistry::GetInstance().Find(existing_id)) {
+      pimpl_ = std::make_unique<Impl>(std::move(existing_state), std::move(alive),
+                                      std::move(clicked_callback),
+                                      std::move(right_clicked_callback),
+                                      std::move(double_clicked_callback));
+      return;
+    }
+    pimpl_ = std::make_unique<Impl>();
+    return;
   }
 
-  // Initialize the Impl with the window handle
-  // The tray_icon_id will be allocated inside Impl constructor
+  // Use the shared host window from WindowMessageDispatcher
+  HWND hwnd = WindowMessageDispatcher::GetInstance().GetHostWindow();
   if (hwnd) {
-    // Create callback functions that emit events
-    auto clicked_callback = [this](TrayIconId id) {
-      this->Emit<TrayIconClickedEvent>(id);
-      // Auto-trigger context menu if configured
-      if (pimpl_ && pimpl_->context_menu_trigger_ == ContextMenuTrigger::Clicked) {
-        this->OpenContextMenu();
-      }
-    };
-
-    auto right_clicked_callback = [this](TrayIconId id) {
-      this->Emit<TrayIconRightClickedEvent>(id);
-      // Auto-trigger context menu if configured
-      if (pimpl_ && pimpl_->context_menu_trigger_ == ContextMenuTrigger::RightClicked) {
-        this->OpenContextMenu();
-      }
-    };
-
-    auto double_clicked_callback = [this](TrayIconId id) {
-      this->Emit<TrayIconDoubleClickedEvent>(id);
-      // Auto-trigger context menu if configured
-      if (pimpl_ && pimpl_->context_menu_trigger_ == ContextMenuTrigger::DoubleClicked) {
-        this->OpenContextMenu();
-      }
-    };
-
-    pimpl_ =
-        std::make_unique<Impl>(hwnd, std::move(clicked_callback), std::move(right_clicked_callback),
-                               std::move(double_clicked_callback));
+    pimpl_ = std::make_unique<Impl>(hwnd, std::move(alive), std::move(clicked_callback),
+                                    std::move(right_clicked_callback),
+                                    std::move(double_clicked_callback));
   } else {
-    if (native_tray_icon == nullptr) {
-      NATIVEAPI_LOG_ERROR("TrayIcon", "Failed to obtain host window for tray icon");
-    }
-    // Failed to create window, create uninitialized Impl
+    NATIVEAPI_LOG_ERROR("TrayIcon", "Failed to obtain host window for tray icon");
     pimpl_ = std::make_unique<Impl>();
   }
 }
 
-TrayIcon::~TrayIcon() {}
+TrayIcon::~TrayIcon() {
+  ShutdownEmitter();
+  if (pimpl_ && pimpl_->alive_) {
+    pimpl_->alive_->store(false, std::memory_order_release);
+  }
+}
 
 void TrayIcon::StartEventListening() {
   // Called automatically when first listener is added
-  // Set up platform event monitoring
-  pimpl_->SetupEventMonitoring();
+  pimpl_->SyncEventMonitoring(true);
 }
 
 void TrayIcon::StopEventListening() {
   // Called automatically when last listener is removed
-  // Clean up platform event monitoring
-  pimpl_->CleanupEventMonitoring();
+  pimpl_->SyncEventMonitoring(false);
 }
 
 TrayIconId TrayIcon::GetId() {
@@ -744,7 +984,8 @@ TrayIconId TrayIcon::GetId() {
 }
 
 std::string TrayIcon::GetIdentifier() const {
-  return pimpl_->identifier_;
+  std::lock_guard<std::mutex> lock(pimpl_->state_->mutex);
+  return pimpl_->state_->identifier;
 }
 
 void TrayIcon::SetIcon(std::shared_ptr<Image> image) {
@@ -775,29 +1016,35 @@ bool TrayIcon::IsIconTemplate() const {
 
 void TrayIcon::SetIconSize(Size size) {
   // Recorded only: the notification area dictates the icon size.
-  pimpl_->icon_size_ = size;
+  std::lock_guard<std::mutex> lock(pimpl_->state_->mutex);
+  pimpl_->state_->icon_size = size;
 }
 
 Size TrayIcon::GetIconSize() const {
-  return pimpl_->icon_size_;
+  std::lock_guard<std::mutex> lock(pimpl_->state_->mutex);
+  return pimpl_->state_->icon_size;
 }
 
 void TrayIcon::SetIconPosition(TrayIconPosition position) {
   // Recorded only: Windows tray icons have no title.
-  pimpl_->icon_position_ = position;
+  std::lock_guard<std::mutex> lock(pimpl_->state_->mutex);
+  pimpl_->state_->icon_position = position;
 }
 
 TrayIconPosition TrayIcon::GetIconPosition() const {
-  return pimpl_->icon_position_;
+  std::lock_guard<std::mutex> lock(pimpl_->state_->mutex);
+  return pimpl_->state_->icon_position;
 }
 
 void TrayIcon::SetContentView(std::shared_ptr<View> view) {
   // Recorded only: the notification area shows only an icon.
-  pimpl_->content_view_ = std::move(view);
+  std::lock_guard<std::mutex> lock(pimpl_->state_->mutex);
+  pimpl_->state_->content_view = std::move(view);
 }
 
 std::shared_ptr<View> TrayIcon::GetContentView() const {
-  return pimpl_->content_view_;
+  std::lock_guard<std::mutex> lock(pimpl_->state_->mutex);
+  return pimpl_->state_->content_view;
 }
 
 void TrayIcon::SetTitle(std::optional<std::string> title) {
@@ -840,11 +1087,13 @@ std::optional<std::string> TrayIcon::GetTooltip() {
 }
 
 void TrayIcon::SetContextMenu(std::shared_ptr<Menu> menu) {
-  pimpl_->context_menu_ = menu;
+  std::lock_guard<std::mutex> lock(pimpl_->state_->mutex);
+  pimpl_->state_->context_menu = std::move(menu);
 }
 
 std::shared_ptr<Menu> TrayIcon::GetContextMenu() {
-  return pimpl_->context_menu_;
+  std::lock_guard<std::mutex> lock(pimpl_->state_->mutex);
+  return pimpl_->state_->context_menu;
 }
 
 Rectangle TrayIcon::GetBounds() {
@@ -909,32 +1158,71 @@ bool TrayIcon::IsVisible() {
 }
 
 bool TrayIcon::OpenContextMenu() {
-  if (!pimpl_->context_menu_) {
+  std::shared_ptr<Menu> menu;
+  {
+    std::lock_guard<std::mutex> lock(pimpl_->state_->mutex);
+    menu = pimpl_->state_->context_menu;
+  }
+  if (!menu) {
     return false;
   }
 
-  return pimpl_->context_menu_->Open(PositioningStrategy::CursorPosition());
+  return menu->Open(PositioningStrategy::CursorPosition());
 }
 
 bool TrayIcon::CloseContextMenu() {
-  if (!pimpl_->context_menu_) {
+  std::shared_ptr<Menu> menu;
+  {
+    std::lock_guard<std::mutex> lock(pimpl_->state_->mutex);
+    menu = pimpl_->state_->context_menu;
+  }
+  if (!menu) {
     return true;  // No menu to close, consider success
   }
 
   // Close the context menu
-  return pimpl_->context_menu_->Close();
+  return menu->Close();
 }
 
 void TrayIcon::SetContextMenuTrigger(ContextMenuTrigger trigger) {
-  pimpl_->context_menu_trigger_ = trigger;
+  {
+    std::lock_guard<std::mutex> lock(pimpl_->state_->mutex);
+    pimpl_->state_->context_menu_trigger = trigger;
+  }
+  pimpl_->SyncEventMonitoring(HasAnyListeners());
 }
 
 ContextMenuTrigger TrayIcon::GetContextMenuTrigger() {
-  return pimpl_->context_menu_trigger_;
+  std::lock_guard<std::mutex> lock(pimpl_->state_->mutex);
+  return pimpl_->state_->context_menu_trigger;
 }
 
 void* TrayIcon::GetNativeObjectInternal() const {
   return reinterpret_cast<void*>(static_cast<uintptr_t>(pimpl_->state_->tray_icon_id));
 }
+
+namespace detail {
+
+std::shared_ptr<TrayIcon> FindWindowsTrayIcon(TrayIconId id) {
+  if (!WindowsTrayRegistry::GetInstance().Find(id)) {
+    return nullptr;
+  }
+  auto tray = std::make_shared<TrayIcon>(reinterpret_cast<void*>(static_cast<uintptr_t>(id)));
+  return tray->GetId() == id ? tray : nullptr;
+}
+
+std::vector<std::shared_ptr<TrayIcon>> GetAllWindowsTrayIcons() {
+  const auto ids = WindowsTrayRegistry::GetInstance().AllLiveIds();
+  std::vector<std::shared_ptr<TrayIcon>> trays;
+  trays.reserve(ids.size());
+  for (TrayIconId id : ids) {
+    if (auto tray = FindWindowsTrayIcon(id)) {
+      trays.push_back(std::move(tray));
+    }
+  }
+  return trays;
+}
+
+}  // namespace detail
 
 }  // namespace nativeapi

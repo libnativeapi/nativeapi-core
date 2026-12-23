@@ -195,7 +195,12 @@ class CanvasView : public View {
     void* platform_data = nullptr;
   };
 
+  static constexpr size_t kGradientLutSize = 512;
   static Color SampleGradientColor(const std::vector<GradientStop>& stops, double t);
+  static void BuildPremultipliedGradientLut(const std::vector<GradientStop>& stops,
+                                            double opacity,
+                                            bool bgra_order,
+                                            uint32_t* out_lut);
   static double AngularFraction(double dx, double dy, double start_deg, double end_deg);
   static double RadialFraction(double dx, double dy, double start_radius, double end_radius);
 

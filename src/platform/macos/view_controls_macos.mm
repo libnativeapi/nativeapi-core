@@ -362,24 +362,39 @@ void ApplyControlFont(ViewInternal::Impl& impl) {
 
 // The text and font properties shared by Label, Button and TextField.
 
-void SetFieldTextColor(ViewInternal::Impl& impl, Color color) {
+bool SetFieldTextColor(ViewInternal::Impl& impl, Color color) {
+  if (impl.platform->text_color.ToRGBA() == color.ToRGBA()) {
+    return false;
+  }
   NSTextField* field = (NSTextField*)impl.platform->view;
   impl.platform->text_color = color;
   field.textColor = color.a == 0 ? [NSColor textColor] : ToNSColor(color);
+  return true;
 }
 
 void SetControlFontSize(ViewInternal::Impl& impl, double size) {
-  impl.platform->font_size = size < 0 ? 0 : size;
+  const double clamped = size < 0 ? 0 : size;
+  if (impl.platform->font_size == clamped) {
+    return;
+  }
+  impl.platform->font_size = clamped;
   ApplyControlFont(impl);
 }
 
 void SetControlFontFamily(ViewInternal::Impl& impl, const std::optional<std::string>& family) {
+  if (impl.platform->font_family == family) {
+    return;
+  }
   impl.platform->font_family = family;
   ApplyControlFont(impl);
 }
 
 void SetControlFontWeight(ViewInternal::Impl& impl, int weight) {
-  impl.platform->font_weight = weight <= 0 ? 0 : std::clamp(weight, 100, 900);
+  const int clamped = weight <= 0 ? 0 : std::clamp(weight, 100, 900);
+  if (impl.platform->font_weight == clamped) {
+    return;
+  }
+  impl.platform->font_weight = clamped;
   ApplyControlFont(impl);
 }
 
@@ -392,8 +407,13 @@ void SetControlFontWeight(ViewInternal::Impl& impl, int weight) {
 Label::Label(const std::string& text) : View(Adopt(MakeLabel(text))) {}
 
 void Label::SetText(const std::string& text) {
+  NSTextField* field = (NSTextField*)pimpl_->platform->view;
+  const bool had_runs = !pimpl_->platform->text_runs.empty();
+  if (!had_runs && FromNSString(field.stringValue) == text) {
+    return;
+  }
   pimpl_->platform->text_runs.clear();
-  ((NSTextField*)pimpl_->platform->view).stringValue = ToNSString(text);
+  field.stringValue = ToNSString(text);
   ApplyLabelTypography(*pimpl_);
   pimpl_->InvalidateIntrinsicSize();
 }
@@ -403,8 +423,9 @@ std::string Label::GetText() const {
 }
 
 void Label::SetTextColor(Color color) {
-  SetFieldTextColor(*pimpl_, color);
-  ApplyLabelTypography(*pimpl_);
+  if (SetFieldTextColor(*pimpl_, color)) {
+    ApplyLabelTypography(*pimpl_);
+  }
 }
 
 Color Label::GetTextColor() const {
@@ -436,7 +457,12 @@ int Label::GetFontWeight() const {
 }
 
 void Label::SetTextAlignment(TextAlignment alignment) {
-  ((NSTextField*)pimpl_->platform->view).alignment = ToNSTextAlignment(alignment);
+  NSTextField* field = (NSTextField*)pimpl_->platform->view;
+  const NSTextAlignment next = ToNSTextAlignment(alignment);
+  if (field.alignment == next) {
+    return;
+  }
+  field.alignment = next;
   ApplyLabelTypography(*pimpl_);
 }
 
@@ -553,7 +579,11 @@ Button::Button(const std::string& text) : View(Adopt([&] {
 }())) {}
 
 void Button::SetText(const std::string& text) {
-  ((NSButton*)pimpl_->platform->view).title = ToNSString(text);
+  NSButton* button = (NSButton*)pimpl_->platform->view;
+  if (FromNSString(button.title) == text) {
+    return;
+  }
+  button.title = ToNSString(text);
   pimpl_->InvalidateIntrinsicSize();
 }
 

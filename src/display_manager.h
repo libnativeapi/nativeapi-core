@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -165,6 +166,12 @@ class DisplayManager : public EventEmitter<DisplayEvent> {
    * differences. Called by the platform display-change observers.
    */
   void HandleDisplaysChanged();
+
+  /**
+   * Guards displays_ against concurrent GetAll()/GetPrimary() and
+   * HandleDisplaysChanged() updates.
+   */
+  mutable std::mutex displays_mutex_;
 
   /**
    * Live Display instances keyed by platform identity key, so repeated

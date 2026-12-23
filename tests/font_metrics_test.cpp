@@ -156,6 +156,60 @@ int main() {
     native_font_metrics_free(&c_res);
   }
 
+  // 8. LRU cache hit consistency for MeasureFontMetrics and MeasureText.
+  {
+    FontMetricsOptions cache_opts;
+    cache_opts.font_family = "system-ui";
+    cache_opts.font_size = 15.0;
+    cache_opts.font_weight = 600;
+    const FontMetrics first_m = View::MeasureFontMetrics(cache_opts);
+    bool font_cache_consistent = first_m.valid;
+    for (int i = 0; i < 64; ++i) {
+      const FontMetrics m = View::MeasureFontMetrics(cache_opts);
+      if (!m.valid || m.resolved_family != first_m.resolved_family ||
+          m.is_fallback != first_m.is_fallback || m.ascent != first_m.ascent ||
+          m.descent != first_m.descent || m.leading != first_m.leading ||
+          m.line_height != first_m.line_height) {
+        font_cache_consistent = false;
+        break;
+      }
+    }
+    check(font_cache_consistent, "MeasureFontMetrics repeated cache hits return identical metrics");
+
+    TextMeasureOptions text_opts;
+    text_opts.font_family = "system-ui";
+    text_opts.font_size = 14.0;
+    text_opts.max_width = 180.0;
+    text_opts.line_spacing = 0.0;
+    const Size first_s = View::MeasureText("Cached measurement consistency sample text", text_opts);
+    TextMeasureOptions neg_zero_opts = text_opts;
+    neg_zero_opts.line_spacing = -0.0;
+    neg_zero_opts.tracking = -0.0;
+    const Size neg_zero_s =
+        View::MeasureText("Cached measurement consistency sample text", neg_zero_opts);
+    bool text_cache_consistent = first_s.width > 0.0 && first_s.height > 0.0 &&
+                                 first_s.width == neg_zero_s.width &&
+                                 first_s.height == neg_zero_s.height;
+    for (int i = 0; i < 64 && text_cache_consistent; ++i) {
+      const Size s = View::MeasureText("Cached measurement consistency sample text", text_opts);
+      if (s.width != first_s.width || s.height != first_s.height) {
+        text_cache_consistent = false;
+      }
+    }
+    check(text_cache_consistent, "MeasureText repeated cache hits and -0.0 canonicalization match");
+
+    // Long strings (>4096 bytes) bypass the LRU cache and still measure consistently.
+    const std::string long_text(5000, 'a');
+    TextMeasureOptions long_opts;
+    long_opts.font_size = 14.0;
+    long_opts.max_width = 300.0;
+    const Size long_a = View::MeasureText(long_text, long_opts);
+    const Size long_b = View::MeasureText(long_text, long_opts);
+    check(long_a.width > 0.0 && long_a.height > 0.0 && long_a.width == long_b.width &&
+              long_a.height == long_b.height,
+          "MeasureText long strings bypassing cache remain consistent");
+  }
+
   if (failures == 0) {
     std::cout << "PASS: font_metrics_test" << std::endl;
     return 0;

@@ -267,7 +267,7 @@ char* native_tray_icon_get_title(native_tray_icon_t tray_icon) {
   }
   try {
     const auto cpp_result = self->GetTitle();
-    return cpp_result ? to_c_str(*cpp_result) : nullptr;
+    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_title: unexpected exception: " << e.what());
     return nullptr;
@@ -305,7 +305,7 @@ char* native_tray_icon_get_tooltip(native_tray_icon_t tray_icon) {
   }
   try {
     const auto cpp_result = self->GetTooltip();
-    return cpp_result ? to_c_str(*cpp_result) : nullptr;
+    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_tray_icon_get_tooltip: unexpected exception: " << e.what());
     return nullptr;
@@ -549,11 +549,14 @@ native_listener_id_t native_tray_icon_add_listener(native_tray_icon_t tray_icon,
         [callback, holder](const nativeapi::TrayIconEvent& event) {
           if (holder->revoked()) return;
           native_tray_icon_event_t c_event = {};
+          struct EventGuard {
+            native_tray_icon_event_t* value;
+            ~EventGuard() { free_c_tray_icon_event(value); }
+          } guard{&c_event};
           if (!to_c_tray_icon_event(event, &c_event)) {
             return;
           }
           callback(&c_event, holder->get());
-          free_c_tray_icon_event(&c_event);
         }));
   } catch (...) {
     return 0;

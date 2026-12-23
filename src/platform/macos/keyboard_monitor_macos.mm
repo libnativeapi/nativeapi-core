@@ -1,5 +1,6 @@
 #include <cstring>
 #include <iostream>
+#include <mutex>
 #include <string>
 
 #include "../../keyboard_monitor.h"
@@ -13,68 +14,69 @@ namespace nativeapi {
 
 class KeyboardMonitor::Impl {
  public:
-  Impl(KeyboardMonitor* monitor) : monitor_(monitor) {}
+  explicit Impl(KeyboardMonitor* monitor) : monitor_(monitor) {}
 
+  static CGEventRef KeyboardEventCallback(CGEventTapProxy /*proxy*/,
+                                          CGEventType type,
+                                          CGEventRef event,
+                                          void* refcon) {
+    auto* impl = static_cast<KeyboardMonitor::Impl*>(refcon);
+    if (!impl || !impl->monitor_) {
+      return event;
+    }
+
+    // Get the key code
+    CGKeyCode keyCode = (CGKeyCode)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+
+    if (type == kCGEventKeyDown) {
+      impl->monitor_->Emit<KeyPressedEvent>(keyCode);
+    } else if (type == kCGEventKeyUp) {
+      impl->monitor_->Emit<KeyReleasedEvent>(keyCode);
+    } else if (type == kCGEventFlagsChanged) {
+      CGEventFlags flags = CGEventGetFlags(event);
+      uint32_t modifier_keys = static_cast<uint32_t>(ModifierKey::None);
+      if (flags & kCGEventFlagMaskShift) {
+        modifier_keys |= static_cast<uint32_t>(ModifierKey::Shift);
+      }
+      if (flags & kCGEventFlagMaskControl) {
+        modifier_keys |= static_cast<uint32_t>(ModifierKey::Ctrl);
+      }
+      if (flags & kCGEventFlagMaskAlternate) {
+        modifier_keys |= static_cast<uint32_t>(ModifierKey::Alt);
+      }
+      if (flags & kCGEventFlagMaskCommand) {
+        modifier_keys |= static_cast<uint32_t>(ModifierKey::Meta);
+      }
+      if (flags & kCGEventFlagMaskSecondaryFn) {
+        modifier_keys |= static_cast<uint32_t>(ModifierKey::Fn);
+      }
+      if (flags & kCGEventFlagMaskAlphaShift) {
+        modifier_keys |= static_cast<uint32_t>(ModifierKey::CapsLock);
+      }
+      if (flags & kCGEventFlagMaskNumericPad) {
+        modifier_keys |= static_cast<uint32_t>(ModifierKey::NumLock);
+      }
+      impl->monitor_->Emit<ModifierKeysChangedEvent>(modifier_keys);
+    }
+    return event;
+  }
+
+  std::mutex lifecycle_mutex_;
   CFMachPortRef eventTap = nullptr;
   CFRunLoopSourceRef runLoopSource = nullptr;
+  CFRunLoopRef runLoop = nullptr;
   KeyboardMonitor* monitor_;
 };
 
 KeyboardMonitor::KeyboardMonitor() : impl_(std::make_unique<Impl>(this)) {}
 
 KeyboardMonitor::~KeyboardMonitor() {
+  ShutdownEmitter();
   Stop();
 }
 
-// Callback function for keyboard events
-static CGEventRef keyboardEventCallback(CGEventTapProxy proxy,
-                                        CGEventType type,
-                                        CGEventRef event,
-                                        void* refcon) {
-  auto* event_emitter = static_cast<EventEmitter<KeyboardEvent>*>(refcon);
-  if (!event_emitter)
-    return event;
-
-  // Get the key code
-  CGKeyCode keyCode = (CGKeyCode)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
-
-  if (type == kCGEventKeyDown) {
-    KeyPressedEvent key_event(keyCode);
-    event_emitter->Emit(key_event);
-  } else if (type == kCGEventKeyUp) {
-    KeyReleasedEvent key_event(keyCode);
-    event_emitter->Emit(key_event);
-  } else if (type == kCGEventFlagsChanged) {
-    CGEventFlags flags = CGEventGetFlags(event);
-    uint32_t modifier_keys = static_cast<uint32_t>(ModifierKey::None);
-    if (flags & kCGEventFlagMaskShift) {
-      modifier_keys |= static_cast<uint32_t>(ModifierKey::Shift);
-    }
-    if (flags & kCGEventFlagMaskControl) {
-      modifier_keys |= static_cast<uint32_t>(ModifierKey::Ctrl);
-    }
-    if (flags & kCGEventFlagMaskAlternate) {
-      modifier_keys |= static_cast<uint32_t>(ModifierKey::Alt);
-    }
-    if (flags & kCGEventFlagMaskCommand) {
-      modifier_keys |= static_cast<uint32_t>(ModifierKey::Meta);
-    }
-    if (flags & kCGEventFlagMaskSecondaryFn) {
-      modifier_keys |= static_cast<uint32_t>(ModifierKey::Fn);
-    }
-    if (flags & kCGEventFlagMaskAlphaShift) {
-      modifier_keys |= static_cast<uint32_t>(ModifierKey::CapsLock);
-    }
-    if (flags & kCGEventFlagMaskNumericPad) {
-      modifier_keys |= static_cast<uint32_t>(ModifierKey::NumLock);
-    }
-    ModifierKeysChangedEvent modifier_event(modifier_keys);
-    event_emitter->Emit(modifier_event);
-  }
-  return event;
-}
-
 void KeyboardMonitor::Start() {
+  std::lock_guard<std::mutex> lock(impl_->lifecycle_mutex_);
   if (impl_->eventTap != nullptr) {
     return;  // Already started
   }
@@ -89,8 +91,8 @@ void KeyboardMonitor::Start() {
                        kCGHeadInsertEventTap,     // Insert at the head of the event queue
                        kCGEventTapOptionDefault,  // Default options
                        eventMask,                 // Monitor key down, up, and flags changed events
-                       keyboardEventCallback,
-                       this);  // Pass this pointer as user data
+                       &KeyboardMonitor::Impl::KeyboardEventCallback,
+                       impl_.get());  // Pass Impl pointer as user data
 
   if (impl_->eventTap == nullptr) {
     NATIVEAPI_LOG_WARN("KeyboardMonitor", "Failed to create event tap");
@@ -99,15 +101,27 @@ void KeyboardMonitor::Start() {
 
   // Create a run loop source
   impl_->runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, impl_->eventTap, 0);
+  if (impl_->runLoopSource == nullptr) {
+    CFRelease(impl_->eventTap);
+    impl_->eventTap = nullptr;
+    NATIVEAPI_LOG_WARN("KeyboardMonitor", "Failed to create run loop source for event tap");
+    return;
+  }
 
-  // Add to the current run loop
-  CFRunLoopAddSource(CFRunLoopGetCurrent(), impl_->runLoopSource, kCFRunLoopCommonModes);
+  // Retain the exact run loop we attach to so Stop() removes the source from
+  // the same run loop even when Stop() is called from a different thread.
+  impl_->runLoop = CFRunLoopGetCurrent();
+  if (impl_->runLoop != nullptr) {
+    CFRetain(impl_->runLoop);
+    CFRunLoopAddSource(impl_->runLoop, impl_->runLoopSource, kCFRunLoopCommonModes);
+  }
 
   // Enable the event tap
   CGEventTapEnable(impl_->eventTap, true);
 }
 
 void KeyboardMonitor::Stop() {
+  std::lock_guard<std::mutex> lock(impl_->lifecycle_mutex_);
   if (impl_->eventTap == nullptr) {
     return;  // Already stopped
   }
@@ -115,11 +129,20 @@ void KeyboardMonitor::Stop() {
   // Disable the event tap
   CGEventTapEnable(impl_->eventTap, false);
 
-  // Remove from run loop
+  // Remove from the exact run loop it was attached to in Start()
   if (impl_->runLoopSource != nullptr) {
-    CFRunLoopRemoveSource(CFRunLoopGetCurrent(), impl_->runLoopSource, kCFRunLoopCommonModes);
+    CFRunLoopRef target_loop = impl_->runLoop != nullptr ? impl_->runLoop : CFRunLoopGetCurrent();
+    if (target_loop != nullptr) {
+      CFRunLoopRemoveSource(target_loop, impl_->runLoopSource, kCFRunLoopCommonModes);
+      CFRunLoopWakeUp(target_loop);
+    }
     CFRelease(impl_->runLoopSource);
     impl_->runLoopSource = nullptr;
+  }
+
+  if (impl_->runLoop != nullptr) {
+    CFRelease(impl_->runLoop);
+    impl_->runLoop = nullptr;
   }
 
   // Release the event tap
@@ -128,6 +151,7 @@ void KeyboardMonitor::Stop() {
 }
 
 bool KeyboardMonitor::IsMonitoring() const {
+  std::lock_guard<std::mutex> lock(impl_->lifecycle_mutex_);
   return impl_->eventTap != nullptr;
 }
 

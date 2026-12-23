@@ -3,12 +3,17 @@
 #include <comdef.h>
 #include "gdiplus_compat.h"
 // clang-format on
+#include <cstdint>
+#include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include "../../foundation/geometry.h"
 #include "../../foundation/log.h"
 #include "../../image.h"
+#include "image_windows.h"
 
 #pragma comment(lib, "gdiplus.lib")
 
@@ -27,32 +32,58 @@ static std::wstring StringToWString(const std::string& str) {
   return wstrTo;
 }
 
-// Helper function to get image encoder CLSID
-static int GetEncoderClsid(const WCHAR* format, CLSID* pClsid) {
-  UINT num = 0;   // number of image encoders
-  UINT size = 0;  // size of the image encoder array in bytes
+// Thread-safe GDI+ initialization
+static ULONG_PTR g_gdiplus_token = 0;
 
-  Gdiplus::GetImageEncodersSize(&num, &size);
-  if (size == 0)
-    return -1;
-
-  Gdiplus::ImageCodecInfo* pImageCodecInfo = (Gdiplus::ImageCodecInfo*)(malloc(size));
-  if (pImageCodecInfo == NULL)
-    return -1;
-
-  Gdiplus::GetImageEncoders(num, size, pImageCodecInfo);
-
-  for (UINT j = 0; j < num; ++j) {
-    if (wcscmp(pImageCodecInfo[j].MimeType, format) == 0) {
-      *pClsid = pImageCodecInfo[j].Clsid;
-      free(pImageCodecInfo);
-      return j;
-    }
-  }
-
-  free(pImageCodecInfo);
-  return -1;
+static void EnsureGdiplusInitialized() {
+  static std::once_flag once;
+  std::call_once(once, [] {
+    Gdiplus::GdiplusStartupInput gdiplusStartupInput;
+    Gdiplus::GdiplusStartup(&g_gdiplus_token, &gdiplusStartupInput, NULL);
+  });
 }
+
+// Cached image encoder CLSID lookup (avoids GetImageEncoders + heap alloc per encode)
+static bool GetEncoderClsid(const WCHAR* format, CLSID* pClsid) {
+  if (!format || !pClsid) {
+    return false;
+  }
+  EnsureGdiplusInitialized();
+  static const std::unordered_map<std::wstring, CLSID> kEncoders = [] {
+    std::unordered_map<std::wstring, CLSID> map;
+    UINT num = 0;
+    UINT size = 0;
+    Gdiplus::GetImageEncodersSize(&num, &size);
+    if (size == 0 || num == 0) {
+      return map;
+    }
+    std::vector<BYTE> buffer(size);
+    auto* info = reinterpret_cast<Gdiplus::ImageCodecInfo*>(buffer.data());
+    if (Gdiplus::GetImageEncoders(num, size, info) == Gdiplus::Ok) {
+      for (UINT j = 0; j < num; ++j) {
+        if (info[j].MimeType) {
+          map[info[j].MimeType] = info[j].Clsid;
+        }
+      }
+    }
+    return map;
+  }();
+
+  auto it = kEncoders.find(format);
+  if (it == kEncoders.end()) {
+    return false;
+  }
+  *pClsid = it->second;
+  return true;
+}
+
+namespace {
+using FromBgraFn = std::shared_ptr<Image> (*)(const uint8_t*, int, int, int, const std::string&);
+using FromEncodedBytesFn =
+    std::shared_ptr<Image> (*)(const uint8_t*, size_t, const std::string&, const std::string&);
+FromBgraFn g_from_bgra_fn = nullptr;
+FromEncodedBytesFn g_from_encoded_bytes_fn = nullptr;
+}  // namespace
 
 // Windows-specific implementation of Image class using GDI+
 class Image::Impl {
@@ -94,19 +125,173 @@ class Image::Impl {
     }
     return *this;
   }
+
+  static std::shared_ptr<Image> WrapBitmap(Gdiplus::Bitmap* bitmap,
+                                           const std::string& format,
+                                           const std::string& source) {
+    if (!bitmap || bitmap->GetLastStatus() != Gdiplus::Ok) {
+      delete bitmap;
+      return nullptr;
+    }
+    auto image = std::shared_ptr<Image>(new Image());
+    image->pimpl_->bitmap_ = bitmap;
+    image->pimpl_->source_ = source;
+    image->pimpl_->size_ = {static_cast<double>(bitmap->GetWidth()),
+                            static_cast<double>(bitmap->GetHeight())};
+    image->pimpl_->format_ = format;
+    return image;
+  }
+
+  static std::shared_ptr<Image> CreateFromBgra(const uint8_t* bgra,
+                                               int width,
+                                               int height,
+                                               int stride,
+                                               const std::string& format) {
+    if (!bgra || width <= 0 || height <= 0) {
+      return nullptr;
+    }
+    const int src_stride = stride > 0 ? stride : width * 4;
+    if (src_stride < width * 4) {
+      return nullptr;
+    }
+    EnsureGdiplusInitialized();
+    auto* bitmap = new Gdiplus::Bitmap(width, height, PixelFormat32bppARGB);
+    if (bitmap->GetLastStatus() != Gdiplus::Ok) {
+      delete bitmap;
+      return nullptr;
+    }
+    Gdiplus::Rect rect(0, 0, width, height);
+    Gdiplus::BitmapData data{};
+    if (bitmap->LockBits(&rect, Gdiplus::ImageLockModeWrite, PixelFormat32bppARGB, &data) !=
+        Gdiplus::Ok) {
+      delete bitmap;
+      return nullptr;
+    }
+    const size_t row_bytes = static_cast<size_t>(width) * 4;
+    auto* dst = static_cast<uint8_t*>(data.Scan0);
+    for (int y = 0; y < height; ++y) {
+      std::memcpy(dst + static_cast<ptrdiff_t>(y) * data.Stride,
+                  bgra + static_cast<size_t>(y) * src_stride, row_bytes);
+    }
+    bitmap->UnlockBits(&data);
+    return WrapBitmap(bitmap, format, {});
+  }
+
+  static std::shared_ptr<Image> CreateFromEncodedBytes(const uint8_t* bytes,
+                                                       size_t size,
+                                                       const std::string& format,
+                                                       const std::string& source) {
+    if (!bytes || size == 0) {
+      return nullptr;
+    }
+    EnsureGdiplusInitialized();
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, size);
+    if (!hMem) {
+      return nullptr;
+    }
+    void* pMem = GlobalLock(hMem);
+    if (!pMem) {
+      GlobalFree(hMem);
+      return nullptr;
+    }
+    std::memcpy(pMem, bytes, size);
+    GlobalUnlock(hMem);
+
+    IStream* pStream = nullptr;
+    HRESULT hr = CreateStreamOnHGlobal(hMem, TRUE, &pStream);
+    if (hr != S_OK) {
+      NATIVEAPI_LOG_WARN("Image", "CreateStreamOnHGlobal failed, hr=0x"
+                                      << std::hex << static_cast<unsigned long>(hr) << std::dec);
+      GlobalFree(hMem);
+      return nullptr;
+    }
+
+    Gdiplus::Bitmap* bitmap = Gdiplus::Bitmap::FromStream(pStream);
+    pStream->Release();
+    if (!bitmap || bitmap->GetLastStatus() != Gdiplus::Ok) {
+      NATIVEAPI_LOG_WARN("Image", "Bitmap::FromStream failed, status="
+                                      << (bitmap ? static_cast<int>(bitmap->GetLastStatus()) : -1));
+      delete bitmap;
+      return nullptr;
+    }
+    return WrapBitmap(bitmap, format, source);
+  }
+
+  inline static const bool kRegistered = [] {
+    g_from_bgra_fn = &CreateFromBgra;
+    g_from_encoded_bytes_fn = &CreateFromEncodedBytes;
+    return true;
+  }();
 };
 
-// Static GDI+ initialization
-static bool g_gdiplus_initialized = false;
-static ULONG_PTR g_gdiplus_token = 0;
+namespace detail {
 
-static void EnsureGdiplusInitialized() {
-  if (!g_gdiplus_initialized) {
-    Gdiplus::GdiplusStartupInput gdiplusStartupInput;
-    Gdiplus::GdiplusStartup(&g_gdiplus_token, &gdiplusStartupInput, NULL);
-    g_gdiplus_initialized = true;
-  }
+std::shared_ptr<Image> CreateImageFromBgraPixels(const uint8_t* bgra,
+                                                 int width,
+                                                 int height,
+                                                 int stride,
+                                                 const std::string& format) {
+  return g_from_bgra_fn ? g_from_bgra_fn(bgra, width, height, stride, format) : nullptr;
 }
+
+std::shared_ptr<Image> CreateImageFromEncodedBytes(const uint8_t* bytes,
+                                                   size_t size,
+                                                   const std::string& format) {
+  return g_from_encoded_bytes_fn ? g_from_encoded_bytes_fn(bytes, size, format, {}) : nullptr;
+}
+
+bool EncodeImageToPngBytes(const Image& image, std::vector<uint8_t>& out) {
+  out.clear();
+  auto* bitmap = static_cast<Gdiplus::Bitmap*>(image.GetNativeObject());
+  if (!bitmap) {
+    return false;
+  }
+
+  CLSID pngClsid;
+  if (!GetEncoderClsid(L"image/png", &pngClsid)) {
+    return false;
+  }
+
+  IStream* pStream = nullptr;
+  if (CreateStreamOnHGlobal(NULL, TRUE, &pStream) != S_OK) {
+    return false;
+  }
+
+  Gdiplus::Status status = bitmap->Save(pStream, &pngClsid, NULL);
+  if (status != Gdiplus::Ok) {
+    pStream->Release();
+    return false;
+  }
+
+  STATSTG statstg{};
+  if (pStream->Stat(&statstg, STATFLAG_NONAME) != S_OK || statstg.cbSize.QuadPart == 0) {
+    pStream->Release();
+    return false;
+  }
+
+  HGLOBAL hMem = nullptr;
+  if (GetHGlobalFromStream(pStream, &hMem) == S_OK && hMem) {
+    const auto* raw = static_cast<const uint8_t*>(GlobalLock(hMem));
+    if (raw) {
+      const size_t length = static_cast<size_t>(statstg.cbSize.QuadPart);
+      out.assign(raw, raw + length);
+      GlobalUnlock(hMem);
+      pStream->Release();
+      return !out.empty();
+    }
+  }
+
+  LARGE_INTEGER li = {0};
+  pStream->Seek(li, STREAM_SEEK_SET, NULL);
+  out.resize(statstg.cbSize.LowPart);
+  ULONG bytesRead = 0;
+  pStream->Read(out.data(), statstg.cbSize.LowPart, &bytesRead);
+  pStream->Release();
+  out.resize(bytesRead);
+  return bytesRead > 0;
+}
+
+}  // namespace detail
 
 Image::Image() : pimpl_(std::make_unique<Impl>()) {
   EnsureGdiplusInitialized();
@@ -194,7 +379,6 @@ static std::vector<unsigned char> DecodeBase64(const std::string& base64_data) {
 
 std::shared_ptr<Image> Image::FromBase64(const std::string& base64_data) {
   EnsureGdiplusInitialized();
-  auto image = std::shared_ptr<Image>(new Image());
 
   // Remove data URI prefix if present
   std::string cleanBase64 = base64_data;
@@ -205,61 +389,11 @@ std::shared_ptr<Image> Image::FromBase64(const std::string& base64_data) {
 
   // Decode base64
   std::vector<unsigned char> imageData = DecodeBase64(cleanBase64);
-
-  if (!imageData.empty()) {
-    // Create IStream from memory
-    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, imageData.size());
-    if (hMem) {
-      void* pMem = GlobalLock(hMem);
-      if (pMem) {
-        memcpy(pMem, imageData.data(), imageData.size());
-        GlobalUnlock(hMem);
-
-        IStream* pStream = nullptr;
-        HRESULT hr = CreateStreamOnHGlobal(hMem, TRUE, &pStream);
-        if (hr == S_OK) {
-          Gdiplus::Bitmap* bitmap = Gdiplus::Bitmap::FromStream(pStream);
-          pStream->Release();
-
-          if (bitmap && bitmap->GetLastStatus() == Gdiplus::Ok) {
-            image->pimpl_->bitmap_ = bitmap;
-            image->pimpl_->source_ = base64_data;
-
-            // Get actual image size
-            UINT width = bitmap->GetWidth();
-            UINT height = bitmap->GetHeight();
-            image->pimpl_->size_ = {static_cast<double>(width), static_cast<double>(height)};
-
-            // Default assumption for base64 images
-            image->pimpl_->format_ = "PNG";
-          } else {
-            NATIVEAPI_LOG_WARN(
-                "Image", "Bitmap::FromStream failed, status="
-                             << (bitmap ? static_cast<int>(bitmap->GetLastStatus()) : -1));
-            if (bitmap) {
-              delete bitmap;
-            }
-            return nullptr;
-          }
-        } else {
-          NATIVEAPI_LOG_WARN("Image", "CreateStreamOnHGlobal failed, hr=0x"
-                                          << std::hex << static_cast<unsigned long>(hr)
-                                          << std::dec);
-          GlobalFree(hMem);
-          return nullptr;
-        }
-      } else {
-        GlobalFree(hMem);
-        return nullptr;
-      }
-    } else {
-      return nullptr;
-    }
-  } else {
+  if (imageData.empty()) {
     return nullptr;
   }
 
-  return image;
+  return Impl::CreateFromEncodedBytes(imageData.data(), imageData.size(), "PNG", base64_data);
 }
 
 Size Image::GetSize() const {
@@ -291,52 +425,13 @@ static std::string EncodeBase64(const unsigned char* data, size_t length) {
 }
 
 std::string Image::ToBase64() const {
-  if (!pimpl_->bitmap_) {
-    return "";
-  }
-
-  // Create IStream to save to memory
-  IStream* pStream = nullptr;
-  if (CreateStreamOnHGlobal(NULL, TRUE, &pStream) != S_OK) {
-    return "";
-  }
-
-  // Get PNG encoder
-  CLSID pngClsid;
-  if (GetEncoderClsid(L"image/png", &pngClsid) < 0) {
-    pStream->Release();
-    return "";
-  }
-
-  // Save to stream
-  Gdiplus::Status status = pimpl_->bitmap_->Save(pStream, &pngClsid, NULL);
-  if (status != Gdiplus::Ok) {
-    pStream->Release();
-    return "";
-  }
-
-  // Get stream size
-  STATSTG statstg;
-  if (pStream->Stat(&statstg, STATFLAG_DEFAULT) != S_OK) {
-    pStream->Release();
-    return "";
-  }
-
-  // Read stream data
-  LARGE_INTEGER li = {0};
-  pStream->Seek(li, STREAM_SEEK_SET, NULL);
-
-  std::vector<unsigned char> buffer(statstg.cbSize.LowPart);
-  ULONG bytesRead = 0;
-  pStream->Read(buffer.data(), statstg.cbSize.LowPart, &bytesRead);
-  pStream->Release();
-
-  if (bytesRead == 0) {
+  std::vector<uint8_t> buffer;
+  if (!detail::EncodeImageToPngBytes(*this, buffer) || buffer.empty()) {
     return "";
   }
 
   // Convert to base64
-  std::string base64String = EncodeBase64(buffer.data(), bytesRead);
+  std::string base64String = EncodeBase64(buffer.data(), buffer.size());
   return "data:image/png;base64," + base64String;
 }
 
@@ -371,7 +466,7 @@ bool Image::SaveToFile(const std::string& file_path) const {
 
   // Get encoder CLSID
   CLSID encoderClsid;
-  if (GetEncoderClsid(mimeType.c_str(), &encoderClsid) < 0) {
+  if (!GetEncoderClsid(mimeType.c_str(), &encoderClsid)) {
     NATIVEAPI_LOG_WARN("Image", "SaveToFile failed: no GDI+ encoder for '" << file_path << "'");
     return false;
   }

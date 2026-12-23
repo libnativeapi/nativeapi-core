@@ -216,8 +216,12 @@ Label::Label(const std::string& text)
     : View(AdoptFor(ViewKind::Label, text, [&] { return CreateLabelHwnd(text); })) {}
 
 void Label::SetText(const std::string& text) {
+  const bool had_runs = !pimpl_->platform->text_runs.empty();
   pimpl_->platform->text_runs.clear();
   NATIVEAPI_VIEW_XAML(*pimpl_, SetText(text))
+  if (!had_runs && pimpl_->platform->hwnd && WindowTextUtf8(pimpl_->platform->hwnd) == text) {
+    return;
+  }
   SetWindowTextUtf8(pimpl_->platform->hwnd, text);
   pimpl_->platform->UpdateLabelPaintSubclass();
   if (pimpl_->platform->hwnd) {
@@ -268,6 +272,9 @@ int Label::GetFontWeight() const {
 }
 
 void Label::SetTextAlignment(TextAlignment alignment) {
+  if (pimpl_->platform->text_alignment == alignment) {
+    return;
+  }
   pimpl_->platform->text_alignment = alignment;
   NATIVEAPI_VIEW_XAML(*pimpl_, SetTextAlignment(alignment))
   HWND hwnd = pimpl_->platform->hwnd;
@@ -409,6 +416,9 @@ Button::Button(const std::string& text)
 
 void Button::SetText(const std::string& text) {
   NATIVEAPI_VIEW_XAML(*pimpl_, SetText(text))
+  if (pimpl_->platform->hwnd && WindowTextUtf8(pimpl_->platform->hwnd) == text) {
+    return;
+  }
   SetWindowTextUtf8(pimpl_->platform->hwnd, text);
   pimpl_->InvalidateIntrinsicSize();
 }
@@ -599,6 +609,9 @@ std::optional<std::string> TextField::GetPlaceholder() const {
 
 void TextField::SetEditable(bool is_editable) {
   auto& platform = *pimpl_->platform;
+  if (platform.editable == is_editable) {
+    return;
+  }
   platform.editable = is_editable;
   NATIVEAPI_VIEW_XAML(*pimpl_, SetEditable(is_editable))
   if (!platform.hwnd) {

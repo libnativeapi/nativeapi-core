@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <vector>
 
 #include "id_allocator.h"
@@ -166,12 +167,14 @@ class HandleTable {
 
   HandleValue InsertErased(std::shared_ptr<void> object, const TypeTags& type_tags,
                            uint8_t depth);
+  HandleValue InsertErasedLocked(std::shared_ptr<void> object, const TypeTags& type_tags,
+                                 uint8_t depth);
   std::shared_ptr<void> ResolveErased(HandleValue handle, uint32_t type_tag) const;
 
-  /// Caller must hold mutex_. Returns nullptr if the handle does not resolve.
+  /// Caller must hold mutex_ (shared or exclusive). Returns nullptr if the handle does not resolve.
   const Slot* FindLiveSlotLocked(HandleValue handle) const;
 
-  mutable std::mutex mutex_;
+  mutable std::shared_mutex mutex_;
   std::vector<Slot> slots_;
   std::vector<uint32_t> free_slots_;
 };

@@ -1,10 +1,14 @@
 #include "../../accessibility_manager.h"
 
+#include <cctype>
+#include <chrono>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
+#include <dirent.h>
+#include <fcntl.h>
 #include <iostream>
 #include <mutex>
+#include <unistd.h>
 
 // Import GTK/GIO headers for accessibility support
 #include <gio/gio.h>
@@ -159,6 +163,98 @@ GtkWindow* FindAnnouncementWindow() {
 }
 #endif
 
+bool QueryDbusA11yStatusProperty(GDBusConnection* conn, const char* property, bool& out_value) {
+  GVariant* reply = g_dbus_connection_call_sync(
+      conn, "org.a11y.Bus", "/org/a11y/bus", "org.freedesktop.DBus.Properties", "Get",
+      g_variant_new("(ss)", "org.a11y.Status", property), G_VARIANT_TYPE("(v)"),
+      G_DBUS_CALL_FLAGS_NONE, 100, nullptr, nullptr);
+  if (!reply) {
+    return false;
+  }
+  GVariant* wrapped = nullptr;
+  g_variant_get(reply, "(v)", &wrapped);
+  g_variant_unref(reply);
+  if (!wrapped) {
+    return false;
+  }
+  bool ok = false;
+  if (g_variant_is_of_type(wrapped, G_VARIANT_TYPE_BOOLEAN)) {
+    out_value = g_variant_get_boolean(wrapped) != FALSE;
+    ok = true;
+  }
+  g_variant_unref(wrapped);
+  return ok;
+}
+
+bool IsOrcaRunningViaProc() {
+  DIR* proc_dir = opendir("/proc");
+  if (!proc_dir) {
+    return false;
+  }
+  bool found = false;
+  struct dirent* entry = nullptr;
+  while ((entry = readdir(proc_dir)) != nullptr) {
+    if (!entry->d_name[0] || !std::isdigit(static_cast<unsigned char>(entry->d_name[0]))) {
+      continue;
+    }
+    bool all_digits = true;
+    for (const char* p = entry->d_name; *p; ++p) {
+      if (!std::isdigit(static_cast<unsigned char>(*p))) {
+        all_digits = false;
+        break;
+      }
+    }
+    if (!all_digits) {
+      continue;
+    }
+    std::string comm_path = std::string("/proc/") + entry->d_name + "/comm";
+    int fd = open(comm_path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+      continue;
+    }
+    char buf[32];
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) {
+      continue;
+    }
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) {
+      --n;
+    }
+    buf[n] = '\0';
+    if (std::strcmp(buf, "orca") == 0) {
+      found = true;
+      break;
+    }
+  }
+  closedir(proc_dir);
+  return found;
+}
+
+bool ProbeLinuxAccessibilityEnabled() {
+  // Prefer D-Bus org.a11y.Status (no fork/exec, authoritative on GNOME/KDE/XFCE).
+  if (GDBusConnection* conn = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr)) {
+    bool enabled = false;
+    bool got_status = QueryDbusA11yStatusProperty(conn, "IsEnabled", enabled);
+    if (got_status && enabled) {
+      g_object_unref(conn);
+      return true;
+    }
+    bool reader = false;
+    if (QueryDbusA11yStatusProperty(conn, "ScreenReaderEnabled", reader) && reader) {
+      g_object_unref(conn);
+      return true;
+    }
+    g_object_unref(conn);
+    if (got_status) {
+      return false;
+    }
+  }
+
+  // Fallback for environments without org.a11y.Bus: inspect /proc directly (no shell fork).
+  return IsOrcaRunningViaProc();
+}
+
 }  // namespace
 
 class AccessibilityManager::Impl {
@@ -278,36 +374,45 @@ void AccessibilityManager::Enable() {
 }
 
 bool AccessibilityManager::IsEnabled() {
-  // Check if accessibility features are enabled on the Linux system
-
-  // Method 1: Check if AT-SPI accessibility bus is running
-  // This is the most reliable way to detect if accessibility is active
+  // Fast environment variable checks first (zero syscalls).
   const char* at_spi_bus = g_getenv("AT_SPI_BUS");
   if (at_spi_bus && strlen(at_spi_bus) > 0) {
     return true;
   }
 
-  // Method 2: Check for common accessibility environment variables
   const char* accessibility_enabled = g_getenv("GNOME_ACCESSIBILITY");
   if (accessibility_enabled && g_ascii_strcasecmp(accessibility_enabled, "1") == 0) {
     return true;
   }
 
-  // Method 3: Check if screen reader (Orca) is running
-  // This is a fallback method for older systems
-  if (system("pgrep -x orca > /dev/null 2>&1") == 0) {
-    return true;
-  }
-
-  // Method 4: Check GTK accessibility settings if available
-  // Some desktop environments set this when accessibility is enabled
   const char* gtk_modules = g_getenv("GTK_MODULES");
   if (gtk_modules && strstr(gtk_modules, "gail") != nullptr) {
     return true;
   }
 
-  // If none of the above methods detect accessibility, assume it's disabled
-  return false;
+  // Cached D-Bus org.a11y.Status / /proc probe (avoid repeated synchronous IPC or proc scans).
+  static std::mutex cache_mutex;
+  static bool has_cached = false;
+  static bool cached_enabled = false;
+  static std::chrono::steady_clock::time_point cached_at{};
+  constexpr auto kCacheTtl = std::chrono::seconds(2);
+
+  const auto now = std::chrono::steady_clock::now();
+  {
+    std::lock_guard<std::mutex> lock(cache_mutex);
+    if (has_cached && (now - cached_at) < kCacheTtl) {
+      return cached_enabled;
+    }
+  }
+
+  const bool result = ProbeLinuxAccessibilityEnabled();
+  {
+    std::lock_guard<std::mutex> lock(cache_mutex);
+    cached_enabled = result;
+    cached_at = std::chrono::steady_clock::now();
+    has_cached = true;
+  }
+  return result;
 }
 
 bool AccessibilityManager::IsDisplayPreferencesSupported() {

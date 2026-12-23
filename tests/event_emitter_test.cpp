@@ -19,6 +19,7 @@
 
 #include "../src/foundation/dispatcher.h"
 #include "../src/foundation/event_emitter.h"
+#include "../src/foundation/object_registry.h"
 
 namespace {
 
@@ -488,6 +489,194 @@ void TestConcurrentAddRemoveEmit() {
   Check(emitter.GetTotalListenerCount() == 0, "all listeners removed after churn");
 }
 
+// ---------------------------------------------------------------------------
+// Regression tests: nullptr listener, C12 listening convergence & re-entrant
+// callback destruction, C18 ObjectRegistry re-entrant destruction
+// ---------------------------------------------------------------------------
+
+void TestNullListenerPointerRejected() {
+  std::cout << "[safety] AddListener(nullptr) is a safe no-op" << std::endl;
+
+  TestEmitter emitter;
+  EventListener<TestEvent>* null_listener = nullptr;
+  const size_t id = emitter.AddListener<TestEvent>(null_listener);
+  Check(id == 0, "AddListener(nullptr) returns 0");
+  Check(emitter.GetTotalListenerCount() == 0, "no listener registered for nullptr");
+  Check(emitter.start_calls == 0, "StartEventListening not called for nullptr");
+  emitter.Emit(TestEvent(42));
+  Check(true, "Emit after AddListener(nullptr) does not crash");
+}
+
+void TestReentrantCallbackDestructionOnRemove() {
+  std::cout << "[C12] callback capture destructor re-enters emitter on removal" << std::endl;
+
+  struct ReentrantCapture {
+    ReentrantCapture(TestEmitter* e, std::atomic<int>* d) : emitter(e), destroyed(d) {}
+    ReentrantCapture(const ReentrantCapture&) = delete;
+    ReentrantCapture& operator=(const ReentrantCapture&) = delete;
+    TestEmitter* emitter;
+    std::atomic<int>* destroyed;
+    ~ReentrantCapture() {
+      // Re-entering the emitter from a listener capture destructor would
+      // self-deadlock if RemoveListener / RemoveAllListeners destroyed entries
+      // while holding listeners_mutex_.
+      (void)emitter->GetTotalListenerCount();
+      emitter->Emit(TestEvent(99));
+      ++(*destroyed);
+    }
+  };
+
+  TestEmitter emitter;
+  std::atomic<int> destroyed{0};
+
+  // Populate dispatch_cache_ before removal so cached snapshot destruction is
+  // also exercised outside listeners_mutex_.
+  auto cap1 = std::make_shared<ReentrantCapture>(&emitter, &destroyed);
+  const size_t id1 = emitter.AddListener<TestEvent>([cap1](const TestEvent&) {});
+  cap1.reset();
+  emitter.Emit(TestEvent(1));
+  emitter.RemoveListener(id1);
+  Check(destroyed.load() == 1, "RemoveListener destroys capture outside lock without deadlock");
+
+  auto cap2 = std::make_shared<ReentrantCapture>(&emitter, &destroyed);
+  emitter.AddListener<DerivedEvent>([cap2](const DerivedEvent&) {});
+  cap2.reset();
+  emitter.Emit(DerivedEvent(2));
+  emitter.RemoveAllListeners<DerivedEvent>();
+  Check(destroyed.load() == 2,
+        "RemoveAllListeners<T> destroys capture outside lock without deadlock");
+
+  auto cap3 = std::make_shared<ReentrantCapture>(&emitter, &destroyed);
+  emitter.AddListener<TestEvent>([cap3](const TestEvent&) {});
+  cap3.reset();
+  emitter.Emit(TestEvent(3));
+  emitter.RemoveAllListeners();
+  Check(destroyed.load() == 3, "RemoveAllListeners destroys capture outside lock without deadlock");
+}
+
+class TrackingListeningEmitter : public EventEmitter<TestEvent> {
+ public:
+  ~TrackingListeningEmitter() override { ShutdownEmitter(); }
+  using EventEmitter<TestEvent>::Emit;
+
+  std::atomic<bool> active{false};
+  std::atomic<int> start_calls{0};
+  std::atomic<int> stop_calls{0};
+  std::atomic<int> protocol_violations{0};
+
+ protected:
+  void StartEventListening() override {
+    if (active.exchange(true)) {
+      ++protocol_violations;
+    }
+    ++start_calls;
+    std::this_thread::yield();
+  }
+  void StopEventListening() override {
+    if (!active.exchange(false)) {
+      ++protocol_violations;
+    }
+    ++stop_calls;
+    std::this_thread::yield();
+  }
+};
+
+void TestConcurrentListeningStateConvergence() {
+  std::cout << "[C12] concurrent add/remove listening_active_ convergence" << std::endl;
+
+  TrackingListeningEmitter emitter;
+  bool converged = true;
+
+  for (int round = 0; round < 60; ++round) {
+    const bool keep_survivor = (round % 2) == 1;
+    std::atomic<size_t> survivor_id{0};
+
+    std::vector<std::thread> workers;
+    for (int t = 0; t < 4; ++t) {
+      workers.emplace_back([&, t] {
+        for (int i = 0; i < 40; ++i) {
+          const size_t id = emitter.AddListener<TestEvent>([](const TestEvent&) {});
+          if ((i & 3) == 0) {
+            std::this_thread::yield();
+          }
+          emitter.RemoveListener(id);
+        }
+        if (keep_survivor && t == 0) {
+          survivor_id.store(emitter.AddListener<TestEvent>([](const TestEvent&) {}));
+        }
+      });
+    }
+    for (auto& w : workers) {
+      w.join();
+    }
+
+    const bool expected_active = keep_survivor;
+    const bool has_listeners = emitter.GetTotalListenerCount() > 0;
+    if (has_listeners != expected_active || emitter.active.load() != expected_active) {
+      converged = false;
+      break;
+    }
+
+    if (keep_survivor) {
+      emitter.RemoveListener(survivor_id.load());
+      if (emitter.active.load() || emitter.GetTotalListenerCount() != 0) {
+        converged = false;
+        break;
+      }
+    }
+  }
+
+  Check(emitter.protocol_violations.load() == 0,
+        "StartEventListening/StopEventListening strictly alternate");
+  Check(converged, "listening_active_ always converges to !listeners_.empty()");
+}
+
+void TestObjectRegistryReentrantDestruction() {
+  std::cout << "[C18] ObjectRegistry defers destruction outside mutex_" << std::endl;
+
+  struct SelfReenteringItem {
+    SelfReenteringItem(ObjectRegistry<SelfReenteringItem, int>* r, std::atomic<int>* d)
+        : registry(r), destroyed(d) {}
+    SelfReenteringItem(const SelfReenteringItem&) = delete;
+    SelfReenteringItem& operator=(const SelfReenteringItem&) = delete;
+    ObjectRegistry<SelfReenteringItem, int>* registry;
+    std::atomic<int>* destroyed;
+    ~SelfReenteringItem() {
+      // Any lock still held in Add / Remove / Clear would self-deadlock here.
+      (void)registry->Contains(1);
+      (void)registry->Get(2);
+      (void)registry->Remove(999);
+      ++(*destroyed);
+    }
+  };
+
+  ObjectRegistry<SelfReenteringItem, int> registry;
+  std::atomic<int> destroyed{0};
+
+  auto item1 = std::make_shared<SelfReenteringItem>(&registry, &destroyed);
+  registry.Add(1, item1);
+  item1.reset();
+  // Replace key 1 — previous item1 must be destroyed outside mutex_.
+  auto item1_new = std::make_shared<SelfReenteringItem>(&registry, &destroyed);
+  registry.Add(1, item1_new);
+  item1_new.reset();
+  Check(destroyed.load() == 1, "ObjectRegistry::Add destroys replaced item outside mutex");
+
+  // Remove key 1 — item1_new must be destroyed outside mutex_.
+  Check(registry.Remove(1), "ObjectRegistry::Remove returns true for present key");
+  Check(destroyed.load() == 2, "ObjectRegistry::Remove destroys item outside mutex");
+
+  // Clear — all items must be destroyed outside mutex_.
+  auto item2 = std::make_shared<SelfReenteringItem>(&registry, &destroyed);
+  auto item3 = std::make_shared<SelfReenteringItem>(&registry, &destroyed);
+  registry.Add(2, item2);
+  registry.Add(3, item3);
+  item2.reset();
+  item3.reset();
+  registry.Clear();
+  Check(destroyed.load() == 4, "ObjectRegistry::Clear destroys all items outside mutex");
+}
+
 int RunTests() {
   TestEmitAsyncDoesNotDeadlock();
   TestEmitAsyncUnderCallerLock();
@@ -518,6 +707,10 @@ int RunTests() {
   TestListeningLifecycle();
   TestHookMayReenter();
   TestConcurrentAddRemoveEmit();
+  TestNullListenerPointerRejected();
+  TestReentrantCallbackDestructionOnRemove();
+  TestConcurrentListeningStateConvergence();
+  TestObjectRegistryReentrantDestruction();
 
   if (g_failures != 0) {
     std::cerr << g_failures << " check(s) failed." << std::endl;

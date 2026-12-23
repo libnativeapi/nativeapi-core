@@ -145,11 +145,14 @@ native_listener_id_t native_system_typography_add_listener(native_system_typogra
         [callback, holder](const nativeapi::SystemTypographyEvent& event) {
           if (holder->revoked()) return;
           native_system_typography_event_t c_event = {};
+          struct EventGuard {
+            native_system_typography_event_t* value;
+            ~EventGuard() { free_c_system_typography_event(value); }
+          } guard{&c_event};
           if (!to_c_system_typography_event(event, &c_event)) {
             return;
           }
           callback(&c_event, holder->get());
-          free_c_system_typography_event(&c_event);
         }));
   } catch (...) {
     return 0;

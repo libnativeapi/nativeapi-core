@@ -25,6 +25,7 @@ asm(".linker_option \"-framework\", \"ScreenCaptureKit\"");
 #include "../../screen_capturer.h"
 #include "../../window.h"
 #include "capture_utils_macos.h"
+#include "image_macos.h"
 
 namespace nativeapi::detail {
 namespace {
@@ -273,17 +274,24 @@ class MacEncoder : public CaptureEncoder {
   Obj<AVAssetWriter*> writer;
   Obj<AVAssetWriterInput*> input;
   Obj<AVAssetWriterInputPixelBufferAdaptor*> adaptor;
-  std::shared_ptr<CaptureFrame> last;
+  CVPixelBufferRef last_buffer = nullptr;
   double last_time = -1;
   bool finished = false;
+  bool WaitReady(std::string& error) {
+    auto deadline = CaptureClock::now() + std::chrono::seconds(10);
+    while (!input.get().readyForMoreMediaData && writer.get().status == AVAssetWriterStatusWriting &&
+           CaptureClock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    if (!input.get().readyForMoreMediaData) {
+      error = "Video encoder stalled: " + ToStdString(writer.get().error.localizedDescription);
+      return false;
+    }
+    return true;
+  }
   bool Append(const CaptureFrame& frame, double seconds, std::string& error) override {
     @autoreleasepool {
-      auto deadline = CaptureClock::now() + std::chrono::seconds(10);
-      while (!input.get().readyForMoreMediaData && writer.get().status == AVAssetWriterStatusWriting &&
-          CaptureClock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds(2));
-      if (!input.get().readyForMoreMediaData) {
-        error = "Video encoder stalled: " + ToStdString(writer.get().error.localizedDescription); return false;
-      }
+      if (!WaitReady(error)) return false;
       CVPixelBufferRef buffer = nullptr;
       if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, adaptor.get().pixelBufferPool,
           &buffer) != kCVReturnSuccess) { error = "Cannot allocate encoder pixels"; return false; }
@@ -294,10 +302,19 @@ class MacEncoder : public CaptureEncoder {
         std::memcpy(bytes + size_t(y) * stride,
             frame.pixels.data() + size_t(y) * frame.width * 4, size_t(frame.width) * 4);
       CVPixelBufferUnlockBaseAddress(buffer, 0);
-      bool ok = [adaptor.get() appendPixelBuffer:buffer withPresentationTime:CMTimeMakeWithSeconds(seconds, 1000000)];
-      CVPixelBufferRelease(buffer);
-      if (!ok) { error = ToStdString(writer.get().error.localizedDescription); return false; }
-      last = std::make_shared<CaptureFrame>(frame);
+      bool ok = [adaptor.get() appendPixelBuffer:buffer
+                            withPresentationTime:CMTimeMakeWithSeconds(seconds, 1000000)];
+      if (!ok) {
+        CVPixelBufferRelease(buffer);
+        error = ToStdString(writer.get().error.localizedDescription);
+        return false;
+      }
+      // Retain the already-populated CVPixelBufferRef for the optional trailing
+      // sample in Finish() instead of deep-copying the full CaptureFrame every frame.
+      if (last_buffer) {
+        CVPixelBufferRelease(last_buffer);
+      }
+      last_buffer = buffer;
       last_time = seconds;
       return true;
     }
@@ -305,7 +322,18 @@ class MacEncoder : public CaptureEncoder {
   bool Finish(double end, std::string& error) override {
     @autoreleasepool {
       // A trailing sample makes static scenes cover the full requested duration.
-      if (last && end > last_time + 0.002 && !Append(*last, end - 0.001, error)) return false;
+      if (last_buffer && end > last_time + 0.002) {
+        if (!WaitReady(error)) return false;
+        if (![adaptor.get() appendPixelBuffer:last_buffer
+                         withPresentationTime:CMTimeMakeWithSeconds(end - 0.001, 1000000)]) {
+          error = ToStdString(writer.get().error.localizedDescription);
+          return false;
+        }
+      }
+      if (last_buffer) {
+        CVPixelBufferRelease(last_buffer);
+        last_buffer = nullptr;
+      }
       [writer.get() endSessionAtSourceTime:CMTimeMakeWithSeconds(end, 1000000)];
       [input.get() markAsFinished];
       auto completion = std::make_shared<Completion>();
@@ -317,6 +345,10 @@ class MacEncoder : public CaptureEncoder {
     }
   }
   ~MacEncoder() override {
+    if (last_buffer) {
+      CVPixelBufferRelease(last_buffer);
+      last_buffer = nullptr;
+    }
     @autoreleasepool { if (!finished) [writer.get() cancelWriting]; }
   }
 };
@@ -371,17 +403,24 @@ bool CaptureDirectSupported(CaptureSourceType type) {
 }
 bool CapturePickerSupported() { return CaptureBackendSupported(); }
 bool CaptureEncodingSupported() {
-  @autoreleasepool {
-    if (!CaptureBackendSupported()) return false;
-    CFArrayRef encoders = nullptr;
-    if (VTCopyVideoEncoderList(nullptr, &encoders) != noErr || !encoders) return false;
-    bool supported = false;
-    for (NSDictionary* encoder in (__bridge NSArray*)encoders)
-      if ([encoder[(__bridge NSString*)kVTVideoEncoderList_CodecType] unsignedIntValue] == kCMVideoCodecType_H264)
-        supported = true;
-    CFRelease(encoders);
-    return supported;
-  }
+  static const bool supported = [] {
+    @autoreleasepool {
+      if (!CaptureBackendSupported()) return false;
+      CFArrayRef encoders = nullptr;
+      if (VTCopyVideoEncoderList(nullptr, &encoders) != noErr || !encoders) return false;
+      bool found = false;
+      for (NSDictionary* encoder in (__bridge NSArray*)encoders) {
+        if ([encoder[(__bridge NSString*)kVTVideoEncoderList_CodecType] unsignedIntValue] ==
+            kCMVideoCodecType_H264) {
+          found = true;
+          break;
+        }
+      }
+      CFRelease(encoders);
+      return found;
+    }
+  }();
+  return supported;
 }
 std::shared_ptr<CaptureTarget> CaptureDisplayTarget(std::shared_ptr<Display> display) {
   if (!CaptureBackendSupported() || !display) return nullptr;
@@ -461,13 +500,12 @@ std::shared_ptr<Image> CaptureFrameImage(const CaptureFrame& frame) {
         kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
     CGColorSpaceRelease(space);
     if (!context) return nullptr;
-    CGImageRef image = CGBitmapContextCreateImage(context);
+    CGImageRef cg_image = CGBitmapContextCreateImage(context);
     CGContextRelease(context);
-    if (!image) return nullptr;
-    auto representation = Autorelease([[NSBitmapImageRep alloc] initWithCGImage:image]);
-    CGImageRelease(image);
-    NSData* png = [representation representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-    return png ? Image::FromBase64(ToStdString([png base64EncodedStringWithOptions:0])) : nullptr;
+    if (!cg_image) return nullptr;
+    auto result = CreateImageFromCGImage(cg_image, "PNG");
+    CGImageRelease(cg_image);
+    return result;
   }
 }
 std::unique_ptr<CaptureEncoder> CreateCaptureEncoder(const std::string& path, int width, int height,

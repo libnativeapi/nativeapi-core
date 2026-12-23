@@ -7,6 +7,7 @@
 #include "../../screen_capturer.h"
 #include "audio_pcm_macos.h"
 #include "capture_utils_macos.h"
+#include "image_macos.h"
 
 asm(".linker_option \"-framework\", \"ScreenCaptureKit\"");
 
@@ -30,12 +31,9 @@ std::vector<AudioApplication> AudioApplications() {
       @autoreleasepool {
         NSRect bounds = NSMakeRect(0, 0, 64, 64);
         auto icon = [app.icon CGImageForProposedRect:&bounds context:nil hints:nil];
-        auto bitmap = icon ? Autorelease([[NSBitmapImageRep alloc] initWithCGImage:icon]) : nil;
-        NSData* png = [bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
         result.push_back(
             {static_cast<uint32_t>(app.processIdentifier), ToStdString(app.bundleIdentifier),
-             ToStdString(app.localizedName),
-             png ? Image::FromBase64(ToStdString([png base64EncodedStringWithOptions:0])) : nullptr,
+             ToStdString(app.localizedName), icon ? CreateImageFromCGImage(icon, "PNG") : nullptr,
              app.processIdentifier == front});
       }
     }

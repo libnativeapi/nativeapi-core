@@ -214,14 +214,19 @@ struct RegisterHotKeyRequest {
 
 class ShortcutManagerImpl final : public ShortcutManager::Impl {
  public:
-  explicit ShortcutManagerImpl(ShortcutManager* manager) : manager_(manager), running_(false) {}
+  explicit ShortcutManagerImpl(ShortcutManager* manager,
+                               std::function<void(ShortcutId)> on_hotkey)
+      : manager_(manager), on_hotkey_(std::move(on_hotkey)), running_(false) {}
 
   ~ShortcutManagerImpl() override { StopThread(); }
 
   bool IsSupported() override { return true; }
 
   bool RegisterShortcut(const std::shared_ptr<Shortcut>& shortcut) override {
-    EnsureThread();
+    HWND hwnd = EnsureThread();
+    if (!hwnd) {
+      return false;
+    }
 
     UINT modifiers = 0;
     UINT vk = 0;
@@ -235,7 +240,7 @@ class ShortcutManagerImpl final : public ShortcutManager::Impl {
       hotkey_id = next_hotkey_id_++;
     }
     RegisterHotKeyRequest request{hotkey_id, modifiers, vk};
-    if (!SendMessageW(hwnd_, kRegisterHotKeyMessage, 0, reinterpret_cast<LPARAM>(&request))) {
+    if (!SendMessageW(hwnd, kRegisterHotKeyMessage, 0, reinterpret_cast<LPARAM>(&request))) {
       return false;
     }
 
@@ -261,11 +266,18 @@ class ShortcutManagerImpl final : public ShortcutManager::Impl {
       hotkey_to_shortcut_.erase(hotkey_id);
     }
 
-    SendMessageW(hwnd_, kUnregisterHotKeyMessage, static_cast<WPARAM>(hotkey_id), 0);
+    HWND hwnd = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(thread_mutex_);
+      hwnd = hwnd_;
+    }
+    if (hwnd) {
+      SendMessageW(hwnd, kUnregisterHotKeyMessage, static_cast<WPARAM>(hotkey_id), 0);
+    }
     return true;
   }
 
-  void SetupEventMonitoring() override { EnsureThread(); }
+  void SetupEventMonitoring() override { (void)EnsureThread(); }
 
   void CleanupEventMonitoring() override {
     // Keep thread alive while shortcuts might still be registered.
@@ -325,35 +337,25 @@ class ShortcutManagerImpl final : public ShortcutManager::Impl {
 
     // Callbacks run on the main thread, as Shortcut documents. This thread must
     // also never wait for the manager's lock: Register and Unregister hold it
-    // while they wait here in SendMessage.
-    ShortcutManager* manager = manager_;
-    RunOnMainThread([manager, shortcut_id]() {
-      auto shortcut = manager->Get(shortcut_id);
-      if (!shortcut) {
-        return;
+    // while they wait here in SendMessage. `on_hotkey_` is guarded by
+    // ShortcutManager's EventEmitter lifetime so teardown cannot UAF.
+    auto on_hotkey = on_hotkey_;
+    RunOnMainThread([on_hotkey = std::move(on_hotkey), shortcut_id]() {
+      if (on_hotkey) {
+        on_hotkey(shortcut_id);
       }
-
-      if (!manager->IsEnabled() || !shortcut->IsEnabled()) {
-        return;
-      }
-
-      manager->EmitShortcutActivated(shortcut_id, shortcut->GetAccelerator());
-      shortcut->Invoke();
     });
   }
 
-  void EnsureThread() {
-    if (running_.load()) {
-      std::unique_lock<std::mutex> lock(thread_mutex_);
-      thread_cv_.wait(lock, [this]() { return hwnd_ready_; });
-      return;
-    }
-
-    running_.store(true);
-    thread_ = std::thread([this]() { ThreadMain(); });
-
+  HWND EnsureThread() {
     std::unique_lock<std::mutex> lock(thread_mutex_);
+    if (!running_.load(std::memory_order_acquire)) {
+      running_.store(true, std::memory_order_release);
+      hwnd_ready_ = false;
+      thread_ = std::thread([this]() { ThreadMain(); });
+    }
     thread_cv_.wait(lock, [this]() { return hwnd_ready_; });
+    return hwnd_;
   }
 
   void ThreadMain() {
@@ -378,6 +380,10 @@ class ShortcutManagerImpl final : public ShortcutManager::Impl {
     }
     thread_cv_.notify_all();
 
+    if (!hwnd) {
+      return;
+    }
+
     MSG msg;
     while (GetMessage(&msg, nullptr, 0, 0) > 0) {
       TranslateMessage(&msg);
@@ -386,22 +392,31 @@ class ShortcutManagerImpl final : public ShortcutManager::Impl {
   }
 
   void StopThread() {
-    if (!running_.load()) {
-      return;
+    HWND hwnd = nullptr;
+    std::thread thread_to_join;
+    {
+      std::unique_lock<std::mutex> lock(thread_mutex_);
+      if (!running_.load(std::memory_order_acquire)) {
+        return;
+      }
+      thread_cv_.wait(lock, [this]() { return hwnd_ready_; });
+      running_.store(false, std::memory_order_release);
+      hwnd = hwnd_;
+      hwnd_ = nullptr;
+      hwnd_ready_ = false;
+      thread_to_join = std::move(thread_);
     }
 
-    running_.store(false);
-    if (hwnd_) {
-      PostMessage(hwnd_, WM_CLOSE, 0, 0);
+    if (hwnd) {
+      PostMessageW(hwnd, WM_CLOSE, 0, 0);
     }
-    if (thread_.joinable()) {
-      thread_.join();
+    if (thread_to_join.joinable()) {
+      thread_to_join.join();
     }
-    hwnd_ = nullptr;
-    hwnd_ready_ = false;
   }
 
   ShortcutManager* manager_;
+  std::function<void(ShortcutId)> on_hotkey_;
   std::mutex mutex_;
   std::unordered_map<ShortcutId, int> shortcut_to_hotkey_;
   std::unordered_map<int, ShortcutId> hotkey_to_shortcut_;
@@ -415,8 +430,21 @@ class ShortcutManagerImpl final : public ShortcutManager::Impl {
   bool hwnd_ready_ = false;
 };
 
-ShortcutManager::ShortcutManager()
-    : pimpl_(std::make_unique<ShortcutManagerImpl>(this)), next_shortcut_id_(1), enabled_(true) {}
+ShortcutManager::ShortcutManager() : next_shortcut_id_(1), enabled_(true) {
+  auto on_hotkey = CreateGuardedCallback<ShortcutId>(
+      std::function<void(ShortcutId)>([this](ShortcutId shortcut_id) {
+        auto shortcut = Get(shortcut_id);
+        if (!shortcut) {
+          return;
+        }
+        if (!IsEnabled() || !shortcut->IsEnabled()) {
+          return;
+        }
+        EmitShortcutActivated(shortcut_id, shortcut->GetAccelerator());
+        shortcut->Invoke();
+      }));
+  pimpl_ = std::make_unique<ShortcutManagerImpl>(this, std::move(on_hotkey));
+}
 
 ShortcutManager::~ShortcutManager() {
   ShutdownEmitter();

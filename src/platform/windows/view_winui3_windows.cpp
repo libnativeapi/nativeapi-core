@@ -58,6 +58,7 @@ namespace nativeapi {
 
 namespace detail {
 void RefreshWindowFocusPolicy(HWND hwnd);
+void InvalidateViewTextMetricsCache();
 }  // namespace detail
 
 namespace {
@@ -106,6 +107,9 @@ void EnsureWindowsSystemDispatcherQueue() {
   }
 }
 
+// Forward declaration (defined after XamlView::State).
+void MarkTransparentWinUI3RootsDirty();
+
 // Custom SystemBackdrop that replaces DesktopWindowXamlSource's default opaque
 // theme backdrop with a fully transparent CompositionColorBrush so floating
 // panels composite per-pixel over the Windows desktop.
@@ -127,6 +131,7 @@ struct TransparentSystemBackdrop
       brush = compositor.CreateColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
     }
     target.SystemBackdrop(brush);
+    MarkTransparentWinUI3RootsDirty();
     XamlView::FlushRoots();
   }
 
@@ -614,9 +619,45 @@ winrt::Microsoft::UI::Composition::CompositionSurfaceBrush GetRoundedShadowMaskB
   return cache.GetBrush(compositor);
 }
 
+struct CursorCache;
+thread_local CursorCache* g_cursor_cache = nullptr;
+
+struct CursorCache {
+  std::unordered_map<int, winrt::Microsoft::UI::Input::InputSystemCursor> entries;
+
+  CursorCache() { g_cursor_cache = this; }
+  ~CursorCache() {
+    g_cursor_cache = nullptr;
+    if (entries.empty()) return;
+    APTTYPE apt{};
+    APTTYPEQUALIFIER qual{};
+    if (FAILED(CoGetApartmentType(&apt, &qual))) {
+      for (auto& [key, cursor] : entries) {
+        (void)winrt::detach_abi(cursor);
+      }
+    }
+    entries.clear();
+  }
+};
+
+winrt::Microsoft::UI::Input::InputSystemCursor CachedSystemCursor(
+    winrt::Microsoft::UI::Input::InputSystemCursorShape shape) {
+  thread_local CursorCache cache;
+  const int key = static_cast<int>(shape);
+  if (auto it = cache.entries.find(key); it != cache.entries.end()) {
+    return it->second;
+  }
+  auto cursor = winrt::Microsoft::UI::Input::InputSystemCursor::Create(shape);
+  cache.entries.emplace(key, cursor);
+  return cursor;
+}
+
 void ClearWinUI3Caches() {
   if (g_brush_cache) {
     g_brush_cache->entries.clear();
+  }
+  if (g_cursor_cache) {
+    g_cursor_cache->entries.clear();
   }
   if (g_image_bitmap_cache) {
     g_image_bitmap_cache->entries.clear();
@@ -713,6 +754,7 @@ struct XamlView::State {
   C::Border shadow_receiver{nullptr};
   H::DesktopWindowXamlSource source{nullptr};
   bool registered_root = false;
+  bool layout_dirty = false;
   bool using_transparent_backdrop = false;
   int resize_handler_id = 0;
   X::FrameworkElement::Loaded_revoker loaded;
@@ -756,6 +798,19 @@ struct XamlView::State {
   double scale_x = 1.0;
   double scale_y = 1.0;
   double rotation_degrees = 0.0;
+  M::RectangleGeometry clip_geometry{nullptr};
+  M::CompositeTransform render_transform{nullptr};
+  ViewCursor cached_cursor = ViewCursor::Inherit;
+  bool has_cached_text = false;
+  bool has_text_runs = false;
+  std::string cached_text;
+  bool has_font_size_cache = false;
+  bool has_font_family_cache = false;
+  std::optional<std::string> cached_font_family;
+  bool has_font_weight_cache = false;
+  int cached_font_weight = 0;
+  bool has_text_alignment_cache = false;
+  TextAlignment cached_text_alignment = TextAlignment::Start;
   bool bordered = true;
   bool secure = false;
   bool multiline = false;
@@ -877,7 +932,7 @@ struct XamlView::State {
 
   /// Root only: the island over the whole client area, on top of any other
   /// child window (a host framework's view).
-  void FitIsland() {
+  void FitIsland(bool defer_layout = false) {
     if (!source || !window) return;
     RECT rect{};
     GetClientRect(window, &rect);
@@ -891,8 +946,10 @@ struct XamlView::State {
         canvas.InvalidateArrange();
       }
       if (canvas && canvas.IsLoaded()) {
-        root_grid.UpdateLayout();
-        XamlView::FlushRoots();
+        layout_dirty = true;
+        if (!defer_layout) {
+          XamlView::FlushRoots();
+        }
       }
     }
   }
@@ -1348,6 +1405,31 @@ struct XamlView::State {
     label_text.Width(inner_w);
   }
 
+  State* FindRootState() const {
+    if (registered_root) {
+      return const_cast<State*>(this);
+    }
+    if (impl) {
+      if (View* root_view = impl->Root()) {
+        auto& root_impl = ViewInternal::Of(*root_view);
+        if (root_impl.platform && root_impl.platform->xaml) {
+          return root_impl.platform->xaml->state_.get();
+        }
+      }
+    }
+    return nullptr;
+  }
+
+  void MarkOwnRootDirty() {
+    if (State* root = FindRootState()) {
+      root->layout_dirty = true;
+    } else {
+      for (State* s : g_root_views) {
+        if (s) s->layout_dirty = true;
+      }
+    }
+  }
+
   void MarkVisualDirty(bool affects_measure = false) {
     if (!element || !element.IsLoaded()) {
       return;
@@ -1366,6 +1448,7 @@ struct XamlView::State {
       }
       label_text.InvalidateArrange();
     }
+    MarkOwnRootDirty();
     if (!View::IsUpdating()) {
       XamlView::FlushRoots();
     }
@@ -1546,6 +1629,16 @@ void XamlView::FlushRoots() {
   if (g_flush_pending || g_root_views.empty()) {
     return;
   }
+  bool any_dirty = false;
+  for (XamlView::State* s : g_root_views) {
+    if (s && s->layout_dirty) {
+      any_dirty = true;
+      break;
+    }
+  }
+  if (!any_dirty) {
+    return;
+  }
   Guard("FlushRoots", [] {
     auto queue = D::DispatcherQueue::GetForCurrentThread();
     if (!queue) {
@@ -1563,7 +1656,8 @@ void XamlView::FlushRoots() {
         if (std::find(g_root_views.begin(), g_root_views.end(), s) == g_root_views.end()) {
           continue;
         }
-        if (s && s->root_grid && s->canvas && s->canvas.IsLoaded()) {
+        if (s && s->layout_dirty && s->root_grid && s->canvas && s->canvas.IsLoaded()) {
+          s->layout_dirty = false;
           any_loaded = true;
           Guard("FlushRoots.UpdateLayout", [s, perf_on] {
             const int64_t layout_t0 = perf_on ? winui3_perf::NowTicks() : 0;
@@ -1729,9 +1823,10 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
           if (perf_on) {
             winui3_perf::RecordSince(t0, "invalidateSubtree", visited);
           }
-          state->FitIsland();
+          state->FitIsland(/*defer_layout=*/true);
         });
         root->OnNativeResized();
+        state->layout_dirty = true;
         XamlView::FlushRoots();
       });
       return;  // impl.native stays the HWND: Window's cache compares against it
@@ -1761,9 +1856,16 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
         } else {
           s.label_text = s.label_border.Child().try_as<C::TextBlock>();
         }
+        if (s.label_text) {
+          s.cached_text = winrt::to_string(s.label_text.Text());
+          s.has_cached_text = true;
+        }
         break;
       case ViewKind::Button:
         s.button = s.element.as<C::Button>();
+        s.cached_text =
+            winrt::to_string(winrt::unbox_value_or<winrt::hstring>(s.button.Content(), winrt::hstring()));
+        s.has_cached_text = true;
         break;
       case ViewKind::TextField:
         s.field_host = s.element.as<C::Grid>();
@@ -1906,11 +2008,13 @@ void XamlView::SetFrame(Rectangle frame) {
     }
     if (size_changed) {
       if (s.clip_to_bounds) {
-        M::RectangleGeometry rect;
-        rect.Rect(winrt::Windows::Foundation::Rect{
+        if (!s.clip_geometry) {
+          s.clip_geometry = M::RectangleGeometry();
+          s.element.Clip(s.clip_geometry);
+        }
+        s.clip_geometry.Rect(winrt::Windows::Foundation::Rect{
             0.0f, 0.0f, static_cast<float>((std::max)(0.0, frame.width)),
             static_cast<float>((std::max)(0.0, frame.height))});
-        s.element.Clip(rect);
       }
       if ((s.kind == ViewKind::ScrollView || s.clip_to_bounds) && s.element.IsLoaded()) {
         s.element.InvalidateMeasure();
@@ -1923,6 +2027,7 @@ void XamlView::SetFrame(Rectangle frame) {
         s.RefreshShadow();
       }
     }
+    s.MarkOwnRootDirty();
     if (!View::IsUpdating()) {
       XamlView::FlushRoots();
     }
@@ -2135,8 +2240,11 @@ void XamlView::AddSubview(XamlView* child, size_t index) {
     if (s.has_shadow) {
       s.RefreshShadow();
     }
-    if (loaded && !View::IsUpdating()) {
-      XamlView::FlushRoots();
+    if (loaded) {
+      s.MarkOwnRootDirty();
+      if (!View::IsUpdating()) {
+        XamlView::FlushRoots();
+      }
     }
   });
 }
@@ -2149,6 +2257,7 @@ void XamlView::RemoveSubview(XamlView* child) {
     if (s.canvas.Children().IndexOf(child->state_->element, index)) {
       s.canvas.Children().RemoveAt(index);
     }
+    s.MarkOwnRootDirty();
     if (!View::IsUpdating()) {
       XamlView::FlushRoots();
     }
@@ -2351,15 +2460,18 @@ void XamlView::SetClipToBounds(bool is_clip_to_bounds) {
     if (!s.element) return;
     if (!is_clip_to_bounds) {
       s.element.Clip(nullptr);
+      s.clip_geometry = nullptr;
       s.MarkVisualDirty();
       return;
     }
     const Rectangle f = GetFrame();
-    M::RectangleGeometry rect;
-    rect.Rect(winrt::Windows::Foundation::Rect{
+    if (!s.clip_geometry) {
+      s.clip_geometry = M::RectangleGeometry();
+    }
+    s.clip_geometry.Rect(winrt::Windows::Foundation::Rect{
         0.0f, 0.0f, static_cast<float>((std::max)(0.0, f.width)),
         static_cast<float>((std::max)(0.0, f.height))});
-    s.element.Clip(rect);
+    s.element.Clip(s.clip_geometry);
     s.MarkVisualDirty();
   });
 }
@@ -2377,6 +2489,8 @@ void XamlView::SetHitTestVisible(bool is_hit_test_visible) {
 
 void XamlView::SetCursor(ViewCursor cursor) {
   auto& s = *state_;
+  if (s.cached_cursor == cursor) return;
+  s.cached_cursor = cursor;
   Guard("SetCursor", [&] {
     if (!s.element) return;
     auto protected_el = s.element.try_as<X::IUIElementProtected>();
@@ -2385,7 +2499,6 @@ void XamlView::SetCursor(ViewCursor cursor) {
       protected_el.ProtectedCursor(nullptr);
       return;
     }
-    using winrt::Microsoft::UI::Input::InputSystemCursor;
     using winrt::Microsoft::UI::Input::InputSystemCursorShape;
     InputSystemCursorShape shape = InputSystemCursorShape::Arrow;
     switch (cursor) {
@@ -2416,7 +2529,7 @@ void XamlView::SetCursor(ViewCursor cursor) {
       default:
         break;
     }
-    protected_el.ProtectedCursor(InputSystemCursor::Create(shape));
+    protected_el.ProtectedCursor(CachedSystemCursor(shape));
   });
 }
 
@@ -2455,15 +2568,18 @@ void XamlView::SetTransform(double scale_x, double scale_y, double rotation_degr
     if (!s.element) return;
     if (scale_x == 1.0 && scale_y == 1.0 && rotation_degrees == 0.0) {
       s.element.RenderTransform(nullptr);
+      s.render_transform = nullptr;
       s.MarkVisualDirty();
       return;
     }
-    M::CompositeTransform transform;
-    transform.ScaleX(scale_x);
-    transform.ScaleY(scale_y);
-    transform.Rotation(rotation_degrees);
-    s.element.RenderTransformOrigin(winrt::Windows::Foundation::Point{0.5f, 0.5f});
-    s.element.RenderTransform(transform);
+    if (!s.render_transform) {
+      s.render_transform = M::CompositeTransform();
+      s.element.RenderTransformOrigin(winrt::Windows::Foundation::Point{0.5f, 0.5f});
+      s.element.RenderTransform(s.render_transform);
+    }
+    s.render_transform.ScaleX(scale_x);
+    s.render_transform.ScaleY(scale_y);
+    s.render_transform.Rotation(rotation_degrees);
     s.MarkVisualDirty();
   });
 }
@@ -2866,8 +2982,14 @@ void XamlView::ObserveResize(bool observe) {
             return std::nullopt;
           }
           if (msg == WM_SIZE || msg == WM_DPICHANGED) {
-            Guard("resizing the island", [state] { state->FitIsland(); });
+            if (msg == WM_DPICHANGED) {
+              detail::InvalidateViewTextMetricsCache();
+            }
+            View::BeginUpdates();
+            Guard("resizing the island", [state] { state->FitIsland(/*defer_layout=*/true); });
             state->impl->OnNativeResized();
+            state->layout_dirty = true;
+            View::EndUpdates();
           }
           return std::nullopt;
         });
@@ -2883,16 +3005,32 @@ void XamlView::ObserveResize(bool observe) {
 
 void XamlView::SetText(const std::string& text) {
   auto& s = *state_;
+  if ((s.label_text || s.button) && s.has_cached_text && !s.has_text_runs &&
+      s.cached_text == text) {
+    return;
+  }
+  bool changed = false;
   Guard("SetText", [&] {
-    const auto value = ToHString(text);
     if (s.label_text) {
-      s.label_text.Inlines().Clear();
+      const auto value = ToHString(text);
+      if (s.has_text_runs) {
+        s.label_text.Inlines().Clear();
+        s.has_text_runs = false;
+      }
       s.label_text.Text(value);
+      s.cached_text = text;
+      s.has_cached_text = true;
+      changed = true;
       s.MarkVisualDirty(/*affects_measure=*/true);
     } else if (s.button) {
+      const auto value = ToHString(text);
       s.button.Content(winrt::box_value(value));
+      s.cached_text = text;
+      s.has_cached_text = true;
+      changed = true;
       s.MarkVisualDirty(/*affects_measure=*/true);
     } else if (s.text_box) {
+      const auto value = ToHString(text);
       const auto current = s.secure ? s.password_box.Password() : s.text_box.Text();
       if (current == value) {
         return;
@@ -2920,7 +3058,9 @@ void XamlView::SetText(const std::string& text) {
       return;  // a text field's height does not follow its text
     }
   });
-  s.impl->InvalidateIntrinsicSize();
+  if (changed) {
+    s.impl->InvalidateIntrinsicSize();
+  }
 }
 
 std::string XamlView::GetText() const {
@@ -2968,11 +3108,16 @@ void XamlView::SetTextColor(Color color) {
 
 void XamlView::SetFontSize(double size) {
   auto& s = *state_;
-  s.font_size = size > 0 ? size : 0.0;
+  const double next = size > 0 ? size : 0.0;
+  if (s.has_font_size_cache && s.font_size == next) {
+    return;
+  }
+  s.has_font_size_cache = true;
+  s.font_size = next;
   Guard("SetFontSize", [&] {
     if (s.label_text) {
-      if (size > 0) {
-        s.label_text.FontSize(size);
+      if (next > 0) {
+        s.label_text.FontSize(next);
       } else {
         s.label_text.ClearValue(C::TextBlock::FontSizeProperty());
       }
@@ -2986,8 +3131,8 @@ void XamlView::SetFontSize(double size) {
       }
     }
     for (auto& control : s.Controls()) {
-      if (size > 0) {
-        control.FontSize(size);
+      if (next > 0) {
+        control.FontSize(next);
       } else {
         control.ClearValue(C::Control::FontSizeProperty());
       }
@@ -2999,6 +3144,11 @@ void XamlView::SetFontSize(double size) {
 
 void XamlView::SetFontFamily(const std::optional<std::string>& family) {
   auto& s = *state_;
+  if (s.has_font_family_cache && s.cached_font_family == family) {
+    return;
+  }
+  s.has_font_family_cache = true;
+  s.cached_font_family = family;
   Guard("SetFontFamily", [&] {
     // Keep WinUI 3's default composite XamlAutoFontFamily (Segoe UI Variable +
     // Microsoft YaHei UI / CJK fallbacks) for system UI font requests; forcing
@@ -3029,18 +3179,24 @@ void XamlView::SetFontFamily(const std::optional<std::string>& family) {
 
 void XamlView::SetFontWeight(int weight) {
   auto& s = *state_;
+  const int next = weight > 0 ? (std::clamp)(weight, 100, 900) : 0;
+  if (s.has_font_weight_cache && s.cached_font_weight == next) {
+    return;
+  }
+  s.has_font_weight_cache = true;
+  s.cached_font_weight = next;
   Guard("SetFontWeight", [&] {
     const winrt::Windows::UI::Text::FontWeight fw{
-        static_cast<uint16_t>((std::clamp)(weight, 100, 900))};
+        static_cast<uint16_t>(next > 0 ? next : 400)};
     if (s.label_text) {
-      if (weight > 0) {
+      if (next > 0) {
         s.label_text.FontWeight(fw);
       } else {
         s.label_text.ClearValue(C::TextBlock::FontWeightProperty());
       }
     }
     for (auto& control : s.Controls()) {
-      if (weight > 0) {
+      if (next > 0) {
         control.FontWeight(fw);
       } else {
         control.ClearValue(C::Control::FontWeightProperty());
@@ -3053,6 +3209,11 @@ void XamlView::SetFontWeight(int weight) {
 
 void XamlView::SetTextAlignment(TextAlignment alignment) {
   auto& s = *state_;
+  if (s.has_text_alignment_cache && s.cached_text_alignment == alignment) {
+    return;
+  }
+  s.has_text_alignment_cache = true;
+  s.cached_text_alignment = alignment;
   Guard("SetTextAlignment", [&] {
     if (s.label_text) s.label_text.TextAlignment(ToXamlAlignment(alignment));
     if (s.text_box) s.text_box.TextAlignment(ToXamlAlignment(alignment));
@@ -3161,6 +3322,8 @@ void XamlView::SetTextRuns(const std::vector<TextRun>& runs) {
       }
       inlines.Append(r);
     }
+    s.has_text_runs = !runs.empty();
+    s.has_cached_text = false;
     s.MarkVisualDirty(/*affects_measure=*/true);
   });
   s.impl->InvalidateIntrinsicSize();
@@ -3168,11 +3331,15 @@ void XamlView::SetTextRuns(const std::vector<TextRun>& runs) {
 
 void XamlView::ClearTextRuns() {
   auto& s = *state_;
+  if (!s.has_text_runs) return;
   Guard("ClearTextRuns", [&] {
     if (!s.label_text) return;
     const auto plain = s.label_text.Text();
     s.label_text.Inlines().Clear();
     s.label_text.Text(plain);
+    s.has_text_runs = false;
+    s.cached_text = winrt::to_string(plain);
+    s.has_cached_text = true;
     s.MarkVisualDirty(/*affects_measure=*/true);
   });
   s.impl->InvalidateIntrinsicSize();
@@ -3514,7 +3681,41 @@ void XamlView::SetImage(const std::shared_ptr<Image>& image) {
   s.impl->InvalidateIntrinsicSize();
 }
 
+namespace {
+
+void MarkTransparentWinUI3RootsDirty() {
+  for (XamlView::State* s : g_root_views) {
+    if (s && s->using_transparent_backdrop) {
+      s->layout_dirty = true;
+    }
+  }
+}
+
+}  // namespace
+
 namespace detail {
+
+void MarkWinUI3RootDirty(ViewInternal::Impl* impl) {
+  ViewInternal::Impl* root_impl = nullptr;
+  if (impl) {
+    View* root_view = impl->Root();
+    root_impl = root_view ? &ViewInternal::Of(*root_view) : impl;
+  }
+  bool matched = false;
+  for (XamlView::State* s : g_root_views) {
+    if (s && root_impl && s->impl == root_impl) {
+      s->layout_dirty = true;
+      matched = true;
+    }
+  }
+  if (!matched) {
+    for (XamlView::State* s : g_root_views) {
+      if (s) {
+        s->layout_dirty = true;
+      }
+    }
+  }
+}
 
 bool TryGetWinUI3RootCanvas(HWND window,
                             winrt::Microsoft::UI::Xaml::Controls::Canvas& out_canvas,

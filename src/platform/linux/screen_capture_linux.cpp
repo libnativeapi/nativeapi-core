@@ -13,6 +13,7 @@
 #include "../../foundation/log.h"
 #include "../../image.h"
 #include "../../window.h"
+#include "image_linux.h"
 #endif
 
 namespace nativeapi::detail {
@@ -314,29 +315,7 @@ std::shared_ptr<Image> CaptureFrameImage(const CaptureFrame& frame) {
     }
   }
 
-  gchar* png_buf = nullptr;
-  gsize png_len = 0;
-  GError* gerr = nullptr;
-  const gboolean saved =
-      gdk_pixbuf_save_to_buffer(pixbuf, &png_buf, &png_len, "png", &gerr, nullptr);
-  g_object_unref(pixbuf);
-  if (!saved || !png_buf || png_len == 0) {
-    NATIVEAPI_LOG_ERROR("ScreenCapturer",
-                        "gdk_pixbuf_save_to_buffer failed: "
-                            << (gerr && gerr->message ? gerr->message : "unknown"));
-    g_clear_error(&gerr);
-    g_free(png_buf);
-    return nullptr;
-  }
-
-  gchar* b64 = g_base64_encode(reinterpret_cast<const guchar*>(png_buf), png_len);
-  g_free(png_buf);
-  if (!b64) {
-    return nullptr;
-  }
-  std::string base64_str(b64);
-  g_free(b64);
-  return Image::FromBase64(base64_str);
+  return CreateImageFromGdkPixbuf(pixbuf, /*adopt_ref=*/true, "PNG");
 }
 
 std::unique_ptr<CaptureEncoder> CreateCaptureEncoder(const std::string&,

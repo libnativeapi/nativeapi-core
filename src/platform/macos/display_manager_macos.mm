@@ -11,26 +11,15 @@
 
 namespace nativeapi {
 
-id displayObserver_;
+namespace {
+id g_display_observer = nil;
+}  // namespace
 
-DisplayManager::DisplayManager() {
-  // Prime the instance cache so the first change notification diffs against
-  // the displays present at startup.
-  GetAll();
-  // Set up display configuration change observer
-  displayObserver_ = [[NSNotificationCenter defaultCenter]
-      addObserverForName:NSApplicationDidChangeScreenParametersNotification
-                  object:nil
-                   queue:[NSOperationQueue mainQueue]
-              usingBlock:^(NSNotification* notification) {
-                HandleDisplaysChanged();
-              }];
-}
+DisplayManager::DisplayManager() {}
 
 DisplayManager::~DisplayManager() {
-  if (displayObserver_) {
-    [[NSNotificationCenter defaultCenter] removeObserver:displayObserver_];
-  }
+  ShutdownEmitter();
+  StopEventListening();
 }
 
 bool DisplayManager::EnumerateNativeDisplays(std::vector<NativeDisplayInfo>& natives) {
@@ -58,7 +47,34 @@ Point DisplayManager::GetCursorPosition() {
   return point;
 }
 
-void DisplayManager::StartEventListening() {}
-void DisplayManager::StopEventListening() {}
+void DisplayManager::StartEventListening() {
+  if (g_display_observer != nil) {
+    return;
+  }
+  // Prime the instance cache so the first change notification diffs against
+  // the displays present when listening starts.
+  GetAll();
+  id observer = [[NSNotificationCenter defaultCenter]
+      addObserverForName:NSApplicationDidChangeScreenParametersNotification
+                  object:nil
+                   queue:[NSOperationQueue mainQueue]
+              usingBlock:^(NSNotification* /*notification*/) {
+                HandleDisplaysChanged();
+              }];
+#if !__has_feature(objc_arc)
+  [observer retain];
+#endif
+  g_display_observer = observer;
+}
+
+void DisplayManager::StopEventListening() {
+  if (g_display_observer != nil) {
+    [[NSNotificationCenter defaultCenter] removeObserver:g_display_observer];
+#if !__has_feature(objc_arc)
+    [g_display_observer release];
+#endif
+    g_display_observer = nil;
+  }
+}
 
 }  // namespace nativeapi

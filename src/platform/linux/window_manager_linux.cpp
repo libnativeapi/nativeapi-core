@@ -26,6 +26,24 @@ static const char* kWindowIdKey = "NativeAPIWindowId";
 static std::unordered_map<GtkWindow*, WindowId> g_window_id_map;
 static std::mutex g_map_mutex;
 
+static void OnWindowIdMapObjectDestroyed(gpointer, GObject* where_the_object_was) {
+  auto* win = reinterpret_cast<GtkWindow*>(where_the_object_was);
+  std::lock_guard<std::mutex> lock(g_map_mutex);
+  g_window_id_map.erase(win);
+}
+
+static void TrackWindowIdMapEntry(GtkWindow* gtk_window, WindowId id) {
+  static const char* kMapWeakRefKey = "NativeAPIMapWeakRef";
+  {
+    std::lock_guard<std::mutex> lock(g_map_mutex);
+    g_window_id_map[gtk_window] = id;
+  }
+  if (!g_object_get_data(G_OBJECT(gtk_window), kMapWeakRefKey)) {
+    g_object_set_data(G_OBJECT(gtk_window), kMapWeakRefKey, GINT_TO_POINTER(1));
+    g_object_weak_ref(G_OBJECT(gtk_window), OnWindowIdMapObjectDestroyed, nullptr);
+  }
+}
+
 static WindowId GetOrCreateWindowId(GtkWindow* gtk_window) {
   if (!gtk_window || !GTK_IS_WINDOW(gtk_window)) {
     return IdAllocator::kInvalidId;
@@ -33,8 +51,7 @@ static WindowId GetOrCreateWindowId(GtkWindow* gtk_window) {
   gpointer data = g_object_get_data(G_OBJECT(gtk_window), kWindowIdKey);
   if (data) {
     WindowId id = static_cast<WindowId>(reinterpret_cast<uintptr_t>(data));
-    std::lock_guard<std::mutex> lock(g_map_mutex);
-    g_window_id_map[gtk_window] = id;
+    TrackWindowIdMapEntry(gtk_window, id);
     return id;
   }
   {
@@ -48,8 +65,7 @@ static WindowId GetOrCreateWindowId(GtkWindow* gtk_window) {
   if (new_id != IdAllocator::kInvalidId) {
     g_object_set_data(G_OBJECT(gtk_window), kWindowIdKey,
                       reinterpret_cast<gpointer>(static_cast<uintptr_t>(new_id)));
-    std::lock_guard<std::mutex> lock(g_map_mutex);
-    g_window_id_map[gtk_window] = new_id;
+    TrackWindowIdMapEntry(gtk_window, new_id);
   }
   return new_id;
 }
@@ -111,6 +127,9 @@ static void OnTrackedWindowDestroyed(gpointer, GObject* where_the_object_was) {
   {
     std::lock_guard<std::mutex> lock(g_map_mutex);
     g_window_id_map.erase(win);
+  }
+  if (closed_id != IdAllocator::kInvalidId) {
+    WindowRegistry::GetInstance().Remove(closed_id);
   }
   if (was_shown && closed_id != IdAllocator::kInvalidId && g_window_signal_fn &&
       g_window_signal_context) {
@@ -494,7 +513,6 @@ WindowManager::WindowManager() : pimpl_(std::make_unique<Impl>(this)) {
       close(saved_stderr);
     }
   }
-  StartEventListening();
 }
 
 WindowManager::~WindowManager() {
@@ -692,6 +710,24 @@ using WindowFocusChangedFn = void (*)(void* impl, WindowId id, bool focused);
 static WindowFocusChangedFn g_focus_changed_fn = nullptr;
 static void* g_focus_changed_context = nullptr;
 
+static void OnGdkWindowIdMapDestroyed(gpointer, GObject* where_the_object_was) {
+  auto* gdk_window = reinterpret_cast<GdkWindow*>(where_the_object_was);
+  std::lock_guard<std::mutex> lock(g_map_mutex);
+  g_window_id_map.erase(gdk_window);
+}
+
+static void TrackGdkWindowIdMapEntry(GdkWindow* gdk_window, WindowId id) {
+  static const char* kMapWeakRefKey = "NativeAPIMapWeakRef";
+  {
+    std::lock_guard<std::mutex> lock(g_map_mutex);
+    g_window_id_map[gdk_window] = id;
+  }
+  if (!g_object_get_data(G_OBJECT(gdk_window), kMapWeakRefKey)) {
+    g_object_set_data(G_OBJECT(gdk_window), kMapWeakRefKey, GINT_TO_POINTER(1));
+    g_object_weak_ref(G_OBJECT(gdk_window), OnGdkWindowIdMapDestroyed, nullptr);
+  }
+}
+
 // Helper function to manage mapping between GdkWindow pointers and WindowIds
 static WindowId GetOrCreateWindowId(GdkWindow* gdk_window) {
   if (!gdk_window) {
@@ -711,8 +747,7 @@ static WindowId GetOrCreateWindowId(GdkWindow* gdk_window) {
     if (widget) g_object_set_data(widget, kWindowIdKey, data);
     WindowId id = static_cast<WindowId>(reinterpret_cast<uintptr_t>(data));
     // Cache it in the map for faster lookup next time
-    std::lock_guard<std::mutex> lock(g_map_mutex);
-    g_window_id_map[gdk_window] = id;
+    TrackGdkWindowIdMapEntry(gdk_window, id);
     return id;
   }
 
@@ -733,8 +768,7 @@ static WindowId GetOrCreateWindowId(GdkWindow* gdk_window) {
     if (widget)
       g_object_set_data(widget, kWindowIdKey,
                         reinterpret_cast<gpointer>(static_cast<uintptr_t>(new_id)));
-    std::lock_guard<std::mutex> lock(g_map_mutex);
-    g_window_id_map[gdk_window] = new_id;
+    TrackGdkWindowIdMapEntry(gdk_window, new_id);
   }
   return new_id;
 }
@@ -1164,6 +1198,9 @@ static void OnShownWidgetDestroyed(gpointer data, GObject* where_the_object_was)
   }
   const WindowId id = it->second;
   g_shown_windows.erase(it);
+  if (id != IdAllocator::kInvalidId) {
+    WindowRegistry::GetInstance().Remove(id);
+  }
   if (g_window_signal_fn && g_window_signal_context) {
     g_window_signal_fn(g_window_signal_context, id, "closed");
   }
@@ -1430,8 +1467,6 @@ WindowManager::WindowManager() : pimpl_(std::make_unique<Impl>(this)) {
     // gtk_init_check returns FALSE if initialization failed (e.g., no display)
     // This is acceptable for headless environments
   }
-
-  StartEventListening();
 }
 
 WindowManager::~WindowManager() {

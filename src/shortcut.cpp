@@ -49,10 +49,12 @@ std::string Shortcut::GetTriggerDescription() const {
 }
 
 std::string Shortcut::GetDescription() const {
+  std::lock_guard<std::mutex> lock(binding_mutex_);
   return description_;
 }
 
 void Shortcut::SetDescription(const std::string& description) {
+  std::lock_guard<std::mutex> lock(binding_mutex_);
   description_ = description;
 }
 
@@ -61,15 +63,15 @@ ShortcutScope Shortcut::GetScope() const {
 }
 
 void Shortcut::SetEnabled(bool enabled) {
-  enabled_ = enabled;
+  enabled_.store(enabled, std::memory_order_release);
 }
 
 bool Shortcut::IsEnabled() const {
-  return enabled_;
+  return enabled_.load(std::memory_order_acquire);
 }
 
 void Shortcut::Invoke() {
-  if (!enabled_) {
+  if (!enabled_.load(std::memory_order_acquire)) {
     return;
   }
   // Keep the running callback alive: it may replace or clear itself.

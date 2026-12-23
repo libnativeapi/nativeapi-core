@@ -25,6 +25,7 @@
 #include "application_theme_windows.h"
 #include "dpi_utils_windows.h"
 #include "string_utils_windows.h"
+#include "ui_thread_windows.h"
 #include "window_message_dispatcher.h"
 #include "../../window_property_dispatch.h"
 #include "window_shape_shadow_windows.h"
@@ -341,6 +342,15 @@ static const wchar_t* kCornerPreferenceProperty = L"NativeAPICornerPreference";
 // The opaque background color of a window of the library's own class, as 0x1RRGGBB.
 // WindowProc paints it: the class brush would be every such window's background at once.
 static const wchar_t* kBackgroundColorProperty = L"NativeAPIBackgroundColor";
+// Cached HBRUSH for kBackgroundColorProperty so WM_ERASEBKGND does not create/delete
+// a GDI brush on every paint.
+static const wchar_t* kBackgroundBrushProperty = L"NativeAPIBackgroundBrush";
+
+static void ClearCachedBackgroundBrush(HWND hwnd) {
+  if (HBRUSH old = static_cast<HBRUSH>(RemovePropW(hwnd, kBackgroundBrushProperty))) {
+    DeleteObject(old);
+  }
+}
 
 // SetWindowCompositionAttribute is how the shell itself makes windows see-through. It is
 // exported by user32 but not declared in the SDK.
@@ -1098,8 +1108,12 @@ static LRESULT CALLBACK WindowLifetimeProc(HWND hwnd, UINT message, WPARAM wp, L
   const bool full_property_change = message == WM_SETTEXT || message == WM_STYLECHANGED;
   const bool zorder_change = !full_property_change && pos && !(pos->flags & SWP_NOZORDER);
   const LRESULT result = WindowLifetimeMessage(hwnd, message, wp, lp, subclass_id, reference);
-  if (message == WM_DPICHANGED && IsWindow(hwnd))
+  if (message == WM_DPICHANGED && IsWindow(hwnd)) {
+    InvalidateScreenLayoutCache();
     detail::HandleDockMessage(hwnd, message, wp, lp);
+  } else if (message == WM_DISPLAYCHANGE) {
+    InvalidateScreenLayoutCache();
+  }
   if (full_property_change && IsWindow(hwnd)) {
     Window window(hwnd);
     detail::WindowPropertyDispatch::Refresh(window);
@@ -1132,6 +1146,7 @@ static LRESULT WindowLifetimeMessage(HWND hwnd, UINT message, WPARAM wp, LPARAM 
     RemovePropW(hwnd, kVisualEffectProperty);
     RemovePropW(hwnd, kCornerPreferenceProperty);
     RemovePropW(hwnd, kBackgroundColorProperty);
+    ClearCachedBackgroundBrush(hwnd);
     RemovePropW(hwnd, kTranslucentBackgroundProperty);
     RemovePropW(hwnd, kDwmNcDisabledProperty);
     RemovePropW(hwnd, kFullScreenSyncPendingProperty);
@@ -1176,8 +1191,14 @@ static LRESULT WindowLifetimeMessage(HWND hwnd, UINT message, WPARAM wp, LPARAM 
     return 0;
   }
   if (message == WM_PARENTNOTIFY && LOWORD(wp) == WM_CREATE &&
-      (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE))
-    EnumChildWindows(hwnd, InstallFocusPolicyChild, 0);
+      (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE)) {
+    // Subclass only the newly created child (and any nested children it already
+    // owns) rather than re-enumerating every child of `hwnd` (O(N^2) on popup creation).
+    if (HWND child = reinterpret_cast<HWND>(lp); child && IsWindow(child)) {
+      InstallFocusPolicyChild(child, 0);
+      EnumChildWindows(child, InstallFocusPolicyChild, 0);
+    }
+  }
   if (message == WM_WINDOWPOSCHANGING) {
     auto* pos = reinterpret_cast<WINDOWPOS*>(lp);
     if (pos) {
@@ -1357,10 +1378,17 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM l
               reinterpret_cast<uintptr_t>(GetPropW(hwnd, kBackgroundColorProperty))) {
         RECT client;
         GetClientRect(hwnd, &client);
-        HBRUSH brush = CreateSolidBrush(
-            RGB((stored >> 16) & 0xFF, (stored >> 8) & 0xFF, stored & 0xFF));
-        FillRect(reinterpret_cast<HDC>(wParam), &client, brush);
-        DeleteObject(brush);
+        HBRUSH brush = static_cast<HBRUSH>(GetPropW(hwnd, kBackgroundBrushProperty));
+        if (!brush) {
+          brush = CreateSolidBrush(
+              RGB((stored >> 16) & 0xFF, (stored >> 8) & 0xFF, stored & 0xFF));
+          if (brush) {
+            SetPropW(hwnd, kBackgroundBrushProperty, brush);
+          }
+        }
+        if (brush) {
+          FillRect(reinterpret_cast<HDC>(wParam), &client, brush);
+        }
         return 1;
       }
       return DefWindowProcW(hwnd, uMsg, wParam, lParam);
@@ -1401,6 +1429,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM l
     case WM_SHOWWINDOW:
       return DefWindowProcW(hwnd, uMsg, wParam, lParam);
     case WM_DPICHANGED: {
+      InvalidateScreenLayoutCache();
       // Moved onto a monitor with another scale factor: take the size Windows
       // suggests for it, so the window keeps its logical size, as a per-monitor
       // DPI aware window should. Window::SetBounds() corrects it afterwards
@@ -1496,6 +1525,7 @@ Window::Window() {
 
   // Store window ID as a custom property in HWND for easy retrieval in WindowProc
   SetPropW(hwnd, kWindowIdProperty, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(id)));
+  detail::InvalidateUiThreadCache();
 
   // Create the instance with allocated ID
   pimpl_ = std::make_unique<Impl>(hwnd, id);
@@ -1537,6 +1567,7 @@ Window::Window(void* native_window) {
     }
     // Store the ID as a custom property in HWND
     SetPropW(hwnd, kWindowIdProperty, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(id)));
+    detail::InvalidateUiThreadCache();
   }
 
   pimpl_ = std::make_unique<Impl>(hwnd, id);
@@ -3386,6 +3417,7 @@ void Window::SetBackgroundColor(const Color& color) {
                              (static_cast<uintptr_t>(color.g) << 8) | color.b;
     SetPropW(pimpl_->hwnd_, kTranslucentBackgroundProperty, reinterpret_cast<HANDLE>(stored));
     RemovePropW(pimpl_->hwnd_, kBackgroundColorProperty);
+    ClearCachedBackgroundBrush(pimpl_->hwnd_);
     UpdateFrameRendering(pimpl_->hwnd_, true);
     UpdateFrameExtent(pimpl_->hwnd_);
     // While a visual effect is active the accent is its; the color waits in the property.
@@ -3405,7 +3437,14 @@ void Window::SetBackgroundColor(const Color& color) {
   if (reinterpret_cast<WNDPROC>(GetClassLongPtrW(pimpl_->hwnd_, GCLP_WNDPROC)) == WindowProc) {
     const uintptr_t stored = (uintptr_t{1} << 24) | (static_cast<uintptr_t>(color.r) << 16) |
                              (static_cast<uintptr_t>(color.g) << 8) | color.b;
-    SetPropW(pimpl_->hwnd_, kBackgroundColorProperty, reinterpret_cast<HANDLE>(stored));
+    if (reinterpret_cast<uintptr_t>(GetPropW(pimpl_->hwnd_, kBackgroundColorProperty)) != stored ||
+        !GetPropW(pimpl_->hwnd_, kBackgroundBrushProperty)) {
+      SetPropW(pimpl_->hwnd_, kBackgroundColorProperty, reinterpret_cast<HANDLE>(stored));
+      ClearCachedBackgroundBrush(pimpl_->hwnd_);
+      if (HBRUSH brush = CreateSolidBrush(RGB(color.r, color.g, color.b))) {
+        SetPropW(pimpl_->hwnd_, kBackgroundBrushProperty, brush);
+      }
+    }
     InvalidateRect(pimpl_->hwnd_, nullptr, TRUE);
     return;
   }

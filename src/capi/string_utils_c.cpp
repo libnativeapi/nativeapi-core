@@ -1,16 +1,22 @@
 #include "string_utils_c.h"
 #include <cstring>
 
+namespace {
+char* to_c_str_preserving_empty(const std::string& str) {
+  const size_t len = str.length() + 1;
+  char* result = new (std::nothrow) char[len];
+  if (result) {
+    std::memcpy(result, str.c_str(), len);
+  }
+  return result;
+}
+}  // namespace
+
 char* to_c_str(const std::string& str) {
   if (str.empty())
     return nullptr;
 
-  size_t len = str.length() + 1;
-  char* result = new (std::nothrow) char[len];
-  if (result) {
-    std::strcpy(result, str.c_str());
-  }
-  return result;
+  return to_c_str_preserving_empty(str);
 }
 
 native_string_list_t to_c_string_list(const std::vector<std::string>& values) {
@@ -23,7 +29,7 @@ native_string_list_t to_c_string_list(const std::vector<std::string>& values) {
     return list;
 
   for (size_t i = 0; i < values.size(); i++) {
-    list.items[i] = to_c_str(values[i]);
+    list.items[i] = to_c_str_preserving_empty(values[i]);
   }
   list.count = static_cast<long>(values.size());
   return list;
@@ -46,8 +52,8 @@ native_string_map_t to_c_string_map(const std::map<std::string, std::string>& va
 
   size_t index = 0;
   for (const auto& entry : values) {
-    map.keys[index] = to_c_str(entry.first);
-    map.values[index] = to_c_str(entry.second);
+    map.keys[index] = to_c_str_preserving_empty(entry.first);
+    map.values[index] = to_c_str_preserving_empty(entry.second);
     index++;
   }
   map.count = static_cast<long>(values.size());

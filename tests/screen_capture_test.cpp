@@ -97,8 +97,42 @@ int main() {
     CaptureFrame input, output;
     input.width = 3; input.height = 3; input.pixels.assign(36, 255);
     CHECK(!CropCaptureFrame(input, crop, output));
+    // Uncropped fast path in CropCaptureFrame preserves pixels identically.
+    ScreenCaptureOptions uncropped;
+    CHECK(CropCaptureFrame(input, uncropped, output));
+    CHECK(output.width == 3 && output.height == 3 && output.pixels == input.pixels);
+    // Odd-dimension 1px padding fast path in FitCaptureFrame.
     CHECK(FitCaptureFrame(input, 4, 4, output));
     CHECK(output.pixels[0] == 255 && output.pixels[12] == 0 && output.pixels[15] == 255);
+    // Exact 1:1 fast path in FitCaptureFrame copies BGR identically and sets alpha=255.
+    {
+      CaptureFrame even_in, even_out;
+      even_in.width = 16;
+      even_in.height = 12;
+      even_in.pixels.resize(size_t(even_in.width) * even_in.height * 4);
+      for (size_t i = 0; i < even_in.pixels.size(); i += 4) {
+        even_in.pixels[i + 0] = static_cast<uint8_t>((i / 4) & 0xFF);
+        even_in.pixels[i + 1] = static_cast<uint8_t>(((i / 4) * 3) & 0xFF);
+        even_in.pixels[i + 2] = static_cast<uint8_t>(((i / 4) * 7) & 0xFF);
+        even_in.pixels[i + 3] = 42;
+      }
+      CHECK(FitCaptureFrame(even_in, 16, 12, even_out));
+      CHECK(even_out.width == 16 && even_out.height == 12);
+      for (size_t i = 0; i < even_out.pixels.size(); i += 4) {
+        CHECK(even_out.pixels[i + 0] == even_in.pixels[i + 0]);
+        CHECK(even_out.pixels[i + 1] == even_in.pixels[i + 1]);
+        CHECK(even_out.pixels[i + 2] == even_in.pixels[i + 2]);
+        CHECK(even_out.pixels[i + 3] == 255);
+      }
+      // General rescaling path still produces opaque letterboxed output.
+      CaptureFrame scaled_out;
+      CHECK(FitCaptureFrame(even_in, 8, 6, scaled_out));
+      CHECK(scaled_out.width == 8 && scaled_out.height == 6 &&
+            scaled_out.pixels.size() == 8 * 6 * 4);
+      for (size_t i = 3; i < scaled_out.pixels.size(); i += 4) {
+        CHECK(scaled_out.pixels[i] == 255);
+      }
+    }
     CHECK(!ValidRecordingPath("relative.mp4"));
     CHECK(!ValidRecordingPath(path("video.png")));
     CHECK(!ValidRecordingPath(path("video.mp4") + std::string(1, '\0')));

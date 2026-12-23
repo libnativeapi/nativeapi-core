@@ -464,12 +464,24 @@ native_view_list_t native_view_get_subviews(native_view_t view) {
     if (items.empty()) {
       return list;
     }
-    list.views = new (std::nothrow) native_view_t[items.size()];
+    list.views = new (std::nothrow) native_view_t[items.size()]();
     if (!list.views) {
       return list;
     }
-    for (size_t i = 0; i < items.size(); ++i) {
-      list.views[i] = nativeapi::HandleTable::GetInstance().Insert(items[i]);
+    size_t inserted = 0;
+    try {
+      for (size_t i = 0; i < items.size(); ++i) {
+        list.views[i] = nativeapi::HandleTable::GetInstance().Insert(items[i]);
+        ++inserted;
+      }
+    } catch (...) {
+      for (size_t i = 0; i < inserted; ++i) {
+        nativeapi::HandleTable::GetInstance().Release(list.views[i]);
+      }
+      delete[] list.views;
+      list.views = nullptr;
+      list.count = 0;
+      throw;
     }
     list.count = static_cast<long>(items.size());
     return list;
@@ -1256,7 +1268,7 @@ char* native_view_get_tooltip(native_view_t view) {
   }
   try {
     const auto cpp_result = self->GetTooltip();
-    return cpp_result ? to_c_str(*cpp_result) : nullptr;
+    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_view_get_tooltip: unexpected exception: " << e.what());
     return nullptr;
@@ -1327,7 +1339,7 @@ char* native_view_get_accessibility_label(native_view_t view) {
   }
   try {
     const auto cpp_result = self->GetAccessibilityLabel();
-    return cpp_result ? to_c_str(*cpp_result) : nullptr;
+    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_view_get_accessibility_label: unexpected exception: " << e.what());
     return nullptr;
@@ -1436,11 +1448,14 @@ native_listener_id_t native_view_add_listener(native_view_t view, native_view_ev
         [callback, holder](const nativeapi::ViewEvent& event) {
           if (holder->revoked()) return;
           native_view_event_t c_event = {};
+          struct EventGuard {
+            native_view_event_t* value;
+            ~EventGuard() { free_c_view_event(value); }
+          } guard{&c_event};
           if (!to_c_view_event(event, &c_event)) {
             return;
           }
           callback(&c_event, holder->get());
-          free_c_view_event(&c_event);
         }));
   } catch (...) {
     return 0;
@@ -1641,7 +1656,7 @@ char* native_label_get_font_family(native_label_t label) {
   }
   try {
     const auto cpp_result = self->GetFontFamily();
-    return cpp_result ? to_c_str(*cpp_result) : nullptr;
+    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_label_get_font_family: unexpected exception: " << e.what());
     return nullptr;
@@ -2007,7 +2022,7 @@ char* native_button_get_font_family(native_button_t button) {
   }
   try {
     const auto cpp_result = self->GetFontFamily();
-    return cpp_result ? to_c_str(*cpp_result) : nullptr;
+    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_button_get_font_family: unexpected exception: " << e.what());
     return nullptr;
@@ -2204,7 +2219,7 @@ char* native_text_field_get_font_family(native_text_field_t text_field) {
   }
   try {
     const auto cpp_result = self->GetFontFamily();
-    return cpp_result ? to_c_str(*cpp_result) : nullptr;
+    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_text_field_get_font_family: unexpected exception: " << e.what());
     return nullptr;
@@ -2308,7 +2323,7 @@ char* native_text_field_get_placeholder(native_text_field_t text_field) {
   }
   try {
     const auto cpp_result = self->GetPlaceholder();
-    return cpp_result ? to_c_str(*cpp_result) : nullptr;
+    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_text_field_get_placeholder: unexpected exception: " << e.what());
     return nullptr;
@@ -2760,7 +2775,7 @@ char* native_text_view_get_placeholder(native_text_view_t text_view) {
   }
   try {
     const auto cpp_result = self->GetPlaceholder();
-    return cpp_result ? to_c_str(*cpp_result) : nullptr;
+    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_placeholder: unexpected exception: " << e.what());
     return nullptr;
@@ -2905,7 +2920,7 @@ char* native_text_view_get_accessibility_identifier(native_text_view_t text_view
   }
   try {
     const auto cpp_result = self->GetAccessibilityIdentifier();
-    return cpp_result ? to_c_str(*cpp_result) : nullptr;
+    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_text_view_get_accessibility_identifier: unexpected exception: " << e.what());
     return nullptr;

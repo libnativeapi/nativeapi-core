@@ -19,6 +19,45 @@ struct CanvasLinuxHost {
 #if !NATIVEAPI_GTK4
   gulong draw_handler_id = 0;
 #endif
+  cairo_surface_t* cached_angular_surface = nullptr;
+  int cached_w = 0;
+  int cached_h = 0;
+  Point cached_center{0.0, 0.0};
+  double cached_start_angle = 0.0;
+  double cached_end_angle = 0.0;
+  std::vector<GradientStop> cached_stops;
+
+  ~CanvasLinuxHost() { ClearGradientCache(); }
+
+  void ClearGradientCache() {
+    if (cached_angular_surface) {
+      cairo_surface_destroy(cached_angular_surface);
+      cached_angular_surface = nullptr;
+    }
+    cached_w = 0;
+    cached_h = 0;
+  }
+
+  bool MatchesAngularCache(int w,
+                           int h,
+                           Point center,
+                           double a0,
+                           double a1,
+                           const std::vector<GradientStop>& stops) const {
+    if (!cached_angular_surface || cached_w != w || cached_h != h ||
+        cached_center.x != center.x || cached_center.y != center.y ||
+        cached_start_angle != a0 || cached_end_angle != a1 ||
+        cached_stops.size() != stops.size()) {
+      return false;
+    }
+    for (size_t i = 0; i < stops.size(); ++i) {
+      if (cached_stops[i].location != stops[i].location ||
+          cached_stops[i].color.ToRGBA() != stops[i].color.ToRGBA()) {
+        return false;
+      }
+    }
+    return true;
+  }
 };
 
 #if NATIVEAPI_GTK4
@@ -135,38 +174,64 @@ void CanvasView::AttachNativeCanvas() {
         cairo_pattern_destroy(pattern);
       }
     } else if (s.fill_kind == State::kFillAngular && !s.gradient_stops.empty()) {
+      auto* h = static_cast<CanvasLinuxHost*>(s.platform_data);
       const int clamped_w = std::clamp(width, 1, 2048);
       const int clamped_h = std::clamp(height, 1, 2048);
-      cairo_surface_t* surface =
-          cairo_image_surface_create(CAIRO_FORMAT_ARGB32, clamped_w, clamped_h);
-      if (surface && cairo_surface_status(surface) == CAIRO_STATUS_SUCCESS) {
-        cairo_surface_flush(surface);
-        uint8_t* data = cairo_image_surface_get_data(surface);
-        const int stride = cairo_image_surface_get_stride(surface);
-        for (int py = 0; py < clamped_h; ++py) {
-          auto* row = reinterpret_cast<uint32_t*>(data + py * stride);
-          const double dy = (static_cast<double>(py) + 0.5) - s.gradient_center.y;
-          for (int px = 0; px < clamped_w; ++px) {
-            const double dx = (static_cast<double>(px) + 0.5) - s.gradient_center.x;
-            const double frac =
-                AngularFraction(dx, dy, s.gradient_start_angle, s.gradient_end_angle);
-            const Color c = SampleGradientColor(s.gradient_stops, frac);
-            const double a = static_cast<double>(c.a) / 255.0;
-            const uint32_t pr = static_cast<uint32_t>(std::round(c.r * a));
-            const uint32_t pg = static_cast<uint32_t>(std::round(c.g * a));
-            const uint32_t pb = static_cast<uint32_t>(std::round(c.b * a));
-            row[px] = (static_cast<uint32_t>(c.a) << 24) | (pr << 16) | (pg << 8) | pb;
+      cairo_surface_t* surface = nullptr;
+      bool owns_surface = false;
+      if (h && h->MatchesAngularCache(clamped_w, clamped_h, s.gradient_center,
+                                      s.gradient_start_angle, s.gradient_end_angle,
+                                      s.gradient_stops)) {
+        surface = h->cached_angular_surface;
+      } else {
+        surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, clamped_w, clamped_h);
+        if (surface && cairo_surface_status(surface) == CAIRO_STATUS_SUCCESS) {
+          uint32_t lut[CanvasView::kGradientLutSize];
+          BuildPremultipliedGradientLut(s.gradient_stops, 1.0, /*bgra_order=*/true, lut);
+          constexpr double kLutScale = static_cast<double>(CanvasView::kGradientLutSize - 1);
+          cairo_surface_flush(surface);
+          uint8_t* data = cairo_image_surface_get_data(surface);
+          const int stride = cairo_image_surface_get_stride(surface);
+          for (int py = 0; py < clamped_h; ++py) {
+            auto* row = reinterpret_cast<uint32_t*>(data + py * stride);
+            const double dy = (static_cast<double>(py) + 0.5) - s.gradient_center.y;
+            for (int px = 0; px < clamped_w; ++px) {
+              const double dx = (static_cast<double>(px) + 0.5) - s.gradient_center.x;
+              const double frac =
+                  AngularFraction(dx, dy, s.gradient_start_angle, s.gradient_end_angle);
+              const size_t idx =
+                  std::min(CanvasView::kGradientLutSize - 1,
+                           static_cast<size_t>(frac * kLutScale + 0.5));
+              row[px] = lut[idx];
+            }
           }
+          cairo_surface_mark_dirty(surface);
+          if (h) {
+            h->ClearGradientCache();
+            h->cached_angular_surface = surface;
+            h->cached_w = clamped_w;
+            h->cached_h = clamped_h;
+            h->cached_center = s.gradient_center;
+            h->cached_start_angle = s.gradient_start_angle;
+            h->cached_end_angle = s.gradient_end_angle;
+            h->cached_stops = s.gradient_stops;
+          } else {
+            owns_surface = true;
+          }
+        } else if (surface) {
+          cairo_surface_destroy(surface);
+          surface = nullptr;
         }
-        cairo_surface_mark_dirty(surface);
+      }
+      if (surface) {
         cairo_save(cr);
         cairo_clip_preserve(cr);
         cairo_set_source_surface(cr, surface, 0.0, 0.0);
         cairo_paint(cr);
         cairo_restore(cr);
-      }
-      if (surface) {
-        cairo_surface_destroy(surface);
+        if (owns_surface) {
+          cairo_surface_destroy(surface);
+        }
       }
     }
 

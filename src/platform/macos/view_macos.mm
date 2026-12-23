@@ -2,7 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/keyboard.h"
@@ -197,6 +201,8 @@ void InvalidateWindowCursorRects(NSWindow* window, NSView* view) {
   }
 }
 
+void MacTrackHoverState(nativeapi::ViewInternal::Impl* impl, bool inside);
+
 }  // namespace
 
 @implementation NativeApiCursorTracker
@@ -300,6 +306,7 @@ static void TrackingEventToRoot(NSWindow* win,
   TrackingEventToRoot(win, target, event, &root_x, &root_y);
   const int mods = TrackingModifiersFromNSEvent(event ? event.modifierFlags : NSEvent.modifierFlags);
   self.impl->platform->pointer_inside = true;
+  MacTrackHoverState(self.impl, true);
   auto keep_alive = self.impl->owner->weak_from_this().lock();
   self.impl->Emit(nativeapi::ViewPointerEvent(
       self.impl->id, nativeapi::ViewPointerEventKind::Enter, root_x, root_y, mods, 0));
@@ -321,6 +328,7 @@ static void TrackingEventToRoot(NSWindow* win,
   }
   const int mods = TrackingModifiersFromNSEvent(event ? event.modifierFlags : NSEvent.modifierFlags);
   self.impl->platform->pointer_inside = false;
+  MacTrackHoverState(self.impl, false);
   auto keep_alive = self.impl->owner->weak_from_this().lock();
   self.impl->Emit(nativeapi::ViewPointerEvent(
       self.impl->id, nativeapi::ViewPointerEventKind::Leave, root_x, root_y, mods, 0));
@@ -348,6 +356,7 @@ static void TrackingEventToRoot(NSWindow* win,
   auto keep_alive = self.impl->owner->weak_from_this().lock();
   if (!self.impl->platform->pointer_inside) {
     self.impl->platform->pointer_inside = true;
+    MacTrackHoverState(self.impl, true);
     self.impl->Emit(nativeapi::ViewPointerEvent(
         self.impl->id, nativeapi::ViewPointerEventKind::Enter, root_x, root_y, mods, 0));
   }
@@ -367,6 +376,94 @@ void View::Impl::EndNativeUpdates(bool) {}
 
 namespace {
 
+CFTypeRef RetainObjC(id obj) {
+  if (!obj) return nullptr;
+#if __has_feature(objc_arc)
+  return (__bridge_retained CFTypeRef)obj;
+#else
+  return CFRetain((__bridge CFTypeRef)obj);
+#endif
+}
+
+struct MacFontKey {
+  std::string family;
+  int64_t size_milli = 0;
+  int weight = 400;
+  bool italic = false;
+
+  bool operator==(const MacFontKey& o) const {
+    return size_milli == o.size_milli && weight == o.weight && italic == o.italic &&
+           family == o.family;
+  }
+};
+
+struct MacFontKeyHash {
+  size_t operator()(const MacFontKey& k) const noexcept {
+    size_t h = std::hash<std::string>{}(k.family);
+    auto mix = [&h](size_t v) {
+      h ^= v + static_cast<size_t>(0x9e3779b97f4a7c15ULL) + (h << 6) + (h >> 2);
+    };
+    mix(std::hash<int64_t>{}(k.size_milli));
+    mix(static_cast<size_t>(k.weight));
+    mix(static_cast<size_t>(k.italic ? 1 : 0));
+    return h;
+  }
+};
+
+struct MacTextKitCache {
+  static constexpr size_t kMaxFonts = 128;
+  CFTypeRef storage = nullptr;
+  CFTypeRef layout_manager = nullptr;
+  CFTypeRef container = nullptr;
+  CFTypeRef paragraph = nullptr;
+  CFTypeRef attrs = nullptr;
+  std::unordered_map<MacFontKey, CFTypeRef, MacFontKeyHash> fonts;
+
+  ~MacTextKitCache() {
+    for (auto& [k, f] : fonts) {
+      if (f) CFRelease(f);
+    }
+    fonts.clear();
+    if (attrs) CFRelease(attrs);
+    if (paragraph) CFRelease(paragraph);
+    if (container) CFRelease(container);
+    if (layout_manager) CFRelease(layout_manager);
+    if (storage) CFRelease(storage);
+  }
+
+  void EnsureTextKit() {
+    if (storage) {
+      return;
+    }
+    NSTextStorage* st = [[NSTextStorage alloc] init];
+    NSLayoutManager* lm = [[NSLayoutManager alloc] init];
+    NSTextContainer* tc =
+        [[NSTextContainer alloc] initWithContainerSize:NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX)];
+    tc.lineFragmentPadding = 0.0;
+    [lm addTextContainer:tc];
+    [st addLayoutManager:lm];
+    NSMutableParagraphStyle* ps = [[NSMutableParagraphStyle alloc] init];
+    NSMutableDictionary* d = [[NSMutableDictionary alloc] initWithCapacity:4];
+#if !__has_feature(objc_arc)
+    [st autorelease];
+    [lm autorelease];
+    [tc autorelease];
+    [ps autorelease];
+    [d autorelease];
+#endif
+    storage = RetainObjC(st);
+    layout_manager = RetainObjC(lm);
+    container = RetainObjC(tc);
+    paragraph = RetainObjC(ps);
+    attrs = RetainObjC(d);
+  }
+};
+
+MacTextKitCache& ThreadMacTextKitCache() {
+  thread_local MacTextKitCache cache;
+  return cache;
+}
+
 NSFontWeight MeasureNSFontWeight(int weight) {
   if (weight <= 150) return NSFontWeightUltraLight;
   if (weight <= 250) return NSFontWeightThin;
@@ -382,6 +479,13 @@ NSFontWeight MeasureNSFontWeight(int weight) {
 NSFont* ResolveMeasureFont(const TextMeasureOptions& options) {
   const CGFloat size = options.font_size > 0.0 ? static_cast<CGFloat>(options.font_size)
                                                : [NSFont systemFontSize];
+  auto& cache = ThreadMacTextKitCache();
+  MacFontKey key{options.font_family, static_cast<int64_t>(std::llround(size * 1000.0)),
+                 options.font_weight, options.italic};
+  if (auto it = cache.fonts.find(key); it != cache.fonts.end()) {
+    return (__bridge NSFont*)it->second;
+  }
+
   const NSFontWeight ns_weight = MeasureNSFontWeight(options.font_weight);
   NSFont* font = nil;
 
@@ -438,6 +542,15 @@ NSFont* ResolveMeasureFont(const TextMeasureOptions& options) {
     }
   }
 
+  if (font) {
+    if (cache.fonts.size() >= MacTextKitCache::kMaxFonts) {
+      for (auto& [k, f] : cache.fonts) {
+        if (f) CFRelease(f);
+      }
+      cache.fonts.clear();
+    }
+    cache.fonts.emplace(std::move(key), RetainObjC(font));
+  }
   return font;
 }
 
@@ -453,15 +566,21 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
       return Size{0.0, 0.0};
     }
 
-    NSFont* font = ResolveMeasureFont(options);
-    NSMutableParagraphStyle* paragraph = [[NSMutableParagraphStyle alloc] init];
-    paragraph.lineBreakMode =
-        options.max_width > 0.0 ? NSLineBreakByWordWrapping : NSLineBreakByClipping;
-    if (options.line_spacing != 0.0) {
-      paragraph.lineSpacing = static_cast<CGFloat>(options.line_spacing);
-    }
+    auto& cache = ThreadMacTextKitCache();
+    cache.EnsureTextKit();
+    NSTextStorage* storage = (__bridge NSTextStorage*)cache.storage;
+    NSLayoutManager* layout_manager = (__bridge NSLayoutManager*)cache.layout_manager;
+    NSTextContainer* container = (__bridge NSTextContainer*)cache.container;
+    NSMutableParagraphStyle* paragraph = (__bridge NSMutableParagraphStyle*)cache.paragraph;
+    NSMutableDictionary* attrs = (__bridge NSMutableDictionary*)cache.attrs;
 
-    NSMutableDictionary* attrs = [NSMutableDictionary dictionary];
+    NSFont* font = ResolveMeasureFont(options);
+    const NSLineBreakMode break_mode =
+        options.max_width > 0.0 ? NSLineBreakByWordWrapping : NSLineBreakByClipping;
+    paragraph.lineBreakMode = break_mode;
+    paragraph.lineSpacing = static_cast<CGFloat>(options.line_spacing);
+
+    [attrs removeAllObjects];
     if (font) {
       attrs[NSFontAttributeName] = font;
     }
@@ -474,32 +593,22 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
       attrs[NSObliquenessAttributeName] = @(0.2);
     }
 
-    NSTextStorage* storage = [[NSTextStorage alloc] initWithString:ns_text attributes:attrs];
-    NSLayoutManager* layout_manager = [[NSLayoutManager alloc] init];
     const CGFloat container_width =
         options.max_width > 0.0 ? static_cast<CGFloat>(options.max_width) : CGFLOAT_MAX;
-    NSTextContainer* container =
-        [[NSTextContainer alloc] initWithContainerSize:NSMakeSize(container_width, CGFLOAT_MAX)];
-    container.lineFragmentPadding = 0.0;
+    container.containerSize = NSMakeSize(container_width, CGFLOAT_MAX);
     container.maximumNumberOfLines =
         options.line_limit > 0 ? static_cast<NSUInteger>(options.line_limit) : 0;
-    container.lineBreakMode =
-        options.max_width > 0.0 ? NSLineBreakByWordWrapping : NSLineBreakByClipping;
-    [layout_manager addTextContainer:container];
-    [storage addLayoutManager:layout_manager];
+    container.lineBreakMode = break_mode;
+
+    [storage beginEditing];
+    [storage replaceCharactersInRange:NSMakeRange(0, storage.length) withString:ns_text];
+    [storage setAttributes:attrs range:NSMakeRange(0, storage.length)];
+    [storage endEditing];
     [layout_manager ensureLayoutForTextContainer:container];
 
     const NSRect used = [layout_manager usedRectForTextContainer:container];
-    const Size result{std::max(0.0, static_cast<double>(used.size.width)),
-                      std::max(0.0, static_cast<double>(used.size.height))};
-
-#if !__has_feature(objc_arc)
-    [container release];
-    [layout_manager release];
-    [storage release];
-    [paragraph release];
-#endif
-    return result;
+    return Size{std::max(0.0, static_cast<double>(used.size.width)),
+                std::max(0.0, static_cast<double>(used.size.height))};
   }
 }
 
@@ -633,7 +742,320 @@ int FromNSEventModifiers(NSEventModifierFlags flags) {
   return static_cast<int>(mods);
 }
 
+// Single shared AppKit local event monitor for all listening views.
+// Hit-tests once per pointer event and dispatches along the hit ancestor chain
+// (plus any active hover/capture views) instead of invoking O(N_views) monitor
+// blocks on every mouse move.
+struct MacViewInputRouter {
+  std::unordered_map<NSView*, ViewInternal::Impl*> by_view;
+  std::unordered_map<ViewInternal::Impl*, NSView*> view_for_impl;
+  std::unordered_set<ViewInternal::Impl*> root_listeners;
+  std::unordered_set<ViewInternal::Impl*> hovered_views;
+  std::unordered_set<ViewInternal::Impl*> captured_views;
+  ::id monitor = nil;
+
+  static MacViewInputRouter& Instance() {
+    static auto* router = new MacViewInputRouter();
+    return *router;
+  }
+
+  bool IsRegistered(ViewInternal::Impl* impl) const {
+    return view_for_impl.find(impl) != view_for_impl.end();
+  }
+
+  void Register(ViewInternal::Impl* impl) {
+    if (!impl || !impl->platform || !impl->platform->view) {
+      return;
+    }
+    NSView* ns_view = impl->platform->view;
+    auto prev_it = view_for_impl.find(impl);
+    if (prev_it != view_for_impl.end()) {
+      if (impl->is_root) {
+        root_listeners.insert(impl);
+      } else {
+        root_listeners.erase(impl);
+      }
+      if (prev_it->second == ns_view) {
+        return;
+      }
+      by_view.erase(prev_it->second);
+    }
+    view_for_impl[impl] = ns_view;
+    by_view[ns_view] = impl;
+    if (impl->is_root) {
+      root_listeners.insert(impl);
+    } else {
+      root_listeners.erase(impl);
+    }
+    EnsureMonitorInstalled();
+  }
+
+  void Unregister(ViewInternal::Impl* impl) {
+    if (!impl) {
+      return;
+    }
+    auto it = view_for_impl.find(impl);
+    if (it != view_for_impl.end()) {
+      auto rev = by_view.find(it->second);
+      if (rev != by_view.end() && rev->second == impl) {
+        by_view.erase(rev);
+      }
+      view_for_impl.erase(it);
+    }
+    root_listeners.erase(impl);
+    hovered_views.erase(impl);
+    captured_views.erase(impl);
+    if (view_for_impl.empty() && monitor) {
+      [NSEvent removeMonitor:monitor];
+#if !__has_feature(objc_arc)
+      [monitor release];
+#endif
+      monitor = nil;
+    }
+  }
+
+  void EnsureMonitorInstalled() {
+    if (monitor) {
+      return;
+    }
+    const NSEventMask mask = NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged |
+                             NSEventMaskLeftMouseUp | NSEventMaskRightMouseDown |
+                             NSEventMaskMouseMoved | NSEventMaskScrollWheel |
+                             NSEventMaskKeyDown | NSEventMaskKeyUp;
+    monitor = [NSEvent
+        addLocalMonitorForEventsMatchingMask:mask
+                                     handler:^NSEvent*(NSEvent* event) {
+                                       return MacViewInputRouter::Instance().HandleEvent(event);
+                                     }];
+#if !__has_feature(objc_arc)
+    [monitor retain];
+#endif
+  }
+
+  NSEvent* HandleEvent(NSEvent* event) {
+    NSWindow* win = event.window;
+    if (!win || view_for_impl.empty()) {
+      return event;
+    }
+    const NSEventType type = event.type;
+    const int mods = FromNSEventModifiers(event.modifierFlags);
+
+    if (type == NSEventTypeKeyDown || type == NSEventTypeKeyUp) {
+      std::vector<ViewInternal::Impl*> candidates;
+      auto add_candidate = [&](ViewInternal::Impl* cand) {
+        if (!cand || !cand->platform || !cand->platform->view) return;
+        NSView* v = cand->platform->view;
+        if (v.window != win || v.isHiddenOrHasHiddenAncestor) return;
+        if (std::find(candidates.begin(), candidates.end(), cand) == candidates.end()) {
+          candidates.push_back(cand);
+        }
+      };
+      if (NSView* content_view = win.contentView) {
+        if (auto it = by_view.find(content_view); it != by_view.end() && it->second->is_root) {
+          add_candidate(it->second);
+        }
+      }
+      for (ViewInternal::Impl* root_impl : root_listeners) {
+        add_candidate(root_impl);
+      }
+      NSResponder* fr = win.firstResponder;
+      if ([fr isKindOfClass:[NSView class]]) {
+        NSView* fr_view = (NSView*)fr;
+        if (auto it = by_view.find(fr_view); it != by_view.end()) {
+          add_candidate(it->second);
+        }
+        if ([fr_view isKindOfClass:[NSTextView class]]) {
+          id del = ((NSTextView*)fr_view).delegate;
+          if ([del isKindOfClass:[NSView class]]) {
+            if (auto it = by_view.find((NSView*)del); it != by_view.end()) {
+              add_candidate(it->second);
+            }
+          }
+          if (NSScrollView* sv = [fr_view enclosingScrollView]) {
+            if (auto it = by_view.find(sv); it != by_view.end()) {
+              add_candidate(it->second);
+            }
+          }
+        }
+      }
+      const bool is_down = (type == NSEventTypeKeyDown);
+      const int key_code = static_cast<int>(event.keyCode);
+      const char* utf8_chars = event.characters ? [event.characters UTF8String] : "";
+      for (ViewInternal::Impl* cand : candidates) {
+        if (!IsRegistered(cand)) continue;
+        auto keep_alive = cand->owner ? cand->owner->weak_from_this().lock() : nullptr;
+        if (cand->EmitKeyEvent(key_code, is_down, mods, std::string(utf8_chars ?: ""), true)) {
+          return nil;
+        }
+      }
+      return event;
+    }
+
+    NSView* root_view = win.contentView;
+    if (!root_view) {
+      return event;
+    }
+    const NSPoint pt_root = [root_view convertPoint:event.locationInWindow fromView:nil];
+    const double root_x = static_cast<double>(pt_root.x);
+    double root_y = static_cast<double>(pt_root.y);
+    if (!root_view.isFlipped) {
+      root_y = static_cast<double>(root_view.bounds.size.height) - root_y;
+    }
+
+    const NSPoint hit_pt = root_view.superview
+                               ? [root_view.superview convertPoint:event.locationInWindow
+                                                          fromView:nil]
+                               : event.locationInWindow;
+    NSView* hit = [root_view hitTest:hit_pt];
+
+    std::vector<ViewInternal::Impl*> hit_chain;
+    for (NSView* cur = hit; cur != nil; cur = cur.superview) {
+      auto it = by_view.find(cur);
+      if (it != by_view.end()) {
+        ViewInternal::Impl* cand = it->second;
+        if (cand->hit_test_visible && !cur.isHiddenOrHasHiddenAncestor) {
+          hit_chain.push_back(cand);
+        }
+      }
+      if (cur == root_view) {
+        break;
+      }
+    }
+
+    auto in_hit_chain = [&](ViewInternal::Impl* target) {
+      return std::find(hit_chain.begin(), hit_chain.end(), target) != hit_chain.end();
+    };
+
+    switch (type) {
+      case NSEventTypeMouseMoved:
+      case NSEventTypeLeftMouseDragged: {
+        std::vector<ViewInternal::Impl*> to_leave;
+        for (ViewInternal::Impl* hov : hovered_views) {
+          if (!hov || !hov->platform || !hov->platform->view) continue;
+          if (hov->platform->view.window != win) continue;
+          if (!in_hit_chain(hov)) {
+            to_leave.push_back(hov);
+          }
+        }
+        for (ViewInternal::Impl* v : to_leave) {
+          hovered_views.erase(v);
+          if (!IsRegistered(v) || !v->platform || !v->platform->pointer_inside) continue;
+          v->platform->pointer_inside = false;
+          auto keep_alive = v->owner ? v->owner->weak_from_this().lock() : nullptr;
+          v->Emit(ViewPointerEvent(v->id, ViewPointerEventKind::Leave, root_x, root_y, mods, 0));
+        }
+        for (ViewInternal::Impl* v : hit_chain) {
+          if (!IsRegistered(v) || !v->platform) continue;
+          auto keep_alive = v->owner ? v->owner->weak_from_this().lock() : nullptr;
+          if (!v->platform->pointer_inside) {
+            v->platform->pointer_inside = true;
+            hovered_views.insert(v);
+            v->Emit(ViewPointerEvent(v->id, ViewPointerEventKind::Enter, root_x, root_y, mods, 0));
+          }
+          if (!IsRegistered(v) || !v->platform) continue;
+          v->platform->last_move_timestamp = event.timestamp;
+          v->Emit(ViewPointerEvent(v->id, ViewPointerEventKind::Move, root_x, root_y, mods, 0));
+        }
+        if (!captured_views.empty()) {
+          std::vector<ViewInternal::Impl*> extra_captured;
+          for (ViewInternal::Impl* cap : captured_views) {
+            if (!cap || !cap->platform || !cap->platform->view) continue;
+            if (cap->platform->view.window == win && !in_hit_chain(cap)) {
+              extra_captured.push_back(cap);
+            }
+          }
+          for (ViewInternal::Impl* v : extra_captured) {
+            if (!IsRegistered(v) || !v->platform) continue;
+            auto keep_alive = v->owner ? v->owner->weak_from_this().lock() : nullptr;
+            v->platform->last_move_timestamp = event.timestamp;
+            v->Emit(ViewPointerEvent(v->id, ViewPointerEventKind::Move, root_x, root_y, mods, 0));
+          }
+        }
+        break;
+      }
+      case NSEventTypeLeftMouseDown: {
+        const int clicks = static_cast<int>(event.clickCount);
+        for (ViewInternal::Impl* v : hit_chain) {
+          if (!IsRegistered(v) || !v->platform) continue;
+          auto keep_alive = v->owner ? v->owner->weak_from_this().lock() : nullptr;
+          v->platform->pointer_captured = true;
+          captured_views.insert(v);
+          v->Emit(
+              ViewPointerEvent(v->id, ViewPointerEventKind::Down, root_x, root_y, mods, clicks));
+        }
+        break;
+      }
+      case NSEventTypeLeftMouseUp: {
+        const int clicks = static_cast<int>(event.clickCount);
+        std::vector<ViewInternal::Impl*> targets = hit_chain;
+        for (ViewInternal::Impl* cap : captured_views) {
+          if (!cap || !cap->platform || !cap->platform->view) continue;
+          if (cap->platform->view.window == win && !in_hit_chain(cap)) {
+            targets.push_back(cap);
+          }
+        }
+        for (ViewInternal::Impl* v : targets) {
+          captured_views.erase(v);
+          if (!IsRegistered(v) || !v->platform) continue;
+          auto keep_alive = v->owner ? v->owner->weak_from_this().lock() : nullptr;
+          v->platform->pointer_captured = false;
+          v->Emit(ViewPointerEvent(v->id, ViewPointerEventKind::Up, root_x, root_y, mods, clicks));
+        }
+        break;
+      }
+      case NSEventTypeRightMouseDown: {
+        const int clicks = static_cast<int>(event.clickCount);
+        for (ViewInternal::Impl* v : hit_chain) {
+          if (!IsRegistered(v) || !v->platform) continue;
+          auto keep_alive = v->owner ? v->owner->weak_from_this().lock() : nullptr;
+          v->Emit(ViewPointerEvent(v->id, ViewPointerEventKind::SecondaryDown, root_x, root_y, mods,
+                                   clicks));
+        }
+        break;
+      }
+      case NSEventTypeScrollWheel: {
+        const double dx = static_cast<double>(event.scrollingDeltaX);
+        const double dy = static_cast<double>(event.scrollingDeltaY);
+        for (ViewInternal::Impl* v : hit_chain) {
+          if (!IsRegistered(v) || !v->platform) continue;
+          auto keep_alive = v->owner ? v->owner->weak_from_this().lock() : nullptr;
+          v->Emit(ViewScrollEvent(v->id, root_x, root_y, dx, dy, mods));
+        }
+        break;
+      }
+      default:
+        break;
+    }
+    return event;
+  }
+};
+
 }  // namespace
+
+namespace {
+
+void MacTrackHoverStateImpl(ViewInternal::Impl* impl, bool inside) {
+  auto& router = MacViewInputRouter::Instance();
+  if (inside) {
+    if (router.IsRegistered(impl)) {
+      router.hovered_views.insert(impl);
+    }
+  } else {
+    router.hovered_views.erase(impl);
+  }
+}
+
+}  // namespace
+
+}  // namespace nativeapi
+
+namespace {
+void MacTrackHoverState(nativeapi::ViewInternal::Impl* impl, bool inside) {
+  nativeapi::MacTrackHoverStateImpl(impl, inside);
+}
+}  // namespace
+
+namespace nativeapi {
 
 void View::Impl::Platform::UpdateTrackingArea() {
   RemoveTrackingArea();
@@ -671,122 +1093,10 @@ void View::Impl::Platform::InstallInputMonitor() {
     return;
   }
   UpdateTrackingArea();
-  if (input_monitor) {
-    return;
-  }
   if (view.window) {
     view.window.acceptsMouseMovedEvents = YES;
   }
-  Impl* self = impl;
-  const NSEventMask mask = NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged |
-                           NSEventMaskLeftMouseUp | NSEventMaskRightMouseDown |
-                           NSEventMaskMouseMoved | NSEventMaskScrollWheel | NSEventMaskKeyDown |
-                           NSEventMaskKeyUp;
-  input_monitor = [NSEvent
-      addLocalMonitorForEventsMatchingMask:mask
-                                   handler:^NSEvent*(NSEvent* event) {
-                                     if (!self || !self->platform || !self->platform->view) {
-                                       return event;
-                                     }
-                                     NSView* target = self->platform->view;
-                                     NSWindow* win = target.window;
-                                     if (!win || event.window != win ||
-                                         target.isHiddenOrHasHiddenAncestor) {
-                                       return event;
-                                     }
-                                     const NSEventType type = event.type;
-                                     const int mods = FromNSEventModifiers(event.modifierFlags);
-                                     if (type == NSEventTypeKeyDown || type == NSEventTypeKeyUp) {
-                                       if (self->is_root || self->IsNativeFocused()) {
-                                         std::string chars(
-                                             event.characters ? [event.characters UTF8String] : "");
-                                         if (self->EmitKeyEvent(static_cast<int>(event.keyCode),
-                                                                type == NSEventTypeKeyDown, mods,
-                                                                std::move(chars), true)) {
-                                           return nil;
-                                         }
-                                       }
-                                       return event;
-                                     }
-                                     if (!self->hit_test_visible) {
-                                       return event;
-                                     }
-                                     NSView* root_view = win.contentView ?: target;
-                                     const NSPoint pt_root =
-                                         [root_view convertPoint:event.locationInWindow
-                                                        fromView:nil];
-                                     const double root_x = static_cast<double>(pt_root.x);
-                                     double root_y = static_cast<double>(pt_root.y);
-                                     if (!root_view.isFlipped) {
-                                       root_y = static_cast<double>(root_view.bounds.size.height) -
-                                                root_y;
-                                     }
-                                     const NSPoint pt_local =
-                                         [target convertPoint:event.locationInWindow fromView:nil];
-                                     const bool inside =
-                                         NSPointInRect(pt_local, target.bounds) == YES;
-                                     auto keep_alive = self->owner->weak_from_this().lock();
-                                     switch (type) {
-                                       case NSEventTypeMouseMoved:
-                                       case NSEventTypeLeftMouseDragged:
-                                         if (!self->platform->pointer_inside && inside) {
-                                           self->platform->pointer_inside = true;
-                                           self->Emit(ViewPointerEvent(
-                                               self->id, ViewPointerEventKind::Enter, root_x,
-                                               root_y, mods, 0));
-                                         } else if (self->platform->pointer_inside && !inside) {
-                                           self->platform->pointer_inside = false;
-                                           self->Emit(ViewPointerEvent(
-                                               self->id, ViewPointerEventKind::Leave, root_x,
-                                               root_y, mods, 0));
-                                         }
-                                         if (inside || self->platform->pointer_captured) {
-                                           self->platform->last_move_timestamp = event.timestamp;
-                                           self->Emit(ViewPointerEvent(
-                                               self->id, ViewPointerEventKind::Move, root_x, root_y,
-                                               mods, 0));
-                                         }
-                                         break;
-                                       case NSEventTypeLeftMouseDown:
-                                         if (inside) {
-                                           self->platform->pointer_captured = true;
-                                           self->Emit(ViewPointerEvent(
-                                               self->id, ViewPointerEventKind::Down, root_x, root_y,
-                                               mods, static_cast<int>(event.clickCount)));
-                                         }
-                                         break;
-                                       case NSEventTypeLeftMouseUp:
-                                         if (inside || self->platform->pointer_captured) {
-                                           self->platform->pointer_captured = false;
-                                           self->Emit(ViewPointerEvent(
-                                               self->id, ViewPointerEventKind::Up, root_x, root_y,
-                                               mods, static_cast<int>(event.clickCount)));
-                                         }
-                                         break;
-                                       case NSEventTypeRightMouseDown:
-                                         if (inside) {
-                                           self->Emit(ViewPointerEvent(
-                                               self->id, ViewPointerEventKind::SecondaryDown,
-                                               root_x, root_y, mods,
-                                               static_cast<int>(event.clickCount)));
-                                         }
-                                         break;
-                                       case NSEventTypeScrollWheel:
-                                         if (inside) {
-                                           self->Emit(ViewScrollEvent(
-                                               self->id, root_x, root_y,
-                                               static_cast<double>(event.scrollingDeltaX),
-                                               static_cast<double>(event.scrollingDeltaY), mods));
-                                         }
-                                         break;
-                                       default:
-                                         break;
-                                     }
-                                     return event;
-                                   }];
-#if !__has_feature(objc_arc)
-  [input_monitor retain];
-#endif
+  MacViewInputRouter::Instance().Register(impl);
 }
 
 void View::Impl::Platform::RemoveInputMonitor() {
@@ -794,6 +1104,7 @@ void View::Impl::Platform::RemoveInputMonitor() {
   last_move_timestamp = -1.0;
   pointer_inside = false;
   pointer_captured = false;
+  MacViewInputRouter::Instance().Unregister(impl);
   if (input_monitor) {
     [NSEvent removeMonitor:input_monitor];
 #if !__has_feature(objc_arc)
@@ -974,9 +1285,11 @@ void View::Impl::SetNativeFrame(Rectangle frame) {
   if (superview && !superview.isFlipped) {
     rect.origin.y = superview.bounds.size.height - frame.y - frame.height;
   }
-  view.frame = rect;
-  if (scale_x != 1.0 || scale_y != 1.0 || rotation_degrees != 0.0) {
-    platform->ApplyTransform();
+  if (!NSEqualRects(view.frame, rect)) {
+    view.frame = rect;
+    if (scale_x != 1.0 || scale_y != 1.0 || rotation_degrees != 0.0) {
+      platform->ApplyTransform();
+    }
   }
 }
 

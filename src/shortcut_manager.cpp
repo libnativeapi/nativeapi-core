@@ -73,6 +73,10 @@ std::shared_ptr<Shortcut> ShortcutManager::Register(const ShortcutOptions& optio
   shortcuts_by_id_[id] = shortcut;
   shortcuts_by_accelerator_[options.accelerator] = shortcut;
 
+  // Release mutex_ before EmitAsync so inline fallback on platforms without a
+  // main-thread dispatcher cannot re-enter mutex_ and self-deadlock.
+  lock.unlock();
+
   // Emit success event
   EmitAsync<ShortcutRegisteredEvent>(id, options.accelerator);
 
@@ -268,10 +272,7 @@ bool ShortcutManager::Unregister(const std::string& accelerator) {
   ShortcutId id = it->second->GetId();
 
   lock.unlock();
-  bool result = Unregister(id);
-  lock.lock();
-
-  return result;
+  return Unregister(id);
 }
 
 // Unregister all shortcuts
@@ -301,7 +302,6 @@ int ShortcutManager::UnregisterAll() {
       count++;
     }
   }
-  lock.lock();
 
   return count;
 }

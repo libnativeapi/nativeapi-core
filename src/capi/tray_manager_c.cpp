@@ -51,12 +51,24 @@ native_tray_icon_list_t native_tray_manager_get_all(void) {
     if (items.empty()) {
       return list;
     }
-    list.tray_icons = new (std::nothrow) native_tray_icon_t[items.size()];
+    list.tray_icons = new (std::nothrow) native_tray_icon_t[items.size()]();
     if (!list.tray_icons) {
       return list;
     }
-    for (size_t i = 0; i < items.size(); ++i) {
-      list.tray_icons[i] = nativeapi::HandleTable::GetInstance().Insert(items[i]);
+    size_t inserted = 0;
+    try {
+      for (size_t i = 0; i < items.size(); ++i) {
+        list.tray_icons[i] = nativeapi::HandleTable::GetInstance().Insert(items[i]);
+        ++inserted;
+      }
+    } catch (...) {
+      for (size_t i = 0; i < inserted; ++i) {
+        nativeapi::HandleTable::GetInstance().Release(list.tray_icons[i]);
+      }
+      delete[] list.tray_icons;
+      list.tray_icons = nullptr;
+      list.count = 0;
+      throw;
     }
     list.count = static_cast<long>(items.size());
     return list;

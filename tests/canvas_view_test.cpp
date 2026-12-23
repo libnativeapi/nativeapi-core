@@ -101,6 +101,25 @@ int main(int argc, char** argv) {
     canvas->SetLinearGradient(Point{0.0, 0.0}, Point{200.0, 120.0}, stops);
     canvas->SetRadialGradient(Point{100.0, 60.0}, 4.0, 80.0, stops);
     canvas->SetAngularGradient(Point{100.0, 60.0}, 0.0, 360.0, stops);
+
+    // Batched updates defer redraws and repeated radial/angular draws reuse cached surfaces.
+    View::BeginUpdates();
+    canvas->SetPath({}, false);
+    canvas->SetRadialGradient(Point{100.0, 60.0}, 2.0, 90.0, stops);
+    canvas->SetStroke(Color::FromRGBA(25, 25, 25, 200), 1.5);
+    canvas->SetAngularGradient(Point{100.0, 60.0}, 15.0, 315.0, stops);
+    View::EndUpdates();
+
+    // Mutate stops and size to exercise gradient cache invalidation.
+    const std::vector<GradientStop> updated_stops = {
+        GradientStop{Color::FromRGBA(10, 40, 200, 255), 0.0},
+        GradientStop{Color::FromRGBA(250, 200, 40, 255), 1.0},
+    };
+    canvas->SetAngularGradient(Point{80.0, 50.0}, 0.0, 360.0, updated_stops);
+    canvas->SetFrame(Rectangle{12.0, 16.0, 160.0, 100.0});
+    canvas->SetRadialGradient(Point{80.0, 50.0}, 0.0, 75.0, updated_stops);
+    check(RectApproxEqual(canvas->GetBoundsInRoot(), Rectangle{12.0, 16.0, 160.0, 100.0}, 1.0),
+          "CanvasView resized bounds after gradient cache invalidation");
     canvas->ClearDrawing();
 
     root->RemoveSubview(canvas);

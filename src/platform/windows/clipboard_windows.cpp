@@ -16,6 +16,7 @@
 
 #include "../../clipboard_impl.h"
 #include "../../foundation/log.h"
+#include "image_windows.h"
 #include "string_utils_windows.h"
 
 namespace nativeapi {
@@ -127,7 +128,7 @@ std::shared_ptr<Image> DecodeClipboardImage() {
   if (IsClipboardFormatAvailable(PngFormat())) {
     auto png = Bytes(PngFormat());
     if (!png.empty()) {
-      if (auto image = Image::FromBase64(clipboard_internal::Base64(png.data(), png.size())))
+      if (auto image = detail::CreateImageFromEncodedBytes(png.data(), png.size(), "PNG"))
         return image;
     }
   }
@@ -157,7 +158,7 @@ std::shared_ptr<Image> DecodeClipboardImage() {
   std::vector<unsigned char> bmp(sizeof(header) + dib.size());
   std::memcpy(bmp.data(), &header, sizeof(header));
   std::memcpy(bmp.data() + sizeof(header), dib.data(), dib.size());
-  return Image::FromBase64(clipboard_internal::Base64(bmp.data(), bmp.size()));
+  return detail::CreateImageFromEncodedBytes(bmp.data(), bmp.size(), "PNG");
 }
 }  // namespace
 
@@ -319,8 +320,8 @@ bool Clipboard::Impl::Write(const ClipboardData& data) {
                           data.rtf->size() + 1);
   }
   if (data.image) {
-    auto png = clipboard_internal::DecodeBase64(data.image->ToBase64());
-    if (png.empty())
+    std::vector<uint8_t> png;
+    if (!detail::EncodeImageToPngBytes(*data.image, png) || png.empty())
       return false;
     prepared.emplace_back(PngFormat(), png.data(), png.size());
     auto* bitmap = static_cast<Gdiplus::Bitmap*>(data.image->GetNativeObject());

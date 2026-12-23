@@ -2,8 +2,23 @@
 
 #include <algorithm>
 #include <atomic>
+#include <memory>
+#include <type_traits>
 
 namespace nativeapi {
+namespace {
+
+// Post a completion to the main thread; if main-thread dispatch is unavailable
+// or rejects the task, run inline so async callers never hang forever.
+template <typename Fn>
+void DispatchOrRunInline(Fn&& fn) {
+  auto task = std::make_shared<std::decay_t<Fn>>(std::forward<Fn>(fn));
+  if (!RunOnMainThread([task] { (*task)(); })) {
+    (*task)();
+  }
+}
+
+}  // namespace
 
 Clipboard& Clipboard::GetInstance() {
   static Clipboard instance;
@@ -65,7 +80,7 @@ void Clipboard::ReadFormatBase64(const std::string& format,
     return;
   if (format.empty() || !clipboard_internal::ValidString(format)) {
     auto guarded = CreateGuardedCallback(std::move(callback));
-    RunOnMainThread([guarded = std::move(guarded)] { guarded(false, std::nullopt); });
+    DispatchOrRunInline([guarded = std::move(guarded)] { guarded(false, std::nullopt); });
     return;
   }
   pimpl_->ReadCustomFormatBase64(format, CreateGuardedCallback(std::move(callback)));
@@ -132,7 +147,8 @@ bool Clipboard::WriteFilePaths(const std::vector<std::string>& paths) {
 }
 bool Clipboard::WriteFormatBase64(const std::string& format, const std::string& base64_data) {
   try {
-    if (!IsSupported() || format.empty() || !clipboard_internal::ValidString(format))
+    if (!IsSupported() || format.empty() || !clipboard_internal::ValidString(format) ||
+        !clipboard_internal::ValidString(base64_data))
       return false;
     return pimpl_->WriteCustomFormatBase64(format, base64_data);
   } catch (...) {
@@ -242,7 +258,7 @@ void ClipboardScope::Read(std::function<void(bool, ClipboardData)> callback) {
     return;
   if (!IsSupported() || IsReleased()) {
     auto guarded = CreateGuardedCallback(std::move(callback));
-    RunOnMainThread([guarded = std::move(guarded)] { guarded(false, ClipboardData{}); });
+    DispatchOrRunInline([guarded = std::move(guarded)] { guarded(false, ClipboardData{}); });
     return;
   }
   pimpl_->Read(clipboard_internal::kAllFormats, CreateGuardedCallback(std::move(callback)));
@@ -253,7 +269,7 @@ void ClipboardScope::ReadText(std::function<void(bool, std::optional<std::string
     return;
   if (!IsSupported() || IsReleased()) {
     auto guarded = CreateGuardedCallback(std::move(callback));
-    RunOnMainThread([guarded = std::move(guarded)] { guarded(false, std::nullopt); });
+    DispatchOrRunInline([guarded = std::move(guarded)] { guarded(false, std::nullopt); });
     return;
   }
   pimpl_->Read(clipboard_internal::FormatBit(ClipboardReadFormat::Text),
@@ -268,7 +284,7 @@ void ClipboardScope::ReadHtml(std::function<void(bool, std::optional<std::string
     return;
   if (!IsSupported() || IsReleased()) {
     auto guarded = CreateGuardedCallback(std::move(callback));
-    RunOnMainThread([guarded = std::move(guarded)] { guarded(false, std::nullopt); });
+    DispatchOrRunInline([guarded = std::move(guarded)] { guarded(false, std::nullopt); });
     return;
   }
   pimpl_->Read(clipboard_internal::FormatBit(ClipboardReadFormat::Html),
@@ -283,7 +299,7 @@ void ClipboardScope::ReadRtf(std::function<void(bool, std::optional<std::string>
     return;
   if (!IsSupported() || IsReleased()) {
     auto guarded = CreateGuardedCallback(std::move(callback));
-    RunOnMainThread([guarded = std::move(guarded)] { guarded(false, std::nullopt); });
+    DispatchOrRunInline([guarded = std::move(guarded)] { guarded(false, std::nullopt); });
     return;
   }
   pimpl_->Read(clipboard_internal::FormatBit(ClipboardReadFormat::Rtf),
@@ -298,7 +314,7 @@ void ClipboardScope::ReadImage(std::function<void(bool, std::shared_ptr<Image>)>
     return;
   if (!IsSupported() || IsReleased()) {
     auto guarded = CreateGuardedCallback(std::move(callback));
-    RunOnMainThread([guarded = std::move(guarded)] { guarded(false, nullptr); });
+    DispatchOrRunInline([guarded = std::move(guarded)] { guarded(false, nullptr); });
     return;
   }
   pimpl_->Read(clipboard_internal::FormatBit(ClipboardReadFormat::Image),
@@ -313,7 +329,7 @@ void ClipboardScope::ReadFilePaths(std::function<void(bool, std::vector<std::str
     return;
   if (!IsSupported() || IsReleased()) {
     auto guarded = CreateGuardedCallback(std::move(callback));
-    RunOnMainThread([guarded = std::move(guarded)] { guarded(false, {}); });
+    DispatchOrRunInline([guarded = std::move(guarded)] { guarded(false, {}); });
     return;
   }
   pimpl_->Read(clipboard_internal::FormatBit(ClipboardReadFormat::FilePaths),
@@ -330,7 +346,7 @@ void ClipboardScope::ReadFormatBase64(
     return;
   if (!IsSupported() || IsReleased() || format.empty() || !clipboard_internal::ValidString(format)) {
     auto guarded = CreateGuardedCallback(std::move(callback));
-    RunOnMainThread([guarded = std::move(guarded)] { guarded(false, std::nullopt); });
+    DispatchOrRunInline([guarded = std::move(guarded)] { guarded(false, std::nullopt); });
     return;
   }
   pimpl_->ReadCustomFormatBase64(format, CreateGuardedCallback(std::move(callback)));
@@ -377,7 +393,8 @@ bool ClipboardScope::WriteFilePaths(const std::vector<std::string>& paths) {
 
 bool ClipboardScope::WriteFormatBase64(const std::string& format, const std::string& base64_data) {
   try {
-    if (!IsSupported() || IsReleased() || format.empty() || !clipboard_internal::ValidString(format))
+    if (!IsSupported() || IsReleased() || format.empty() ||
+        !clipboard_internal::ValidString(format) || !clipboard_internal::ValidString(base64_data))
       return false;
     return pimpl_->WriteCustomFormatBase64(format, base64_data);
   } catch (...) {
@@ -520,7 +537,7 @@ void ReadMemoryScope(MemoryScopeState* state,
                      unsigned mask,
                      std::function<void(bool, ClipboardData)> callback) {
   if (!state || state->released || !state->store) {
-    RunOnMainThread([callback = std::move(callback)] { callback(false, ClipboardData{}); });
+    DispatchOrRunInline([callback = std::move(callback)] { callback(false, ClipboardData{}); });
     return;
   }
   auto store = state->store;
@@ -529,7 +546,7 @@ void ReadMemoryScope(MemoryScopeState* state,
     std::lock_guard<std::mutex> lock(store->mutex);
     revision = store->change_count;
   }
-  RunOnMainThread([store = std::move(store), mask, revision, callback = std::move(callback)] {
+  DispatchOrRunInline([store = std::move(store), mask, revision, callback = std::move(callback)] {
     ClipboardData result;
     bool ok = false;
     {
@@ -557,7 +574,7 @@ void ReadMemoryScopeCustomFormatBase64(
     const std::string& format,
     std::function<void(bool, std::optional<std::string>)> callback) {
   if (!state || state->released || !state->store) {
-    RunOnMainThread([callback = std::move(callback)] { callback(false, std::nullopt); });
+    DispatchOrRunInline([callback = std::move(callback)] { callback(false, std::nullopt); });
     return;
   }
   auto store = state->store;
@@ -566,7 +583,7 @@ void ReadMemoryScopeCustomFormatBase64(
     std::lock_guard<std::mutex> lock(store->mutex);
     revision = store->change_count;
   }
-  RunOnMainThread([store = std::move(store), format, revision, callback = std::move(callback)] {
+  DispatchOrRunInline([store = std::move(store), format, revision, callback = std::move(callback)] {
     std::optional<std::string> result;
     bool ok = false;
     {

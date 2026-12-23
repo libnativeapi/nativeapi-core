@@ -118,11 +118,14 @@ native_listener_id_t native_font_manager_add_listener(native_font_manager_event_
         [callback, holder](const nativeapi::FontManagerEvent& event) {
           if (holder->revoked()) return;
           native_font_manager_event_t c_event = {};
+          struct EventGuard {
+            native_font_manager_event_t* value;
+            ~EventGuard() { free_c_font_manager_event(value); }
+          } guard{&c_event};
           if (!to_c_font_manager_event(event, &c_event)) {
             return;
           }
           callback(&c_event, holder->get());
-          free_c_font_manager_event(&c_event);
         }));
   } catch (...) {
     return 0;

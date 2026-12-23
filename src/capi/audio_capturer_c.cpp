@@ -184,12 +184,24 @@ native_running_application_list_t native_audio_capturer_get_running_applications
     if (items.empty()) {
       return list;
     }
-    list.running_applications = new (std::nothrow) native_running_application_t[items.size()];
+    list.running_applications = new (std::nothrow) native_running_application_t[items.size()]();
     if (!list.running_applications) {
       return list;
     }
-    for (size_t i = 0; i < items.size(); ++i) {
-      list.running_applications[i] = nativeapi::HandleTable::GetInstance().Insert(items[i]);
+    size_t inserted = 0;
+    try {
+      for (size_t i = 0; i < items.size(); ++i) {
+        list.running_applications[i] = nativeapi::HandleTable::GetInstance().Insert(items[i]);
+        ++inserted;
+      }
+    } catch (...) {
+      for (size_t i = 0; i < inserted; ++i) {
+        nativeapi::HandleTable::GetInstance().Release(list.running_applications[i]);
+      }
+      delete[] list.running_applications;
+      list.running_applications = nullptr;
+      list.count = 0;
+      throw;
     }
     list.count = static_cast<long>(items.size());
     return list;
@@ -320,11 +332,14 @@ native_listener_id_t native_audio_capturer_add_listener(native_audio_capturer_t 
         [callback, holder](const nativeapi::AudioCaptureEvent& event) {
           if (holder->revoked()) return;
           native_audio_capture_event_t c_event = {};
+          struct EventGuard {
+            native_audio_capture_event_t* value;
+            ~EventGuard() { free_c_audio_capture_event(value); }
+          } guard{&c_event};
           if (!to_c_audio_capture_event(event, &c_event)) {
             return;
           }
           callback(&c_event, holder->get());
-          free_c_audio_capture_event(&c_event);
         }));
   } catch (...) {
     return 0;

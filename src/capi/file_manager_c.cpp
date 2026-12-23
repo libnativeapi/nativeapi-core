@@ -160,11 +160,14 @@ native_listener_id_t native_file_manager_add_listener(native_file_watch_event_ca
         [callback, holder](const nativeapi::FileWatchEvent& event) {
           if (holder->revoked()) return;
           native_file_watch_event_t c_event = {};
+          struct EventGuard {
+            native_file_watch_event_t* value;
+            ~EventGuard() { free_c_file_watch_event(value); }
+          } guard{&c_event};
           if (!to_c_file_watch_event(event, &c_event)) {
             return;
           }
           callback(&c_event, holder->get());
-          free_c_file_watch_event(&c_event);
         }));
   } catch (...) {
     return 0;

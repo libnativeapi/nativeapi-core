@@ -9,9 +9,11 @@
 // clang-format on
 #undef GetCurrentTime
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -36,7 +38,29 @@
 
 namespace nativeapi {
 
+namespace detail {
+void NotifyWin32BackgroundTreeChanged();
+#ifdef NATIVEAPI_ENABLE_WINUI3
+void MarkWinUI3RootDirty(ViewInternal::Impl* impl);
+#endif
+}  // namespace detail
+
 namespace {
+
+uint32_t PackColor(Color c) {
+  return (static_cast<uint32_t>(c.a) << 24) | (static_cast<uint32_t>(c.r) << 16) |
+         (static_cast<uint32_t>(c.g) << 8) | static_cast<uint32_t>(c.b);
+}
+
+bool SameStops(const std::vector<GradientStop>& a, const std::vector<GradientStop>& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (a[i].location != b[i].location || PackColor(a[i].color) != PackColor(b[i].color)) {
+      return false;
+    }
+  }
+  return true;
+}
 
 const wchar_t* const kCanvasWindowClass = L"NativeApiCanvasView";
 
@@ -136,6 +160,19 @@ struct CanvasWin32Host {
   ViewInternal::Impl* impl = nullptr;
   bool layered_mode = false;
   bool transparent_paint = false;
+  bool pending_win32_refresh = false;
+  std::unique_ptr<Gdiplus::Bitmap> cached_grad_bmp;
+  int cached_grad_kind = 0;
+  int cached_grad_w = 0;
+  int cached_grad_h = 0;
+  double cached_grad_scale = 0.0;
+  double cached_grad_op = -1.0;
+  Point cached_grad_center{0.0, 0.0};
+  double cached_grad_r0 = 0.0;
+  double cached_grad_r1 = 0.0;
+  double cached_grad_a0 = 0.0;
+  double cached_grad_a1 = 0.0;
+  std::vector<GradientStop> cached_grad_stops;
   void (*render_bitmap_fn)(CanvasView*, Gdiplus::Bitmap&, int, int, double, bool) = nullptr;
   void (*paint_direct_fn)(CanvasView*, HDC, int, int, double) = nullptr;
   void (*refresh_layered_fn)(CanvasView*, HWND) = nullptr;
@@ -170,6 +207,22 @@ struct CanvasWin32Host {
   double last_grad_a1 = 0.0;
 #endif
 };
+
+struct DirtyWin32CanvasQueue;
+thread_local DirtyWin32CanvasQueue* g_dirty_win32_canvas_queue = nullptr;
+thread_local bool g_flushing_win32_canvases = false;
+
+struct DirtyWin32CanvasQueue {
+  std::vector<CanvasWin32Host*> entries;
+
+  DirtyWin32CanvasQueue() { g_dirty_win32_canvas_queue = this; }
+  ~DirtyWin32CanvasQueue() { g_dirty_win32_canvas_queue = nullptr; }
+};
+
+std::vector<CanvasWin32Host*>& EnsureDirtyWin32CanvasQueue() {
+  thread_local DirtyWin32CanvasQueue queue;
+  return queue.entries;
+}
 
 LRESULT CALLBACK CanvasWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
   auto* host = reinterpret_cast<CanvasWin32Host*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -216,7 +269,9 @@ LRESULT CALLBACK CanvasWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
       return 0;
     }
     case WM_NCDESTROY:
-      RemovePropW(hwnd, kViewBackgroundProperty);
+      if (RemovePropW(hwnd, kViewBackgroundProperty) != nullptr) {
+        detail::NotifyWin32BackgroundTreeChanged();
+      }
       break;
     default:
       break;
@@ -243,11 +298,6 @@ void EnsureCanvasClass() {
 #ifdef NATIVEAPI_ENABLE_WINUI3
 winrt::Windows::UI::Color ToWinUIColor(Color c) {
   return winrt::Windows::UI::Color{c.a, c.r, c.g, c.b};
-}
-
-uint32_t PackColor(Color c) {
-  return (static_cast<uint32_t>(c.a) << 24) | (static_cast<uint32_t>(c.r) << 16) |
-         (static_cast<uint32_t>(c.g) << 8) | static_cast<uint32_t>(c.b);
 }
 
 struct CanvasBrushCache;
@@ -291,16 +341,6 @@ bool SameCommands(const std::vector<PathCommand>& a, const std::vector<PathComma
   for (size_t i = 0; i < a.size(); ++i) {
     if (a[i].op != b[i].op || a[i].x1 != b[i].x1 || a[i].y1 != b[i].y1 ||
         a[i].x2 != b[i].x2 || a[i].y2 != b[i].y2 || a[i].x3 != b[i].x3 || a[i].y3 != b[i].y3) {
-      return false;
-    }
-  }
-  return true;
-}
-
-bool SameStops(const std::vector<GradientStop>& a, const std::vector<GradientStop>& b) {
-  if (a.size() != b.size()) return false;
-  for (size_t i = 0; i < a.size(); ++i) {
-    if (a[i].location != b[i].location || PackColor(a[i].color) != PackColor(b[i].color)) {
       return false;
     }
   }
@@ -518,35 +558,72 @@ void CanvasView::AttachNativeCanvas() {
       g.FillPath(&brush, &path);
     } else if ((s.fill_kind == State::kFillRadial || s.fill_kind == State::kFillAngular) &&
                !s.gradient_stops.empty()) {
-      Gdiplus::Bitmap grad_bmp(width_px, height_px, PixelFormat32bppPARGB);
-      Gdiplus::BitmapData data{};
-      Gdiplus::Rect lock_rect(0, 0, width_px, height_px);
-      if (grad_bmp.LockBits(&lock_rect, Gdiplus::ImageLockModeWrite, PixelFormat32bppPARGB,
-                            &data) == Gdiplus::Ok) {
-        const double inv_scale = scale > 0.0 ? (1.0 / scale) : 1.0;
-        for (int py = 0; py < height_px; ++py) {
-          auto* row = static_cast<uint8_t*>(data.Scan0) + py * data.Stride;
-          const double dy = (static_cast<double>(py) + 0.5) * inv_scale - s.gradient_center.y;
-          for (int px = 0; px < width_px; ++px) {
-            const double dx = (static_cast<double>(px) + 0.5) * inv_scale - s.gradient_center.x;
-            const double frac =
-                (s.fill_kind == State::kFillRadial)
-                    ? RadialFraction(dx, dy, s.gradient_start_radius, s.gradient_end_radius)
-                    : AngularFraction(dx, dy, s.gradient_start_angle, s.gradient_end_angle);
-            const Color c = SampleGradientColor(s.gradient_stops, frac);
-            const auto eff_a = static_cast<uint8_t>(
-                (std::clamp)(std::lround(static_cast<double>(c.a) * op), 0L, 255L));
-            const double a = static_cast<double>(eff_a) / 255.0;
-            row[px * 4 + 0] = static_cast<uint8_t>(std::round(c.b * a));
-            row[px * 4 + 1] = static_cast<uint8_t>(std::round(c.g * a));
-            row[px * 4 + 2] = static_cast<uint8_t>(std::round(c.r * a));
-            row[px * 4 + 3] = eff_a;
+      auto* h = static_cast<CanvasWin32Host*>(self->state_->platform_data);
+      const bool cache_hit =
+          h && h->cached_grad_bmp && h->cached_grad_kind == s.fill_kind &&
+          h->cached_grad_w == width_px && h->cached_grad_h == height_px &&
+          h->cached_grad_scale == scale && h->cached_grad_op == op &&
+          h->cached_grad_center.x == s.gradient_center.x &&
+          h->cached_grad_center.y == s.gradient_center.y &&
+          h->cached_grad_r0 == s.gradient_start_radius &&
+          h->cached_grad_r1 == s.gradient_end_radius &&
+          h->cached_grad_a0 == s.gradient_start_angle &&
+          h->cached_grad_a1 == s.gradient_end_angle &&
+          SameStops(h->cached_grad_stops, s.gradient_stops);
+      Gdiplus::Bitmap* grad_ptr = cache_hit ? h->cached_grad_bmp.get() : nullptr;
+      std::unique_ptr<Gdiplus::Bitmap> scratch_bmp;
+      if (!grad_ptr) {
+        auto bmp = std::make_unique<Gdiplus::Bitmap>(width_px, height_px, PixelFormat32bppPARGB);
+        Gdiplus::BitmapData data{};
+        Gdiplus::Rect lock_rect(0, 0, width_px, height_px);
+        if (bmp->LockBits(&lock_rect, Gdiplus::ImageLockModeWrite, PixelFormat32bppPARGB,
+                          &data) == Gdiplus::Ok) {
+          uint32_t lut[CanvasView::kGradientLutSize];
+          BuildPremultipliedGradientLut(s.gradient_stops, op, /*bgra_order=*/true, lut);
+          const double inv_scale = scale > 0.0 ? (1.0 / scale) : 1.0;
+          constexpr double kLutScale = static_cast<double>(CanvasView::kGradientLutSize - 1);
+          const bool is_radial = (s.fill_kind == State::kFillRadial);
+          for (int py = 0; py < height_px; ++py) {
+            auto* row = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(data.Scan0) +
+                                                    py * data.Stride);
+            const double dy = (static_cast<double>(py) + 0.5) * inv_scale - s.gradient_center.y;
+            for (int px = 0; px < width_px; ++px) {
+              const double dx = (static_cast<double>(px) + 0.5) * inv_scale - s.gradient_center.x;
+              const double frac =
+                  is_radial
+                      ? RadialFraction(dx, dy, s.gradient_start_radius, s.gradient_end_radius)
+                      : AngularFraction(dx, dy, s.gradient_start_angle, s.gradient_end_angle);
+              const size_t idx =
+                  (std::min)(CanvasView::kGradientLutSize - 1,
+                             static_cast<size_t>(frac * kLutScale + 0.5));
+              row[px] = lut[idx];
+            }
+          }
+          bmp->UnlockBits(&data);
+          if (h) {
+            h->cached_grad_bmp = std::move(bmp);
+            h->cached_grad_kind = s.fill_kind;
+            h->cached_grad_w = width_px;
+            h->cached_grad_h = height_px;
+            h->cached_grad_scale = scale;
+            h->cached_grad_op = op;
+            h->cached_grad_center = s.gradient_center;
+            h->cached_grad_r0 = s.gradient_start_radius;
+            h->cached_grad_r1 = s.gradient_end_radius;
+            h->cached_grad_a0 = s.gradient_start_angle;
+            h->cached_grad_a1 = s.gradient_end_angle;
+            h->cached_grad_stops = s.gradient_stops;
+            grad_ptr = h->cached_grad_bmp.get();
+          } else {
+            scratch_bmp = std::move(bmp);
+            grad_ptr = scratch_bmp.get();
           }
         }
-        grad_bmp.UnlockBits(&data);
+      }
+      if (grad_ptr) {
         Gdiplus::GraphicsState saved = g.Save();
         g.SetClip(&path, Gdiplus::CombineModeReplace);
-        g.DrawImage(&grad_bmp, 0, 0, width_px, height_px);
+        g.DrawImage(grad_ptr, 0, 0, width_px, height_px);
         g.Restore(saved);
       }
     }
@@ -609,11 +686,16 @@ void CanvasView::AttachNativeCanvas() {
     const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
 
     const bool is_background_canvas = has_visible_fill && HasOverlappingSiblingAbove(hwnd);
+    HANDLE prev_bg_prop = GetPropW(hwnd, kViewBackgroundProperty);
     if (is_background_canvas && s.fill_kind == State::kFillSolid && s.fill_color.a > 0) {
-      SetPropW(hwnd, kViewBackgroundProperty,
-               reinterpret_cast<HANDLE>(EncodeArgbColor(s.fill_color)));
-    } else {
+      HANDLE next_bg_prop = reinterpret_cast<HANDLE>(EncodeArgbColor(s.fill_color));
+      if (prev_bg_prop != next_bg_prop) {
+        SetPropW(hwnd, kViewBackgroundProperty, next_bg_prop);
+        detail::NotifyWin32BackgroundTreeChanged();
+      }
+    } else if (prev_bg_prop != nullptr) {
       RemovePropW(hwnd, kViewBackgroundProperty);
+      detail::NotifyWin32BackgroundTreeChanged();
     }
 
     if (is_background_canvas) {
@@ -841,11 +923,49 @@ void CanvasView::DetachNativeCanvas() {
     }
   }
 #endif
+  if (host && host->pending_win32_refresh) {
+    host->pending_win32_refresh = false;
+    if (g_dirty_win32_canvas_queue) {
+      auto& q = g_dirty_win32_canvas_queue->entries;
+      q.erase(std::remove(q.begin(), q.end(), host), q.end());
+    }
+  }
   if (state_) {
     state_->platform_data = nullptr;
   }
   delete host;
 }
+
+namespace detail {
+
+void FlushPendingWin32Canvases() {
+  if (!g_dirty_win32_canvas_queue || g_dirty_win32_canvas_queue->entries.empty() ||
+      g_flushing_win32_canvases) {
+    return;
+  }
+  g_flushing_win32_canvases = true;
+  auto dirty = std::move(g_dirty_win32_canvas_queue->entries);
+  g_dirty_win32_canvas_queue->entries.clear();
+  for (CanvasWin32Host* host : dirty) {
+    if (!host) continue;
+    host->pending_win32_refresh = false;
+    if (!host->owner || !host->impl || !host->impl->platform || !host->impl->platform->hwnd) {
+      continue;
+    }
+    HWND hwnd = host->impl->platform->hwnd;
+    if (!IsWindow(hwnd)) {
+      continue;
+    }
+    if (host->refresh_layered_fn) {
+      host->refresh_layered_fn(host->owner, hwnd);
+    } else {
+      InvalidateRect(hwnd, nullptr, FALSE);
+    }
+  }
+  g_flushing_win32_canvases = false;
+}
+
+}  // namespace detail
 
 #ifdef NATIVEAPI_ENABLE_WINUI3
 void FlushPendingWinUI3Canvases() {
@@ -986,66 +1106,96 @@ void CanvasView::InvalidateNativeCanvas() {
             raster_scale = (std::clamp)(xr.RasterizationScale(), 1.0, 4.0);
           }
           const int px_w =
-              std::clamp(static_cast<int>(std::ceil(w * raster_scale)), 1, 2048);
+              (std::clamp)(static_cast<int>(std::ceil(w * raster_scale)), 1, 2048);
           const int px_h =
-              std::clamp(static_cast<int>(std::ceil(h * raster_scale)), 1, 2048);
+              (std::clamp)(static_cast<int>(std::ceil(h * raster_scale)), 1, 2048);
           const double inv_scale = 1.0 / raster_scale;
 
-          Gdiplus::Bitmap grad_bmp(px_w, px_h, PixelFormat32bppPARGB);
-          Gdiplus::BitmapData grad_data{};
-          Gdiplus::Rect lock_rect(0, 0, px_w, px_h);
-          if (grad_bmp.LockBits(&lock_rect, Gdiplus::ImageLockModeWrite, PixelFormat32bppPARGB,
-                                &grad_data) == Gdiplus::Ok) {
-            for (int py = 0; py < px_h; ++py) {
-              auto* row = static_cast<uint8_t*>(grad_data.Scan0) + py * grad_data.Stride;
-              const double dy = (static_cast<double>(py) + 0.5) * inv_scale - s.gradient_center.y;
-              for (int px = 0; px < px_w; ++px) {
-                const double dx = (static_cast<double>(px) + 0.5) * inv_scale - s.gradient_center.x;
-                const double frac =
-                    (s.fill_kind == State::kFillRadial)
-                        ? RadialFraction(dx, dy, s.gradient_start_radius, s.gradient_end_radius)
-                        : AngularFraction(dx, dy, s.gradient_start_angle, s.gradient_end_angle);
-                const Color c = SampleGradientColor(s.gradient_stops, frac);
-                const double a = static_cast<double>(c.a) / 255.0;
-                row[px * 4 + 0] = static_cast<uint8_t>(std::round(c.b * a));
-                row[px * 4 + 1] = static_cast<uint8_t>(std::round(c.g * a));
-                row[px * 4 + 2] = static_cast<uint8_t>(std::round(c.r * a));
-                row[px * 4 + 3] = c.a;
-              }
-            }
-            grad_bmp.UnlockBits(&grad_data);
-          }
-
-          // Clip radial/angular gradient to the exact anti-aliased Path/Shape.
-          Gdiplus::Bitmap masked_bmp(px_w, px_h, PixelFormat32bppPARGB);
-          {
-            Gdiplus::Graphics g(&masked_bmp);
-            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
-            g.Clear(Gdiplus::Color(0, 0, 0, 0));
-            Gdiplus::GraphicsPath gdip_path(
-                s.even_odd ? Gdiplus::FillModeAlternate : Gdiplus::FillModeWinding);
-            BuildGdipPath(gdip_path, s.commands, static_cast<float>(px_w), static_cast<float>(px_h),
-                          static_cast<float>(raster_scale));
-            Gdiplus::TextureBrush tex_brush(&grad_bmp);
-            g.FillPath(&tex_brush, &gdip_path);
-          }
+          uint32_t lut[CanvasView::kGradientLutSize];
+          BuildPremultipliedGradientLut(s.gradient_stops, 1.0, /*bgra_order=*/true, lut);
+          constexpr double kLutScale = static_cast<double>(CanvasView::kGradientLutSize - 1);
+          const bool is_radial = (s.fill_kind == State::kFillRadial);
 
           M::Imaging::WriteableBitmap bmp(px_w, px_h);
-          Gdiplus::BitmapData src_data{};
-          if (masked_bmp.LockBits(&lock_rect, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB,
-                                  &src_data) == Gdiplus::Ok) {
+          if (s.commands.empty()) {
+            // Fast path: full-rect gradient writes straight into the WriteableBitmap
+            // pixel buffer without allocating two intermediate GDI+ bitmaps.
             if (auto buf = bmp.PixelBuffer(); buf) {
-              auto* dst = buf.data();
+              auto* dst = reinterpret_cast<uint32_t*>(buf.data());
               for (int py = 0; py < px_h; ++py) {
-                std::memcpy(dst + static_cast<size_t>(py) * static_cast<size_t>(px_w) * 4u,
-                            static_cast<const uint8_t*>(src_data.Scan0) +
-                                static_cast<ptrdiff_t>(py) * src_data.Stride,
-                            static_cast<size_t>(px_w) * 4u);
+                uint32_t* row = dst + static_cast<size_t>(py) * static_cast<size_t>(px_w);
+                const double dy = (static_cast<double>(py) + 0.5) * inv_scale - s.gradient_center.y;
+                for (int px = 0; px < px_w; ++px) {
+                  const double dx =
+                      (static_cast<double>(px) + 0.5) * inv_scale - s.gradient_center.x;
+                  const double frac =
+                      is_radial
+                          ? RadialFraction(dx, dy, s.gradient_start_radius, s.gradient_end_radius)
+                          : AngularFraction(dx, dy, s.gradient_start_angle, s.gradient_end_angle);
+                  const size_t idx =
+                      (std::min)(CanvasView::kGradientLutSize - 1,
+                                 static_cast<size_t>(frac * kLutScale + 0.5));
+                  row[px] = lut[idx];
+                }
               }
               bmp.Invalidate();
             }
-            masked_bmp.UnlockBits(&src_data);
+          } else {
+            Gdiplus::Bitmap grad_bmp(px_w, px_h, PixelFormat32bppPARGB);
+            Gdiplus::BitmapData grad_data{};
+            Gdiplus::Rect lock_rect(0, 0, px_w, px_h);
+            if (grad_bmp.LockBits(&lock_rect, Gdiplus::ImageLockModeWrite, PixelFormat32bppPARGB,
+                                  &grad_data) == Gdiplus::Ok) {
+              for (int py = 0; py < px_h; ++py) {
+                auto* row = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(grad_data.Scan0) +
+                                                        py * grad_data.Stride);
+                const double dy = (static_cast<double>(py) + 0.5) * inv_scale - s.gradient_center.y;
+                for (int px = 0; px < px_w; ++px) {
+                  const double dx =
+                      (static_cast<double>(px) + 0.5) * inv_scale - s.gradient_center.x;
+                  const double frac =
+                      is_radial
+                          ? RadialFraction(dx, dy, s.gradient_start_radius, s.gradient_end_radius)
+                          : AngularFraction(dx, dy, s.gradient_start_angle, s.gradient_end_angle);
+                  const size_t idx =
+                      (std::min)(CanvasView::kGradientLutSize - 1,
+                                 static_cast<size_t>(frac * kLutScale + 0.5));
+                  row[px] = lut[idx];
+                }
+              }
+              grad_bmp.UnlockBits(&grad_data);
+            }
+
+            // Clip radial/angular gradient to the exact anti-aliased Path/Shape.
+            Gdiplus::Bitmap masked_bmp(px_w, px_h, PixelFormat32bppPARGB);
+            {
+              Gdiplus::Graphics g(&masked_bmp);
+              g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+              g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+              g.Clear(Gdiplus::Color(0, 0, 0, 0));
+              Gdiplus::GraphicsPath gdip_path(
+                  s.even_odd ? Gdiplus::FillModeAlternate : Gdiplus::FillModeWinding);
+              BuildGdipPath(gdip_path, s.commands, static_cast<float>(px_w),
+                            static_cast<float>(px_h), static_cast<float>(raster_scale));
+              Gdiplus::TextureBrush tex_brush(&grad_bmp);
+              g.FillPath(&tex_brush, &gdip_path);
+            }
+
+            Gdiplus::BitmapData src_data{};
+            if (masked_bmp.LockBits(&lock_rect, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB,
+                                    &src_data) == Gdiplus::Ok) {
+              if (auto buf = bmp.PixelBuffer(); buf) {
+                auto* dst = buf.data();
+                for (int py = 0; py < px_h; ++py) {
+                  std::memcpy(dst + static_cast<size_t>(py) * static_cast<size_t>(px_w) * 4u,
+                              static_cast<const uint8_t*>(src_data.Scan0) +
+                                  static_cast<ptrdiff_t>(py) * src_data.Stride,
+                              static_cast<size_t>(px_w) * 4u);
+                }
+                bmp.Invalidate();
+              }
+              masked_bmp.UnlockBits(&src_data);
+            }
           }
           if (!host->xaml_image) {
             host->xaml_image = winrt::Microsoft::UI::Xaml::Controls::Image{};
@@ -1112,6 +1262,7 @@ void CanvasView::InvalidateNativeCanvas() {
         if (allocated_bitmap && host->xaml_image) {
           host->xaml_image.InvalidateArrange();
         }
+        detail::MarkWinUI3RootDirty(&impl);
       }
     } catch (...) {
     }
@@ -1123,6 +1274,13 @@ void CanvasView::InvalidateNativeCanvas() {
 #endif
   if (impl.platform && impl.platform->hwnd) {
     auto* host = static_cast<CanvasWin32Host*>(state_ ? state_->platform_data : nullptr);
+    if (host && View::IsUpdating() && !g_flushing_win32_canvases) {
+      if (!host->pending_win32_refresh) {
+        host->pending_win32_refresh = true;
+        EnsureDirtyWin32CanvasQueue().push_back(host);
+      }
+      return;
+    }
     if (host && host->refresh_layered_fn) {
       host->refresh_layered_fn(this, impl.platform->hwnd);
     } else {

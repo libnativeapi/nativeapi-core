@@ -153,20 +153,28 @@ class WindowMessageDispatcher {
    * @brief Entry for a registered message handler.
    */
   struct HandlerEntry {
+    int id = 0;                    ///< Unique handler ID
     WindowMessageHandler handler;  ///< The handler function
-    HWND target_hwnd;              ///< Target window (HWND(0) for global handlers)
-    std::vector<UINT> messages;    ///< Empty = all messages; otherwise filter list
+    HWND target_hwnd = nullptr;    ///< Target window (HWND(0) for global handlers)
+    std::vector<UINT> messages;    ///< Empty = all messages; otherwise deduplicated filter list
+    std::atomic<bool> removed{false};  ///< Tombstone set on unregister for lock-free dispatch skip
   };
 
   /**
    * @brief Per-window dispatch state passed directly as SetWindowSubclass dwRefData.
    */
   struct WindowState {
-    static constexpr size_t kMaskWords = 16;  // Covers standard messages 0..1023.
+    static constexpr size_t kMaskWords = 18;  // Covers standard messages 0..1151 (incl. WM_USER..WM_USER+127).
+    static constexpr UINT kMaskBits = static_cast<UINT>(kMaskWords * 64);
     std::array<std::atomic<uint64_t>, kMaskWords> msg_mask{};
     std::atomic<uint32_t> wildcard_count{0};
-    // Protected by WindowMessageDispatcher::mutex_, kept sorted descending by ID.
-    std::vector<int> handler_ids;
+    std::atomic<uint32_t> high_msg_count{0};
+    // Protected by WindowMessageDispatcher::mutex_.
+    size_t handler_count = 0;
+    std::unordered_map<UINT, std::vector<std::shared_ptr<HandlerEntry>>> by_message;
+    std::vector<std::shared_ptr<HandlerEntry>> wildcard_handlers;
+    std::unordered_map<UINT, uint32_t> msg_refcounts;
+    uint32_t high_msg_refcount = 0;
   };
 
   static LRESULT CALLBACK SubclassWindowProc(HWND hwnd,
@@ -176,16 +184,15 @@ class WindowMessageDispatcher {
                                              UINT_PTR subclass_id,
                                              DWORD_PTR ref_data);
 
-  void RebuildWindowMaskLocked(WindowState& state);
   void EnsureHookInstalled(HWND hwnd, const std::shared_ptr<WindowState>& state);
   void ScheduleHookUninstall(HWND hwnd, const std::shared_ptr<WindowState>& state);
 
   ///< Mutex for thread safety
   mutable std::mutex mutex_;
   ///< Registered handlers by ID
-  std::unordered_map<int, HandlerEntry> handlers_;
-  ///< Global handler IDs (sorted descending)
-  std::vector<int> global_handler_ids_;
+  std::unordered_map<int, std::shared_ptr<HandlerEntry>> handlers_;
+  ///< Global handlers (sorted ascending by ID)
+  std::vector<std::shared_ptr<HandlerEntry>> global_handlers_;
   ///< Lock-free count of global handlers for the fast path
   std::atomic<uint32_t> global_handler_count_{0};
   ///< Per-window subclass state

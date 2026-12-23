@@ -2,6 +2,7 @@
 // Any manual changes WILL BE LOST when this file is regenerated.
 
 #include "common_c.h"
+#include <new>
 #include "event_delivery.h"
 #include "../foundation/dispatcher.h"
 #include "../foundation/handle_table.h"
@@ -21,14 +22,33 @@ bool native_event_delivery_complete(native_event_delivery_t delivery, bool accep
   return true;
 }
 
-void native_handle_finalize(void* handle) {
-  const auto value = static_cast<nativeapi::HandleValue>(
-      reinterpret_cast<uintptr_t>(handle));
+void native_handle_finalize_u64(uint64_t handle) {
+  const auto value = static_cast<nativeapi::HandleValue>(handle);
   // Always posted, even from the main thread: destroying a platform object
   // off it is unsafe, and a runtime shutting down revokes its callbacks in
   // its other finalizers first, which the destruction may otherwise call.
   auto release = [value] { nativeapi::HandleTable::GetInstance().Release(value); };
   if (!nativeapi::RunOnMainThread(release) && !nativeapi::IsMainThreadDispatchSupported()) release();
+}
+
+void native_handle_finalize(void* handle) {
+  native_handle_finalize_u64(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle)));
+}
+
+void* native_handle_box(uint64_t handle) {
+  return new (std::nothrow) uint64_t(handle);
+}
+
+void native_handle_box_free(void* boxed_handle) {
+  delete static_cast<uint64_t*>(boxed_handle);
+}
+
+void native_handle_finalize_box(void* boxed_handle) {
+  if (!boxed_handle) return;
+  auto* box = static_cast<uint64_t*>(boxed_handle);
+  const auto value = *box;
+  delete box;
+  native_handle_finalize_u64(value);
 }
 
 void native_user_data_revoke(void* user_data) {

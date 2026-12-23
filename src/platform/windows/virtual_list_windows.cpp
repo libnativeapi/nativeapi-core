@@ -166,8 +166,13 @@ struct VirtualListWinHost {
   winrt::Microsoft::UI::Xaml::Controls::StackLayout xaml_layout{nullptr};
   winrt::com_ptr<VirtualListElementFactory> xaml_factory;
   std::unordered_map<int64_t, winrt::Microsoft::UI::Xaml::Controls::Border> xaml_slot_hosts;
+  std::unordered_map<int64_t, double> xaml_slot_extents;
   int xaml_item_count = -1;
   bool xaml_vertical = true;
+  bool xaml_layout_initialized = false;
+  bool xaml_applied_vertical = true;
+  double xaml_applied_spacing = -1.0;
+  bool xaml_preparing_slot = false;
   winrt::event_token prepared_token{};
   winrt::event_token clearing_token{};
   winrt::event_token view_changed_token{};
@@ -356,6 +361,7 @@ void VirtualList::AttachNativeList() {
             [this](auto const&, C::ItemsRepeaterElementPreparedEventArgs const& args) {
               if (auto border = args.Element().try_as<C::Border>()) {
                 if (auto tag = border.Tag().try_as<winrt::Windows::Foundation::IPropertyValue>()) {
+                  auto* h = static_cast<VirtualListWinHost*>(state_->platform_data);
                   const int64_t slot_id = tag.GetInt64();
                   const int row = args.Index();
                   auto it = state_->slots.find(slot_id);
@@ -364,14 +370,43 @@ void VirtualList::AttachNativeList() {
                     it->second.row_index = row;
                   }
                   const double initial_extent = ExtentForRow(row);
-                  if (state_->vertical) {
-                    border.Height(initial_extent);
-                    border.ClearValue(winrt::Microsoft::UI::Xaml::FrameworkElement::WidthProperty());
-                  } else {
-                    border.Width(initial_extent);
-                    border.ClearValue(winrt::Microsoft::UI::Xaml::FrameworkElement::HeightProperty());
+                  auto apply_border_extent = [&](double extent) {
+                    auto ext_it = h ? h->xaml_slot_extents.find(slot_id) : std::unordered_map<int64_t, double>::iterator{};
+                    const bool same = h && ext_it != h->xaml_slot_extents.end() &&
+                                      std::fabs(ext_it->second - extent) <= 1e-4;
+                    if (!same) {
+                      if (state_->vertical) {
+                        border.Height(extent);
+                        border.ClearValue(
+                            winrt::Microsoft::UI::Xaml::FrameworkElement::WidthProperty());
+                      } else {
+                        border.Width(extent);
+                        border.ClearValue(
+                            winrt::Microsoft::UI::Xaml::FrameworkElement::HeightProperty());
+                      }
+                      if (h) {
+                        h->xaml_slot_extents[slot_id] = extent;
+                      }
+                    }
+                  };
+                  apply_border_extent(initial_extent);
+                  const bool prev_preparing = h ? h->xaml_preparing_slot : false;
+                  if (h) {
+                    h->xaml_preparing_slot = true;
                   }
+                  struct PreparingGuard {
+                    VirtualListWinHost* host_ptr;
+                    bool prev;
+                    ~PreparingGuard() {
+                      if (host_ptr) {
+                        host_ptr->xaml_preparing_slot = prev;
+                      }
+                    }
+                  } guard{h, prev_preparing};
                   NotifyBindSlot(slot_id, row);
+                  // Apply any extent updated during NotifyBindSlot directly to this slot
+                  // without triggering an O(K) RefreshNativeList pass over all active slots.
+                  apply_border_extent(ExtentForRow(row));
                 }
               }
             });
@@ -379,7 +414,11 @@ void VirtualList::AttachNativeList() {
             [this](auto const&, C::ItemsRepeaterElementClearingEventArgs const& args) {
               if (auto border = args.Element().try_as<C::Border>()) {
                 if (auto tag = border.Tag().try_as<winrt::Windows::Foundation::IPropertyValue>()) {
+                  auto* h = static_cast<VirtualListWinHost*>(state_->platform_data);
                   const int64_t slot_id = tag.GetInt64();
+                  if (h) {
+                    h->xaml_slot_extents.erase(slot_id);
+                  }
                   auto it = state_->slots.find(slot_id);
                   if (it != state_->slots.end()) {
                     it->second.active = false;
@@ -424,8 +463,9 @@ void VirtualList::AttachNativeList() {
     const double max_scroll = std::max(0.0, total_px - vp_px);
     h->scroll_px = std::clamp(h->scroll_px, 0.0, max_scroll);
 
+    View::BeginUpdates();
     self->SyncViewportSlots(h->scroll_px / scale, vp_main, vp_cross);
-    RedrawWindow(h->hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+    View::EndUpdates();
   };
   host->scroll_delta_fn = [](VirtualList* self, double delta_px) {
     if (!self || !self->state_) {
@@ -489,25 +529,47 @@ void VirtualList::RefreshNativeList(bool reload_all) {
   }
 #ifdef NATIVEAPI_ENABLE_WINUI3
   if (host->xaml_repeater && host->xaml_layout && host->xaml_scroll) {
+    // During ElementPrepared, SetSlotExtent only updates the single prepared border
+    // right after NotifyBindSlot returns; skip the O(K) RefreshNativeList sweep unless
+    // structural list properties changed.
+    if (!reload_all && host->xaml_preparing_slot && host->xaml_item_count == state_->item_count &&
+        host->xaml_vertical == state_->vertical &&
+        host->xaml_applied_spacing == state_->spacing) {
+      return;
+    }
     try {
       namespace C = winrt::Microsoft::UI::Xaml::Controls;
-      host->xaml_layout.Orientation(state_->vertical ? C::Orientation::Vertical
-                                                     : C::Orientation::Horizontal);
-      host->xaml_layout.Spacing(state_->spacing);
-      host->xaml_scroll.VerticalScrollBarVisibility(
-          state_->vertical ? C::ScrollBarVisibility::Auto : C::ScrollBarVisibility::Disabled);
-      host->xaml_scroll.HorizontalScrollBarVisibility(
-          state_->vertical ? C::ScrollBarVisibility::Disabled : C::ScrollBarVisibility::Auto);
-      host->xaml_scroll.VerticalScrollMode(
-          state_->vertical ? C::ScrollMode::Auto : C::ScrollMode::Disabled);
-      host->xaml_scroll.HorizontalScrollMode(
-          state_->vertical ? C::ScrollMode::Disabled : C::ScrollMode::Auto);
-      // Update active slot host extents in place without churning ItemsSource.
+      const bool orientation_changed =
+          !host->xaml_layout_initialized || host->xaml_applied_vertical != state_->vertical;
+      if (orientation_changed) {
+        host->xaml_layout.Orientation(state_->vertical ? C::Orientation::Vertical
+                                                       : C::Orientation::Horizontal);
+        host->xaml_scroll.VerticalScrollBarVisibility(
+            state_->vertical ? C::ScrollBarVisibility::Auto : C::ScrollBarVisibility::Disabled);
+        host->xaml_scroll.HorizontalScrollBarVisibility(
+            state_->vertical ? C::ScrollBarVisibility::Disabled : C::ScrollBarVisibility::Auto);
+        host->xaml_scroll.VerticalScrollMode(
+            state_->vertical ? C::ScrollMode::Auto : C::ScrollMode::Disabled);
+        host->xaml_scroll.HorizontalScrollMode(
+            state_->vertical ? C::ScrollMode::Disabled : C::ScrollMode::Auto);
+        host->xaml_applied_vertical = state_->vertical;
+        host->xaml_layout_initialized = true;
+        host->xaml_slot_extents.clear();
+      }
+      if (host->xaml_applied_spacing != state_->spacing) {
+        host->xaml_layout.Spacing(state_->spacing);
+        host->xaml_applied_spacing = state_->spacing;
+      }
+      // Update only active slot hosts whose extent actually changed.
       for (const auto& [slot_id, rec] : state_->slots) {
         if (!rec.active || rec.row_index < 0) continue;
         auto it = host->xaml_slot_hosts.find(slot_id);
         if (it == host->xaml_slot_hosts.end()) continue;
         const double extent = ExtentForRow(rec.row_index);
+        auto ext_it = host->xaml_slot_extents.find(slot_id);
+        if (ext_it != host->xaml_slot_extents.end() && std::fabs(ext_it->second - extent) <= 1e-4) {
+          continue;
+        }
         if (state_->vertical) {
           it->second.Height(extent);
           it->second.ClearValue(winrt::Microsoft::UI::Xaml::FrameworkElement::WidthProperty());
@@ -515,12 +577,14 @@ void VirtualList::RefreshNativeList(bool reload_all) {
           it->second.Width(extent);
           it->second.ClearValue(winrt::Microsoft::UI::Xaml::FrameworkElement::HeightProperty());
         }
+        host->xaml_slot_extents[slot_id] = extent;
       }
       const bool needs_source_reset =
           reload_all || host->xaml_item_count != state_->item_count ||
           host->xaml_vertical != state_->vertical;
       if (needs_source_reset) {
         if (reload_all || host->xaml_vertical != state_->vertical) {
+          host->xaml_slot_extents.clear();
           host->xaml_repeater.ItemsSource(nullptr);
         }
         host->xaml_item_count = state_->item_count;
@@ -602,8 +666,11 @@ void VirtualList::NativeAttachSlotView(int64_t slot_id,
 #endif
   (void)slot_id;
   if (host->hwnd && child_impl.platform && child_impl.platform->hwnd) {
+    const double old_scale = ScaleFor(child_impl.platform->hwnd);
     SetParent(child_impl.platform->hwnd, host->hwnd);
-    child_impl.platform->RefreshFontsRecursive();
+    if (std::fabs(ScaleFor(child_impl.platform->hwnd) - old_scale) > 1e-4) {
+      child_impl.platform->RefreshFontsRecursive();
+    }
     child_impl.platform->HookParent();
   }
 }
@@ -647,10 +714,16 @@ void VirtualList::NativePositionSlotView(int64_t slot_id, Rectangle frame, bool 
     auto it = host->xaml_slot_hosts.find(slot_id);
     if (it != host->xaml_slot_hosts.end() && visible) {
       try {
-        if (state_->vertical) {
-          it->second.Height(frame.height);
-        } else {
-          it->second.Width(frame.width);
+        const double target_extent = state_->vertical ? frame.height : frame.width;
+        auto ext_it = host->xaml_slot_extents.find(slot_id);
+        if (ext_it == host->xaml_slot_extents.end() ||
+            std::fabs(ext_it->second - target_extent) > 1e-4) {
+          if (state_->vertical) {
+            it->second.Height(target_extent);
+          } else {
+            it->second.Width(target_extent);
+          }
+          host->xaml_slot_extents[slot_id] = target_extent;
         }
       } catch (...) {
       }
@@ -667,7 +740,7 @@ void VirtualList::NativePositionSlotView(int64_t slot_id, Rectangle frame, bool 
     return;
   }
   if (!visible) {
-    ShowWindow(child_impl.platform->hwnd, SW_HIDE);
+    child_impl.SetNativeVisible(false);
     return;
   }
   const double scale = ScaleFor(host->hwnd);
@@ -679,7 +752,7 @@ void VirtualList::NativePositionSlotView(int64_t slot_id, Rectangle frame, bool 
     shifted.x -= offset_logical;
   }
   it->second.content_view->SetFrame(shifted);
-  ShowWindow(child_impl.platform->hwnd, SW_SHOWNOACTIVATE);
+  child_impl.SetNativeVisible(true);
 }
 
 void VirtualList::NativeScrollToIndex(int index, double target_offset, bool animated) {

@@ -18,6 +18,14 @@
 // forward-declares them.
 #include "../src/foundation/id_allocator.h"
 
+namespace nativeapi {
+struct ExhaustionTag {};
+template <>
+struct IdTypeTag<ExhaustionTag> {
+  static constexpr uint32_t value = 250;
+};
+}  // namespace nativeapi
+
 namespace {
 
 using namespace nativeapi;
@@ -169,6 +177,53 @@ void TestConcurrentAllocationIsUnique() {
   Check(!wrong_type, "every concurrently allocated ID carries the correct type tag");
 }
 
+// Regression test for C14: after 2^24 - 1 valid IDs are allocated, the 2^24-th
+// and 2^24 + 1-th (and all subsequent) allocations must saturate and return
+// kInvalidId rather than wrapping around to collide with sequence 1.
+void Test24BitSaturationNeverCollides() {
+  std::cout << "[C14] 24-bit sequence saturation" << std::endl;
+
+  IdAllocator::Reset<ExhaustionTag>();
+
+  const auto first = IdAllocator::Allocate<ExhaustionTag>();
+  Check(IdAllocator::GetType(first) == 250u && IdAllocator::GetSequence(first) == 1u,
+        "first allocated ID has sequence 1");
+
+  IdAllocator::IdType last_valid = first;
+  for (uint32_t i = 2; i <= IdAllocator::kSequenceMask; ++i) {
+    last_valid = IdAllocator::Allocate<ExhaustionTag>();
+  }
+  Check(IdAllocator::GetType(last_valid) == 250u &&
+            IdAllocator::GetSequence(last_valid) == IdAllocator::kSequenceMask,
+        "2^24 - 1 allocation reaches kSequenceMask");
+
+  // 2^24-th allocation: exhausted.
+  const auto at_overflow = IdAllocator::Allocate<ExhaustionTag>();
+  // 2^24 + 1-th allocation: previously wrapped to sequence 1 and collided with `first`!
+  const auto after_overflow = IdAllocator::Allocate<ExhaustionTag>();
+  Check(at_overflow == IdAllocator::kInvalidId, "2^24-th allocation returns kInvalidId");
+  Check(after_overflow == IdAllocator::kInvalidId,
+        "2^24 + 1-th allocation stays kInvalidId (no wraparound collision)");
+
+  std::atomic<int> non_invalid{0};
+  std::vector<std::thread> threads;
+  for (int t = 0; t < 4; ++t) {
+    threads.emplace_back([&] {
+      for (int i = 0; i < 250; ++i) {
+        if (IdAllocator::Allocate<ExhaustionTag>() != IdAllocator::kInvalidId) {
+          ++non_invalid;
+        }
+      }
+    });
+  }
+  for (auto& thread : threads) {
+    thread.join();
+  }
+  Check(non_invalid.load() == 0, "concurrent allocations after saturation all return kInvalidId");
+  Check(IdAllocator::GetCurrentCount<ExhaustionTag>() == IdAllocator::kSequenceMask,
+        "counter remains saturated at kSequenceMask");
+}
+
 int RunTests() {
   TestTypeTagsAreCompileTimeConstants();
   TestTypeTagsAreDistinct();
@@ -178,6 +233,7 @@ int RunTests() {
   TestIdsDoNotCollideAcrossTypes();
   TestIsValidTypeRange();
   TestConcurrentAllocationIsUnique();
+  Test24BitSaturationNeverCollides();
 
   if (g_failures != 0) {
     std::cerr << g_failures << " check(s) failed." << std::endl;

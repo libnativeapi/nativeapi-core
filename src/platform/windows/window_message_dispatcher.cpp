@@ -20,11 +20,15 @@ UINT_PTR DispatcherSubclassId() {
   return reinterpret_cast<UINT_PTR>(&tag);
 }
 
-bool MatchesMessageFilter(const std::vector<UINT>& messages, UINT msg) {
-  if (messages.empty()) {
-    return true;
+template <typename EntryPtr>
+void EraseByIdSortedAscending(std::vector<EntryPtr>& entries, int id) {
+  auto it = std::lower_bound(entries.begin(), entries.end(), id,
+                             [](const EntryPtr& entry, int target_id) {
+                               return entry->id < target_id;
+                             });
+  if (it != entries.end() && (*it)->id == id) {
+    entries.erase(it);
   }
-  return std::find(messages.begin(), messages.end(), msg) != messages.end();
 }
 
 }  // namespace
@@ -39,14 +43,16 @@ WindowMessageDispatcher& WindowMessageDispatcher::GetInstance() {
 
 WindowMessageDispatcher::~WindowMessageDispatcher() {
   std::unordered_map<HWND, std::shared_ptr<WindowState>> states;
+  std::unordered_map<int, std::shared_ptr<HandlerEntry>> handlers;
+  std::vector<std::shared_ptr<HandlerEntry>> globals;
   HWND host = nullptr;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     host = host_window_;
     host_window_ = nullptr;
     states.swap(window_states_);
-    handlers_.clear();
-    global_handler_ids_.clear();
+    handlers.swap(handlers_);
+    globals.swap(global_handlers_);
     global_handler_count_.store(0, std::memory_order_relaxed);
   }
 
@@ -60,45 +66,19 @@ WindowMessageDispatcher::~WindowMessageDispatcher() {
   }
 }
 
-void WindowMessageDispatcher::RebuildWindowMaskLocked(WindowState& state) {
-  std::array<uint64_t, WindowState::kMaskWords> mask{};
-  uint32_t wildcards = 0;
-  for (const int id : state.handler_ids) {
-    auto it = handlers_.find(id);
-    if (it == handlers_.end()) {
-      continue;
-    }
-    const auto& msgs = it->second.messages;
-    if (msgs.empty()) {
-      ++wildcards;
-      continue;
-    }
-    bool all_in_mask = true;
-    for (const UINT m : msgs) {
-      if (m < WindowState::kMaskWords * 64) {
-        mask[m >> 6] |= (uint64_t{1} << (m & 63));
-      } else {
-        all_in_mask = false;
-      }
-    }
-    if (!all_in_mask) {
-      ++wildcards;
-    }
-  }
-  for (size_t i = 0; i < WindowState::kMaskWords; ++i) {
-    state.msg_mask[i].store(mask[i], std::memory_order_relaxed);
-  }
-  state.wildcard_count.store(wildcards, std::memory_order_relaxed);
-}
-
 int WindowMessageDispatcher::RegisterHandler(WindowMessageHandler handler) {
   std::lock_guard<std::mutex> lock(mutex_);
 
   int id = next_id_++;
-  handlers_[id] = {std::move(handler), HWND(0), {}};  // HWND(0) for global handler
-  global_handler_ids_.insert(global_handler_ids_.begin(), id);
-  global_handler_count_.store(static_cast<uint32_t>(global_handler_ids_.size()),
-                              std::memory_order_relaxed);
+  auto entry = std::make_shared<HandlerEntry>();
+  entry->id = id;
+  entry->handler = std::move(handler);
+  entry->target_hwnd = HWND(0);
+
+  handlers_[id] = entry;
+  global_handlers_.push_back(std::move(entry));
+  global_handler_count_.store(static_cast<uint32_t>(global_handlers_.size()),
+                              std::memory_order_release);
   return id;
 }
 
@@ -113,10 +93,24 @@ int WindowMessageDispatcher::RegisterHandler(HWND hwnd,
   bool needs_hook = false;
   int id = 0;
 
+  std::vector<UINT> unique_messages;
+  unique_messages.reserve(messages.size());
+  for (UINT m : messages) {
+    if (std::find(unique_messages.begin(), unique_messages.end(), m) == unique_messages.end()) {
+      unique_messages.push_back(m);
+    }
+  }
+
   {
     std::lock_guard<std::mutex> lock(mutex_);
     id = next_id_++;
-    handlers_[id] = {std::move(handler), hwnd, std::vector<UINT>(messages)};
+    auto entry = std::make_shared<HandlerEntry>();
+    entry->id = id;
+    entry->handler = std::move(handler);
+    entry->target_hwnd = hwnd;
+    entry->messages = std::move(unique_messages);
+
+    handlers_[id] = entry;
 
     auto it = window_states_.find(hwnd);
     if (it == window_states_.end()) {
@@ -126,9 +120,31 @@ int WindowMessageDispatcher::RegisterHandler(HWND hwnd,
     } else {
       state = it->second;
     }
-    // Keep handler_ids sorted descending by ID (most recently registered first).
-    state->handler_ids.insert(state->handler_ids.begin(), id);
-    RebuildWindowMaskLocked(*state);
+
+    ++state->handler_count;
+    if (entry->messages.empty()) {
+      state->wildcard_handlers.push_back(entry);
+      state->wildcard_count.store(static_cast<uint32_t>(state->wildcard_handlers.size()),
+                                  std::memory_order_release);
+    } else {
+      bool has_high = false;
+      for (const UINT m : entry->messages) {
+        state->by_message[m].push_back(entry);
+        if (m < WindowState::kMaskBits) {
+          if (++state->msg_refcounts[m] == 1) {
+            auto& word = state->msg_mask[m >> 6];
+            word.store(word.load(std::memory_order_relaxed) | (uint64_t{1} << (m & 63)),
+                       std::memory_order_release);
+          }
+        } else {
+          has_high = true;
+        }
+      }
+      if (has_high) {
+        ++state->high_msg_refcount;
+        state->high_msg_count.store(state->high_msg_refcount, std::memory_order_release);
+      }
+    }
   }
 
   if (needs_hook) {
@@ -141,6 +157,7 @@ int WindowMessageDispatcher::RegisterHandler(HWND hwnd,
 bool WindowMessageDispatcher::UnregisterHandler(int id) {
   HWND target_hwnd = HWND(0);
   std::shared_ptr<WindowState> state_to_uninstall;
+  std::shared_ptr<HandlerEntry> removed_entry;
 
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -150,31 +167,62 @@ bool WindowMessageDispatcher::UnregisterHandler(int id) {
       return false;
     }
 
-    target_hwnd = it->second.target_hwnd;
+    removed_entry = std::move(it->second);
     handlers_.erase(it);
+    removed_entry->removed.store(true, std::memory_order_release);
+    target_hwnd = removed_entry->target_hwnd;
 
     if (target_hwnd == HWND(0)) {
-      auto git = std::find(global_handler_ids_.begin(), global_handler_ids_.end(), id);
-      if (git != global_handler_ids_.end()) {
-        global_handler_ids_.erase(git);
-      }
-      global_handler_count_.store(static_cast<uint32_t>(global_handler_ids_.size()),
-                                  std::memory_order_relaxed);
+      EraseByIdSortedAscending(global_handlers_, id);
+      global_handler_count_.store(static_cast<uint32_t>(global_handlers_.size()),
+                                  std::memory_order_release);
     } else {
       auto sit = window_states_.find(target_hwnd);
       if (sit != window_states_.end()) {
-        auto& ids = sit->second->handler_ids;
-        auto id_it = std::find(ids.begin(), ids.end(), id);
-        if (id_it != ids.end()) {
-          ids.erase(id_it);
+        auto& state = *sit->second;
+        if (removed_entry->messages.empty()) {
+          EraseByIdSortedAscending(state.wildcard_handlers, id);
+          state.wildcard_count.store(static_cast<uint32_t>(state.wildcard_handlers.size()),
+                                     std::memory_order_release);
+        } else {
+          bool has_high = false;
+          for (const UINT m : removed_entry->messages) {
+            auto bit = state.by_message.find(m);
+            if (bit != state.by_message.end()) {
+              EraseByIdSortedAscending(bit->second, id);
+              if (bit->second.empty()) {
+                state.by_message.erase(bit);
+              }
+            }
+            if (m < WindowState::kMaskBits) {
+              auto rit = state.msg_refcounts.find(m);
+              if (rit != state.msg_refcounts.end() && --rit->second == 0) {
+                state.msg_refcounts.erase(rit);
+                auto& word = state.msg_mask[m >> 6];
+                word.store(word.load(std::memory_order_relaxed) & ~(uint64_t{1} << (m & 63)),
+                           std::memory_order_release);
+              }
+            } else {
+              has_high = true;
+            }
+          }
+          if (has_high && state.high_msg_refcount > 0) {
+            --state.high_msg_refcount;
+            state.high_msg_count.store(state.high_msg_refcount, std::memory_order_release);
+          }
         }
-        RebuildWindowMaskLocked(*sit->second);
-        if (ids.empty()) {
+        if (state.handler_count > 0) {
+          --state.handler_count;
+        }
+        if (state.handler_count == 0) {
           state_to_uninstall = sit->second;
         }
       }
     }
   }
+
+  // Destroy removed_entry (and any captured lambda state) outside mutex_.
+  removed_entry.reset();
 
   if (state_to_uninstall) {
     ScheduleHookUninstall(target_hwnd, state_to_uninstall);
@@ -192,59 +240,68 @@ LRESULT CALLBACK WindowMessageDispatcher::SubclassWindowProc(HWND hwnd,
   auto& dispatcher = GetInstance();
   auto* state = reinterpret_cast<WindowState*>(ref_data);
 
-  const bool has_global = dispatcher.global_handler_count_.load(std::memory_order_relaxed) > 0;
+  const bool has_global = dispatcher.global_handler_count_.load(std::memory_order_acquire) > 0;
   const bool has_window_match =
       state != nullptr &&
-      (state->wildcard_count.load(std::memory_order_relaxed) > 0 ||
-       (msg < WindowState::kMaskWords * 64 &&
-        (state->msg_mask[msg >> 6].load(std::memory_order_relaxed) &
-         (uint64_t{1} << (msg & 63))) != 0));
+      (state->wildcard_count.load(std::memory_order_acquire) > 0 ||
+       (msg < WindowState::kMaskBits
+            ? (state->msg_mask[msg >> 6].load(std::memory_order_acquire) &
+               (uint64_t{1} << (msg & 63))) != 0
+            : state->high_msg_count.load(std::memory_order_acquire) > 0));
 
   // Fast path: no global handler and no per-window handler cares about `msg`.
   if (msg != WM_NCDESTROY && !has_global && !has_window_match) {
     return DefSubclassProc(hwnd, msg, wparam, lparam);
   }
 
-  // Slow path: snapshot candidate handler IDs (already sorted descending by ID).
-  // Only the IDs are snapshotted: a handler may destroy the object another
-  // handler belongs to while this message is being dispatched, so each handler
-  // is read back under the lock immediately before it is invoked.
-  std::vector<int> ids;
+  // Slow path: snapshot matching HandlerEntry shared_ptrs in a single lock
+  // acquisition, ordered descending by ID (most recently registered first).
+  // Each entry carries an atomic `removed` tombstone so a handler unregistering
+  // another handler mid-dispatch skips it without re-acquiring mutex_.
+  std::vector<std::shared_ptr<HandlerEntry>> snapshot;
   if (has_global || has_window_match) {
     std::lock_guard<std::mutex> lock(dispatcher.mutex_);
-    if (!has_global) {
-      if (state) {
-        ids = state->handler_ids;
+    const std::vector<std::shared_ptr<HandlerEntry>>* bucket = nullptr;
+    if (state) {
+      auto bit = state->by_message.find(msg);
+      if (bit != state->by_message.end()) {
+        bucket = &bit->second;
       }
-    } else if (!state || state->handler_ids.empty()) {
-      ids = dispatcher.global_handler_ids_;
-    } else {
-      ids.reserve(state->handler_ids.size() + dispatcher.global_handler_ids_.size());
-      std::merge(state->handler_ids.begin(), state->handler_ids.end(),
-                 dispatcher.global_handler_ids_.begin(), dispatcher.global_handler_ids_.end(),
-                 std::back_inserter(ids), std::greater<int>());
+    }
+    const bool has_wildcards = state && !state->wildcard_handlers.empty();
+    const bool has_globals_locked = !dispatcher.global_handlers_.empty();
+    const size_t total = (bucket ? bucket->size() : 0) +
+                         (has_wildcards ? state->wildcard_handlers.size() : 0) +
+                         (has_globals_locked ? dispatcher.global_handlers_.size() : 0);
+    if (total > 0) {
+      snapshot.reserve(total);
+      if (bucket && !has_wildcards && !has_globals_locked) {
+        snapshot.assign(bucket->rbegin(), bucket->rend());
+      } else {
+        if (bucket) {
+          snapshot.insert(snapshot.end(), bucket->rbegin(), bucket->rend());
+        }
+        if (has_wildcards) {
+          snapshot.insert(snapshot.end(), state->wildcard_handlers.rbegin(),
+                          state->wildcard_handlers.rend());
+        }
+        if (has_globals_locked) {
+          snapshot.insert(snapshot.end(), dispatcher.global_handlers_.rbegin(),
+                          dispatcher.global_handlers_.rend());
+        }
+        std::sort(snapshot.begin(), snapshot.end(),
+                  [](const std::shared_ptr<HandlerEntry>& a,
+                     const std::shared_ptr<HandlerEntry>& b) { return a->id > b->id; });
+      }
     }
   }
 
   std::optional<LRESULT> handled_result;
-  for (const int id : ids) {
-    WindowMessageHandler handler;
-    {
-      std::lock_guard<std::mutex> lock(dispatcher.mutex_);
-      auto entry = dispatcher.handlers_.find(id);
-      if (entry == dispatcher.handlers_.end()) {
-        continue;
-      }
-      if (entry->second.target_hwnd != HWND(0) && entry->second.target_hwnd != hwnd) {
-        continue;
-      }
-      if (!MatchesMessageFilter(entry->second.messages, msg)) {
-        continue;
-      }
-      handler = entry->second.handler;
+  for (const auto& entry : snapshot) {
+    if (entry->removed.load(std::memory_order_acquire)) {
+      continue;
     }
-
-    auto result = handler(hwnd, msg, wparam, lparam);
+    auto result = entry->handler(hwnd, msg, wparam, lparam);
     if (result.has_value()) {
       handled_result = result;
       break;
@@ -253,10 +310,14 @@ LRESULT CALLBACK WindowMessageDispatcher::SubclassWindowProc(HWND hwnd,
 
   if (msg == WM_NCDESTROY) {
     RemoveWindowSubclass(hwnd, SubclassWindowProc, subclass_id);
-    std::lock_guard<std::mutex> lock(dispatcher.mutex_);
-    auto sit = dispatcher.window_states_.find(hwnd);
-    if (sit != dispatcher.window_states_.end() && sit->second.get() == state) {
-      dispatcher.window_states_.erase(sit);
+    std::shared_ptr<WindowState> doomed;
+    {
+      std::lock_guard<std::mutex> lock(dispatcher.mutex_);
+      auto sit = dispatcher.window_states_.find(hwnd);
+      if (sit != dispatcher.window_states_.end() && sit->second.get() == state) {
+        doomed = std::move(sit->second);
+        dispatcher.window_states_.erase(sit);
+      }
     }
   }
 
@@ -313,7 +374,7 @@ void WindowMessageDispatcher::ScheduleHookUninstall(HWND hwnd,
     {
       std::lock_guard<std::mutex> lock(mutex_);
       auto sit = window_states_.find(hwnd);
-      if (sit != window_states_.end() && sit->second == state && state->handler_ids.empty()) {
+      if (sit != window_states_.end() && sit->second == state && state->handler_count == 0) {
         should_remove = true;
       }
     }
@@ -328,7 +389,7 @@ void WindowMessageDispatcher::ScheduleHookUninstall(HWND hwnd,
     // after RemoveWindowSubclass has returned on the window's thread.
     std::lock_guard<std::mutex> lock(mutex_);
     auto sit = window_states_.find(hwnd);
-    if (sit != window_states_.end() && sit->second == state && state->handler_ids.empty()) {
+    if (sit != window_states_.end() && sit->second == state && state->handler_count == 0) {
       window_states_.erase(sit);
     }
   };
@@ -337,10 +398,16 @@ void WindowMessageDispatcher::ScheduleHookUninstall(HWND hwnd,
   if (thread == 0 || thread == GetCurrentThreadId()) {
     uninstall();
   } else if (!detail::PostToThread(thread, uninstall)) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto sit = window_states_.find(hwnd);
-    if (sit != window_states_.end() && sit->second == state && state->handler_ids.empty()) {
-      window_states_.erase(sit);
+    // Do NOT erase WindowState while the window is still alive: SubclassWindowProc
+    // still holds raw ref_data == state.get(). Keep `state` alive in window_states_
+    // (its bitmask and wildcard_count are zero, so the fast path does no work)
+    // until WM_NCDESTROY removes the subclass safely on the window's thread.
+    if (!IsWindow(hwnd)) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      auto sit = window_states_.find(hwnd);
+      if (sit != window_states_.end() && sit->second == state && state->handler_count == 0) {
+        window_states_.erase(sit);
+      }
     }
   }
 }

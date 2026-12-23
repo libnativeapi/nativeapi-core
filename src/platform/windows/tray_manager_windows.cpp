@@ -1,10 +1,16 @@
 #include <memory>
 #include <mutex>
+#include <vector>
 
 #include "../../tray_icon.h"
 #include "../../tray_manager.h"
 
 namespace nativeapi {
+
+namespace detail {
+std::shared_ptr<TrayIcon> FindWindowsTrayIcon(TrayIconId id);
+std::vector<std::shared_ptr<TrayIcon>> GetAllWindowsTrayIcons();
+}  // namespace detail
 
 // Define the Impl class for Windows (empty for now, as Windows doesn't need
 // platform-specific data)
@@ -18,13 +24,6 @@ TrayManager::TrayManager() : pimpl_(std::make_unique<Impl>()), next_tray_id_(1) 
 
 TrayManager::~TrayManager() {
   std::lock_guard<std::mutex> lock(mutex_);
-  // Clean up all managed tray icons
-  for (auto& pair : trays_) {
-    auto tray = pair.second;
-    if (tray) {
-      // The TrayIcon destructor will handle cleanup of the tray icon
-    }
-  }
   trays_.clear();
 }
 
@@ -33,23 +32,11 @@ bool TrayManager::IsSupported() {
 }
 
 std::shared_ptr<TrayIcon> TrayManager::Get(TrayIconId id) {
-  std::lock_guard<std::mutex> lock(mutex_);
-
-  auto it = trays_.find(id);
-  if (it != trays_.end()) {
-    return it->second;
-  }
-  return nullptr;
+  return detail::FindWindowsTrayIcon(id);
 }
 
 std::vector<std::shared_ptr<TrayIcon>> TrayManager::GetAll() {
-  std::lock_guard<std::mutex> lock(mutex_);
-
-  std::vector<std::shared_ptr<TrayIcon>> trays;
-  for (const auto& pair : trays_) {
-    trays.push_back(pair.second);
-  }
-  return trays;
+  return detail::GetAllWindowsTrayIcons();
 }
 
 }  // namespace nativeapi

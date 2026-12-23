@@ -185,6 +185,34 @@ Color CanvasView::SampleGradientColor(const std::vector<GradientStop>& stops, do
   return stops.back().color;
 }
 
+void CanvasView::BuildPremultipliedGradientLut(const std::vector<GradientStop>& stops,
+                                               double opacity,
+                                               bool bgra_order,
+                                               uint32_t* out_lut) {
+  if (!out_lut) {
+    return;
+  }
+  const double op = std::clamp(SanitizeDouble(opacity, 1.0), 0.0, 1.0);
+  const double inv_last = 1.0 / static_cast<double>(kGradientLutSize - 1);
+  for (size_t i = 0; i < kGradientLutSize; ++i) {
+    const Color c = SampleGradientColor(stops, static_cast<double>(i) * inv_last);
+    const uint32_t eff_a = static_cast<uint32_t>(
+        std::clamp(std::lround(static_cast<double>(c.a) * op), 0L, 255L));
+    const uint32_t pr = (static_cast<uint32_t>(c.r) * eff_a + 127u) / 255u;
+    const uint32_t pg = (static_cast<uint32_t>(c.g) * eff_a + 127u) / 255u;
+    const uint32_t pb = (static_cast<uint32_t>(c.b) * eff_a + 127u) / 255u;
+    if (bgra_order) {
+      // Little-endian BGRA / Cairo ARGB32 / GDI+ PARGB / WinUI WriteableBitmap:
+      // byte[0]=B, byte[1]=G, byte[2]=R, byte[3]=A.
+      out_lut[i] = (eff_a << 24) | (pr << 16) | (pg << 8) | pb;
+    } else {
+      // RGBA byte order (e.g. CoreGraphics premultiplied-last big-endian 32-bit):
+      // byte[0]=R, byte[1]=G, byte[2]=B, byte[3]=A.
+      out_lut[i] = (eff_a << 24) | (pb << 16) | (pg << 8) | pr;
+    }
+  }
+}
+
 double CanvasView::AngularFraction(double dx, double dy, double start_deg, double end_deg) {
   const double span = end_deg - start_deg;
   if (std::fabs(span) <= 1e-9) {
@@ -205,7 +233,7 @@ double CanvasView::AngularFraction(double dx, double dy, double start_deg, doubl
 }
 
 double CanvasView::RadialFraction(double dx, double dy, double start_radius, double end_radius) {
-  const double dist = std::hypot(dx, dy);
+  const double dist = std::sqrt(dx * dx + dy * dy);
   const double span = end_radius - start_radius;
   if (std::fabs(span) <= 1e-9) {
     return dist >= end_radius ? 1.0 : 0.0;

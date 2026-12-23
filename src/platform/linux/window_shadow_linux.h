@@ -1,8 +1,12 @@
 #pragma once
 
 #include "gtk_compat_linux.h"
+#include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "../window_shadow_blur.h"
 
@@ -208,17 +212,171 @@ struct State {
   bool decided = false;
   gulong decide_on_map = 0;
   guint decide_timeout = 0;
+  struct AsyncRenderBridge {
+    struct PendingRequest {
+      uint64_t generation = 0;
+      int width = 0;
+      int height = 0;
+      int surface_w = 0;
+      int surface_h = 0;
+      WindowShape polygon;
+      WindowShadow options;
+    };
+
+    std::mutex mutex;
+    uint64_t generation = 0;
+    bool alive = true;
+    bool worker_running = false;
+    bool has_pending = false;
+    PendingRequest pending;
+    GtkWidget* widget = nullptr;
+    State* state = nullptr;
+  };
   bool dirty = true;
   int width = 0, height = 0;
+  int image_w = 0, image_h = 0;
+  int pending_width = -1, pending_height = -1;
   WindowShape polygon;
   cairo_surface_t* image = nullptr;
+  std::shared_ptr<AsyncRenderBridge> async_bridge = std::make_shared<AsyncRenderBridge>();
   ~State() {
+    if (async_bridge) {
+      std::lock_guard<std::mutex> lock(async_bridge->mutex);
+      async_bridge->alive = false;
+      async_bridge->has_pending = false;
+      async_bridge->widget = nullptr;
+      async_bridge->state = nullptr;
+    }
     if (decide_timeout)
       g_source_remove(decide_timeout);
     if (image)
       cairo_surface_destroy(image);
   }
 };
+
+struct AsyncShadowResult {
+  std::shared_ptr<State::AsyncRenderBridge> bridge;
+  uint64_t generation = 0;
+  int content_width = 0;
+  int content_height = 0;
+  int surface_w = 0;
+  int surface_h = 0;
+  std::vector<uint32_t> pixels;
+};
+
+inline void DestroyAsyncShadowResult(gpointer user_data) {
+  delete static_cast<AsyncShadowResult*>(user_data);
+}
+
+inline gboolean ApplyAsyncShadowResult(gpointer user_data) {
+  auto* res = static_cast<AsyncShadowResult*>(user_data);
+  if (!res || !res->bridge) {
+    return G_SOURCE_REMOVE;
+  }
+  GtkWidget* widget = nullptr;
+  State* state = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(res->bridge->mutex);
+    if (!res->bridge->alive || res->generation != res->bridge->generation ||
+        !res->bridge->state || !res->bridge->widget) {
+      return G_SOURCE_REMOVE;
+    }
+    widget = res->bridge->widget;
+    state = res->bridge->state;
+  }
+  if (!GTK_IS_WIDGET(widget) ||
+      res->pixels.size() != static_cast<size_t>(res->surface_w) * res->surface_h) {
+    return G_SOURCE_REMOVE;
+  }
+  cairo_surface_t* next =
+      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, res->surface_w, res->surface_h);
+  if (!next || cairo_surface_status(next) != CAIRO_STATUS_SUCCESS) {
+    if (next) cairo_surface_destroy(next);
+    return G_SOURCE_REMOVE;
+  }
+  cairo_surface_flush(next);
+  std::memcpy(cairo_image_surface_get_data(next), res->pixels.data(),
+              res->pixels.size() * sizeof(uint32_t));
+  cairo_surface_mark_dirty(next);
+  if (state->image) {
+    cairo_surface_destroy(state->image);
+  }
+  state->image = next;
+  state->width = res->content_width;
+  state->height = res->content_height;
+  state->image_w = res->surface_w;
+  state->image_h = res->surface_h;
+  gtk_widget_queue_draw(widget);
+  return G_SOURCE_REMOVE;
+}
+
+inline void ScheduleAsyncShadowRender(GtkWidget* widget,
+                                      State* state,
+                                      int width,
+                                      int height,
+                                      int w,
+                                      int h,
+                                      const WindowShadow& options) {
+  if (!state || !state->async_bridge) {
+    return;
+  }
+  WindowShape polygon_copy;
+  for (size_t i = 0; i < state->polygon.GetPointCount(); ++i) {
+    polygon_copy.AddPoint(state->polygon.GetPointAt(i));
+  }
+  state->dirty = false;
+  state->pending_width = width;
+  state->pending_height = height;
+
+  bool spawn_worker = false;
+  auto bridge = state->async_bridge;
+  {
+    std::lock_guard<std::mutex> lock(bridge->mutex);
+    if (!bridge->alive) {
+      return;
+    }
+    bridge->widget = widget;
+    bridge->state = state;
+    const uint64_t gen = ++bridge->generation;
+    bridge->pending = State::AsyncRenderBridge::PendingRequest{
+        gen, width, height, w, h, std::move(polygon_copy), options};
+    bridge->has_pending = true;
+    if (!bridge->worker_running) {
+      bridge->worker_running = true;
+      spawn_worker = true;
+    }
+  }
+  if (!spawn_worker) {
+    return;
+  }
+  std::thread([bridge = std::move(bridge)]() mutable {
+    for (;;) {
+      State::AsyncRenderBridge::PendingRequest req;
+      {
+        std::lock_guard<std::mutex> lock(bridge->mutex);
+        if (!bridge->alive || !bridge->has_pending) {
+          bridge->worker_running = false;
+          return;
+        }
+        req = std::move(bridge->pending);
+        bridge->has_pending = false;
+      }
+      auto pixels = window_shadow::Render(req.width, req.height, req.polygon, req.options);
+      bool deliver = false;
+      {
+        std::lock_guard<std::mutex> lock(bridge->mutex);
+        deliver = bridge->alive && req.generation == bridge->generation;
+      }
+      if (deliver) {
+        auto* result = new AsyncShadowResult{
+            bridge, req.generation, req.width, req.height, req.surface_w, req.surface_h,
+            std::move(pixels)};
+        g_idle_add_full(G_PRIORITY_HIGH_IDLE, ApplyAsyncShadowResult, result,
+                        DestroyAsyncShadowResult);
+      }
+    }
+  }).detach();
+}
 inline void Decide(GtkWidget* widget, State* state);
 inline State* Get(GtkWidget* widget) {
   return widget ? static_cast<State*>(g_object_get_data(G_OBJECT(widget), kState)) : nullptr;
@@ -297,26 +455,44 @@ inline gboolean Paint(GtkWidget* widget, cairo_t* cr, gpointer data, bool inside
   const int w = width + kMargin * 2, h = height + kMargin * 2;
   if (w <= 0 || h <= 0 || static_cast<int64_t>(w) * h > 16000000)
     return FALSE;
-  if (state->dirty || width != state->width || height != state->height) {
+  if (!state->image) {
+    // First paint: compute synchronously so initial window presentation has no
+    // missing-shadow frame; subsequent resizes/dirty redraws offload off UI thread.
     state->dirty = false;
     state->width = width;
     state->height = height;
-    if (state->image)
-      cairo_surface_destroy(state->image);
+    state->pending_width = width;
+    state->pending_height = height;
     state->image = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
-    if (cairo_surface_status(state->image) != CAIRO_STATUS_SUCCESS) {
-      cairo_surface_destroy(state->image);
-      state->image = nullptr;
+    if (!state->image || cairo_surface_status(state->image) != CAIRO_STATUS_SUCCESS) {
+      if (state->image) {
+        cairo_surface_destroy(state->image);
+        state->image = nullptr;
+      }
       state->dirty = true;
       return FALSE;
     }
     auto pixels = window_shadow::Render(width, height, state->polygon, options);
-    cairo_surface_flush(state->image);
-    if (pixels.size() != static_cast<size_t>(w) * h)
+    if (pixels.size() != static_cast<size_t>(w) * h) {
+      cairo_surface_destroy(state->image);
+      state->image = nullptr;
       return FALSE;
-    std::copy(pixels.begin(), pixels.end(),
-              reinterpret_cast<uint32_t*>(cairo_image_surface_get_data(state->image)));
+    }
+    cairo_surface_flush(state->image);
+    std::memcpy(cairo_image_surface_get_data(state->image), pixels.data(),
+                pixels.size() * sizeof(uint32_t));
     cairo_surface_mark_dirty(state->image);
+    state->image_w = w;
+    state->image_h = h;
+  } else {
+    const bool size_mismatch = (width != state->width || height != state->height);
+    if (state->dirty || (size_mismatch && (width != state->pending_width ||
+                                           height != state->pending_height))) {
+      ScheduleAsyncShadowRender(widget, state, width, height, w, h, options);
+    }
+  }
+  if (!state->image || state->image_w <= 0 || state->image_h <= 0) {
+    return FALSE;
   }
   cairo_save(cr);
   // GTK invokes this after content painting. Only draw outside the content path,
@@ -330,7 +506,14 @@ inline gboolean Paint(GtkWidget* widget, cairo_t* cr, gpointer data, bool inside
     Path(cr, state, width, height);
   cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
   cairo_clip(cr);
-  cairo_set_source_surface(cr, state->image, -kMargin, -kMargin);
+  if (state->image_w != w || state->image_h != h) {
+    cairo_translate(cr, -kMargin, -kMargin);
+    cairo_scale(cr, static_cast<double>(w) / static_cast<double>(state->image_w),
+                static_cast<double>(h) / static_cast<double>(state->image_h));
+    cairo_set_source_surface(cr, state->image, 0.0, 0.0);
+  } else {
+    cairo_set_source_surface(cr, state->image, -kMargin, -kMargin);
+  }
   cairo_paint(cr);
   cairo_restore(cr);
   return FALSE;

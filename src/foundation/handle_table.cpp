@@ -9,8 +9,12 @@ HandleTable& HandleTable::GetInstance() {
 
 HandleValue HandleTable::InsertErased(std::shared_ptr<void> object, const TypeTags& type_tags,
                                       uint8_t depth) {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::shared_mutex> lock(mutex_);
+  return InsertErasedLocked(std::move(object), type_tags, depth);
+}
 
+HandleValue HandleTable::InsertErasedLocked(std::shared_ptr<void> object, const TypeTags& type_tags,
+                                            uint8_t depth) {
   uint32_t slot_index;
   if (!free_slots_.empty()) {
     slot_index = free_slots_.back();
@@ -49,7 +53,7 @@ const HandleTable::Slot* HandleTable::FindLiveSlotLocked(HandleValue handle) con
 }
 
 std::shared_ptr<void> HandleTable::ResolveErased(HandleValue handle, uint32_t type_tag) const {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::shared_lock<std::shared_mutex> lock(mutex_);
 
   const Slot* slot = FindLiveSlotLocked(handle);
   if (!slot) {
@@ -71,7 +75,7 @@ bool HandleTable::Release(HandleValue handle) {
   std::shared_ptr<void> doomed;
 
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock<std::shared_mutex> lock(mutex_);
 
     if (!FindLiveSlotLocked(handle)) {
       return false;
@@ -99,33 +103,31 @@ bool HandleTable::Release(HandleValue handle) {
 }
 
 bool HandleTable::Contains(HandleValue handle) const {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::shared_lock<std::shared_mutex> lock(mutex_);
   return FindLiveSlotLocked(handle) != nullptr;
 }
 
 HandleValue HandleTable::Retain(HandleValue handle) {
-  std::shared_ptr<void> object;
-  TypeTags tags{};
-  uint8_t depth = 0;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const Slot* slot = FindLiveSlotLocked(handle);
-    if (!slot) return kInvalidHandle;
-    object = slot->object;
-    tags = slot->type_tags;
-    depth = slot->depth;
+  std::unique_lock<std::shared_mutex> lock(mutex_);
+  const Slot* slot = FindLiveSlotLocked(handle);
+  if (!slot) {
+    return kInvalidHandle;
   }
-  return InsertErased(std::move(object), tags, depth);
+  // Copy before mutating slots_, as emplace_back() may reallocate slots_.
+  std::shared_ptr<void> object = slot->object;
+  const TypeTags tags = slot->type_tags;
+  const uint8_t depth = slot->depth;
+  return InsertErasedLocked(std::move(object), tags, depth);
 }
 
 uint32_t HandleTable::GetTypeTag(HandleValue handle) const {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::shared_lock<std::shared_mutex> lock(mutex_);
   const Slot* slot = FindLiveSlotLocked(handle);
   return slot ? slot->type_tag() : 0u;
 }
 
 size_t HandleTable::LiveCount() const {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::shared_lock<std::shared_mutex> lock(mutex_);
   return slots_.size() - free_slots_.size();
 }
 

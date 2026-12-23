@@ -30,12 +30,24 @@ native_display_list_t native_display_manager_get_all(void) {
     if (items.empty()) {
       return list;
     }
-    list.displays = new (std::nothrow) native_display_t[items.size()];
+    list.displays = new (std::nothrow) native_display_t[items.size()]();
     if (!list.displays) {
       return list;
     }
-    for (size_t i = 0; i < items.size(); ++i) {
-      list.displays[i] = nativeapi::HandleTable::GetInstance().Insert(items[i]);
+    size_t inserted = 0;
+    try {
+      for (size_t i = 0; i < items.size(); ++i) {
+        list.displays[i] = nativeapi::HandleTable::GetInstance().Insert(items[i]);
+        ++inserted;
+      }
+    } catch (...) {
+      for (size_t i = 0; i < inserted; ++i) {
+        nativeapi::HandleTable::GetInstance().Release(list.displays[i]);
+      }
+      delete[] list.displays;
+      list.displays = nullptr;
+      list.count = 0;
+      throw;
     }
     list.count = static_cast<long>(items.size());
     return list;
@@ -87,11 +99,14 @@ native_listener_id_t native_display_manager_add_listener(native_display_event_ca
         [callback, holder](const nativeapi::DisplayEvent& event) {
           if (holder->revoked()) return;
           native_display_event_t c_event = {};
+          struct EventGuard {
+            native_display_event_t* value;
+            ~EventGuard() { free_c_display_event(value); }
+          } guard{&c_event};
           if (!to_c_display_event(event, &c_event)) {
             return;
           }
           callback(&c_event, holder->get());
-          free_c_display_event(&c_event);
         }));
   } catch (...) {
     return 0;

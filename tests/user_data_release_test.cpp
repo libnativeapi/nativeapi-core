@@ -13,6 +13,8 @@
 
 #include "../src/capi/shortcut_c.h"
 #include "../src/capi/shortcut_manager_c.h"
+#include "../src/capi/string_utils_c.h"
+#include "../src/capi/user_data.h"
 #include "../src/capi/window_manager_c.h"
 #include "../src/foundation/dispatcher.h"
 
@@ -159,6 +161,66 @@ void TestRegistration() {
   Check(Released(data) == 1, "unregistered callback not released");
 }
 
+// Regression test for C3: revoking user_data after ~UserData() has posted its
+// release lambda to the main thread, but before the main thread drains it
+// (Flutter hot-restart TOCTOU), must never invoke the revoked release callback.
+void TestRevokeBetweenDestructorAndDrain() {
+  void* data = Token(11);
+  {
+    auto ud = nativeapi::capi::UserData::Make(data, Release);
+    Check(!ud->revoked(), "fresh user_data is not revoked");
+  }
+  // ~UserData() already ran and queued its main-thread release lambda.
+  Check(Released(data) == 0, "release must not run inline before Drain");
+  native_user_data_revoke(data);
+  Check(nativeapi::capi::RevokedUserData::IsRevoked(data), "revoked token is recorded");
+  Drain();
+  Check(Released(data) == 0, "revoked user_data must not invoke release on Drain");
+  Check(!nativeapi::capi::RevokedUserData::IsRevoked(data),
+        "queued lambda cleared revoked entry via Take");
+
+  // Revoking before ~UserData() must also skip posting and release.
+  void* pre_revoked = Token(12);
+  {
+    auto ud = nativeapi::capi::UserData::Make(pre_revoked, Release);
+    native_user_data_revoke(pre_revoked);
+    Check(ud->revoked(), "user_data observes revocation");
+  }
+  Drain();
+  Check(Released(pre_revoked) == 0, "pre-revoked user_data must not invoke release");
+  Check(!nativeapi::capi::RevokedUserData::IsRevoked(pre_revoked),
+        "pre-revoked entry was consumed by ~UserData");
+}
+
+// Regression test for C16: empty strings in string lists and maps must stay
+// non-null "" rather than collapsing to NULL.
+void TestStringListAndMapPreserveEmptyStrings() {
+  auto list = to_c_string_list({"a", "", "b", ""});
+  Check(list.count == 4 && list.items != nullptr, "string list preserves element count");
+  if (list.count == 4 && list.items != nullptr) {
+    Check(list.items[0] != nullptr && std::string(list.items[0]) == "a", "list[0] == a");
+    Check(list.items[1] != nullptr && std::string(list.items[1]).empty(),
+          "list[1] preserves non-null empty string");
+    Check(list.items[2] != nullptr && std::string(list.items[2]) == "b", "list[2] == b");
+    Check(list.items[3] != nullptr && std::string(list.items[3]).empty(),
+          "list[3] preserves non-null empty string");
+  }
+  native_string_list_free(&list);
+
+  auto map = to_c_string_map({{"", "v"}, {"k", ""}});
+  Check(map.count == 2 && map.keys != nullptr && map.values != nullptr,
+        "string map preserves entry count");
+  if (map.count == 2 && map.keys != nullptr && map.values != nullptr) {
+    Check(map.keys[0] != nullptr && std::string(map.keys[0]).empty(),
+          "map empty key is non-null");
+    Check(map.values[0] != nullptr && std::string(map.values[0]) == "v", "map[0] value == v");
+    Check(map.keys[1] != nullptr && std::string(map.keys[1]) == "k", "map[1] key == k");
+    Check(map.values[1] != nullptr && std::string(map.values[1]).empty(),
+          "map empty value is non-null");
+  }
+  native_string_map_free(&map);
+}
+
 }  // namespace
 
 int main() {
@@ -176,6 +238,8 @@ int main() {
   TestHookSlot();
   TestOptionsStruct();
   TestRegistration();
+  TestRevokeBetweenDestructorAndDrain();
+  TestStringListAndMapPreserveEmptyStrings();
 
   if (g_failures > 0) {
     std::cerr << g_failures << " check(s) failed" << std::endl;

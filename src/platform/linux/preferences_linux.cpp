@@ -21,7 +21,7 @@ class Preferences::Impl {
       const char* home = getenv("HOME");
       if (!home) {
         struct passwd* pw = getpwuid(getuid());
-        home = pw->pw_dir;
+        home = (pw && pw->pw_dir) ? pw->pw_dir : "/tmp";
       }
       config_dir = std::string(home) + "/.config";
     }
@@ -37,10 +37,15 @@ class Preferences::Impl {
     LoadFromFile();
   }
 
-  ~Impl() { SaveToFile(); }
+  ~Impl() {
+    if (dirty_) {
+      SaveToFile();
+    }
+  }
 
   bool Set(const std::string& key, const std::string& value) {
     data_[key] = value;
+    dirty_ = true;
     return SaveToFile();
   }
 
@@ -53,6 +58,7 @@ class Preferences::Impl {
     auto it = data_.find(key);
     if (it != data_.end()) {
       data_.erase(it);
+      dirty_ = true;
       return SaveToFile();
     }
     return false;
@@ -60,6 +66,7 @@ class Preferences::Impl {
 
   bool Clear() {
     data_.clear();
+    dirty_ = true;
     return SaveToFile();
   }
 
@@ -83,6 +90,39 @@ class Preferences::Impl {
   const std::string& GetScope() const { return scope_; }
 
  private:
+  static std::string UnescapeNewlines(const std::string& raw) {
+    if (raw.find("\\n") == std::string::npos) {
+      return raw;
+    }
+    std::string out;
+    out.reserve(raw.size());
+    for (size_t i = 0; i < raw.size(); ++i) {
+      if (raw[i] == '\\' && i + 1 < raw.size() && raw[i + 1] == 'n') {
+        out.push_back('\n');
+        ++i;
+      } else {
+        out.push_back(raw[i]);
+      }
+    }
+    return out;
+  }
+
+  static void WriteEscaped(std::ostream& out, const std::string& value) {
+    size_t start = 0;
+    while (start < value.size()) {
+      size_t nl = value.find('\n', start);
+      if (nl == std::string::npos) {
+        out.write(value.data() + start, static_cast<std::streamsize>(value.size() - start));
+        break;
+      }
+      if (nl > start) {
+        out.write(value.data() + start, static_cast<std::streamsize>(nl - start));
+      }
+      out.write("\\n", 2);
+      start = nl + 1;
+    }
+  }
+
   bool LoadFromFile() {
     std::ifstream file(config_file_);
     if (!file.is_open()) {
@@ -100,16 +140,8 @@ class Preferences::Impl {
       size_t pos = line.find('=');
       if (pos != std::string::npos) {
         std::string key = line.substr(0, pos);
-        std::string value = line.substr(pos + 1);
-
-        // Unescape newlines
-        size_t escape_pos = 0;
-        while ((escape_pos = value.find("\\n", escape_pos)) != std::string::npos) {
-          value.replace(escape_pos, 2, "\n");
-          escape_pos += 1;
-        }
-
-        data_[key] = value;
+        std::string value = UnescapeNewlines(line.substr(pos + 1));
+        data_[std::move(key)] = std::move(value);
       }
     }
 
@@ -125,28 +157,25 @@ class Preferences::Impl {
       return false;
     }
 
-    file << "# NativeAPI Preferences - " << scope_ << std::endl;
+    file << "# NativeAPI Preferences - " << scope_ << '\n';
 
     for (const auto& pair : data_) {
-      std::string value = pair.second;
-
-      // Escape newlines
-      size_t pos = 0;
-      while ((pos = value.find('\n', pos)) != std::string::npos) {
-        value.replace(pos, 1, "\\n");
-        pos += 2;
-      }
-
-      file << pair.first << "=" << value << std::endl;
+      file << pair.first << '=';
+      WriteEscaped(file, pair.second);
+      file << '\n';
     }
 
     file.close();
+    if (file.good()) {
+      dirty_ = false;
+    }
     return true;
   }
 
   std::string scope_;
   std::string config_file_;
   mutable std::map<std::string, std::string> data_;
+  mutable bool dirty_ = false;
 };
 
 // Constructor implementations

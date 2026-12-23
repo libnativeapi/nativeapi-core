@@ -104,11 +104,14 @@ native_listener_id_t native_keyboard_monitor_add_listener(native_keyboard_monito
         [callback, holder](const nativeapi::KeyboardEvent& event) {
           if (holder->revoked()) return;
           native_keyboard_event_t c_event = {};
+          struct EventGuard {
+            native_keyboard_event_t* value;
+            ~EventGuard() { free_c_keyboard_event(value); }
+          } guard{&c_event};
           if (!to_c_keyboard_event(event, &c_event)) {
             return;
           }
           callback(&c_event, holder->get());
-          free_c_keyboard_event(&c_event);
         }));
   } catch (...) {
     return 0;

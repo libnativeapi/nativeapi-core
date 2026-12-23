@@ -146,11 +146,14 @@ native_listener_id_t native_window_drag_session_add_listener(native_window_drag_
         [callback, holder](const nativeapi::WindowDragEvent& event) {
           if (holder->revoked()) return;
           native_window_drag_event_t c_event = {};
+          struct EventGuard {
+            native_window_drag_event_t* value;
+            ~EventGuard() { free_c_window_drag_event(value); }
+          } guard{&c_event};
           if (!to_c_window_drag_event(event, &c_event)) {
             return;
           }
           callback(&c_event, holder->get());
-          free_c_window_drag_event(&c_event);
         }));
   } catch (...) {
     return 0;

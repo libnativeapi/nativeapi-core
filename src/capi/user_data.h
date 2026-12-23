@@ -3,6 +3,8 @@
 // C++ only. Ownership of the user_data a binding passes with a callback; the
 // generated glue wraps every C callback with one of these.
 
+#include <atomic>
+#include <cstddef>
 #include <memory>
 #include <mutex>
 #include <unordered_set>
@@ -27,11 +29,16 @@ class RevokedUserData {
     if (!data) return;
     auto& self = Get();
     std::lock_guard<std::mutex> lock(self.mutex_);
-    self.values_.insert(data);
+    if (self.values_.insert(data).second) {
+      self.count_.fetch_add(1, std::memory_order_release);
+    }
   }
   static bool IsRevoked(void* data) {
     if (!data) return false;
     auto& self = Get();
+    if (self.count_.load(std::memory_order_acquire) == 0) {
+      return false;
+    }
     std::lock_guard<std::mutex> lock(self.mutex_);
     return self.values_.count(data) != 0;
   }
@@ -39,8 +46,15 @@ class RevokedUserData {
   static bool Take(void* data) {
     if (!data) return false;
     auto& self = Get();
+    if (self.count_.load(std::memory_order_acquire) == 0) {
+      return false;
+    }
     std::lock_guard<std::mutex> lock(self.mutex_);
-    return self.values_.erase(data) != 0;
+    if (self.values_.erase(data) != 0) {
+      self.count_.fetch_sub(1, std::memory_order_release);
+      return true;
+    }
+    return false;
   }
 
  private:
@@ -49,6 +63,7 @@ class RevokedUserData {
     static auto* instance = new RevokedUserData();
     return *instance;
   }
+  std::atomic<size_t> count_{0};
   std::mutex mutex_;
   std::unordered_set<void*> values_;
 };
@@ -74,9 +89,15 @@ class RevokedUserData {
  * and the glue checks revoked() before every call of its callback.
  */
 class UserData {
+ private:
+  struct Passkey {};
+
  public:
+  UserData(Passkey, void* data, native_release_user_data_t release)
+      : data_(data), release_(release) {}
+
   static std::shared_ptr<UserData> Make(void* data, native_release_user_data_t release) {
-    return std::shared_ptr<UserData>(new UserData(data, release));
+    return std::make_shared<UserData>(Passkey{}, data, release);
   }
 
   UserData(const UserData&) = delete;
@@ -88,9 +109,19 @@ class UserData {
     }
     auto release = release_;
     auto* data = data_;
-    const bool posted = RunOnMainThread([release, data]() { release(data); });
-    if (!posted && !IsMainThreadDispatchSupported()) {
+    // Re-check RevokedUserData::Take(data) right before invoking release so a
+    // runtime teardown / hot restart that revokes data between ~UserData() and
+    // main-thread execution cannot call into a destroyed trampoline.
+    const bool posted = RunOnMainThread([release, data]() {
+      if (RevokedUserData::Take(data)) {
+        return;
+      }
       release(data);
+    });
+    if (!posted && !IsMainThreadDispatchSupported()) {
+      if (!RevokedUserData::Take(data)) {
+        release(data);
+      }
     }
   }
 
@@ -99,8 +130,6 @@ class UserData {
   bool revoked() const { return RevokedUserData::IsRevoked(data_); }
 
  private:
-  UserData(void* data, native_release_user_data_t release) : data_(data), release_(release) {}
-
   void* data_;
   native_release_user_data_t release_;
 };

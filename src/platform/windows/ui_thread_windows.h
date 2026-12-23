@@ -36,6 +36,12 @@ namespace nativeapi::detail {
 DWORD FindUiThreadId();
 
 /**
+ * @brief Clears any negative/low-rank probe cooldown so the next FindUiThreadId()
+ * immediately sees newly created NativeAPI windows.
+ */
+void InvalidateUiThreadCache();
+
+/**
  * @brief Queue @p task to run on @p thread_id.
  *
  * Always asynchronous, and safe to call from @p thread_id itself. The thread

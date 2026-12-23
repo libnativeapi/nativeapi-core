@@ -5,6 +5,7 @@
 #include "../../clipboard_impl.h"
 #include "../../foundation/log.h"
 #include "drag_drop_utils_macos.h"
+#include "image_macos.h"
 #include "string_utils_macos.h"
 
 namespace nativeapi {
@@ -48,10 +49,8 @@ bool ReadBoardData(NSPasteboard* board, unsigned mask, ClipboardData& data) {
   }
   if ((mask & clipboard_internal::FormatBit(ClipboardReadFormat::Image)) && BoardHasImage(board)) {
     NSImage* image = [[NSImage alloc] initWithPasteboard:board];
-    NSBitmapImageRep* rep = [NSBitmapImageRep imageRepWithData:[image TIFFRepresentation]];
-    NSData* png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-    if (png)
-      data.image = Image::FromBase64(ToStdString([png base64EncodedStringWithOptions:0]));
+    if (image)
+      data.image = CreateImageFromNSImage(image, "PNG");
     if (!data.image)
       ok = false;
     ReleaseIfManual(image);
@@ -84,13 +83,11 @@ bool WriteBoardData(NSPasteboard* board, const ClipboardData& data) {
         if (data.rtf)
           ok = [item setString:ToNSString(*data.rtf) forType:NSPasteboardTypeRTF] && ok;
         if (data.image) {
-          auto bytes = clipboard_internal::DecodeBase64(data.image->ToBase64());
-          if (bytes.empty())
+          NSData* png = EncodeImageToPngData(*data.image);
+          if (!png || png.length == 0)
             ok = false;
           else
-            ok = [item setData:[NSData dataWithBytes:bytes.data() length:bytes.size()]
-                       forType:NSPasteboardTypePNG] &&
-                 ok;
+            ok = [item setData:png forType:NSPasteboardTypePNG] && ok;
         }
         if (ok)
           [items addObject:item];
@@ -235,10 +232,8 @@ void Clipboard::Impl::Read(unsigned mask, std::function<void(bool, ClipboardData
         }
         if ((mask & Bit(ClipboardReadFormat::Image)) && BoardHasImage(board)) {
           NSImage* image = [[NSImage alloc] initWithPasteboard:board];
-          NSBitmapImageRep* rep = [NSBitmapImageRep imageRepWithData:[image TIFFRepresentation]];
-          NSData* png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-          if (png)
-            data.image = Image::FromBase64(ToStdString([png base64EncodedStringWithOptions:0]));
+          if (image)
+            data.image = CreateImageFromNSImage(image, "PNG");
           if (!data.image)
             ok = false;
           ReleaseIfManual(image);
@@ -280,13 +275,11 @@ bool Clipboard::Impl::Write(const ClipboardData& data) {
         if (data.rtf)
           ok = [item setString:ToNSString(*data.rtf) forType:NSPasteboardTypeRTF] && ok;
         if (data.image) {
-          auto bytes = clipboard_internal::DecodeBase64(data.image->ToBase64());
-          if (bytes.empty())
+          NSData* png = EncodeImageToPngData(*data.image);
+          if (!png || png.length == 0)
             ok = false;
           else
-            ok = [item setData:[NSData dataWithBytes:bytes.data() length:bytes.size()]
-                       forType:NSPasteboardTypePNG] &&
-                 ok;
+            ok = [item setData:png forType:NSPasteboardTypePNG] && ok;
         }
         if (ok)
           [items addObject:item];

@@ -66,20 +66,25 @@ void native_clipboard_read(native_clipboard_read_callback_t callback, void* call
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, nativeapi::ClipboardData arg1) {
         if (holder->revoked()) return;
-        struct Payload {
-          bool arg0{};
-          native_clipboard_data_t arg1{};
-        };
-        auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
-          native_clipboard_data_free(&value->arg1);
-          delete value;
-        });
-        payload->arg0 = arg0;
-        payload->arg1 = to_c_clipboard_data(arg1);
-        auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
-        auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
-        auto delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-        callback(payload->arg0, &payload->arg1, delivery, holder->get());
+        native_event_delivery_t delivery = 0;
+        try {
+          struct Payload {
+            bool arg0{};
+            native_clipboard_data_t arg1{};
+          };
+          auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
+            native_clipboard_data_free(&value->arg1);
+            delete value;
+          });
+          payload->arg0 = arg0;
+          payload->arg1 = to_c_clipboard_data(arg1);
+          auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
+          auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
+          delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
+          callback(payload->arg0, &payload->arg1, delivery, holder->get());
+        } catch (...) {
+          if (delivery) native_event_delivery_complete(delivery, false);
+        }
       };
     }
     nativeapi::Clipboard::GetInstance().Read(callback_cpp);
@@ -100,21 +105,26 @@ void native_clipboard_read_text(native_clipboard_read_text_callback_t callback, 
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::optional<std::string> arg1) {
         if (holder->revoked()) return;
-        struct Payload {
-          bool arg0{};
-          char* arg1{};
-        };
-        auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
-          free_c_str(value->arg1);
-          value->arg1 = nullptr;
-          delete value;
-        });
-        payload->arg0 = arg0;
-        payload->arg1 = arg1 ? (arg1->empty() ? new char[1]{0} : to_c_str(*arg1)) : nullptr;
-        auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
-        auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
-        auto delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-        callback(payload->arg0, payload->arg1, delivery, holder->get());
+        native_event_delivery_t delivery = 0;
+        try {
+          struct Payload {
+            bool arg0{};
+            char* arg1{};
+          };
+          auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
+            free_c_str(value->arg1);
+            value->arg1 = nullptr;
+            delete value;
+          });
+          payload->arg0 = arg0;
+          payload->arg1 = arg1 ? (arg1->empty() ? new char[1]{0} : to_c_str(*arg1)) : nullptr;
+          auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
+          auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
+          delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
+          callback(payload->arg0, payload->arg1, delivery, holder->get());
+        } catch (...) {
+          if (delivery) native_event_delivery_complete(delivery, false);
+        }
       };
     }
     nativeapi::Clipboard::GetInstance().ReadText(callback_cpp);
@@ -135,21 +145,26 @@ void native_clipboard_read_html(native_clipboard_read_html_callback_t callback, 
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::optional<std::string> arg1) {
         if (holder->revoked()) return;
-        struct Payload {
-          bool arg0{};
-          char* arg1{};
-        };
-        auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
-          free_c_str(value->arg1);
-          value->arg1 = nullptr;
-          delete value;
-        });
-        payload->arg0 = arg0;
-        payload->arg1 = arg1 ? (arg1->empty() ? new char[1]{0} : to_c_str(*arg1)) : nullptr;
-        auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
-        auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
-        auto delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-        callback(payload->arg0, payload->arg1, delivery, holder->get());
+        native_event_delivery_t delivery = 0;
+        try {
+          struct Payload {
+            bool arg0{};
+            char* arg1{};
+          };
+          auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
+            free_c_str(value->arg1);
+            value->arg1 = nullptr;
+            delete value;
+          });
+          payload->arg0 = arg0;
+          payload->arg1 = arg1 ? (arg1->empty() ? new char[1]{0} : to_c_str(*arg1)) : nullptr;
+          auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
+          auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
+          delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
+          callback(payload->arg0, payload->arg1, delivery, holder->get());
+        } catch (...) {
+          if (delivery) native_event_delivery_complete(delivery, false);
+        }
       };
     }
     nativeapi::Clipboard::GetInstance().ReadHtml(callback_cpp);
@@ -170,21 +185,26 @@ void native_clipboard_read_rtf(native_clipboard_read_rtf_callback_t callback, vo
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::optional<std::string> arg1) {
         if (holder->revoked()) return;
-        struct Payload {
-          bool arg0{};
-          char* arg1{};
-        };
-        auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
-          free_c_str(value->arg1);
-          value->arg1 = nullptr;
-          delete value;
-        });
-        payload->arg0 = arg0;
-        payload->arg1 = arg1 ? (arg1->empty() ? new char[1]{0} : to_c_str(*arg1)) : nullptr;
-        auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
-        auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
-        auto delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-        callback(payload->arg0, payload->arg1, delivery, holder->get());
+        native_event_delivery_t delivery = 0;
+        try {
+          struct Payload {
+            bool arg0{};
+            char* arg1{};
+          };
+          auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
+            free_c_str(value->arg1);
+            value->arg1 = nullptr;
+            delete value;
+          });
+          payload->arg0 = arg0;
+          payload->arg1 = arg1 ? (arg1->empty() ? new char[1]{0} : to_c_str(*arg1)) : nullptr;
+          auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
+          auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
+          delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
+          callback(payload->arg0, payload->arg1, delivery, holder->get());
+        } catch (...) {
+          if (delivery) native_event_delivery_complete(delivery, false);
+        }
       };
     }
     nativeapi::Clipboard::GetInstance().ReadRtf(callback_cpp);
@@ -205,20 +225,25 @@ void native_clipboard_read_image(native_clipboard_read_image_callback_t callback
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::shared_ptr<nativeapi::Image> arg1) {
         if (holder->revoked()) return;
-        struct Payload {
-          bool arg0{};
-          native_image_t arg1{};
-        };
-        auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
-          nativeapi::HandleTable::GetInstance().Release(value->arg1); value->arg1 = 0;
-          delete value;
-        });
-        payload->arg0 = arg0;
-        payload->arg1 = nativeapi::HandleTable::GetInstance().Insert(arg1);
-        auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
-        auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
-        auto delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-        callback(payload->arg0, payload->arg1, delivery, holder->get());
+        native_event_delivery_t delivery = 0;
+        try {
+          struct Payload {
+            bool arg0{};
+            native_image_t arg1{};
+          };
+          auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
+            nativeapi::HandleTable::GetInstance().Release(value->arg1); value->arg1 = 0;
+            delete value;
+          });
+          payload->arg0 = arg0;
+          payload->arg1 = nativeapi::HandleTable::GetInstance().Insert(arg1);
+          auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
+          auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
+          delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
+          callback(payload->arg0, payload->arg1, delivery, holder->get());
+        } catch (...) {
+          if (delivery) native_event_delivery_complete(delivery, false);
+        }
       };
     }
     nativeapi::Clipboard::GetInstance().ReadImage(callback_cpp);
@@ -239,20 +264,25 @@ void native_clipboard_read_file_paths(native_clipboard_read_file_paths_callback_
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::vector<std::string> arg1) {
         if (holder->revoked()) return;
-        struct Payload {
-          bool arg0{};
-          native_string_list_t arg1{};
-        };
-        auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
-          native_string_list_free(&value->arg1);
-          delete value;
-        });
-        payload->arg0 = arg0;
-        payload->arg1 = to_c_string_list(arg1);
-        auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
-        auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
-        auto delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-        callback(payload->arg0, &payload->arg1, delivery, holder->get());
+        native_event_delivery_t delivery = 0;
+        try {
+          struct Payload {
+            bool arg0{};
+            native_string_list_t arg1{};
+          };
+          auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
+            native_string_list_free(&value->arg1);
+            delete value;
+          });
+          payload->arg0 = arg0;
+          payload->arg1 = to_c_string_list(arg1);
+          auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
+          auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
+          delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
+          callback(payload->arg0, &payload->arg1, delivery, holder->get());
+        } catch (...) {
+          if (delivery) native_event_delivery_complete(delivery, false);
+        }
       };
     }
     nativeapi::Clipboard::GetInstance().ReadFilePaths(callback_cpp);
@@ -273,21 +303,26 @@ void native_clipboard_read_format_base64(const char* format, native_clipboard_re
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::optional<std::string> arg1) {
         if (holder->revoked()) return;
-        struct Payload {
-          bool arg0{};
-          char* arg1{};
-        };
-        auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
-          free_c_str(value->arg1);
-          value->arg1 = nullptr;
-          delete value;
-        });
-        payload->arg0 = arg0;
-        payload->arg1 = arg1 ? (arg1->empty() ? new char[1]{0} : to_c_str(*arg1)) : nullptr;
-        auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
-        auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
-        auto delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-        callback(payload->arg0, payload->arg1, delivery, holder->get());
+        native_event_delivery_t delivery = 0;
+        try {
+          struct Payload {
+            bool arg0{};
+            char* arg1{};
+          };
+          auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
+            free_c_str(value->arg1);
+            value->arg1 = nullptr;
+            delete value;
+          });
+          payload->arg0 = arg0;
+          payload->arg1 = arg1 ? (arg1->empty() ? new char[1]{0} : to_c_str(*arg1)) : nullptr;
+          auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
+          auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
+          delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
+          callback(payload->arg0, payload->arg1, delivery, holder->get());
+        } catch (...) {
+          if (delivery) native_event_delivery_complete(delivery, false);
+        }
       };
     }
     nativeapi::Clipboard::GetInstance().ReadFormatBase64(std::string(format ? format : ""), callback_cpp);
@@ -575,11 +610,14 @@ native_listener_id_t native_clipboard_add_listener(native_clipboard_event_callba
         [callback, holder](const nativeapi::ClipboardEvent& event) {
           if (holder->revoked()) return;
           native_clipboard_event_t c_event = {};
+          struct EventGuard {
+            native_clipboard_event_t* value;
+            ~EventGuard() { free_c_clipboard_event(value); }
+          } guard{&c_event};
           if (!to_c_clipboard_event(event, &c_event)) {
             return;
           }
           callback(&c_event, holder->get());
-          free_c_clipboard_event(&c_event);
         }));
   } catch (...) {
     return 0;
@@ -734,20 +772,25 @@ void native_clipboard_scope_read(native_clipboard_scope_t clipboard_scope, nativ
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, nativeapi::ClipboardData arg1) {
         if (holder->revoked()) return;
-        struct Payload {
-          bool arg0{};
-          native_clipboard_data_t arg1{};
-        };
-        auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
-          native_clipboard_data_free(&value->arg1);
-          delete value;
-        });
-        payload->arg0 = arg0;
-        payload->arg1 = to_c_clipboard_data(arg1);
-        auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
-        auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
-        auto delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-        callback(payload->arg0, &payload->arg1, delivery, holder->get());
+        native_event_delivery_t delivery = 0;
+        try {
+          struct Payload {
+            bool arg0{};
+            native_clipboard_data_t arg1{};
+          };
+          auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
+            native_clipboard_data_free(&value->arg1);
+            delete value;
+          });
+          payload->arg0 = arg0;
+          payload->arg1 = to_c_clipboard_data(arg1);
+          auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
+          auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
+          delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
+          callback(payload->arg0, &payload->arg1, delivery, holder->get());
+        } catch (...) {
+          if (delivery) native_event_delivery_complete(delivery, false);
+        }
       };
     }
     self->Read(callback_cpp);
@@ -772,21 +815,26 @@ void native_clipboard_scope_read_text(native_clipboard_scope_t clipboard_scope, 
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::optional<std::string> arg1) {
         if (holder->revoked()) return;
-        struct Payload {
-          bool arg0{};
-          char* arg1{};
-        };
-        auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
-          free_c_str(value->arg1);
-          value->arg1 = nullptr;
-          delete value;
-        });
-        payload->arg0 = arg0;
-        payload->arg1 = arg1 ? (arg1->empty() ? new char[1]{0} : to_c_str(*arg1)) : nullptr;
-        auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
-        auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
-        auto delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-        callback(payload->arg0, payload->arg1, delivery, holder->get());
+        native_event_delivery_t delivery = 0;
+        try {
+          struct Payload {
+            bool arg0{};
+            char* arg1{};
+          };
+          auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
+            free_c_str(value->arg1);
+            value->arg1 = nullptr;
+            delete value;
+          });
+          payload->arg0 = arg0;
+          payload->arg1 = arg1 ? (arg1->empty() ? new char[1]{0} : to_c_str(*arg1)) : nullptr;
+          auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
+          auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
+          delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
+          callback(payload->arg0, payload->arg1, delivery, holder->get());
+        } catch (...) {
+          if (delivery) native_event_delivery_complete(delivery, false);
+        }
       };
     }
     self->ReadText(callback_cpp);
@@ -811,21 +859,26 @@ void native_clipboard_scope_read_html(native_clipboard_scope_t clipboard_scope, 
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::optional<std::string> arg1) {
         if (holder->revoked()) return;
-        struct Payload {
-          bool arg0{};
-          char* arg1{};
-        };
-        auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
-          free_c_str(value->arg1);
-          value->arg1 = nullptr;
-          delete value;
-        });
-        payload->arg0 = arg0;
-        payload->arg1 = arg1 ? (arg1->empty() ? new char[1]{0} : to_c_str(*arg1)) : nullptr;
-        auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
-        auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
-        auto delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-        callback(payload->arg0, payload->arg1, delivery, holder->get());
+        native_event_delivery_t delivery = 0;
+        try {
+          struct Payload {
+            bool arg0{};
+            char* arg1{};
+          };
+          auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
+            free_c_str(value->arg1);
+            value->arg1 = nullptr;
+            delete value;
+          });
+          payload->arg0 = arg0;
+          payload->arg1 = arg1 ? (arg1->empty() ? new char[1]{0} : to_c_str(*arg1)) : nullptr;
+          auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
+          auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
+          delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
+          callback(payload->arg0, payload->arg1, delivery, holder->get());
+        } catch (...) {
+          if (delivery) native_event_delivery_complete(delivery, false);
+        }
       };
     }
     self->ReadHtml(callback_cpp);
@@ -850,21 +903,26 @@ void native_clipboard_scope_read_rtf(native_clipboard_scope_t clipboard_scope, n
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::optional<std::string> arg1) {
         if (holder->revoked()) return;
-        struct Payload {
-          bool arg0{};
-          char* arg1{};
-        };
-        auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
-          free_c_str(value->arg1);
-          value->arg1 = nullptr;
-          delete value;
-        });
-        payload->arg0 = arg0;
-        payload->arg1 = arg1 ? (arg1->empty() ? new char[1]{0} : to_c_str(*arg1)) : nullptr;
-        auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
-        auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
-        auto delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-        callback(payload->arg0, payload->arg1, delivery, holder->get());
+        native_event_delivery_t delivery = 0;
+        try {
+          struct Payload {
+            bool arg0{};
+            char* arg1{};
+          };
+          auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
+            free_c_str(value->arg1);
+            value->arg1 = nullptr;
+            delete value;
+          });
+          payload->arg0 = arg0;
+          payload->arg1 = arg1 ? (arg1->empty() ? new char[1]{0} : to_c_str(*arg1)) : nullptr;
+          auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
+          auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
+          delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
+          callback(payload->arg0, payload->arg1, delivery, holder->get());
+        } catch (...) {
+          if (delivery) native_event_delivery_complete(delivery, false);
+        }
       };
     }
     self->ReadRtf(callback_cpp);
@@ -889,20 +947,25 @@ void native_clipboard_scope_read_image(native_clipboard_scope_t clipboard_scope,
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::shared_ptr<nativeapi::Image> arg1) {
         if (holder->revoked()) return;
-        struct Payload {
-          bool arg0{};
-          native_image_t arg1{};
-        };
-        auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
-          nativeapi::HandleTable::GetInstance().Release(value->arg1); value->arg1 = 0;
-          delete value;
-        });
-        payload->arg0 = arg0;
-        payload->arg1 = nativeapi::HandleTable::GetInstance().Insert(arg1);
-        auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
-        auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
-        auto delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-        callback(payload->arg0, payload->arg1, delivery, holder->get());
+        native_event_delivery_t delivery = 0;
+        try {
+          struct Payload {
+            bool arg0{};
+            native_image_t arg1{};
+          };
+          auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
+            nativeapi::HandleTable::GetInstance().Release(value->arg1); value->arg1 = 0;
+            delete value;
+          });
+          payload->arg0 = arg0;
+          payload->arg1 = nativeapi::HandleTable::GetInstance().Insert(arg1);
+          auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
+          auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
+          delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
+          callback(payload->arg0, payload->arg1, delivery, holder->get());
+        } catch (...) {
+          if (delivery) native_event_delivery_complete(delivery, false);
+        }
       };
     }
     self->ReadImage(callback_cpp);
@@ -927,20 +990,25 @@ void native_clipboard_scope_read_file_paths(native_clipboard_scope_t clipboard_s
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::vector<std::string> arg1) {
         if (holder->revoked()) return;
-        struct Payload {
-          bool arg0{};
-          native_string_list_t arg1{};
-        };
-        auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
-          native_string_list_free(&value->arg1);
-          delete value;
-        });
-        payload->arg0 = arg0;
-        payload->arg1 = to_c_string_list(arg1);
-        auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
-        auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
-        auto delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-        callback(payload->arg0, &payload->arg1, delivery, holder->get());
+        native_event_delivery_t delivery = 0;
+        try {
+          struct Payload {
+            bool arg0{};
+            native_string_list_t arg1{};
+          };
+          auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
+            native_string_list_free(&value->arg1);
+            delete value;
+          });
+          payload->arg0 = arg0;
+          payload->arg1 = to_c_string_list(arg1);
+          auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
+          auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
+          delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
+          callback(payload->arg0, &payload->arg1, delivery, holder->get());
+        } catch (...) {
+          if (delivery) native_event_delivery_complete(delivery, false);
+        }
       };
     }
     self->ReadFilePaths(callback_cpp);
@@ -965,21 +1033,26 @@ void native_clipboard_scope_read_format_base64(native_clipboard_scope_t clipboar
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::optional<std::string> arg1) {
         if (holder->revoked()) return;
-        struct Payload {
-          bool arg0{};
-          char* arg1{};
-        };
-        auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
-          free_c_str(value->arg1);
-          value->arg1 = nullptr;
-          delete value;
-        });
-        payload->arg0 = arg0;
-        payload->arg1 = arg1 ? (arg1->empty() ? new char[1]{0} : to_c_str(*arg1)) : nullptr;
-        auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
-        auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
-        auto delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-        callback(payload->arg0, payload->arg1, delivery, holder->get());
+        native_event_delivery_t delivery = 0;
+        try {
+          struct Payload {
+            bool arg0{};
+            char* arg1{};
+          };
+          auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
+            free_c_str(value->arg1);
+            value->arg1 = nullptr;
+            delete value;
+          });
+          payload->arg0 = arg0;
+          payload->arg1 = arg1 ? (arg1->empty() ? new char[1]{0} : to_c_str(*arg1)) : nullptr;
+          auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
+          auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
+          delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
+          callback(payload->arg0, payload->arg1, delivery, holder->get());
+        } catch (...) {
+          if (delivery) native_event_delivery_complete(delivery, false);
+        }
       };
     }
     self->ReadFormatBase64(std::string(format ? format : ""), callback_cpp);
@@ -1305,11 +1378,14 @@ native_listener_id_t native_clipboard_scope_add_listener(native_clipboard_scope_
         [callback, holder](const nativeapi::ClipboardEvent& event) {
           if (holder->revoked()) return;
           native_clipboard_event_t c_event = {};
+          struct EventGuard {
+            native_clipboard_event_t* value;
+            ~EventGuard() { free_c_clipboard_event(value); }
+          } guard{&c_event};
           if (!to_c_clipboard_event(event, &c_event)) {
             return;
           }
           callback(&c_event, holder->get());
-          free_c_clipboard_event(&c_event);
         }));
   } catch (...) {
     return 0;

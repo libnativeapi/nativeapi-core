@@ -51,6 +51,17 @@ FFI_PLUGIN_EXPORT bool native_event_delivery_complete(native_event_delivery_t de
 /// main thread. Stale or invalid handles are ignored.
 FFI_PLUGIN_EXPORT void native_handle_finalize(void* handle);
 
+/// 64-bit-safe variant of `handle_finalize` taking the handle value directly,
+/// avoiding pointer truncation on 32-bit targets.
+FFI_PLUGIN_EXPORT void native_handle_finalize_u64(uint64_t handle);
+
+/// Allocates a heap box holding a 64-bit handle for `void*`-only native
+/// finalizers on 32-bit targets. Release with `handle_box_free` when detached
+/// or let `handle_finalize_box` consume and finalize it.
+FFI_PLUGIN_EXPORT void* native_handle_box(uint64_t handle);
+FFI_PLUGIN_EXPORT void native_handle_box_free(void* boxed_handle);
+FFI_PLUGIN_EXPORT void native_handle_finalize_box(void* boxed_handle);
+
 /// Tells the core a binding's runtime is gone for this user_data, from a
 /// native finalizer like the one above: from now on it calls neither the
 /// callback that travels with it nor its release. Safe from any thread.

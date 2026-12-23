@@ -5,7 +5,9 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <thread>
 #include <unordered_set>
 
@@ -104,23 +106,97 @@ bool Available(const char* program) {
   g_free(path);
   return true;
 }
-}  // namespace
 
-AudioCapabilities AudioBackend() {
-  if (!json.Ready() || !Available("pw-cat") || !Available("pw-dump"))
-    return {};
+struct CapabilityCache {
+  std::mutex mutex;
+  std::string path_env;
+  bool tools_checked = false;
+  bool tools_available = false;
+  bool caps_valid = false;
+  AudioCapabilities caps{};
+  std::chrono::steady_clock::time_point caps_at{};
+};
+
+CapabilityCache& Cache() {
+  static auto* cache = new CapabilityCache();
+  return *cache;
+}
+
+std::string CurrentPathEnv() {
+  const char* env = std::getenv("PATH");
+  return env ? std::string(env) : std::string();
+}
+
+bool PipeWireToolsAvailable(const std::string& path_env) {
+  auto& cache = Cache();
+  {
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    if (cache.tools_checked && cache.path_env == path_env) {
+      return cache.tools_available;
+    }
+  }
+  const bool available = json.Ready() && Available("pw-cat") && Available("pw-dump");
+  {
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    cache.path_env = path_env;
+    cache.tools_available = available;
+    cache.tools_checked = true;
+    cache.caps_valid = false;
+  }
+  return available;
+}
+
+AudioCapabilities CapabilitiesFromNodes(const std::vector<Node>& nodes) {
   bool system = false;
-  auto nodes = Sources();
   for (const auto& node : nodes)
     if (!node.pid)
       system = true;
   return {system, !nodes.empty(), false, static_cast<uint32_t>(getpid())};
 }
+}  // namespace
+
+AudioCapabilities AudioBackend() {
+  const std::string path_env = CurrentPathEnv();
+  if (!PipeWireToolsAvailable(path_env))
+    return {};
+
+  constexpr auto kCapabilitiesTtl = std::chrono::seconds(2);
+  const auto now = std::chrono::steady_clock::now();
+  auto& cache = Cache();
+  {
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    if (cache.caps_valid && cache.path_env == path_env && (now - cache.caps_at) < kCapabilitiesTtl) {
+      return cache.caps;
+    }
+  }
+
+  const auto caps = CapabilitiesFromNodes(Sources());
+  {
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    cache.path_env = path_env;
+    cache.caps = caps;
+    cache.caps_at = std::chrono::steady_clock::now();
+    cache.caps_valid = true;
+  }
+  return caps;
+}
 
 std::vector<AudioApplication> AudioApplications() {
   std::vector<AudioApplication> apps;
+  const std::string path_env = CurrentPathEnv();
+  if (!PipeWireToolsAvailable(path_env))
+    return apps;
+  auto nodes = Sources();
+  {
+    auto& cache = Cache();
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    cache.path_env = path_env;
+    cache.caps = CapabilitiesFromNodes(nodes);
+    cache.caps_at = std::chrono::steady_clock::now();
+    cache.caps_valid = true;
+  }
   std::unordered_set<uint32_t> seen;
-  for (const auto& node : Sources())
+  for (const auto& node : nodes)
     if (node.pid && seen.insert(node.pid).second)
       apps.push_back({node.pid, node.name, node.label, nullptr, false});
   return apps;

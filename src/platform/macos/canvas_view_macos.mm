@@ -12,6 +12,54 @@
 #include "view_internal_macos.h"
 
 namespace nativeapi {
+
+struct CanvasMacGradientCache {
+  CGImageRef image = nullptr;
+  int px_w = 0;
+  int px_h = 0;
+  double origin_x = 0.0;
+  double origin_y = 0.0;
+  double scale = 0.0;
+  Point center{0.0, 0.0};
+  double start_angle = 0.0;
+  double end_angle = 0.0;
+  std::vector<GradientStop> stops;
+
+  ~CanvasMacGradientCache() { Reset(); }
+
+  void Reset() {
+    if (image) {
+      CGImageRelease(image);
+      image = nullptr;
+    }
+    px_w = 0;
+    px_h = 0;
+  }
+
+  bool Matches(int w,
+               int h,
+               double ox,
+               double oy,
+               double sc,
+               Point c,
+               double a0,
+               double a1,
+               const std::vector<GradientStop>& st) const {
+    if (!image || px_w != w || px_h != h || origin_x != ox || origin_y != oy || scale != sc ||
+        center.x != c.x || center.y != c.y || start_angle != a0 || end_angle != a1 ||
+        stops.size() != st.size()) {
+      return false;
+    }
+    for (size_t i = 0; i < stops.size(); ++i) {
+      if (stops[i].location != st[i].location ||
+          stops[i].color.ToRGBA() != st[i].color.ToRGBA()) {
+        return false;
+      }
+    }
+    return true;
+  }
+};
+
 struct CanvasViewMacBridge {
   static CGPathRef CreatePath(const std::vector<PathCommand>& commands, CGRect bounds) {
     CGMutablePathRef path = CGPathCreateMutable();
@@ -94,8 +142,9 @@ struct CanvasViewMacBridge {
                    bool has_stroke,
                    Color stroke_color,
                    double stroke_width,
-                   Color (*sample_fn)(const std::vector<GradientStop>&, double),
-                   double (*angular_fn)(double, double, double, double)) {
+                   void (*lut_fn)(const std::vector<GradientStop>&, double, bool, uint32_t*),
+                   double (*angular_fn)(double, double, double, double),
+                   CanvasMacGradientCache* grad_cache) {
     if (!ctx || bounds.size.width <= 0.0 || bounds.size.height <= 0.0) {
       return;
     }
@@ -156,51 +205,79 @@ struct CanvasViewMacBridge {
           std::clamp(static_cast<int>(std::ceil(bounds.size.width * safe_scale)), 1, 2048);
       const int px_h =
           std::clamp(static_cast<int>(std::ceil(bounds.size.height * safe_scale)), 1, 2048);
-      std::vector<uint8_t> pixels(static_cast<size_t>(px_w) * static_cast<size_t>(px_h) * 4u, 0u);
-      for (int py = 0; py < px_h; ++py) {
-        const double ly = bounds.origin.y + (static_cast<double>(py) + 0.5) / safe_scale;
-        const double dy = ly - gradient_center.y;
-        for (int px = 0; px < px_w; ++px) {
-          const double lx = bounds.origin.x + (static_cast<double>(px) + 0.5) / safe_scale;
-          const double dx = lx - gradient_center.x;
-          const double frac = angular_fn(dx, dy, gradient_start_angle, gradient_end_angle);
-          const Color c = sample_fn(gradient_stops, frac);
-          const double alpha = static_cast<double>(c.a) / 255.0;
-          const size_t offset =
-              (static_cast<size_t>(py) * static_cast<size_t>(px_w) + static_cast<size_t>(px)) * 4u;
-          pixels[offset + 0] = static_cast<uint8_t>(std::round(c.r * alpha));
-          pixels[offset + 1] = static_cast<uint8_t>(std::round(c.g * alpha));
-          pixels[offset + 2] = static_cast<uint8_t>(std::round(c.b * alpha));
-          pixels[offset + 3] = c.a;
+      CGImageRef image = nullptr;
+      bool owns_image = false;
+      if (grad_cache && grad_cache->Matches(px_w, px_h, bounds.origin.x, bounds.origin.y,
+                                            safe_scale, gradient_center, gradient_start_angle,
+                                            gradient_end_angle, gradient_stops)) {
+        image = grad_cache->image;
+      } else {
+        uint32_t lut[CanvasView::kGradientLutSize];
+        lut_fn(gradient_stops, 1.0, /*bgra_order=*/false, lut);
+        std::vector<uint32_t> pixels(static_cast<size_t>(px_w) * static_cast<size_t>(px_h), 0u);
+        const double inv_scale = 1.0 / safe_scale;
+        constexpr double kLutScale = static_cast<double>(CanvasView::kGradientLutSize - 1);
+        for (int py = 0; py < px_h; ++py) {
+          uint32_t* row = pixels.data() + static_cast<size_t>(py) * static_cast<size_t>(px_w);
+          const double ly = bounds.origin.y + (static_cast<double>(py) + 0.5) * inv_scale;
+          const double dy = ly - gradient_center.y;
+          for (int px = 0; px < px_w; ++px) {
+            const double lx = bounds.origin.x + (static_cast<double>(px) + 0.5) * inv_scale;
+            const double dx = lx - gradient_center.x;
+            const double frac = angular_fn(dx, dy, gradient_start_angle, gradient_end_angle);
+            const size_t idx =
+                std::min(CanvasView::kGradientLutSize - 1,
+                         static_cast<size_t>(frac * kLutScale + 0.5));
+            row[px] = lut[idx];
+          }
+        }
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef bitmap_ctx = CGBitmapContextCreate(
+            pixels.data(), static_cast<size_t>(px_w), static_cast<size_t>(px_h), 8,
+            static_cast<size_t>(px_w) * 4u, space,
+            static_cast<uint32_t>(kCGImageAlphaPremultipliedLast) | kCGBitmapByteOrder32Big);
+        if (bitmap_ctx) {
+          image = CGBitmapContextCreateImage(bitmap_ctx);
+          CGContextRelease(bitmap_ctx);
+        }
+        if (space) {
+          CGColorSpaceRelease(space);
+        }
+        if (image) {
+          if (grad_cache) {
+            grad_cache->Reset();
+            grad_cache->image = image;
+            grad_cache->px_w = px_w;
+            grad_cache->px_h = px_h;
+            grad_cache->origin_x = bounds.origin.x;
+            grad_cache->origin_y = bounds.origin.y;
+            grad_cache->scale = safe_scale;
+            grad_cache->center = gradient_center;
+            grad_cache->start_angle = gradient_start_angle;
+            grad_cache->end_angle = gradient_end_angle;
+            grad_cache->stops = gradient_stops;
+          } else {
+            owns_image = true;
+          }
         }
       }
-      CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-      CGContextRef bitmap_ctx = CGBitmapContextCreate(
-          pixels.data(), static_cast<size_t>(px_w), static_cast<size_t>(px_h), 8,
-          static_cast<size_t>(px_w) * 4u, space,
-          static_cast<uint32_t>(kCGImageAlphaPremultipliedLast) | kCGBitmapByteOrder32Big);
-      if (bitmap_ctx) {
-        CGImageRef image = CGBitmapContextCreateImage(bitmap_ctx);
-        if (image) {
-          CGContextSaveGState(ctx);
-          CGContextAddPath(ctx, path);
-          if (even_odd) {
-            CGContextEOClip(ctx);
-          } else {
-            CGContextClip(ctx);
-          }
-          // Unflip locally so row 0 of `pixels` maps to the top edge (`bounds.origin.y`).
-          CGContextTranslateCTM(ctx, bounds.origin.x, bounds.origin.y + bounds.size.height);
-          CGContextScaleCTM(ctx, 1.0, -1.0);
-          CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, bounds.size.width, bounds.size.height),
-                             image);
-          CGContextRestoreGState(ctx);
+      if (image) {
+        CGContextSaveGState(ctx);
+        CGContextAddPath(ctx, path);
+        if (even_odd) {
+          CGContextEOClip(ctx);
+        } else {
+          CGContextClip(ctx);
+        }
+        // Unflip locally so row 0 of `pixels` maps to the top edge (`bounds.origin.y`).
+        CGContextTranslateCTM(ctx, bounds.origin.x, bounds.origin.y + bounds.size.height);
+        CGContextScaleCTM(ctx, 1.0, -1.0);
+        CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, bounds.size.width, bounds.size.height),
+                           image);
+        CGContextRestoreGState(ctx);
+        if (owns_image) {
           CGImageRelease(image);
         }
-        CGContextRelease(bitmap_ctx);
-      }
-      if (space) {
-        CGColorSpaceRelease(space);
       }
     }
 
@@ -273,6 +350,8 @@ void CanvasView::AttachNativeCanvas() {
   if (!impl.platform || ![impl.platform->view isKindOfClass:[NativeApiCanvasView class]]) {
     return;
   }
+  auto* grad_cache = new CanvasMacGradientCache();
+  state_->platform_data = grad_cache;
   NativeApiCanvasView* canvas = (NativeApiCanvasView*)impl.platform->view;
   canvas.canvasOwner = state_.get();
   canvas.drawCallback = [](void* state_ptr, CGContextRef ctx, CGRect bounds, CGFloat scale) {
@@ -280,23 +359,28 @@ void CanvasView::AttachNativeCanvas() {
     if (!s) {
       return;
     }
+    auto* cache = static_cast<CanvasMacGradientCache*>(s->platform_data);
     CanvasViewMacBridge::Draw(ctx, bounds, scale, s->commands, s->even_odd, s->fill_kind,
                               s->fill_color, s->gradient_start, s->gradient_end,
                               s->gradient_center, s->gradient_start_radius, s->gradient_end_radius,
                               s->gradient_start_angle, s->gradient_end_angle, s->gradient_stops,
                               s->has_stroke, s->stroke_color, s->stroke_width,
-                              &CanvasView::SampleGradientColor, &CanvasView::AngularFraction);
+                              &CanvasView::BuildPremultipliedGradientLut,
+                              &CanvasView::AngularFraction, cache);
   };
 }
 
 void CanvasView::DetachNativeCanvas() {
   auto& impl = ViewInternal::Of(*this);
-  if (!impl.platform || ![impl.platform->view isKindOfClass:[NativeApiCanvasView class]]) {
-    return;
+  if (impl.platform && [impl.platform->view isKindOfClass:[NativeApiCanvasView class]]) {
+    NativeApiCanvasView* canvas = (NativeApiCanvasView*)impl.platform->view;
+    canvas.canvasOwner = nullptr;
+    canvas.drawCallback = nullptr;
   }
-  NativeApiCanvasView* canvas = (NativeApiCanvasView*)impl.platform->view;
-  canvas.canvasOwner = nullptr;
-  canvas.drawCallback = nullptr;
+  if (state_ && state_->platform_data) {
+    delete static_cast<CanvasMacGradientCache*>(state_->platform_data);
+    state_->platform_data = nullptr;
+  }
 }
 
 void CanvasView::InvalidateNativeCanvas() {

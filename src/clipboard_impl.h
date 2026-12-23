@@ -6,6 +6,7 @@
 #include "foundation/dispatcher.h"
 #include "image.h"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -148,29 +149,35 @@ inline bool ValidData(const ClipboardData& data) {
 using detail::Base64;
 
 inline std::vector<unsigned char> DecodeBase64(const std::string& input) {
+  static constexpr std::array<int8_t, 256> kDecodeLut = []() {
+    std::array<int8_t, 256> lut{};
+    for (auto& v : lut)
+      v = -1;
+    for (int c = 'A'; c <= 'Z'; ++c)
+      lut[static_cast<size_t>(c)] = static_cast<int8_t>(c - 'A');
+    for (int c = 'a'; c <= 'z'; ++c)
+      lut[static_cast<size_t>(c)] = static_cast<int8_t>(c - 'a' + 26);
+    for (int c = '0'; c <= '9'; ++c)
+      lut[static_cast<size_t>(c)] = static_cast<int8_t>(c - '0' + 52);
+    lut[static_cast<size_t>('+')] = 62;
+    lut[static_cast<size_t>('/')] = 63;
+    return lut;
+  }();
   const size_t comma = input.find(',');
   const size_t start = comma == std::string::npos ? 0 : comma + 1;
+  const size_t encoded_len = input.size() - start;
   std::vector<unsigned char> result;
+  result.reserve((encoded_len / 4) * 3 + ((encoded_len % 4) * 3) / 4);
   uint32_t value = 0;
   unsigned bits = 0;
   for (size_t i = start; i < input.size(); ++i) {
-    const char c = input[i];
+    const unsigned char c = static_cast<unsigned char>(input[i]);
     if (c == '=')
       break;
-    unsigned digit;
-    if (c >= 'A' && c <= 'Z')
-      digit = c - 'A';
-    else if (c >= 'a' && c <= 'z')
-      digit = c - 'a' + 26;
-    else if (c >= '0' && c <= '9')
-      digit = c - '0' + 52;
-    else if (c == '+')
-      digit = 62;
-    else if (c == '/')
-      digit = 63;
-    else
+    const int8_t digit = kDecodeLut[c];
+    if (digit < 0)
       return {};
-    value = (value << 6) | digit;
+    value = (value << 6) | static_cast<uint32_t>(digit);
     bits += 6;
     if (bits >= 8) {
       bits -= 8;

@@ -92,11 +92,21 @@ bool CropCaptureFrame(const CaptureFrame& input, const ScreenCaptureOptions& opt
   output.width = int(r.width);
   output.height = int(r.height);
   output.time = input.time;
-  output.pixels.resize(size_t(output.width) * output.height * 4);
+  const size_t total_bytes = size_t(output.width) * size_t(output.height) * 4;
+  output.pixels.resize(total_bytes);
+  // Fast path: full-frame copy when uncropped or crop covers entire input.
+  if (int(r.x) == 0 && int(r.y) == 0 && output.width == input.width &&
+      output.height == input.height) {
+    if (output.pixels.data() != input.pixels.data()) {
+      std::memcpy(output.pixels.data(), input.pixels.data(), total_bytes);
+    }
+    return true;
+  }
+  const size_t row_bytes = size_t(output.width) * 4;
   for (int y = 0; y < output.height; ++y)
-    std::memcpy(output.pixels.data() + size_t(y) * output.width * 4,
+    std::memcpy(output.pixels.data() + size_t(y) * row_bytes,
         input.pixels.data() + (size_t(y + int(r.y)) * input.width + int(r.x)) * 4,
-        size_t(output.width) * 4);
+        row_bytes);
   return true;
 }
 bool FitCaptureFrame(const CaptureFrame& input, int width, int height, CaptureFrame& output) {
@@ -105,27 +115,107 @@ bool FitCaptureFrame(const CaptureFrame& input, int width, int height, CaptureFr
   output.width = width;
   output.height = height;
   output.time = input.time;
-  output.pixels.assign(size_t(width) * height * 4, 0);
-  for (size_t i = 3; i < output.pixels.size(); i += 4) output.pixels[i] = 255;
-  // First-frame odd dimensions are padded rather than rescaled.
-  double scale = (width - input.width <= 1 && width >= input.width &&
-                  height - input.height <= 1 && height >= input.height) ? 1.0 :
-      std::min(double(width) / input.width, double(height) / input.height);
-  int w = std::max(1, int(std::floor(input.width * scale)));
-  int h = std::max(1, int(std::floor(input.height * scale)));
-  int left = (width - w) / 2, top = (height - h) / 2;
+  const size_t total_bytes = size_t(width) * size_t(height) * 4;
+
+  // Fast path 1: exact 1:1 dimensions — copy pixels directly with opaque alpha.
+  if (width == input.width && height == input.height) {
+    output.pixels.resize(total_bytes);
+    const uint8_t* src = input.pixels.data();
+    uint8_t* dst = output.pixels.data();
+    if (dst == src) {
+      for (size_t i = 3; i < total_bytes; i += 4) dst[i] = 255;
+    } else {
+      for (size_t i = 0; i < total_bytes; i += 4) {
+        dst[i + 0] = src[i + 0];
+        dst[i + 1] = src[i + 1];
+        dst[i + 2] = src[i + 2];
+        dst[i + 3] = 255;
+      }
+    }
+    return true;
+  }
+
+  // Fast path 2: first-frame odd-dimension 1px padding (scale == 1.0) without resampling.
+  const bool pad_only = (width - input.width <= 1 && width >= input.width &&
+                         height - input.height <= 1 && height >= input.height);
+  if (pad_only) {
+    output.pixels.resize(total_bytes);
+    const int left = (width - input.width) / 2;
+    const int top = (height - input.height) / 2;
+    const size_t src_row_bytes = size_t(input.width) * 4;
+    const size_t dst_row_bytes = size_t(width) * 4;
+    auto fill_black = [](uint8_t* ptr, size_t byte_count) {
+      std::memset(ptr, 0, byte_count);
+      for (size_t i = 3; i < byte_count; i += 4) ptr[i] = 255;
+    };
+    if (top > 0) {
+      fill_black(output.pixels.data(), size_t(top) * dst_row_bytes);
+    }
+    for (int y = 0; y < input.height; ++y) {
+      const uint8_t* src_row = input.pixels.data() + size_t(y) * src_row_bytes;
+      uint8_t* dst_row = output.pixels.data() + size_t(y + top) * dst_row_bytes;
+      if (left > 0) {
+        fill_black(dst_row, size_t(left) * 4);
+      }
+      uint8_t* dst_inner = dst_row + size_t(left) * 4;
+      for (size_t i = 0; i < src_row_bytes; i += 4) {
+        dst_inner[i + 0] = src_row[i + 0];
+        dst_inner[i + 1] = src_row[i + 1];
+        dst_inner[i + 2] = src_row[i + 2];
+        dst_inner[i + 3] = 255;
+      }
+      const int right_start = left + input.width;
+      if (right_start < width) {
+        fill_black(dst_row + size_t(right_start) * 4, size_t(width - right_start) * 4);
+      }
+    }
+    for (int y = top + input.height; y < height; ++y) {
+      fill_black(output.pixels.data() + size_t(y) * dst_row_bytes, dst_row_bytes);
+    }
+    return true;
+  }
+
+  output.pixels.assign(total_bytes, 0);
+  for (size_t i = 3; i < total_bytes; i += 4) output.pixels[i] = 255;
+  const double scale = std::min(double(width) / input.width, double(height) / input.height);
+  const int w = std::max(1, int(std::floor(input.width * scale)));
+  const int h = std::max(1, int(std::floor(input.height * scale)));
+  const int left = (width - w) / 2, top = (height - h) / 2;
+  struct SampleX {
+    int x0;
+    int x1;
+    double wx;
+  };
+  std::vector<SampleX> xs(static_cast<size_t>(w));
+  for (int x = 0; x < w; ++x) {
+    const double sx = std::clamp((x + 0.5) / scale - 0.5, 0.0, double(input.width - 1));
+    const int x0 = int(sx);
+    xs[size_t(x)] = {x0 * 4, std::min(x0 + 1, input.width - 1) * 4, sx - x0};
+  }
+  const size_t in_stride = size_t(input.width) * 4;
+  const size_t out_stride = size_t(width) * 4;
   for (int y = 0; y < h; ++y) {
-    double sy = std::clamp((y + 0.5) / scale - 0.5, 0.0, double(input.height - 1));
-    int y0 = int(sy), y1 = std::min(y0 + 1, input.height - 1);
+    const double sy = std::clamp((y + 0.5) / scale - 0.5, 0.0, double(input.height - 1));
+    const int y0 = int(sy);
+    const int y1 = std::min(y0 + 1, input.height - 1);
+    const double wy = sy - y0;
+    const double wy0 = 1.0 - wy;
+    const uint8_t* row0 = input.pixels.data() + size_t(y0) * in_stride;
+    const uint8_t* row1 = input.pixels.data() + size_t(y1) * in_stride;
+    uint8_t* dst_row = output.pixels.data() + size_t(y + top) * out_stride + size_t(left) * 4;
     for (int x = 0; x < w; ++x) {
-      double sx = std::clamp((x + 0.5) / scale - 0.5, 0.0, double(input.width - 1));
-      int x0 = int(sx), x1 = std::min(x0 + 1, input.width - 1);
+      const SampleX& s = xs[size_t(x)];
+      const double wx = s.wx;
+      const double wx0 = 1.0 - wx;
+      const uint8_t* p00 = row0 + s.x0;
+      const uint8_t* p10 = row0 + s.x1;
+      const uint8_t* p01 = row1 + s.x0;
+      const uint8_t* p11 = row1 + s.x1;
+      uint8_t* dst = dst_row + size_t(x) * 4;
       for (int c = 0; c < 3; ++c) {
-        auto pixel = [&](int px, int py) { return input.pixels[(size_t(py) * input.width + px) * 4 + c]; };
-        double a = pixel(x0, y0) * (1 - sx + x0) + pixel(x1, y0) * (sx - x0);
-        double b = pixel(x0, y1) * (1 - sx + x0) + pixel(x1, y1) * (sx - x0);
-        output.pixels[(size_t(y + top) * width + x + left) * 4 + c] =
-            uint8_t(std::lround(a * (1 - sy + y0) + b * (sy - y0)));
+        const double a = p00[c] * wx0 + p10[c] * wx;
+        const double b = p01[c] * wx0 + p11[c] * wx;
+        dst[c] = static_cast<uint8_t>(a * wy0 + b * wy + 0.5);
       }
     }
   }

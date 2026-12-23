@@ -113,7 +113,7 @@ char* native_menu_item_get_label(native_menu_item_t menu_item) {
   }
   try {
     const auto cpp_result = self->GetLabel();
-    return cpp_result ? to_c_str(*cpp_result) : nullptr;
+    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_label: unexpected exception: " << e.what());
     return nullptr;
@@ -185,7 +185,7 @@ char* native_menu_item_get_tooltip(native_menu_item_t menu_item) {
   }
   try {
     const auto cpp_result = self->GetTooltip();
-    return cpp_result ? to_c_str(*cpp_result) : nullptr;
+    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_menu_item_get_tooltip: unexpected exception: " << e.what());
     return nullptr;
@@ -454,11 +454,14 @@ native_listener_id_t native_menu_item_add_listener(native_menu_item_t menu_item,
         [callback, holder](const nativeapi::MenuEvent& event) {
           if (holder->revoked()) return;
           native_menu_event_t c_event = {};
+          struct EventGuard {
+            native_menu_event_t* value;
+            ~EventGuard() { free_c_menu_event(value); }
+          } guard{&c_event};
           if (!to_c_menu_event(event, &c_event)) {
             return;
           }
           callback(&c_event, holder->get());
-          free_c_menu_event(&c_event);
         }));
   } catch (...) {
     return 0;
@@ -791,12 +794,24 @@ native_menu_item_list_t native_menu_get_all_items(native_menu_t menu) {
     if (items.empty()) {
       return list;
     }
-    list.menu_items = new (std::nothrow) native_menu_item_t[items.size()];
+    list.menu_items = new (std::nothrow) native_menu_item_t[items.size()]();
     if (!list.menu_items) {
       return list;
     }
-    for (size_t i = 0; i < items.size(); ++i) {
-      list.menu_items[i] = nativeapi::HandleTable::GetInstance().Insert(items[i]);
+    size_t inserted = 0;
+    try {
+      for (size_t i = 0; i < items.size(); ++i) {
+        list.menu_items[i] = nativeapi::HandleTable::GetInstance().Insert(items[i]);
+        ++inserted;
+      }
+    } catch (...) {
+      for (size_t i = 0; i < inserted; ++i) {
+        nativeapi::HandleTable::GetInstance().Release(list.menu_items[i]);
+      }
+      delete[] list.menu_items;
+      list.menu_items = nullptr;
+      list.count = 0;
+      throw;
     }
     list.count = static_cast<long>(items.size());
     return list;
@@ -875,11 +890,14 @@ native_listener_id_t native_menu_add_listener(native_menu_t menu, native_menu_ev
         [callback, holder](const nativeapi::MenuEvent& event) {
           if (holder->revoked()) return;
           native_menu_event_t c_event = {};
+          struct EventGuard {
+            native_menu_event_t* value;
+            ~EventGuard() { free_c_menu_event(value); }
+          } guard{&c_event};
           if (!to_c_menu_event(event, &c_event)) {
             return;
           }
           callback(&c_event, holder->get());
-          free_c_menu_event(&c_event);
         }));
   } catch (...) {
     return 0;

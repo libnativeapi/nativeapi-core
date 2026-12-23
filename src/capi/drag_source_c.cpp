@@ -142,7 +142,7 @@ char* native_drag_source_get_text(native_drag_source_t drag_source) {
   }
   try {
     const auto cpp_result = self->GetText();
-    return cpp_result ? to_c_str(*cpp_result) : nullptr;
+    return cpp_result ? (cpp_result->empty() ? new char[1]{0} : to_c_str(*cpp_result)) : nullptr;
   } catch (const std::exception& e) {
     NATIVEAPI_LOG_ERROR("CApi", "native_drag_source_get_text: unexpected exception: " << e.what());
     return nullptr;
@@ -272,11 +272,14 @@ native_listener_id_t native_drag_source_add_listener(native_drag_source_t drag_s
         [callback, holder](const nativeapi::DragSourceEvent& event) {
           if (holder->revoked()) return;
           native_drag_source_event_t c_event = {};
+          struct EventGuard {
+            native_drag_source_event_t* value;
+            ~EventGuard() { free_c_drag_source_event(value); }
+          } guard{&c_event};
           if (!to_c_drag_source_event(event, &c_event)) {
             return;
           }
           callback(&c_event, holder->get());
-          free_c_drag_source_event(&c_event);
         }));
   } catch (...) {
     return 0;

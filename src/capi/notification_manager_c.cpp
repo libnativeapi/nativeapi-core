@@ -130,11 +130,14 @@ native_listener_id_t native_notification_manager_add_listener(native_notificatio
         [callback, holder](const nativeapi::NotificationEvent& event) {
           if (holder->revoked()) return;
           native_notification_event_t c_event = {};
+          struct EventGuard {
+            native_notification_event_t* value;
+            ~EventGuard() { free_c_notification_event(value); }
+          } guard{&c_event};
           if (!to_c_notification_event(event, &c_event)) {
             return;
           }
           callback(&c_event, holder->get());
-          free_c_notification_event(&c_event);
         }));
   } catch (...) {
     return 0;

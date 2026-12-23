@@ -1,5 +1,6 @@
 #import <Cocoa/Cocoa.h>
 #import <Foundation/Foundation.h>
+#import <ImageIO/ImageIO.h>
 #include <iomanip>
 #include <memory>
 #include <sstream>
@@ -7,8 +8,56 @@
 #include "../../foundation/geometry.h"
 #include "../../foundation/log.h"
 #include "../../image.h"
+#include "image_macos.h"
+
+asm(".linker_option \"-framework\", \"ImageIO\"");
 
 namespace nativeapi {
+
+namespace {
+
+// Encodes an NSImage directly via ImageIO without routing through TIFFRepresentation.
+NSData* EncodeNSImageWithUTI(NSImage* ns_image,
+                             CFStringRef uti,
+                             double compression_quality = -1.0) {
+  if (!ns_image || !uti) {
+    return nil;
+  }
+  NSRect proposed = NSMakeRect(0, 0, ns_image.size.width, ns_image.size.height);
+  CGImageRef cg_image = [ns_image CGImageForProposedRect:&proposed context:nil hints:nil];
+  if (!cg_image) {
+    cg_image = [ns_image CGImageForProposedRect:nil context:nil hints:nil];
+  }
+  if (!cg_image) {
+    return nil;
+  }
+  NSMutableData* out_data = [NSMutableData data];
+  CGImageDestinationRef dest =
+      CGImageDestinationCreateWithData((__bridge CFMutableDataRef)out_data, uti, 1, nullptr);
+  if (!dest) {
+    return nil;
+  }
+  NSDictionary* properties = nil;
+  if (compression_quality >= 0.0) {
+    properties = @{
+      (__bridge NSString*)kCGImageDestinationLossyCompressionQuality : @(compression_quality),
+    };
+  }
+  CGImageDestinationAddImage(dest, cg_image, (__bridge CFDictionaryRef)properties);
+  const bool ok = CGImageDestinationFinalize(dest);
+  CFRelease(dest);
+  return ok ? out_data : nil;
+}
+
+struct PendingMacImageCreate {
+  NSImage* ns_image = nil;
+  CGImageRef cg_image = nullptr;
+  const std::string* format = nullptr;
+};
+
+thread_local PendingMacImageCreate* t_pending_mac_image = nullptr;
+
+}  // namespace
 
 // macOS-specific implementation of Image class
 class Image::Impl {
@@ -100,6 +149,52 @@ std::shared_ptr<Image> Image::FromFile(const std::string& file_path) {
 }
 
 std::shared_ptr<Image> Image::FromBase64(const std::string& base64_data) {
+  if (t_pending_mac_image) {
+    auto* pending = t_pending_mac_image;
+    t_pending_mac_image = nullptr;
+    const std::string format = pending->format ? *pending->format : "PNG";
+    if (pending->cg_image) {
+      const size_t width = CGImageGetWidth(pending->cg_image);
+      const size_t height = CGImageGetHeight(pending->cg_image);
+      if (width == 0 || height == 0) {
+        return nullptr;
+      }
+      NSImage* ns_image =
+          [[NSImage alloc] initWithCGImage:pending->cg_image size:NSMakeSize(width, height)];
+      if (!ns_image) {
+        return nullptr;
+      }
+      auto image = std::shared_ptr<Image>(new Image());
+      image->pimpl_->ns_image_ = ns_image;
+      image->pimpl_->size_ = {static_cast<double>(width), static_cast<double>(height)};
+      image->pimpl_->format_ = format;
+      return image;
+    }
+    if (pending->ns_image && [pending->ns_image isValid]) {
+      NSSize ns_size = [pending->ns_image size];
+      if (ns_size.width <= 0 || ns_size.height <= 0) {
+        CGImageRef cg = [pending->ns_image CGImageForProposedRect:nil context:nil hints:nil];
+        if (!cg) {
+          return nullptr;
+        }
+        ns_size = NSMakeSize(CGImageGetWidth(cg), CGImageGetHeight(cg));
+        if (ns_size.width <= 0 || ns_size.height <= 0) {
+          return nullptr;
+        }
+      }
+      auto image = std::shared_ptr<Image>(new Image());
+#if !__has_feature(objc_arc)
+      [pending->ns_image retain];
+#endif
+      image->pimpl_->ns_image_ = pending->ns_image;
+      image->pimpl_->size_ = {static_cast<double>(ns_size.width),
+                              static_cast<double>(ns_size.height)};
+      image->pimpl_->format_ = format;
+      return image;
+    }
+    return nullptr;
+  }
+
   auto image = std::shared_ptr<Image>(new Image());
 
   // Remove data URI prefix if present
@@ -154,24 +249,18 @@ std::string Image::ToBase64() const {
     return "";
   }
 
-  // Convert NSImage to PNG data
-  NSBitmapImageRep* bitmapRep =
-      [[NSBitmapImageRep alloc] initWithData:[pimpl_->ns_image_ TIFFRepresentation]];
-  if (!bitmapRep) {
-    return "";
+  @autoreleasepool {
+    NSData* pngData = EncodeNSImageWithUTI(pimpl_->ns_image_, CFSTR("public.png"));
+    if (!pngData) {
+      return "";
+    }
+
+    NSString* base64String = [pngData base64EncodedStringWithOptions:0];
+    if (!base64String) {
+      return "";
+    }
+    return "data:image/png;base64," + std::string([base64String UTF8String]);
   }
-
-  NSData* pngData = [bitmapRep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-
-  if (!pngData) {
-    return "";
-  }
-
-  // Convert to base64
-  NSString* base64String = [pngData base64EncodedStringWithOptions:0];
-  std::string result = "data:image/png;base64," + std::string([base64String UTF8String]);
-
-  return result;
 }
 
 bool Image::SaveToFile(const std::string& file_path) const {
@@ -179,51 +268,72 @@ bool Image::SaveToFile(const std::string& file_path) const {
     return false;
   }
 
-  NSString* nsFilePath = [NSString stringWithUTF8String:file_path.c_str()];
-  NSString* extension = [[nsFilePath pathExtension] lowercaseString];
+  @autoreleasepool {
+    NSString* nsFilePath = [NSString stringWithUTF8String:file_path.c_str()];
+    NSString* extension = [[nsFilePath pathExtension] lowercaseString];
 
-  NSBitmapImageFileType fileType;
-  NSDictionary* properties = @{};
+    CFStringRef uti = CFSTR("public.png");
+    double compression_quality = -1.0;
 
-  if ([extension isEqualToString:@"png"]) {
-    fileType = NSBitmapImageFileTypePNG;
-  } else if ([extension isEqualToString:@"jpg"] || [extension isEqualToString:@"jpeg"]) {
-    fileType = NSBitmapImageFileTypeJPEG;
-    properties = @{NSImageCompressionFactor : @0.9};
-  } else if ([extension isEqualToString:@"gif"]) {
-    fileType = NSBitmapImageFileTypeGIF;
-  } else if ([extension isEqualToString:@"tiff"] || [extension isEqualToString:@"tif"]) {
-    fileType = NSBitmapImageFileTypeTIFF;
-  } else if ([extension isEqualToString:@"bmp"]) {
-    fileType = NSBitmapImageFileTypeBMP;
-  } else {
-    // Default to PNG
-    fileType = NSBitmapImageFileTypePNG;
+    if ([extension isEqualToString:@"png"]) {
+      uti = CFSTR("public.png");
+    } else if ([extension isEqualToString:@"jpg"] || [extension isEqualToString:@"jpeg"]) {
+      uti = CFSTR("public.jpeg");
+      compression_quality = 0.9;
+    } else if ([extension isEqualToString:@"gif"]) {
+      uti = CFSTR("com.compuserve.gif");
+    } else if ([extension isEqualToString:@"tiff"] || [extension isEqualToString:@"tif"]) {
+      uti = CFSTR("public.tiff");
+    } else if ([extension isEqualToString:@"bmp"]) {
+      uti = CFSTR("com.microsoft.bmp");
+    }
+
+    NSData* imageData = EncodeNSImageWithUTI(pimpl_->ns_image_, uti, compression_quality);
+    if (!imageData) {
+      NATIVEAPI_LOG_ERROR("Image", "Failed to encode image representation for: " << file_path);
+      return false;
+    }
+
+    BOOL success = [imageData writeToFile:nsFilePath atomically:YES];
+    if (!success) {
+      NATIVEAPI_LOG_ERROR("Image", "Failed to write image to file: " << file_path);
+    }
+    return success == YES;
   }
-
-  NSBitmapImageRep* bitmapRep =
-      [[NSBitmapImageRep alloc] initWithData:[pimpl_->ns_image_ TIFFRepresentation]];
-  if (!bitmapRep) {
-    NATIVEAPI_LOG_ERROR("Image", "Failed to create NSBitmapImageRep for: " << file_path);
-    return false;
-  }
-
-  NSData* imageData = [bitmapRep representationUsingType:fileType properties:properties];
-
-  if (!imageData) {
-    NATIVEAPI_LOG_ERROR("Image", "Failed to encode image representation for: " << file_path);
-    return false;
-  }
-
-  BOOL success = [imageData writeToFile:nsFilePath atomically:YES];
-  if (!success) {
-    NATIVEAPI_LOG_ERROR("Image", "Failed to write image to file: " << file_path);
-  }
-  return success == YES;
 }
 
 void* Image::GetNativeObjectInternal() const {
   return (__bridge void*)pimpl_->ns_image_;
+}
+
+std::shared_ptr<Image> CreateImageFromNSImage(NSImage* ns_image, const std::string& format) {
+  if (!ns_image) {
+    return nullptr;
+  }
+  PendingMacImageCreate pending{ns_image, nullptr, &format};
+  t_pending_mac_image = &pending;
+  auto result = Image::FromBase64(std::string());
+  t_pending_mac_image = nullptr;
+  return result;
+}
+
+std::shared_ptr<Image> CreateImageFromCGImage(CGImageRef cg_image, const std::string& format) {
+  if (!cg_image) {
+    return nullptr;
+  }
+  PendingMacImageCreate pending{nil, cg_image, &format};
+  t_pending_mac_image = &pending;
+  auto result = Image::FromBase64(std::string());
+  t_pending_mac_image = nullptr;
+  return result;
+}
+
+NSData* EncodeImageToPngData(const Image& image) {
+  NSImage* ns_image = (__bridge NSImage*)image.GetNativeObject();
+  if (!ns_image) {
+    return nil;
+  }
+  return EncodeNSImageWithUTI(ns_image, CFSTR("public.png"));
 }
 
 }  // namespace nativeapi

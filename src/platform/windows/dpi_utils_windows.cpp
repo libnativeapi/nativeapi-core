@@ -1,6 +1,10 @@
 #include "dpi_utils_windows.h"
 
+#include <atomic>
 #include <cmath>
+#include <cstdint>
+#include <memory>
+#include <mutex>
 #include <vector>
 
 #include "screen_layout_windows.h"
@@ -12,16 +16,12 @@ double GetScaleFactorForMonitor(HMONITOR hmonitor) {
   if (!hmonitor)
     return 1.0;
   typedef HRESULT(WINAPI * GetDpiForMonitorFunc)(HMONITOR, int, UINT*, UINT*);
-  static GetDpiForMonitorFunc pGetDpiForMonitor = nullptr;
-  static bool resolved = false;
-  if (!resolved) {
+  static const GetDpiForMonitorFunc pGetDpiForMonitor = []() -> GetDpiForMonitorFunc {
     HMODULE hShcore = LoadLibraryW(L"Shcore.dll");
-    if (hShcore) {
-      pGetDpiForMonitor =
-          reinterpret_cast<GetDpiForMonitorFunc>(GetProcAddress(hShcore, "GetDpiForMonitor"));
-    }
-    resolved = true;
-  }
+    return hShcore ? reinterpret_cast<GetDpiForMonitorFunc>(
+                         GetProcAddress(hShcore, "GetDpiForMonitor"))
+                   : nullptr;
+  }();
   if (pGetDpiForMonitor) {
     UINT dpiX = 96, dpiY = 96;
     if (SUCCEEDED(pGetDpiForMonitor(hmonitor, 0 /* MDT_EFFECTIVE_DPI */, &dpiX, &dpiY))) {
@@ -35,16 +35,12 @@ double GetScaleFactorForWindow(HWND hwnd) {
   if (hwnd) {
     // Prefer GetDpiForWindow if available
     typedef UINT(WINAPI * GetDpiForWindowFunc)(HWND);
-    static GetDpiForWindowFunc pGetDpiForWindow = nullptr;
-    static bool resolved_win = false;
-    if (!resolved_win) {
+    static const GetDpiForWindowFunc pGetDpiForWindow = []() -> GetDpiForWindowFunc {
       HMODULE hUser32 = LoadLibraryW(L"user32.dll");
-      if (hUser32) {
-        pGetDpiForWindow =
-            reinterpret_cast<GetDpiForWindowFunc>(GetProcAddress(hUser32, "GetDpiForWindow"));
-      }
-      resolved_win = true;
-    }
+      return hUser32 ? reinterpret_cast<GetDpiForWindowFunc>(
+                           GetProcAddress(hUser32, "GetDpiForWindow"))
+                     : nullptr;
+    }();
     if (pGetDpiForWindow) {
       UINT dpi = pGetDpiForWindow(hwnd);
       if (dpi > 0) {
@@ -78,17 +74,37 @@ struct LaidOutMonitor {
   RECT work;
 };
 
-// Enumerates the monitors and lays them out. Cheap enough to do per call, and
-// never stale: monitors come and go, and their factors change.
-std::vector<screen_layout::Monitor> CurrentLayout(std::vector<LaidOutMonitor>* handles = nullptr) {
-  struct Collected {
-    std::vector<screen_layout::Monitor> monitors;
-    std::vector<LaidOutMonitor> handles;
-  } collected;
+struct CachedScreenLayout {
+  std::vector<screen_layout::Monitor> monitors;
+  std::vector<LaidOutMonitor> handles;
+};
+
+std::mutex g_layout_mutex;
+std::shared_ptr<const CachedScreenLayout> g_cached_layout;
+ULONGLONG g_cached_layout_tick = 0;
+uint64_t g_cached_layout_epoch = 0;
+std::atomic<uint64_t> g_layout_epoch{1};
+constexpr ULONGLONG kLayoutCacheTtlMs = 250;
+
+// Returns a cached snapshot of the multi-monitor layout, refreshed on explicit
+// invalidation (WM_DISPLAYCHANGE / WM_DPICHANGED) or after a short TTL so
+// high-frequency drag/hit-test loops do not call EnumDisplayMonitors() per point.
+std::shared_ptr<const CachedScreenLayout> CurrentLayout() {
+  const uint64_t epoch = g_layout_epoch.load(std::memory_order_acquire);
+  const ULONGLONG now = GetTickCount64();
+  {
+    std::lock_guard<std::mutex> lock(g_layout_mutex);
+    if (g_cached_layout && g_cached_layout_epoch == epoch &&
+        (now - g_cached_layout_tick) < kLayoutCacheTtlMs) {
+      return g_cached_layout;
+    }
+  }
+
+  auto fresh = std::make_shared<CachedScreenLayout>();
   EnumDisplayMonitors(
       nullptr, nullptr,
       [](HMONITOR monitor, HDC, LPRECT, LPARAM data) -> BOOL {
-        auto* c = reinterpret_cast<Collected*>(data);
+        auto* c = reinterpret_cast<CachedScreenLayout*>(data);
         MONITORINFO info = {sizeof(info)};
         if (!GetMonitorInfoW(monitor, &info))
           return TRUE;
@@ -100,11 +116,18 @@ std::vector<screen_layout::Monitor> CurrentLayout(std::vector<LaidOutMonitor>* h
         c->handles.push_back({monitor, info.rcWork});
         return TRUE;
       },
-      reinterpret_cast<LPARAM>(&collected));
-  screen_layout::Arrange(collected.monitors);
-  if (handles)
-    *handles = std::move(collected.handles);
-  return collected.monitors;
+      reinterpret_cast<LPARAM>(fresh.get()));
+  screen_layout::Arrange(fresh->monitors);
+
+  {
+    std::lock_guard<std::mutex> lock(g_layout_mutex);
+    if (g_layout_epoch.load(std::memory_order_acquire) == epoch) {
+      g_cached_layout = fresh;
+      g_cached_layout_tick = now;
+      g_cached_layout_epoch = epoch;
+    }
+  }
+  return fresh;
 }
 
 double SafeScale(double scale) {
@@ -113,13 +136,19 @@ double SafeScale(double scale) {
 
 }  // namespace
 
+void InvalidateScreenLayoutCache() {
+  g_layout_epoch.fetch_add(1, std::memory_order_release);
+}
+
 Point PhysicalToLogicalPoint(POINT point) {
-  return screen_layout::PhysicalToLogical(CurrentLayout(), point.x, point.y);
+  const auto layout = CurrentLayout();
+  return screen_layout::PhysicalToLogical(layout->monitors, point.x, point.y);
 }
 
 POINT LogicalToPhysicalPoint(Point point) {
+  const auto layout = CurrentLayout();
   long x = 0, y = 0;
-  screen_layout::LogicalToPhysical(CurrentLayout(), point, &x, &y);
+  screen_layout::LogicalToPhysical(layout->monitors, point, &x, &y);
   return {x, y};
 }
 
@@ -144,16 +173,15 @@ RECT LogicalToPhysicalRect(Rectangle bounds) {
 }
 
 bool GetMonitorLogicalRects(HMONITOR monitor, Rectangle* bounds, Rectangle* work_area) {
-  std::vector<LaidOutMonitor> handles;
-  const auto monitors = CurrentLayout(&handles);
-  for (size_t i = 0; i < monitors.size(); ++i) {
-    if (handles[i].handle != monitor)
+  const auto layout = CurrentLayout();
+  for (size_t i = 0; i < layout->monitors.size(); ++i) {
+    if (layout->handles[i].handle != monitor)
       continue;
-    const auto& m = monitors[i];
+    const auto& m = layout->monitors[i];
     if (bounds)
       *bounds = m.logical;
     if (work_area) {
-      const RECT& w = handles[i].work;
+      const RECT& w = layout->handles[i].work;
       const double s = SafeScale(m.scale);
       *work_area = {m.logical.x + (w.left - m.physical.left) / s,
                     m.logical.y + (w.top - m.physical.top) / s, (w.right - w.left) / s,

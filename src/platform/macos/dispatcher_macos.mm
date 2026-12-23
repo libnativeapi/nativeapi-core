@@ -1,5 +1,7 @@
 #include "../../foundation/dispatcher_platform.h"
 
+#include <memory>
+
 #import <Carbon/Carbon.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <Foundation/Foundation.h>
@@ -31,8 +33,12 @@ bool PlatformRunOnMainThread(std::function<void()> fn) {
   // translation units, and this file is compiled into both configurations.
   auto* work = new std::function<void()>(std::move(fn));
   dispatch_async(dispatch_get_main_queue(), ^{
-    (*work)();
-    delete work;
+    std::unique_ptr<std::function<void()>> owned(work);
+    try {
+      (*owned)();
+    } catch (...) {
+      // Never unwind C++ exceptions across GCD C/ObjC boundaries.
+    }
   });
   return true;
 }

@@ -25,6 +25,7 @@
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <mutex>
@@ -38,6 +39,7 @@
 #include "../../screen_capture_backend.h"
 #include "../../screen_capturer.h"
 #include "../../window.h"
+#include "image_windows.h"
 
 namespace nativeapi::detail {
 namespace {
@@ -91,6 +93,18 @@ float Half(uint16_t value) {
 uint8_t Srgb(float value) {
   value = value <= 0.0031308f ? 12.92f * value : 1.055f * std::pow(value, 1.0f / 2.4f) - 0.055f;
   return uint8_t(std::lround(std::clamp(value, 0.0f, 1.0f) * 255));
+}
+// 64KB LUT mapping every IEEE-754 binary16 value directly to sRGB u8.
+// Eliminates per-pixel Half() + std::pow() + std::lround() on SDR pixels.
+const std::array<uint8_t, 65536>& HalfToSrgbLut() {
+  static const std::array<uint8_t, 65536> kLut = [] {
+    std::array<uint8_t, 65536> table{};
+    for (uint32_t i = 0; i < 65536; ++i) {
+      table[i] = Srgb(Half(static_cast<uint16_t>(i)));
+    }
+    return table;
+  }();
+  return kLut;
 }
 
 class WindowsStream : public CaptureStream {
@@ -184,24 +198,39 @@ class WindowsStream : public CaptureStream {
         frame->pixels.resize(size_t(size.Width) * size.Height * 4);
         D3D11_MAPPED_SUBRESOURCE mapped;
         check_hresult(context_->Map(staging_.get(), 0, D3D11_MAP_READ, 0, &mapped));
-        // WGC float surfaces are linear scRGB. Preserve SDR and tone-map HDR
-        // highlights with a luminance-based extended Reinhard shoulder.
+        // WGC float surfaces are linear scRGB. Preserve SDR via the 64KB FP16->sRGB
+        // LUT (zero powf/lround per pixel) and tone-map HDR highlights (> 1.0f) with
+        // a luminance-based extended Reinhard shoulder.
+        const auto& srgb_lut = HalfToSrgbLut();
         for (int y = 0; y < size.Height; ++y) {
-          auto row = reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(mapped.pData) + size_t(y) * mapped.RowPitch);
-          for (int x = 0; x < size.Width; ++x) {
-            float r = Half(row[x * 4]), g = Half(row[x * 4 + 1]), b = Half(row[x * 4 + 2]);
-            float peak = std::max({r, g, b});
-            if (peak > 1.0f) {
+          const auto* row = reinterpret_cast<const uint16_t*>(
+              static_cast<const uint8_t*>(mapped.pData) + size_t(y) * mapped.RowPitch);
+          uint8_t* dst = frame->pixels.data() + size_t(y) * size.Width * 4;
+          for (int x = 0; x < size.Width; ++x, row += 4, dst += 4) {
+            const uint16_t hr = row[0], hg = row[1], hb = row[2];
+            // IEEE-754 binary16 finite values > 1.0f lie strictly in [0x3C01, 0x7BFF].
+            if ((hr | hg | hb) <= 0x3C00u ||
+                (static_cast<uint16_t>(hr - 0x3C01u) >= 0x3FFFu &&
+                 static_cast<uint16_t>(hg - 0x3C01u) >= 0x3FFFu &&
+                 static_cast<uint16_t>(hb - 0x3C01u) >= 0x3FFFu)) {
+              dst[0] = srgb_lut[hb];
+              dst[1] = srgb_lut[hg];
+              dst[2] = srgb_lut[hr];
+              dst[3] = 255;
+            } else {
+              float r = Half(hr), g = Half(hg), b = Half(hb);
               float luminance = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-              float mapped_luminance = luminance * (1 + luminance / (12.5f * 12.5f)) / (1 + luminance);
-              float factor = luminance > 0 ? mapped_luminance / luminance : 1;
-              r *= factor; g *= factor; b *= factor;
+              float mapped_luminance =
+                  luminance * (1.0f + luminance / (12.5f * 12.5f)) / (1.0f + luminance);
+              float factor = luminance > 0.0f ? mapped_luminance / luminance : 1.0f;
+              r *= factor;
+              g *= factor;
+              b *= factor;
+              dst[0] = Srgb(b);
+              dst[1] = Srgb(g);
+              dst[2] = Srgb(r);
+              dst[3] = 255;
             }
-            size_t offset = (size_t(y) * size.Width + x) * 4;
-            frame->pixels[offset] = Srgb(b);
-            frame->pixels[offset + 1] = Srgb(g);
-            frame->pixels[offset + 2] = Srgb(r);
-            frame->pixels[offset + 3] = 255;
           }
         }
         context_->Unmap(staging_.get(), 0);
@@ -317,40 +346,103 @@ class WindowsEncoder : public CaptureEncoder {
   com_ptr<IMFSinkWriter> writer;
   DWORD index = 0;
   double rate = 30;
-  std::shared_ptr<CaptureFrame> last;
+  // Hold the pre-encoded NV12 IMFMediaBuffer for the previous sample so we neither
+  // deep-copy 33MB CaptureFrames in Append() nor re-encode in Finish().
+  com_ptr<IMFMediaBuffer> pending_buffer;
   double last_time = -1;
-  bool Write(const CaptureFrame& frame, double seconds, double duration, std::string& error) {
+
+  // Convert BGRA to BT.709 limited-range NV12 using 16-bit integer fixed-point
+  // arithmetic in a single pass over row pairs (zero double / std::lround per pixel).
+  com_ptr<IMFMediaBuffer> EncodeNv12Buffer(const CaptureFrame& frame, std::string& error) {
     try {
-      DWORD length = DWORD(size_t(frame.width) * frame.height * 3 / 2);
+      const int width = frame.width;
+      const int height = frame.height;
+      const DWORD length = DWORD(size_t(width) * height * 3 / 2);
       com_ptr<IMFMediaBuffer> buffer;
       check_hresult(MFCreateMemoryBuffer(length, buffer.put()));
       BYTE* bytes = nullptr;
       check_hresult(buffer->Lock(&bytes, nullptr, nullptr));
-      auto clamp = [](double n) { return BYTE(std::clamp(std::lround(n), 0l, 255l)); };
-      for (int y = 0; y < frame.height; ++y) {
-        for (int x = 0; x < frame.width; ++x) {
-          const auto* p = frame.pixels.data() + (size_t(y) * frame.width + x) * 4;
-          bytes[size_t(y) * frame.width + x] = clamp(16 + .182586 * p[2] + .614231 * p[1] + .062007 * p[0]);
+
+      const uint8_t* src = frame.pixels.data();
+      const size_t row_bytes = size_t(width) * 4;
+      BYTE* y_plane = bytes;
+      BYTE* uv_plane = bytes + size_t(width) * height;
+
+      // BT.709 limited range (Y in [16..235], UV in [16..240]), Q16 fixed-point:
+      // Y = 16  + (11966*R + 40254*G + 4064*B + 32768) >> 16
+      // U = 128 + (-6596*sumR - 22189*sumG + 28784*sumB + 131072) >> 18
+      // V = 128 + (28784*sumR - 26145*sumG - 2639*sumB + 131072) >> 18
+      constexpr int32_t kYOffset = (16 << 16) + 32768;
+      constexpr int32_t kUvRound = 1 << 17;
+
+      const int pairs_y = height & ~1;
+      const int pairs_x = width & ~1;
+      for (int y = 0; y < pairs_y; y += 2) {
+        const uint8_t* row0 = src + size_t(y) * row_bytes;
+        const uint8_t* row1 = row0 + row_bytes;
+        BYTE* y0 = y_plane + size_t(y) * width;
+        BYTE* y1 = y0 + width;
+        BYTE* uv = uv_plane + size_t(y / 2) * width;
+
+        for (int x = 0; x < pairs_x; x += 2) {
+          const uint8_t* p00 = row0 + size_t(x) * 4;
+          const uint8_t* p01 = p00 + 4;
+          const uint8_t* p10 = row1 + size_t(x) * 4;
+          const uint8_t* p11 = p10 + 4;
+
+          const int32_t b00 = p00[0], g00 = p00[1], r00 = p00[2];
+          const int32_t b01 = p01[0], g01 = p01[1], r01 = p01[2];
+          const int32_t b10 = p10[0], g10 = p10[1], r10 = p10[2];
+          const int32_t b11 = p11[0], g11 = p11[1], r11 = p11[2];
+
+          y0[x]     = static_cast<BYTE>((11966 * r00 + 40254 * g00 + 4064 * b00 + kYOffset) >> 16);
+          y0[x + 1] = static_cast<BYTE>((11966 * r01 + 40254 * g01 + 4064 * b01 + kYOffset) >> 16);
+          y1[x]     = static_cast<BYTE>((11966 * r10 + 40254 * g10 + 4064 * b10 + kYOffset) >> 16);
+          y1[x + 1] = static_cast<BYTE>((11966 * r11 + 40254 * g11 + 4064 * b11 + kYOffset) >> 16);
+
+          const int32_t sr = r00 + r01 + r10 + r11;
+          const int32_t sg = g00 + g01 + g10 + g11;
+          const int32_t sb = b00 + b01 + b10 + b11;
+          uv[x]     = static_cast<BYTE>(128 + ((-6596 * sr - 22189 * sg + 28784 * sb + kUvRound) >> 18));
+          uv[x + 1] = static_cast<BYTE>(128 + ((28784 * sr - 26145 * sg - 2639 * sb + kUvRound) >> 18));
+        }
+        if (pairs_x < width) {
+          const uint8_t* p0 = row0 + size_t(pairs_x) * 4;
+          const uint8_t* p1 = row1 + size_t(pairs_x) * 4;
+          y0[pairs_x] = static_cast<BYTE>((11966 * p0[2] + 40254 * p0[1] + 4064 * p0[0] + kYOffset) >> 16);
+          y1[pairs_x] = static_cast<BYTE>((11966 * p1[2] + 40254 * p1[1] + 4064 * p1[0] + kYOffset) >> 16);
         }
       }
-      auto uv = bytes + size_t(frame.width) * frame.height;
-      for (int y = 0; y < frame.height; y += 2) for (int x = 0; x < frame.width; x += 2) {
-        double r = 0, g = 0, b = 0;
-        for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx) {
-          const auto* p = frame.pixels.data() + (size_t(y + dy) * frame.width + x + dx) * 4;
-          r += p[2] / 4.0; g += p[1] / 4.0; b += p[0] / 4.0;
+      if (pairs_y < height) {
+        const uint8_t* row = src + size_t(pairs_y) * row_bytes;
+        BYTE* yrow = y_plane + size_t(pairs_y) * width;
+        for (int x = 0; x < width; ++x) {
+          const uint8_t* p = row + size_t(x) * 4;
+          yrow[x] = static_cast<BYTE>((11966 * p[2] + 40254 * p[1] + 4064 * p[0] + kYOffset) >> 16);
         }
-        size_t offset = size_t(y / 2) * frame.width + x;
-        uv[offset] = clamp(128 - .100644 * r - .338572 * g + .439216 * b);
-        uv[offset + 1] = clamp(128 + .439216 * r - .398942 * g - .040274 * b);
       }
+
       check_hresult(buffer->Unlock());
       check_hresult(buffer->SetCurrentLength(length));
+      return buffer;
+    } catch (const hresult_error& e) {
+      error = Failure(e);
+      NATIVEAPI_LOG_ERROR("ScreenCapturer", "Encoder NV12 conversion failed: " << error);
+      return nullptr;
+    }
+  }
+
+  bool WriteBuffer(const com_ptr<IMFMediaBuffer>& buffer,
+                   double seconds,
+                   double duration,
+                   std::string& error) {
+    try {
       com_ptr<IMFSample> sample;
       check_hresult(MFCreateSample(sample.put()));
       check_hresult(sample->AddBuffer(buffer.get()));
       check_hresult(sample->SetSampleTime(LONGLONG(std::llround(seconds * 10000000))));
-      check_hresult(sample->SetSampleDuration(std::max<LONGLONG>(1, LONGLONG(std::llround(duration * 10000000)))));
+      check_hresult(sample->SetSampleDuration(
+          std::max<LONGLONG>(1, LONGLONG(std::llround(duration * 10000000)))));
       check_hresult(writer->WriteSample(index, sample.get()));
       return true;
     } catch (const hresult_error& e) {
@@ -359,24 +451,35 @@ class WindowsEncoder : public CaptureEncoder {
       return false;
     }
   }
+
   bool Append(const CaptureFrame& frame, double seconds, std::string& error) override {
-    // Hold one sample so its duration is the actual next timestamp, not a guessed FPS.
-    if (last && !Write(*last, last_time, seconds - last_time, error)) return false;
-    last = std::make_shared<CaptureFrame>(frame);
+    // Hold one encoded buffer so its duration is the actual next timestamp, not a guessed FPS.
+    if (pending_buffer && !WriteBuffer(pending_buffer, last_time, seconds - last_time, error)) {
+      return false;
+    }
+    pending_buffer = EncodeNv12Buffer(frame, error);
+    if (!pending_buffer) {
+      return false;
+    }
     last_time = seconds;
     return true;
   }
+
   bool Finish(double end, std::string& error) override {
-    if (!last) return false;
+    if (!pending_buffer) return false;
     // Some H.264 MFTs replace the final input sample's duration with one
     // nominal frame period. A timestamped tail sample preserves a static
     // scene through Stop even with those encoders (without duplicating every
     // missing frame). Intermediate durations follow the next timestamp.
     double tail = end - 1.0 / rate;
     if (tail > last_time + 0.0001) {
-      if (!Write(*last, last_time, tail - last_time, error) ||
-          !Write(*last, tail, end - tail, error)) return false;
-    } else if (!Write(*last, last_time, end - last_time, error)) return false;
+      if (!WriteBuffer(pending_buffer, last_time, tail - last_time, error) ||
+          !WriteBuffer(pending_buffer, tail, end - tail, error))
+        return false;
+    } else if (!WriteBuffer(pending_buffer, last_time, end - last_time, error)) {
+      return false;
+    }
+    pending_buffer = nullptr;
     HRESULT hr = writer->Finalize();
     if (FAILED(hr)) {
       error = Failure(hresult_error(hr));
@@ -392,17 +495,20 @@ class WindowsEncoder : public CaptureEncoder {
 }  // namespace
 
 bool CaptureBackendSupported() {
-  try {
-    Apartment apartment;
-    return GraphicsCaptureSession::IsSupported() && ApiInformation::IsPropertyPresent(
-        L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsCursorCaptureEnabled");
-  } catch (const hresult_error& e) {
-    NATIVEAPI_LOG_WARN("ScreenCapturer", "CaptureBackendSupported failed: " << Failure(e));
-    return false;
-  } catch (...) {
-    NATIVEAPI_LOG_WARN("ScreenCapturer", "CaptureBackendSupported threw unknown exception");
-    return false;
-  }
+  static const bool supported = [] {
+    try {
+      Apartment apartment;
+      return GraphicsCaptureSession::IsSupported() && ApiInformation::IsPropertyPresent(
+          L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsCursorCaptureEnabled");
+    } catch (const hresult_error& e) {
+      NATIVEAPI_LOG_WARN("ScreenCapturer", "CaptureBackendSupported failed: " << Failure(e));
+      return false;
+    } catch (...) {
+      NATIVEAPI_LOG_WARN("ScreenCapturer", "CaptureBackendSupported threw unknown exception");
+      return false;
+    }
+  }();
+  return supported;
 }
 bool CaptureDirectSupported(CaptureSourceType type) {
   return (type == CaptureSourceType::Display || type == CaptureSourceType::Window) &&
@@ -410,16 +516,19 @@ bool CaptureDirectSupported(CaptureSourceType type) {
 }
 bool CapturePickerSupported() { return CaptureBackendSupported(); }
 bool CaptureEncodingSupported() {
-  Apartment apartment;
-  MediaFoundation media;
-  if (FAILED(media.result)) return false;
-  MFT_REGISTER_TYPE_INFO output{MFMediaType_Video, MFVideoFormat_H264};
-  IMFActivate** encoders = nullptr;
-  UINT32 count = 0;
-  HRESULT hr = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_ALL, nullptr, &output, &encoders, &count);
-  for (UINT32 i = 0; i < count; ++i) encoders[i]->Release();
-  CoTaskMemFree(encoders);
-  return SUCCEEDED(hr) && count > 0;
+  static const bool supported = [] {
+    Apartment apartment;
+    MediaFoundation media;
+    if (FAILED(media.result)) return false;
+    MFT_REGISTER_TYPE_INFO output{MFMediaType_Video, MFVideoFormat_H264};
+    IMFActivate** encoders = nullptr;
+    UINT32 count = 0;
+    HRESULT hr = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_ALL, nullptr, &output, &encoders, &count);
+    for (UINT32 i = 0; i < count; ++i) encoders[i]->Release();
+    CoTaskMemFree(encoders);
+    return SUCCEEDED(hr) && count > 0;
+  }();
+  return supported;
 }
 std::shared_ptr<CaptureTarget> CaptureDisplayTarget(std::shared_ptr<Display> display) {
   if (!display || !CaptureBackendSupported()) return nullptr;
@@ -495,46 +604,12 @@ void SelectCaptureTarget(const CaptureSourceSelectionOptions& options,
   });
 }
 std::shared_ptr<Image> CaptureFrameImage(const CaptureFrame& frame) {
-  Apartment apartment;
-  com_ptr<IWICImagingFactory> factory;
-  check_hresult(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-      IID_PPV_ARGS(factory.put())));
-  com_ptr<IStream> stream;
-  check_hresult(CreateStreamOnHGlobal(nullptr, TRUE, stream.put()));
-  com_ptr<IWICBitmapEncoder> encoder;
-  check_hresult(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, encoder.put()));
-  check_hresult(encoder->Initialize(stream.get(), WICBitmapEncoderNoCache));
-  com_ptr<IWICBitmapFrameEncode> output;
-  check_hresult(encoder->CreateNewFrame(output.put(), nullptr));
-  check_hresult(output->Initialize(nullptr));
-  check_hresult(output->SetSize(frame.width, frame.height));
-  WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
-  check_hresult(output->SetPixelFormat(&format));
-  if (format != GUID_WICPixelFormat32bppBGRA) return nullptr;
-  check_hresult(output->WritePixels(frame.height, frame.width * 4, UINT(frame.pixels.size()),
-      const_cast<BYTE*>(frame.pixels.data())));
-  check_hresult(output->Commit());
-  check_hresult(encoder->Commit());
-  HGLOBAL memory = nullptr;
-  check_hresult(GetHGlobalFromStream(stream.get(), &memory));
-  STATSTG stat{};
-  check_hresult(stream->Stat(&stat, STATFLAG_NONAME));
-  auto bytes = static_cast<const uint8_t*>(GlobalLock(memory));
-  if (!bytes) return nullptr;
-  struct Unlock { HGLOBAL memory; ~Unlock() { GlobalUnlock(memory); } } unlock{memory};
-  static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  std::string base64;
-  size_t length = size_t(stat.cbSize.QuadPart);
-  base64.reserve((length + 2) / 3 * 4);
-  for (size_t i = 0; i < length; i += 3) {
-    unsigned v = unsigned(bytes[i]) << 16;
-    if (i + 1 < length) v |= unsigned(bytes[i + 1]) << 8;
-    if (i + 2 < length) v |= bytes[i + 2];
-    base64 += alphabet[v >> 18]; base64 += alphabet[(v >> 12) & 63];
-    base64 += i + 1 < length ? alphabet[(v >> 6) & 63] : '=';
-    base64 += i + 2 < length ? alphabet[v & 63] : '=';
+  if (frame.width <= 0 || frame.height <= 0 ||
+      frame.pixels.size() < static_cast<size_t>(frame.width) * frame.height * 4) {
+    return nullptr;
   }
-  return Image::FromBase64(base64);
+  return CreateImageFromBgraPixels(frame.pixels.data(), frame.width, frame.height,
+                                   frame.width * 4, "PNG");
 }
 std::unique_ptr<CaptureEncoder> CreateCaptureEncoder(const std::string& path, int width, int height,
     const ScreenRecordingOptions& options, std::string& error) {

@@ -615,6 +615,56 @@ static int CheckViews(int argc, char** argv) {
     input_view->RemoveListener(lid);
   }
 
+  // Absolute tree bulk construction, unchanged Label setter short-circuiting,
+  // and nested Column inside Absolute still relayouting on child size changes.
+  {
+    auto abs_root = std::make_shared<View>();
+    abs_root->SetFrame(nativeapi::Rectangle{0, 0, 600, 400});
+    std::vector<std::shared_ptr<Label>> labels;
+    labels.reserve(120);
+    for (int i = 0; i < 120; ++i) {
+      auto lbl = std::make_shared<Label>("Item " + std::to_string(i));
+      lbl->SetFrame(nativeapi::Rectangle{static_cast<double>((i % 10) * 50),
+                                         static_cast<double>((i / 10) * 24), 48.0, 20.0});
+      abs_root->AddSubview(lbl);
+      labels.push_back(lbl);
+    }
+    check(abs_root->GetSubviews().size() == 120, "Absolute container added 120 explicit-frame labels");
+    // Unchanged setters should short-circuit cleanly while real changes apply.
+    labels[0]->SetText("Item 0");
+    labels[0]->SetFontSize(14.0);
+    labels[0]->SetFontSize(14.0);
+    labels[0]->SetFontWeight(600);
+    labels[0]->SetFontWeight(600);
+    labels[0]->SetText("Updated 0");
+    check(labels[0]->GetText() == "Updated 0" && labels[0]->GetFontWeight() == 600,
+          "Label unchanged short-circuit preserves real updates");
+
+    // Nested Column inside an Absolute container must still relayout when a child grows.
+    auto col = std::make_shared<View>();
+    col->SetLayout(ViewLayout::Column);
+    col->SetSpacing(6.0);
+    col->SetFrame(nativeapi::Rectangle{10, 10, 200, 200});
+    auto top = std::make_shared<View>();
+    top->SetPreferredSize(Size{120, 20});
+    auto bottom = std::make_shared<View>();
+    bottom->SetPreferredSize(Size{120, 20});
+    col->AddSubview(top);
+    col->AddSubview(bottom);
+    abs_root->AddSubview(col);
+    const double bottom_y_before = bottom->GetFrame().y;
+    top->SetPreferredSize(Size{120, 50});
+    const double bottom_y_after = bottom->GetFrame().y;
+    check(std::fabs(bottom_y_before - 26.0) <= 1.0 && std::fabs(bottom_y_after - 56.0) <= 1.0,
+          "Nested Column inside Absolute container relayouts on child preferred-size change");
+
+    for (auto& lbl : labels) {
+      abs_root->RemoveSubview(lbl);
+    }
+    abs_root->RemoveSubview(col);
+    check(abs_root->GetSubviews().empty(), "Absolute container removed all children cleanly");
+  }
+
   if (failures == 0) {
     std::cout << "view_api_test: all passed" << std::endl;
   }

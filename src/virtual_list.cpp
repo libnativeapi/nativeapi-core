@@ -35,6 +35,61 @@ double SanitizeNonNegative(double value, double fallback = 0.0) {
 
 }  // namespace
 
+void VirtualList::ExtentFenwick::Clear() {
+  bit.clear();
+  total_sum = 0.0;
+  total_count = 0;
+}
+
+void VirtualList::ExtentFenwick::EnsureCapacity(int row_index) {
+  if (row_index < 0) {
+    return;
+  }
+  const size_t needed = static_cast<size_t>(row_index) + 1;
+  const size_t old_cap = bit.empty() ? 0 : (bit.size() - 1);
+  if (needed <= old_cap) {
+    return;
+  }
+  size_t new_cap = old_cap == 0 ? 16 : old_cap;
+  while (new_cap < needed) {
+    new_cap <<= 1;
+  }
+  const Node prev_total = old_cap > 0 ? bit[old_cap] : Node{};
+  bit.resize(new_cap + 1);
+  if (old_cap > 0) {
+    for (size_t p = old_cap << 1; p <= new_cap; p <<= 1) {
+      bit[p] = prev_total;
+    }
+  }
+}
+
+void VirtualList::ExtentFenwick::Add(int row_index, double delta_sum, int32_t delta_count) {
+  if (row_index < 0) {
+    return;
+  }
+  EnsureCapacity(row_index);
+  total_sum += delta_sum;
+  total_count += delta_count;
+  const size_t cap = bit.size() - 1;
+  for (size_t idx = static_cast<size_t>(row_index) + 1; idx <= cap; idx += idx & (~idx + 1)) {
+    bit[idx].sum += delta_sum;
+    bit[idx].count += delta_count;
+  }
+}
+
+VirtualList::ExtentFenwick::Node VirtualList::ExtentFenwick::Prefix(int count_rows) const {
+  if (count_rows <= 0 || bit.empty()) {
+    return {};
+  }
+  size_t idx = std::min(static_cast<size_t>(count_rows), bit.size() - 1);
+  Node result{};
+  for (; idx > 0; idx -= idx & (~idx + 1)) {
+    result.sum += bit[idx].sum;
+    result.count += bit[idx].count;
+  }
+  return result;
+}
+
 VirtualList::VirtualList() : View(CreateNativeList()), state_(std::make_unique<State>()) {
   AttachNativeList();
 }
@@ -50,11 +105,20 @@ void VirtualList::SetItemCount(int count) {
     return;
   }
   state_->item_count = clamped;
-  for (auto it = state_->measured_extents.begin(); it != state_->measured_extents.end();) {
-    if (it->first >= clamped) {
-      it = state_->measured_extents.erase(it);
-    } else {
-      ++it;
+  if (clamped == 0) {
+    state_->measured_extents.clear();
+    state_->extent_tree.Clear();
+  } else {
+    for (auto it = state_->measured_extents.begin(); it != state_->measured_extents.end();) {
+      if (it->first >= clamped) {
+        state_->extent_tree.Add(it->first, -it->second, -1);
+        it = state_->measured_extents.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    if (state_->measured_extents.empty()) {
+      state_->extent_tree.Clear();
     }
   }
   RefreshNativeList(/*reload_all=*/false);
@@ -152,10 +216,11 @@ void VirtualList::SetSlotExtent(int64_t slot_id, double extent) {
   }
   it->second.extent = extent;
   if (it->second.row_index >= 0 && it->second.row_index < state_->item_count) {
-    const auto prev = state_->measured_extents.find(it->second.row_index);
+    const int row_index = it->second.row_index;
+    const auto prev = state_->measured_extents.find(row_index);
     if (prev != state_->measured_extents.end() && std::fabs(prev->second - extent) <= 1e-4) {
       if (it->second.active) {
-        const double offset = OffsetForRow(it->second.row_index);
+        const double offset = OffsetForRow(row_index);
         const Rectangle rect =
             state_->vertical
                 ? Rectangle{0.0, offset, state_->viewport_cross, extent}
@@ -164,7 +229,14 @@ void VirtualList::SetSlotExtent(int64_t slot_id, double extent) {
       }
       return;
     }
-    state_->measured_extents[it->second.row_index] = extent;
+    if (prev != state_->measured_extents.end()) {
+      const double delta = extent - prev->second;
+      prev->second = extent;
+      state_->extent_tree.Add(row_index, delta, 0);
+    } else {
+      state_->measured_extents.emplace(row_index, extent);
+      state_->extent_tree.Add(row_index, extent, 1);
+    }
     auto& guards = ActiveSyncGuards();
     auto guard_it = guards.find(this);
     if (guard_it != guards.end() && guard_it->second.syncing) {
@@ -194,6 +266,7 @@ void VirtualList::ScrollToIndex(int index, bool animated) {
 
 void VirtualList::ReloadData() {
   state_->measured_extents.clear();
+  state_->extent_tree.Clear();
   RefreshNativeList(/*reload_all=*/true);
 }
 
@@ -226,12 +299,9 @@ double VirtualList::OffsetForRow(int row_index) const {
     return 0.0;
   }
   const int clamped = std::min(row_index, state_->item_count);
-  double offset = static_cast<double>(clamped) * (state_->estimated_extent + state_->spacing);
-  for (const auto& [idx, measured] : state_->measured_extents) {
-    if (idx < clamped) {
-      offset += (measured - state_->estimated_extent);
-    }
-  }
+  const auto prefix = state_->extent_tree.Prefix(clamped);
+  const double offset = static_cast<double>(clamped) * (state_->estimated_extent + state_->spacing) +
+                        prefix.sum - static_cast<double>(prefix.count) * state_->estimated_extent;
   return std::max(0.0, offset);
 }
 
@@ -239,14 +309,65 @@ double VirtualList::TotalContentExtent() const {
   if (state_->item_count <= 0) {
     return 0.0;
   }
-  double total = static_cast<double>(state_->item_count) * state_->estimated_extent +
-                 static_cast<double>(state_->item_count - 1) * state_->spacing;
-  for (const auto& [idx, measured] : state_->measured_extents) {
-    if (idx >= 0 && idx < state_->item_count) {
-      total += (measured - state_->estimated_extent);
+  const double total =
+      static_cast<double>(state_->item_count) * state_->estimated_extent +
+      static_cast<double>(state_->item_count - 1) * state_->spacing +
+      state_->extent_tree.total_sum -
+      static_cast<double>(state_->extent_tree.total_count) * state_->estimated_extent;
+  return std::max(0.0, total);
+}
+
+int VirtualList::FindFirstVisibleRow(double scroll_offset) const {
+  const int count = state_->item_count;
+  if (count <= 1 || scroll_offset <= 0.0) {
+    return 0;
+  }
+  const double est = state_->estimated_extent;
+  const double spacing = state_->spacing;
+  const double stride = est + spacing;
+  const int cap = state_->extent_tree.Capacity();
+
+  // Fast path when no rows have been measured yet or scroll lies past the measured region.
+  const double measured_prefix_with_spacing =
+      static_cast<double>(cap) * stride + state_->extent_tree.total_sum -
+      static_cast<double>(state_->extent_tree.total_count) * est;
+  if (cap == 0 || (cap < count && (measured_prefix_with_spacing - spacing) < scroll_offset)) {
+    const double tail_start = cap == 0 ? 0.0 : measured_prefix_with_spacing;
+    const double rem = std::max(0.0, scroll_offset - tail_start);
+    const int extra = stride > 0.0 ? static_cast<int>(std::floor(rem / stride)) : 0;
+    int lo = std::clamp(cap + extra, cap, count - 1);
+    while (lo > cap && (OffsetForRow(lo - 1) + ExtentForRow(lo - 1)) >= scroll_offset) {
+      --lo;
+    }
+    while (lo + 1 < count && (OffsetForRow(lo) + ExtentForRow(lo)) < scroll_offset) {
+      ++lo;
+    }
+    return lo;
+  }
+
+  // O(log N) binary lifting over the Fenwick tree to find the largest prefix p in [0, limit - 1]
+  // whose last row (p - 1) ends strictly before scroll_offset.
+  const int limit = std::min(cap, count);
+  int p = 0;
+  double cur_sum = 0.0;
+  int32_t cur_count = 0;
+  for (int step = cap; step > 0; step >>= 1) {
+    const int next_p = p + step;
+    if (next_p >= limit) {
+      continue;
+    }
+    const auto& node = state_->extent_tree.bit[static_cast<size_t>(next_p)];
+    const double cand_sum = cur_sum + node.sum;
+    const int32_t cand_count = cur_count + node.count;
+    const double cand_end = static_cast<double>(next_p) * stride + cand_sum -
+                            static_cast<double>(cand_count) * est - spacing;
+    if (cand_end < scroll_offset) {
+      p = next_p;
+      cur_sum = cand_sum;
+      cur_count = cand_count;
     }
   }
-  return std::max(0.0, total);
+  return p;
 }
 
 int64_t VirtualList::AllocateSlotId() {
@@ -353,17 +474,8 @@ void VirtualList::SyncViewportSlots(double scroll_offset,
       return;
     }
 
-    // Binary search for the first row whose bottom/right edge >= scroll_offset.
-    int lo = 0;
-    int hi = count - 1;
-    while (lo < hi) {
-      const int mid = lo + (hi - lo) / 2;
-      if (OffsetForRow(mid) + ExtentForRow(mid) < state_->scroll_offset) {
-        lo = mid + 1;
-      } else {
-        hi = mid;
-      }
-    }
+    // O(log N) lookup for the first row whose bottom/right edge >= scroll_offset.
+    const int lo = FindFirstVisibleRow(state_->scroll_offset);
     const int first = std::max(0, lo - kOverscanRows);
     const double view_end = state_->scroll_offset + state_->viewport_main;
     int last = first;

@@ -9,19 +9,44 @@
 namespace nativeapi {
 
 struct FontManager::Impl::Platform {
+  static constexpr guint kDebounceDelayMs = 200;
+
   std::vector<GFileMonitor*> monitors;
+  guint debounce_source_id = 0;
+  FontManager::Impl* owner_impl = nullptr;
+
+  static gboolean OnDebounceTimeout(gpointer data) {
+    auto* self = static_cast<Platform*>(data);
+    self->debounce_source_id = 0;
+    if (self->owner_impl) {
+      self->owner_impl->NotifyPlatformChanged();
+    }
+    return G_SOURCE_REMOVE;
+  }
+
+  void ScheduleNotify() {
+    if (debounce_source_id != 0) {
+      g_source_remove(debounce_source_id);
+      debounce_source_id = 0;
+    }
+    debounce_source_id = g_timeout_add(kDebounceDelayMs, &Platform::OnDebounceTimeout, this);
+  }
 
   static void OnFontDirChanged(GFileMonitor*,
                                GFile*,
                                GFile*,
                                GFileMonitorEvent,
                                gpointer data) {
-    if (auto* impl = static_cast<FontManager::Impl*>(data)) {
-      impl->NotifyPlatformChanged();
+    if (auto* self = static_cast<Platform*>(data)) {
+      self->ScheduleNotify();
     }
   }
 
   void ClearMonitors() {
+    if (debounce_source_id != 0) {
+      g_source_remove(debounce_source_id);
+      debounce_source_id = 0;
+    }
     for (GFileMonitor* mon : monitors) {
       if (mon) {
         g_file_monitor_cancel(mon);
@@ -35,7 +60,9 @@ struct FontManager::Impl::Platform {
 };
 
 FontManager::Impl::Impl(FontManager* owner)
-    : owner(owner), platform(std::make_unique<Platform>()) {}
+    : owner(owner), platform(std::make_unique<Platform>()) {
+  platform->owner_impl = this;
+}
 
 FontManager::Impl::~Impl() {
   StopNativeListening();
@@ -115,7 +142,7 @@ void FontManager::Impl::StartNativeListening() {
     GFileMonitor* mon = g_file_monitor_directory(file, G_FILE_MONITOR_NONE, nullptr, nullptr);
     g_object_unref(file);
     if (mon) {
-      g_signal_connect(mon, "changed", G_CALLBACK(&Platform::OnFontDirChanged), this);
+      g_signal_connect(mon, "changed", G_CALLBACK(&Platform::OnFontDirChanged), platform.get());
       platform->monitors.push_back(mon);
     }
   }

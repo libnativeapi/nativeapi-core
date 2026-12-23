@@ -2562,11 +2562,14 @@ native_listener_id_t native_window_add_listener(native_window_t window, native_w
         [callback, holder](const nativeapi::WindowEvent& event) {
           if (holder->revoked()) return;
           native_window_event_t c_event = {};
+          struct EventGuard {
+            native_window_event_t* value;
+            ~EventGuard() { free_c_window_event(value); }
+          } guard{&c_event};
           if (!to_c_window_event(event, &c_event)) {
             return;
           }
           callback(&c_event, holder->get());
-          free_c_window_event(&c_event);
         }));
   } catch (...) {
     return 0;

@@ -124,20 +124,25 @@ void native_screen_capturer_select_source(native_capture_source_selection_option
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::shared_ptr<nativeapi::CaptureSource> arg1) {
         if (holder->revoked()) return;
-        struct Payload {
-          bool arg0{};
-          native_capture_source_t arg1{};
-        };
-        auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
-          nativeapi::HandleTable::GetInstance().Release(value->arg1); value->arg1 = 0;
-          delete value;
-        });
-        payload->arg0 = arg0;
-        payload->arg1 = nativeapi::HandleTable::GetInstance().Insert(arg1);
-        auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
-        auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
-        auto delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-        callback(payload->arg0, payload->arg1, delivery, holder->get());
+        native_event_delivery_t delivery = 0;
+        try {
+          struct Payload {
+            bool arg0{};
+            native_capture_source_t arg1{};
+          };
+          auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
+            nativeapi::HandleTable::GetInstance().Release(value->arg1); value->arg1 = 0;
+            delete value;
+          });
+          payload->arg0 = arg0;
+          payload->arg1 = nativeapi::HandleTable::GetInstance().Insert(arg1);
+          auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
+          auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
+          delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
+          callback(payload->arg0, payload->arg1, delivery, holder->get());
+        } catch (...) {
+          if (delivery) native_event_delivery_complete(delivery, false);
+        }
       };
     }
     nativeapi::ScreenCapturer::SelectSource(options_cpp, callback_cpp);
@@ -163,20 +168,25 @@ void native_screen_capturer_capture(native_capture_source_t source, native_scree
     if (callback) {
       callback_cpp = [callback, holder = callback_holder](bool arg0, std::shared_ptr<nativeapi::Image> arg1) {
         if (holder->revoked()) return;
-        struct Payload {
-          bool arg0{};
-          native_image_t arg1{};
-        };
-        auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
-          nativeapi::HandleTable::GetInstance().Release(value->arg1); value->arg1 = 0;
-          delete value;
-        });
-        payload->arg0 = arg0;
-        payload->arg1 = nativeapi::HandleTable::GetInstance().Insert(arg1);
-        auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
-        auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
-        auto delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
-        callback(payload->arg0, payload->arg1, delivery, holder->get());
+        native_event_delivery_t delivery = 0;
+        try {
+          struct Payload {
+            bool arg0{};
+            native_image_t arg1{};
+          };
+          auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
+            nativeapi::HandleTable::GetInstance().Release(value->arg1); value->arg1 = 0;
+            delete value;
+          });
+          payload->arg0 = arg0;
+          payload->arg1 = nativeapi::HandleTable::GetInstance().Insert(arg1);
+          auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
+          auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
+          delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
+          callback(payload->arg0, payload->arg1, delivery, holder->get());
+        } catch (...) {
+          if (delivery) native_event_delivery_complete(delivery, false);
+        }
       };
     }
     nativeapi::ScreenCapturer::Capture(source_cpp, options_cpp, callback_cpp);

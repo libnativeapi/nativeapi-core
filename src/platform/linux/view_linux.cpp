@@ -17,6 +17,10 @@
 
 namespace nativeapi {
 
+namespace detail {
+void InvalidateViewTextMetricsCache();
+}  // namespace detail
+
 namespace {
 
 using PendingCssSet = std::unordered_set<ViewInternal::Impl::Platform*>;
@@ -70,6 +74,8 @@ struct MeasureTextCache {
   bool base_font_dirty = true;
   PangoFontDescription* base_desc = nullptr;
   std::unordered_map<FontDescKey, PangoFontDescription*, FontDescKeyHash> font_cache;
+  PangoFontMap* cached_families_map = nullptr;
+  std::unordered_set<std::string> cached_family_names_lower;
 
   PangoContext* fallback_context = nullptr;
   PangoLayout* layout = nullptr;
@@ -102,7 +108,84 @@ struct MeasureTextCache {
 };
 
 void OnGtkFontNameChanged(GObject*, GParamSpec*, gpointer data) {
-  static_cast<MeasureTextCache*>(data)->base_font_dirty = true;
+  auto* cache = static_cast<MeasureTextCache*>(data);
+  cache->base_font_dirty = true;
+  cache->cached_families_map = nullptr;
+  cache->cached_family_names_lower.clear();
+  detail::InvalidateViewTextMetricsCache();
+}
+
+std::string AsciiLower(const std::string& s) {
+  std::string out;
+  out.reserve(s.size());
+  for (unsigned char c : s) {
+    out.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c));
+  }
+  return out;
+}
+
+void EnsureBaseFontDescription(MeasureTextCache& cache) {
+  GtkSettings* current_settings = gtk_settings_get_default();
+  if (!cache.settings_checked || current_settings != cache.settings) {
+    if (cache.settings && cache.font_notify_id != 0 && G_IS_OBJECT(cache.settings) &&
+        g_signal_handler_is_connected(cache.settings, cache.font_notify_id)) {
+      g_signal_handler_disconnect(cache.settings, cache.font_notify_id);
+    }
+    cache.font_notify_id = 0;
+    cache.settings = current_settings;
+    cache.settings_checked = true;
+    if (current_settings) {
+      cache.font_notify_id = g_signal_connect(current_settings, "notify::gtk-font-name",
+                                              G_CALLBACK(OnGtkFontNameChanged), &cache);
+    }
+    cache.base_font_dirty = true;
+  }
+  if (cache.base_font_dirty) {
+    cache.ClearFontCache();
+    if (cache.base_desc) {
+      pango_font_description_free(cache.base_desc);
+      cache.base_desc = nullptr;
+    }
+    if (cache.settings) {
+      gchar* font_name = nullptr;
+      g_object_get(cache.settings, "gtk-font-name", &font_name, nullptr);
+      if (font_name && *font_name) {
+        cache.base_desc = pango_font_description_from_string(font_name);
+      }
+      g_free(font_name);
+    }
+    if (!cache.base_desc) {
+      cache.base_desc = pango_font_description_new();
+      pango_font_description_set_family(cache.base_desc, "Sans");
+      pango_font_description_set_absolute_size(cache.base_desc, 13 * PANGO_SCALE);
+    }
+    cache.base_font_dirty = false;
+  }
+}
+
+bool FontMapHasFamilyCached(MeasureTextCache& cache,
+                            PangoFontMap* font_map,
+                            const std::string& family) {
+  if (!font_map || family.empty()) {
+    return false;
+  }
+  if (cache.cached_families_map != font_map) {
+    cache.cached_family_names_lower.clear();
+    PangoFontFamily** families = nullptr;
+    int n_families = 0;
+    pango_font_map_list_families(font_map, &families, &n_families);
+    cache.cached_family_names_lower.reserve(static_cast<size_t>(std::max(0, n_families)));
+    for (int i = 0; i < n_families; ++i) {
+      const char* name = families[i] ? pango_font_family_get_name(families[i]) : nullptr;
+      if (name && *name) {
+        cache.cached_family_names_lower.insert(AsciiLower(name));
+      }
+    }
+    g_free(families);
+    cache.cached_families_map = font_map;
+  }
+  return cache.cached_family_names_lower.find(AsciiLower(family)) !=
+         cache.cached_family_names_lower.end();
 }
 
 MeasureTextCache& GetMeasureTextCache() {
@@ -183,42 +266,7 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
     return MeasureTextFallback(text, options);
   }
 
-  GtkSettings* current_settings = gtk_settings_get_default();
-  if (!cache.settings_checked || current_settings != cache.settings) {
-    if (cache.settings && cache.font_notify_id != 0 && G_IS_OBJECT(cache.settings) &&
-        g_signal_handler_is_connected(cache.settings, cache.font_notify_id)) {
-      g_signal_handler_disconnect(cache.settings, cache.font_notify_id);
-    }
-    cache.font_notify_id = 0;
-    cache.settings = current_settings;
-    cache.settings_checked = true;
-    if (current_settings) {
-      cache.font_notify_id = g_signal_connect(current_settings, "notify::gtk-font-name",
-                                              G_CALLBACK(OnGtkFontNameChanged), &cache);
-    }
-    cache.base_font_dirty = true;
-  }
-  if (cache.base_font_dirty) {
-    cache.ClearFontCache();
-    if (cache.base_desc) {
-      pango_font_description_free(cache.base_desc);
-      cache.base_desc = nullptr;
-    }
-    if (cache.settings) {
-      gchar* font_name = nullptr;
-      g_object_get(cache.settings, "gtk-font-name", &font_name, nullptr);
-      if (font_name && *font_name) {
-        cache.base_desc = pango_font_description_from_string(font_name);
-      }
-      g_free(font_name);
-    }
-    if (!cache.base_desc) {
-      cache.base_desc = pango_font_description_new();
-      pango_font_description_set_family(cache.base_desc, "Sans");
-      pango_font_description_set_absolute_size(cache.base_desc, 13 * PANGO_SCALE);
-    }
-    cache.base_font_dirty = false;
-  }
+  EnsureBaseFontDescription(cache);
 
   FontDescKey key;
   key.family = NormalizeLinuxFontFamily(options.font_family);
@@ -363,20 +411,7 @@ FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions& optio
     return metrics;
   }
 
-  PangoFontDescription* base_desc = nullptr;
-  if (GtkSettings* settings = gtk_settings_get_default()) {
-    gchar* font_name = nullptr;
-    g_object_get(settings, "gtk-font-name", &font_name, nullptr);
-    if (font_name && *font_name) {
-      base_desc = pango_font_description_from_string(font_name);
-    }
-    g_free(font_name);
-  }
-  if (!base_desc) {
-    base_desc = pango_font_description_new();
-    pango_font_description_set_family(base_desc, "Sans");
-    pango_font_description_set_absolute_size(base_desc, 13 * PANGO_SCALE);
-  }
+  EnsureBaseFontDescription(cache);
 
   const bool is_generic =
       options.font_family.empty() || options.font_family == "system-ui" ||
@@ -387,23 +422,10 @@ FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions& optio
   bool is_fallback = false;
   const std::string normalized_family = NormalizeLinuxFontFamily(options.font_family);
   if (!is_generic && !normalized_family.empty()) {
-    PangoFontFamily** families = nullptr;
-    int n_families = 0;
-    pango_font_map_list_families(font_map, &families, &n_families);
-    bool found = false;
-    for (int i = 0; i < n_families; ++i) {
-      const char* name = families[i] ? pango_font_family_get_name(families[i]) : nullptr;
-      if (name && g_ascii_strcasecmp(name, normalized_family.c_str()) == 0) {
-        found = true;
-        break;
-      }
-    }
-    g_free(families);
-    is_fallback = !found;
+    is_fallback = !FontMapHasFamilyCached(cache, font_map, normalized_family);
   }
 
-  PangoFontDescription* desc = pango_font_description_copy(base_desc);
-  pango_font_description_free(base_desc);
+  PangoFontDescription* desc = pango_font_description_copy(cache.base_desc);
   if (!is_fallback && !normalized_family.empty()) {
     pango_font_description_set_family(desc, normalized_family.c_str());
   }
@@ -778,6 +800,7 @@ void RemoveFromParent(GtkWidget* parent, GtkWidget* child) {
 #endif
 }
 
+#if !NATIVEAPI_GTK4
 /// Re-appends `child` to `fixed` so it draws above every other child. GtkFixed
 /// paints its children in insertion order and offers no reorder call, so this
 /// (remove + put at the same position) is how the z-order is arranged.
@@ -793,6 +816,7 @@ void MoveToEnd(GtkWidget* fixed, GtkWidget* child) {
   gtk_fixed_put(GTK_FIXED(fixed), child, x, y);
   g_object_unref(child);
 }
+#endif
 
 int ToPixels(double value) {
   return static_cast<int>(std::lround(value));
@@ -2147,19 +2171,8 @@ void View::Impl::Platform::ReplaceWidget(GtkWidget* replacement,
       // Keep the z-order: whatever drew above the old widget goes back above
       // the replacement, which gtk_fixed_put has just appended.
 #if NATIVEAPI_GTK4
-      std::vector<GtkWidget*> after;
-      bool after_old = false;
-      for (GtkWidget* s = gtk_widget_get_first_child(parent); s;
-           s = gtk_widget_get_next_sibling(s)) {
-        if (s == old) {
-          after_old = true;
-        } else if (after_old && s != replacement) {
-          after.push_back(s);
-        }
-      }
-      for (GtkWidget* sibling : after) {
-        MoveToEnd(parent, sibling);
-      }
+      // O(1) sibling reorder in GTK 4 without unparenting trailing siblings.
+      gtk_widget_insert_before(replacement, parent, old);
       RemoveFromParent(parent, old);
 #else
       GList* children = gtk_container_get_children(GTK_CONTAINER(parent));
@@ -2535,6 +2548,22 @@ void View::Impl::AddNativeSubview(Impl& child, size_t index) {
     SyncNativeSensitivityAfterReparent(child_widget);
 #endif
   }
+#if NATIVEAPI_GTK4
+  // O(1) z-order insertion in GTK 4 via gtk_widget_insert_before instead of
+  // O(N) MoveToEnd unparent/reparent of every trailing sibling.
+  GtkWidget* next_sibling = nullptr;
+  for (size_t i = index + 1; i < subviews.size(); ++i) {
+    const auto& above = subviews[i];
+    if (above && above->pimpl_ && above->pimpl_->platform && above->pimpl_->platform->widget &&
+        gtk_widget_get_parent(above->pimpl_->platform->widget) == widget) {
+      next_sibling = above->pimpl_->platform->widget;
+      break;
+    }
+  }
+  if (next_sibling) {
+    gtk_widget_insert_before(child_widget, widget, next_sibling);
+  }
+#else
   // gtk_fixed_put appends: the subviews meant to stay above the new one are
   // re-appended in order so the paint order matches the subview list.
   for (size_t i = index + 1; i < subviews.size(); ++i) {
@@ -2543,6 +2572,7 @@ void View::Impl::AddNativeSubview(Impl& child, size_t index) {
       MoveToEnd(widget, above->pimpl_->platform->widget);
     }
   }
+#endif
 }
 
 void View::Impl::RemoveNativeSubview(Impl& child) {

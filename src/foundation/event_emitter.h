@@ -133,6 +133,8 @@ class EventEmitter {
   };
 
   using ListenerEntryPtr = std::shared_ptr<ListenerEntry>;
+  using ListenerSnapshot = std::shared_ptr<const std::vector<ListenerEntryPtr>>;
+  using DispatchCache = std::unordered_map<std::type_index, ListenerSnapshot>;
 
  public:
   // Initializer order follows member declaration order.
@@ -162,6 +164,9 @@ class EventEmitter {
   size_t AddListener(EventListener<EventType>* listener) {
     static_assert(std::is_base_of<BaseEventType, EventType>::value,
                   "EventType must be derived from the EventEmitter's BaseEventType");
+    if (!listener) {
+      return 0;
+    }
 
     struct TypedListenerWrapper : public ListenerEntry {
       EventListener<EventType>* listener_;
@@ -174,9 +179,9 @@ class EventEmitter {
       }
 
       void Invoke(const BaseEventType& event) override {
-        if (auto* typed_event = dynamic_cast<const EventType*>(&event)) {
-          listener_->OnEvent(*typed_event);
-        }
+        // Safe: ResolveListenersLocked only caches entries where Matches(event) returned true
+        // for this exact dynamic typeid(event).
+        listener_->OnEvent(static_cast<const EventType&>(event));
       }
     };
 
@@ -208,6 +213,10 @@ class EventEmitter {
   bool RemoveListener(size_t listener_id) {
     bool removed = false;
     bool became_empty = false;
+    // Destroy removed listener and cached snapshots outside listeners_mutex_ so
+    // a destructor that re-enters the emitter cannot self-deadlock.
+    ListenerEntryPtr doomed_entry;
+    DispatchCache doomed_cache;
 
     {
       std::lock_guard<std::mutex> lock(listeners_mutex_);
@@ -220,16 +229,20 @@ class EventEmitter {
         // Tombstone first: a dispatch snapshot taken before this point must not
         // deliver any further events to this listener.
         (*it)->MarkRemoved();
+        doomed_entry = std::move(*it);
         listeners_.erase(it);
         listener_count_.store(listeners_.size(), std::memory_order_relaxed);
-        dispatch_cache_.clear();
+        doomed_cache.swap(dispatch_cache_);
         removed = true;
         became_empty = listeners_.empty();
       }
     }
 
+    doomed_cache.clear();
+    doomed_entry.reset();
+
     if (became_empty) {
-      UpdateListeningState(false);
+      SyncListeningState();
     }
 
     return removed;
@@ -251,6 +264,8 @@ class EventEmitter {
    */
   void RemoveAllListeners() {
     bool had_listeners = false;
+    std::vector<ListenerEntryPtr> doomed_entries;
+    DispatchCache doomed_cache;
 
     {
       std::lock_guard<std::mutex> lock(listeners_mutex_);
@@ -259,13 +274,16 @@ class EventEmitter {
       for (const auto& entry : listeners_) {
         entry->MarkRemoved();
       }
-      listeners_.clear();
+      doomed_entries.swap(listeners_);
       listener_count_.store(0, std::memory_order_relaxed);
-      dispatch_cache_.clear();
+      doomed_cache.swap(dispatch_cache_);
     }
 
+    doomed_cache.clear();
+    doomed_entries.clear();
+
     if (had_listeners) {
-      UpdateListeningState(false);
+      SyncListeningState();
     }
   }
 
@@ -305,8 +323,11 @@ class EventEmitter {
 
   /**
    * Emit an event synchronously to all registered listeners.
-   * This is a public method for internal use by platform implementations.
-   * The event must be of BaseEventType or a subclass.
+   *
+   * Remains public (see specs/event-system.md §2.1) because platform PIMPL
+   * seams and C callback trampolines across core/src/platform/ and shared
+   * helpers (drag_source.cpp, drop_target.cpp, menu_validation.h) invoke
+   * Emit() through an owner pointer rather than a derived class method.
    *
    * Listener callbacks are invoked without holding any internal lock.
    *
@@ -317,15 +338,19 @@ class EventEmitter {
       return;
     }
 
-    std::vector<ListenerEntryPtr> snapshot;
+    ListenerSnapshot snapshot;
 
     {
       std::lock_guard<std::mutex> lock(listeners_mutex_);
       snapshot = ResolveListenersLocked(event);
     }
 
+    if (!snapshot || snapshot->empty()) {
+      return;
+    }
+
     // Dispatch outside the lock so callbacks may re-enter the emitter.
-    for (const auto& entry : snapshot) {
+    for (const auto& entry : *snapshot) {
       if (entry->removed.load()) {
         continue;  // Removed after the snapshot was taken (possibly by an earlier callback).
       }
@@ -417,32 +442,7 @@ class EventEmitter {
     if (!event) {
       return;
     }
-
-    std::shared_ptr<BaseEventType> shared_event(std::move(event));
-    auto guard = dispatch_guard_;
-    EventEmitter* self = this;
-
-    const bool queued = RunOnMainThread([guard, self, shared_event]() {
-      std::lock_guard<std::recursive_mutex> lock(guard->mutex);
-      if (!guard->alive) {
-        return;  // Emitter was destroyed after this work was queued.
-      }
-      self->Emit(*shared_event);
-    });
-
-    if (!queued) {
-      // No main-thread dispatch on this platform (currently Android/OpenHarmony).
-      //
-      // Deliver inline rather than dropping the event: losing notifications
-      // silently is a worse failure than delivering them on the calling thread,
-      // and the calling thread is what these platforms did before anyway.
-      //
-      // Caveat: this reintroduces "callback runs under the emitter's caller's
-      // lock" on those platforms. IsMainThreadDispatchSupported() reports the
-      // situation; wiring the remaining loopers is tracked as TODO in the
-      // respective dispatcher_*.cpp.
-      Emit(*shared_event);
-    }
+    EmitAsyncShared(std::shared_ptr<BaseEventType>(std::move(event)));
   }
 
   /**
@@ -454,8 +454,7 @@ class EventEmitter {
     static_assert(std::is_base_of<BaseEventType, EventType>::value,
                   "EventType must be derived from the EventEmitter's BaseEventType");
 
-    auto event = std::make_unique<EventType>(std::forward<Args>(args)...);
-    EmitAsync(std::move(event));
+    EmitAsyncShared(std::make_shared<EventType>(std::forward<Args>(args)...));
   }
 
  private:
@@ -482,10 +481,10 @@ class EventEmitter {
       }
 
       void Invoke(const BaseEventType& event) override {
-        if (auto* typed_event = dynamic_cast<const EventType*>(&event)) {
-          if (callback_) {
-            callback_(*typed_event);
-          }
+        if (callback_) {
+          // Safe: ResolveListenersLocked only caches entries where Matches(event) returned true
+          // for this exact dynamic typeid(event).
+          callback_(static_cast<const EventType&>(event));
         }
       }
     };
@@ -494,20 +493,55 @@ class EventEmitter {
     return AddListenerEntry(
         std::make_shared<CallbackListenerWrapper>(std::move(callback), listener_id, std::move(active)));
   }
+
+  void EmitAsyncShared(std::shared_ptr<BaseEventType> shared_event) {
+    if (!shared_event) {
+      return;
+    }
+
+    auto guard = dispatch_guard_;
+    EventEmitter* self = this;
+
+    const bool queued = RunOnMainThread([guard, self, shared_event]() {
+      std::lock_guard<std::recursive_mutex> lock(guard->mutex);
+      if (!guard->alive) {
+        return;  // Emitter was destroyed after this work was queued.
+      }
+      self->Emit(*shared_event);
+    });
+
+    if (!queued) {
+      // No main-thread dispatch on this platform (currently Android/OpenHarmony).
+      //
+      // Deliver inline rather than dropping the event: losing notifications
+      // silently is a worse failure than delivering them on the calling thread,
+      // and the calling thread is what these platforms did before anyway.
+      //
+      // Caveat: this reintroduces "callback runs under the emitter's caller's
+      // lock" on those platforms. IsMainThreadDispatchSupported() reports the
+      // situation; wiring the remaining loopers is tracked as TODO in the
+      // respective dispatcher_*.cpp.
+      Emit(*shared_event);
+    }
+  }
+
   size_t AddListenerEntry(ListenerEntryPtr entry) {
     const size_t listener_id = entry->id;
     bool was_empty = false;
+    DispatchCache doomed_cache;
 
     {
       std::lock_guard<std::mutex> lock(listeners_mutex_);
       was_empty = listeners_.empty();
       listeners_.push_back(std::move(entry));
       listener_count_.store(listeners_.size(), std::memory_order_relaxed);
-      dispatch_cache_.clear();
+      doomed_cache.swap(dispatch_cache_);
     }
 
+    doomed_cache.clear();
+
     if (was_empty) {
-      UpdateListeningState(true);
+      SyncListeningState();
     }
 
     return listener_id;
@@ -515,32 +549,38 @@ class EventEmitter {
 
   void RemoveAllListeners(std::type_index event_type) {
     bool became_empty = false;
-    bool removed_any = false;
+    std::vector<ListenerEntryPtr> doomed_entries;
+    DispatchCache doomed_cache;
 
     {
       std::lock_guard<std::mutex> lock(listeners_mutex_);
 
-      const size_t before = listeners_.size();
-      auto new_end = std::remove_if(listeners_.begin(), listeners_.end(),
-                                    [event_type](const ListenerEntryPtr& entry) {
-                                      if (entry->event_type == event_type) {
-                                        entry->MarkRemoved();
-                                        return true;
-                                      }
-                                      return false;
-                                    });
-      listeners_.erase(new_end, listeners_.end());
-      listener_count_.store(listeners_.size(), std::memory_order_relaxed);
-
-      removed_any = listeners_.size() != before;
-      if (removed_any) {
-        dispatch_cache_.clear();
+      size_t write_idx = 0;
+      for (size_t read_idx = 0; read_idx < listeners_.size(); ++read_idx) {
+        if (listeners_[read_idx]->event_type == event_type) {
+          listeners_[read_idx]->MarkRemoved();
+          doomed_entries.push_back(std::move(listeners_[read_idx]));
+        } else {
+          if (write_idx != read_idx) {
+            listeners_[write_idx] = std::move(listeners_[read_idx]);
+          }
+          ++write_idx;
+        }
       }
-      became_empty = removed_any && listeners_.empty();
+
+      if (!doomed_entries.empty()) {
+        listeners_.resize(write_idx);
+        listener_count_.store(listeners_.size(), std::memory_order_relaxed);
+        doomed_cache.swap(dispatch_cache_);
+        became_empty = listeners_.empty();
+      }
     }
 
+    doomed_cache.clear();
+    doomed_entries.clear();
+
     if (became_empty) {
-      UpdateListeningState(false);
+      SyncListeningState();
     }
   }
 
@@ -554,38 +594,49 @@ class EventEmitter {
   }
 
   /**
-   * Serializes StartEventListening() / StopEventListening() transitions.
+   * Converges listening_active_ to match !listeners_.empty(), invoking
+   * StartEventListening() / StopEventListening() outside listeners_mutex_.
    *
-   * Must be called WITHOUT holding listeners_mutex_. The dedicated mutex keeps
-   * the start/stop pair ordered even when concurrent add/remove operations race.
+   * Must be called WITHOUT holding listeners_mutex_. Lock order is strictly
+   * listening_mutex_ -> listeners_mutex_ so concurrent add/remove transitions
+   * cannot suffer a TOCTOU lost-update race. Re-checking in a loop also handles
+   * listeners added/removed while a platform hook is executing.
    *
    * The mutex is recursive on purpose: a platform hook is allowed to add or
    * remove listeners from inside StartEventListening()/StopEventListening(),
-   * which re-enters this function on the same thread. A plain mutex would
-   * deadlock there, which is exactly the class of bug this rewrite removes.
+   * which re-enters this function on the same thread.
    */
-  void UpdateListeningState(bool should_listen) {
+  void SyncListeningState() {
     std::lock_guard<std::recursive_mutex> lock(listening_mutex_);
 
-    if (should_listen == listening_active_) {
-      return;
-    }
-    listening_active_ = should_listen;
+    for (;;) {
+      bool should_listen = false;
+      {
+        std::lock_guard<std::mutex> listeners_lock(listeners_mutex_);
+        should_listen = !listeners_.empty();
+      }
 
-    if (should_listen) {
-      StartEventListening();
-    } else {
-      StopEventListening();
+      if (should_listen == listening_active_) {
+        return;
+      }
+      listening_active_ = should_listen;
+
+      if (should_listen) {
+        StartEventListening();
+      } else {
+        StopEventListening();
+      }
     }
   }
 
   /**
    * Resolve the listeners that should receive this event.
    *
-   * Caller must hold listeners_mutex_. The per-dynamic-type resolution is cached,
-   * so the dynamic_cast scan over all listeners only happens on a cache miss.
+   * Caller must hold listeners_mutex_. The per-dynamic-type resolution is cached
+   * as an immutable shared_ptr snapshot, so steady-state Emit() copies only one
+   * shared_ptr instead of duplicating the listener vector on every event.
    */
-  std::vector<ListenerEntryPtr> ResolveListenersLocked(const BaseEventType& event) {
+  ListenerSnapshot ResolveListenersLocked(const BaseEventType& event) {
     const std::type_index dynamic_type(typeid(event));
 
     auto cached = dispatch_cache_.find(dynamic_type);
@@ -593,15 +644,16 @@ class EventEmitter {
       return cached->second;
     }
 
-    std::vector<ListenerEntryPtr> matched;
+    auto matched = std::make_shared<std::vector<ListenerEntryPtr>>();
     for (const auto& entry : listeners_) {
       if (entry->Matches(event)) {
-        matched.push_back(entry);
+        matched->push_back(entry);
       }
     }
 
-    dispatch_cache_.emplace(dynamic_type, matched);
-    return matched;
+    ListenerSnapshot snapshot = std::move(matched);
+    dispatch_cache_.emplace(dynamic_type, snapshot);
+    return snapshot;
   }
 
   /**
@@ -620,9 +672,9 @@ class EventEmitter {
   mutable std::mutex listeners_mutex_;
   std::vector<ListenerEntryPtr> listeners_;
 
-  // Cache: dynamic event type -> listeners that accept it.
+  // Cache: dynamic event type -> immutable snapshot of matching listeners.
   // Invalidated wholesale whenever the listener set changes.
-  std::unordered_map<std::type_index, std::vector<ListenerEntryPtr>> dispatch_cache_;
+  DispatchCache dispatch_cache_;
 
   // Serializes StartEventListening()/StopEventListening() transitions.
   // Recursive: platform hooks may add/remove listeners re-entrantly.

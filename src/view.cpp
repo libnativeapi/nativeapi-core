@@ -1,8 +1,11 @@
 #include "view.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <list>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -38,6 +41,153 @@ void InitializeLayoutQueue() {
 
 bool SameFrame(Rectangle a, Rectangle b) {
   return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
+}
+
+uint64_t CanonicalDoubleBits(double value) {
+  if (value == 0.0) {
+    value = 0.0;  // Canonicalize -0.0 to +0.0.
+  }
+  uint64_t bits = 0;
+  std::memcpy(&bits, &value, sizeof(bits));
+  return bits;
+}
+
+void HashCombine(size_t& seed, size_t value) noexcept {
+  seed ^= value + static_cast<size_t>(0x9e3779b97f4a7c15ULL) + (seed << 6) + (seed >> 2);
+}
+
+std::atomic<uint64_t> g_text_metrics_cache_epoch{1};
+
+struct TextMeasureCacheKey {
+  uint64_t epoch = 0;
+  int backend = 0;
+  std::string text;
+  std::string font_family;
+  uint64_t font_size_bits = 0;
+  int font_weight = 400;
+  bool italic = false;
+  uint64_t max_width_bits = 0;
+  int line_limit = 0;
+  uint64_t line_spacing_bits = 0;
+  uint64_t tracking_bits = 0;
+
+  bool operator==(const TextMeasureCacheKey& o) const {
+    return epoch == o.epoch && backend == o.backend && font_size_bits == o.font_size_bits &&
+           font_weight == o.font_weight && italic == o.italic &&
+           max_width_bits == o.max_width_bits && line_limit == o.line_limit &&
+           line_spacing_bits == o.line_spacing_bits && tracking_bits == o.tracking_bits &&
+           font_family == o.font_family && text == o.text;
+  }
+};
+
+struct TextMeasureCacheKeyHash {
+  size_t operator()(const TextMeasureCacheKey& k) const noexcept {
+    size_t h = std::hash<std::string>{}(k.text);
+    HashCombine(h, std::hash<std::string>{}(k.font_family));
+    HashCombine(h, std::hash<uint64_t>{}(k.epoch));
+    HashCombine(h, static_cast<size_t>(k.backend));
+    HashCombine(h, std::hash<uint64_t>{}(k.font_size_bits));
+    HashCombine(h, static_cast<size_t>(k.font_weight));
+    HashCombine(h, static_cast<size_t>(k.italic ? 1 : 0));
+    HashCombine(h, std::hash<uint64_t>{}(k.max_width_bits));
+    HashCombine(h, static_cast<size_t>(k.line_limit));
+    HashCombine(h, std::hash<uint64_t>{}(k.line_spacing_bits));
+    HashCombine(h, std::hash<uint64_t>{}(k.tracking_bits));
+    return h;
+  }
+};
+
+struct FontMetricsCacheKey {
+  uint64_t epoch = 0;
+  int backend = 0;
+  std::string font_family;
+  uint64_t font_size_bits = 0;
+  int font_weight = 400;
+  bool italic = false;
+
+  bool operator==(const FontMetricsCacheKey& o) const {
+    return epoch == o.epoch && backend == o.backend && font_size_bits == o.font_size_bits &&
+           font_weight == o.font_weight && italic == o.italic && font_family == o.font_family;
+  }
+};
+
+struct FontMetricsCacheKeyHash {
+  size_t operator()(const FontMetricsCacheKey& k) const noexcept {
+    size_t h = std::hash<std::string>{}(k.font_family);
+    HashCombine(h, std::hash<uint64_t>{}(k.epoch));
+    HashCombine(h, static_cast<size_t>(k.backend));
+    HashCombine(h, std::hash<uint64_t>{}(k.font_size_bits));
+    HashCombine(h, static_cast<size_t>(k.font_weight));
+    HashCombine(h, static_cast<size_t>(k.italic ? 1 : 0));
+    return h;
+  }
+};
+
+template <typename Key, typename Value, typename Hash, size_t Capacity>
+class BoundedLruCache {
+ public:
+  bool Get(const Key& key, Value* out) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = index_.find(key);
+    if (it == index_.end()) {
+      return false;
+    }
+    order_.splice(order_.begin(), order_, it->second);
+    *out = it->second->second;
+    return true;
+  }
+
+  void Put(const Key& key, const Value& value) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = index_.find(key);
+    if (it != index_.end()) {
+      it->second->second = value;
+      order_.splice(order_.begin(), order_, it->second);
+      return;
+    }
+    if (order_.size() >= Capacity) {
+      index_.erase(order_.back().first);
+      order_.pop_back();
+    }
+    order_.emplace_front(key, value);
+    index_.emplace(order_.front().first, order_.begin());
+  }
+
+  void Clear() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    order_.clear();
+    index_.clear();
+  }
+
+ private:
+  std::mutex mutex_;
+  std::list<std::pair<Key, Value>> order_;
+  std::unordered_map<Key, typename std::list<std::pair<Key, Value>>::iterator, Hash> index_;
+};
+
+BoundedLruCache<TextMeasureCacheKey, Size, TextMeasureCacheKeyHash, 1024>& TextMeasureCache() {
+  static auto* cache =
+      new BoundedLruCache<TextMeasureCacheKey, Size, TextMeasureCacheKeyHash, 1024>();
+  return *cache;
+}
+
+BoundedLruCache<FontMetricsCacheKey, FontMetrics, FontMetricsCacheKeyHash, 256>&
+FontMetricsCache() {
+  static auto* cache =
+      new BoundedLruCache<FontMetricsCacheKey, FontMetrics, FontMetricsCacheKeyHash, 256>();
+  return *cache;
+}
+
+bool HasOnlyAbsoluteAncestors(const ViewInternal::Impl* impl) {
+  const ViewInternal::Impl* cur = impl;
+  while (cur) {
+    if (cur->layout != ViewLayout::Absolute || cur->host_layout) {
+      return false;
+    }
+    auto parent_view = cur->parent.lock();
+    cur = parent_view ? &ViewInternal::Of(*parent_view) : nullptr;
+  }
+  return true;
 }
 
 class LayoutPass {
@@ -97,6 +247,16 @@ View* LookupLiveView(ViewId id) {
 
 }  // namespace
 
+namespace detail {
+
+void InvalidateViewTextMetricsCache() {
+  g_text_metrics_cache_epoch.fetch_add(1, std::memory_order_acq_rel);
+  TextMeasureCache().Clear();
+  FontMetricsCache().Clear();
+}
+
+}  // namespace detail
+
 // ---------------------------------------------------------------------------
 // Impl: the shared half
 // ---------------------------------------------------------------------------
@@ -110,7 +270,23 @@ View* View::Impl::Root() const {
 }
 
 void View::Impl::RelayoutTree() {
-  Root()->pimpl_->RequestLayout();
+  // Walk up only through contiguous Row/Column ancestors; an Absolute parent
+  // ignores its children's intrinsic sizes and only needs relayout itself if
+  // this subtree has no explicit frame or a host_layout is installed on it.
+  Impl* cur = this;
+  while (auto parent_view = cur->parent.lock()) {
+    Impl* parent_impl = parent_view->pimpl_.get();
+    if (parent_impl->layout == ViewLayout::Absolute && !parent_impl->host_layout) {
+      if (!cur->has_frame && !cur->is_root) {
+        parent_impl->RequestLayout();
+        return;
+      }
+      cur->RequestLayout();
+      return;
+    }
+    cur = parent_impl;
+  }
+  cur->RequestLayout();
 }
 
 void View::Impl::RequestLayout() {
@@ -126,6 +302,44 @@ void View::Impl::RequestLayout() {
 }
 
 void View::Impl::InvalidateIntrinsicSize() {
+  auto parent_view = parent.lock();
+  if (!parent_view) {
+    if (host_layout) {
+      RequestLayout();
+    } else if (!is_root && !has_frame) {
+      const Rectangle target = AbsoluteFrame();
+      const Rectangle before = GetNativeFrame();
+      if (!SameFrame(before, target)) {
+        SetNativeFrame(target);
+        if (before.width != target.width || before.height != target.height) {
+          EmitResizedIfNeeded();
+          if (!subviews.empty()) {
+            RequestLayout();
+          }
+        }
+      }
+    }
+    return;
+  }
+  if (parent_view->pimpl_->layout == ViewLayout::Absolute && !parent_view->pimpl_->host_layout) {
+    // An Absolute parent's layout and intrinsic size never depend on a child's
+    // intrinsic size. If this view has an explicit frame, nothing can change.
+    if (has_frame) {
+      return;
+    }
+    const Rectangle target = AbsoluteFrame();
+    const Rectangle before = GetNativeFrame();
+    if (!SameFrame(before, target)) {
+      SetNativeFrame(target);
+      if (before.width != target.width || before.height != target.height) {
+        EmitResizedIfNeeded();
+        if (!subviews.empty()) {
+          RequestLayout();
+        }
+      }
+    }
+    return;
+  }
   RelayoutTree();
 }
 
@@ -209,13 +423,29 @@ void View::Impl::Relayout() {
   if (g_pending_layouts)
     g_pending_layouts->erase(this);
   if (layout == ViewLayout::Absolute) {
-    // Re-applied on every pass: on platforms whose native origin is bottom-left
-    // a child's position depends on the parent's height.
+    // Re-applied when a child's frame differs (including y-flip after a parent
+    // height change on bottom-left platforms), while skipping unchanged frames
+    // and avoiding recursion into untouched Absolute subtrees.
     for (const auto& subview : subviews) {
-      subview->pimpl_->SetNativeFrame(subview->pimpl_->AbsoluteFrame());
-      subview->pimpl_->EmitResizedIfNeeded();
+      auto& child = *subview->pimpl_;
+      const Rectangle target = child.AbsoluteFrame();
+      const Rectangle before = child.GetNativeFrame();
+      const bool frame_changed = !SameFrame(before, target);
+      const bool size_changed = before.width != target.width || before.height != target.height;
+      if (frame_changed) {
+        child.SetNativeFrame(target);
+        if (size_changed) {
+          child.EmitResizedIfNeeded();
+        }
+      }
+      if (size_changed || child.layout != ViewLayout::Absolute ||
+          (g_pending_layouts && g_pending_layouts->count(&child))) {
+        child.Relayout();
+      }
     }
-  } else if (!subviews.empty()) {
+    return;
+  }
+  if (!subviews.empty()) {
     std::vector<LayoutChild> children;
     children.reserve(subviews.size());
     for (const auto& subview : subviews) {
@@ -364,7 +594,31 @@ Size View::MeasureText(const std::string& text, const TextMeasureOptions& option
   if (!std::isfinite(normalized.tracking)) {
     normalized.tracking = 0.0;
   }
-  return Impl::MeasureNativeText(text, normalized);
+  constexpr size_t kMaxCachedTextBytes = 4096;
+  const bool cacheable = text.size() <= kMaxCachedTextBytes;
+  TextMeasureCacheKey key;
+  if (cacheable) {
+    key.epoch = g_text_metrics_cache_epoch.load(std::memory_order_acquire);
+    key.backend = static_cast<int>(View::GetDefaultBackend());
+    key.text = text;
+    key.font_family = normalized.font_family;
+    key.font_size_bits = CanonicalDoubleBits(normalized.font_size);
+    key.font_weight = normalized.font_weight;
+    key.italic = normalized.italic;
+    key.max_width_bits = CanonicalDoubleBits(normalized.max_width);
+    key.line_limit = normalized.line_limit;
+    key.line_spacing_bits = CanonicalDoubleBits(normalized.line_spacing);
+    key.tracking_bits = CanonicalDoubleBits(normalized.tracking);
+    Size cached{0.0, 0.0};
+    if (TextMeasureCache().Get(key, &cached)) {
+      return cached;
+    }
+  }
+  const Size measured = Impl::MeasureNativeText(text, normalized);
+  if (cacheable) {
+    TextMeasureCache().Put(key, measured);
+  }
+  return measured;
 }
 
 FontMetrics View::MeasureFontMetrics(const FontMetricsOptions& options) {
@@ -377,7 +631,22 @@ FontMetrics View::MeasureFontMetrics(const FontMetricsOptions& options) {
   } else {
     normalized.font_weight = std::clamp(normalized.font_weight, 100, 900);
   }
-  return Impl::MeasureNativeFontMetrics(normalized);
+  FontMetricsCacheKey key;
+  key.epoch = g_text_metrics_cache_epoch.load(std::memory_order_acquire);
+  key.backend = static_cast<int>(View::GetDefaultBackend());
+  key.font_family = normalized.font_family;
+  key.font_size_bits = CanonicalDoubleBits(normalized.font_size);
+  key.font_weight = normalized.font_weight;
+  key.italic = normalized.italic;
+  FontMetrics cached{};
+  if (FontMetricsCache().Get(key, &cached)) {
+    return cached;
+  }
+  const FontMetrics result = Impl::MeasureNativeFontMetrics(normalized);
+  if (result.valid) {
+    FontMetricsCache().Put(key, result);
+  }
+  return result;
 }
 
 namespace {
@@ -593,7 +862,17 @@ void View::InsertSubview(size_t index, std::shared_ptr<View> view) {
   view->pimpl_->parent = weak_from_this();
   pimpl_->subviews.insert(pimpl_->subviews.begin() + static_cast<std::ptrdiff_t>(index), view);
   pimpl_->AddNativeSubview(*view->pimpl_, index);
-  pimpl_->RelayoutTree();
+  if (HasOnlyAbsoluteAncestors(pimpl_.get())) {
+    LayoutPass pass;
+    const Rectangle target = view->pimpl_->AbsoluteFrame();
+    view->pimpl_->SetNativeFrame(target);
+    view->pimpl_->EmitResizedIfNeeded();
+    if (!view->pimpl_->subviews.empty() || view->pimpl_->host_layout) {
+      view->pimpl_->RequestLayout();
+    }
+  } else {
+    pimpl_->RelayoutTree();
+  }
 }
 
 bool View::RemoveSubview(std::shared_ptr<View> subview) {
@@ -618,7 +897,9 @@ bool View::RemoveSubviewAt(size_t index) {
   subviews.erase(subviews.begin() + static_cast<std::ptrdiff_t>(index));
   view->pimpl_->parent.reset();
   pimpl_->RemoveNativeSubview(*view->pimpl_);
-  pimpl_->RelayoutTree();
+  if (!HasOnlyAbsoluteAncestors(pimpl_.get())) {
+    pimpl_->RelayoutTree();
+  }
   return true;
 }
 
@@ -695,7 +976,10 @@ void View::SetPreferredSize(Size size) {
   if (pimpl_->preferred_size.width == size.width && pimpl_->preferred_size.height == size.height)
     return;
   pimpl_->preferred_size = size;
-  pimpl_->RelayoutTree();
+  if (auto parent = pimpl_->parent.lock();
+      (parent && parent->pimpl_->layout != ViewLayout::Absolute) || pimpl_->host_layout) {
+    pimpl_->RelayoutTree();
+  }
 }
 
 Size View::GetPreferredSize() const {
@@ -711,7 +995,10 @@ void View::SetFlex(double flex) {
   if (pimpl_->flex == flex)
     return;
   pimpl_->flex = flex < 0.0 ? 0.0 : flex;
-  pimpl_->RelayoutTree();
+  if (auto parent = pimpl_->parent.lock();
+      parent && parent->pimpl_->layout != ViewLayout::Absolute) {
+    pimpl_->RelayoutTree();
+  }
 }
 
 double View::GetFlex() const {
@@ -722,7 +1009,10 @@ void View::SetAlignment(ViewAlignment alignment) {
   if (pimpl_->alignment == alignment)
     return;
   pimpl_->alignment = alignment;
-  pimpl_->RelayoutTree();
+  if (auto parent = pimpl_->parent.lock();
+      parent && parent->pimpl_->layout != ViewLayout::Absolute) {
+    pimpl_->RelayoutTree();
+  }
 }
 
 ViewAlignment View::GetAlignment() const {
@@ -745,7 +1035,9 @@ void View::SetSpacing(double spacing) {
   if (pimpl_->spacing == spacing)
     return;
   pimpl_->spacing = spacing < 0.0 ? 0.0 : spacing;
-  pimpl_->RelayoutTree();
+  if (pimpl_->layout != ViewLayout::Absolute) {
+    pimpl_->RelayoutTree();
+  }
 }
 
 double View::GetSpacing() const {
@@ -758,7 +1050,9 @@ void View::SetPadding(EdgeInsets padding) {
       old.left == padding.left)
     return;
   pimpl_->padding = padding;
-  pimpl_->RelayoutTree();
+  if (pimpl_->layout != ViewLayout::Absolute) {
+    pimpl_->RelayoutTree();
+  }
 }
 
 EdgeInsets View::GetPadding() const {

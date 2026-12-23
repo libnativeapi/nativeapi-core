@@ -330,11 +330,14 @@ native_listener_id_t native_taskbar_thumbnail_button_add_listener(native_taskbar
         [callback, holder](const nativeapi::TaskbarEvent& event) {
           if (holder->revoked()) return;
           native_taskbar_event_t c_event = {};
+          struct EventGuard {
+            native_taskbar_event_t* value;
+            ~EventGuard() { free_c_taskbar_event(value); }
+          } guard{&c_event};
           if (!to_c_taskbar_event(event, &c_event)) {
             return;
           }
           callback(&c_event, holder->get());
-          free_c_taskbar_event(&c_event);
         }));
   } catch (...) {
     return 0;
@@ -731,12 +734,24 @@ native_taskbar_thumbnail_button_list_t native_window_taskbar_get_all_thumbnail_b
     if (items.empty()) {
       return list;
     }
-    list.taskbar_thumbnail_buttons = new (std::nothrow) native_taskbar_thumbnail_button_t[items.size()];
+    list.taskbar_thumbnail_buttons = new (std::nothrow) native_taskbar_thumbnail_button_t[items.size()]();
     if (!list.taskbar_thumbnail_buttons) {
       return list;
     }
-    for (size_t i = 0; i < items.size(); ++i) {
-      list.taskbar_thumbnail_buttons[i] = nativeapi::HandleTable::GetInstance().Insert(items[i]);
+    size_t inserted = 0;
+    try {
+      for (size_t i = 0; i < items.size(); ++i) {
+        list.taskbar_thumbnail_buttons[i] = nativeapi::HandleTable::GetInstance().Insert(items[i]);
+        ++inserted;
+      }
+    } catch (...) {
+      for (size_t i = 0; i < inserted; ++i) {
+        nativeapi::HandleTable::GetInstance().Release(list.taskbar_thumbnail_buttons[i]);
+      }
+      delete[] list.taskbar_thumbnail_buttons;
+      list.taskbar_thumbnail_buttons = nullptr;
+      list.count = 0;
+      throw;
     }
     list.count = static_cast<long>(items.size());
     return list;
@@ -807,11 +822,14 @@ native_listener_id_t native_window_taskbar_add_listener(native_window_taskbar_t 
         [callback, holder](const nativeapi::TaskbarEvent& event) {
           if (holder->revoked()) return;
           native_taskbar_event_t c_event = {};
+          struct EventGuard {
+            native_taskbar_event_t* value;
+            ~EventGuard() { free_c_taskbar_event(value); }
+          } guard{&c_event};
           if (!to_c_taskbar_event(event, &c_event)) {
             return;
           }
           callback(&c_event, holder->get());
-          free_c_taskbar_event(&c_event);
         }));
   } catch (...) {
     return 0;

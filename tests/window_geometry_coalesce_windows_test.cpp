@@ -118,6 +118,28 @@ int main() {
     Check(dispatcher.UnregisterHandler(hid), "unregister filtered handler");
     SendMessageW(hwnd, WM_GETMINMAXINFO, 0, reinterpret_cast<LPARAM>(&mmi));
     Check(minmax_calls.load() == 1, "unregistered handler no longer called");
+
+    // Mid-dispatch unregistration tombstone + descending ID order + WM_USER+1 filter.
+    int order_first = 0;
+    int h_low = 0;
+    int h_high = 0;
+    int low_calls = 0;
+    h_low = dispatcher.RegisterHandler(
+        hwnd, {WM_USER + 1}, [&](HWND, UINT, WPARAM, LPARAM) -> std::optional<LRESULT> {
+          ++low_calls;
+          if (order_first == 0) order_first = 1;
+          return std::nullopt;
+        });
+    h_high = dispatcher.RegisterHandler(
+        hwnd, {WM_USER + 1}, [&](HWND, UINT, WPARAM, LPARAM) -> std::optional<LRESULT> {
+          if (order_first == 0) order_first = 2;
+          dispatcher.UnregisterHandler(h_low);
+          return std::nullopt;
+        });
+    SendMessageW(hwnd, WM_USER + 1, 0, 0);
+    Check(order_first == 2, "newer handler runs first (descending ID order)");
+    Check(low_calls == 0, "handler unregistered mid-dispatch is skipped via tombstone");
+    Check(dispatcher.UnregisterHandler(h_high), "unregister high handler");
   }
 
   // 2. Zero-listener fast path: moves while unsubscribed should not emit stale
@@ -201,6 +223,25 @@ int main() {
   manager.RemoveListener(moved_lid);
   manager.RemoveListener(resized_lid);
   Check(!manager.HasAnyListeners(), "HasAnyListeners false after removing listeners");
+
+  // 6. C1 deadlock regression: removing the last listener inside a WindowManager
+  //    event callback must not AB-BA deadlock between g_observer_mutex and lifecycle_mutex_.
+  {
+    std::atomic<size_t> self_lid{0};
+    std::atomic<bool> callback_ran{false};
+    self_lid.store(manager.AddListener<nativeapi::WindowResizedEvent>([&](const auto& e) {
+      if (e.GetWindowId() == id) {
+        callback_ran.store(true);
+        manager.RemoveListener(self_lid.load());
+      }
+    }));
+    PumpFor(80);
+    SetWindowPos(hwnd, nullptr, 0, 0, 480, 340, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    PumpFor(80);
+    Check(callback_ran.load(), "self-removing listener received WindowResizedEvent");
+    Check(!manager.HasAnyListeners(),
+          "removing last listener inside callback succeeded without deadlock");
+  }
 
   DestroyWindow(hwnd);
   PumpFor(20);

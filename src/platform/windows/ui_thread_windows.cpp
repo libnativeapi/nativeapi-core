@@ -1,5 +1,6 @@
 #include "ui_thread_windows.h"
 
+#include <atomic>
 #include <cwchar>
 #include <mutex>
 #include <unordered_map>
@@ -29,10 +30,18 @@ std::unordered_map<DWORD, TaskQueue> g_queues;
 std::unordered_map<DWORD, HHOOK> g_bootstraps;
 
 // The cached answer of FindUiThreadId() and the window it was read from.
+// Atomics mirror the cached state so steady-state calls avoid locking g_ui_mutex
+// and headless/tray processes do not EnumWindows() on every IsMainThread() call.
 std::mutex g_ui_mutex;
 DWORD g_ui_thread = 0;
 HWND g_ui_anchor = nullptr;
 int g_ui_rank = 0;
+
+std::atomic<DWORD> g_cached_ui_thread{0};
+std::atomic<HWND> g_cached_ui_anchor{nullptr};
+std::atomic<int> g_cached_ui_rank{0};
+std::atomic<ULONGLONG> g_last_probe_tick{0};
+constexpr ULONGLONG kLowRankProbeCooldownMs = 200;
 
 void RunTasks(std::vector<std::function<void()>> tasks) {
   for (auto& task : tasks) {
@@ -186,15 +195,70 @@ BOOL CALLBACK FindUiThreadWindow(HWND hwnd, LPARAM data) {
 
 }  // namespace
 
+void InvalidateUiThreadCache() {
+  g_last_probe_tick.store(0, std::memory_order_release);
+}
+
 DWORD FindUiThreadId() {
+  // Lock-free fast path when a high-rank anchor window (rank >= 2) is cached.
+  const int cached_rank = g_cached_ui_rank.load(std::memory_order_acquire);
+  if (cached_rank >= 2) {
+    const HWND anchor = g_cached_ui_anchor.load(std::memory_order_relaxed);
+    const DWORD thread = g_cached_ui_thread.load(std::memory_order_relaxed);
+    if (anchor && thread && IsWindow(anchor) &&
+        GetWindowThreadProcessId(anchor, nullptr) == thread) {
+      return thread;
+    }
+  } else {
+    // Low-rank (0 or 1): avoid EnumWindows() on every call in headless/tray apps
+    // during the short cooldown, while still noticing immediately if a window of
+    // this process becomes foreground or InvalidateUiThreadCache() was called.
+    const ULONGLONG last = g_last_probe_tick.load(std::memory_order_acquire);
+    if (last != 0 && (GetTickCount64() - last) < kLowRankProbeCooldownMs) {
+      HWND fg = GetForegroundWindow();
+      bool fg_is_ours = false;
+      if (fg) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(fg, &pid);
+        fg_is_ours = (pid == GetCurrentProcessId());
+      }
+      if (!fg_is_ours) {
+        const DWORD thread = g_cached_ui_thread.load(std::memory_order_relaxed);
+        if (thread == 0) {
+          return 0;
+        }
+        const HWND anchor = g_cached_ui_anchor.load(std::memory_order_relaxed);
+        if (anchor && IsWindow(anchor) &&
+            GetWindowThreadProcessId(anchor, nullptr) == thread) {
+          return thread;
+        }
+      }
+    }
+  }
+
   std::lock_guard<std::mutex> lock(g_ui_mutex);
   if (g_ui_rank >= 2 && g_ui_anchor && IsWindow(g_ui_anchor) &&
       GetWindowThreadProcessId(g_ui_anchor, nullptr) == g_ui_thread) {
     return g_ui_thread;
   }
+
+  // Publish rank = 0 before mutating anchor/thread so lock-free readers do not
+  // observe a torn (anchor, thread) pair.
+  g_cached_ui_rank.store(0, std::memory_order_release);
   g_ui_anchor = nullptr;
   g_ui_thread = 0;
   g_ui_rank = 0;
+
+  auto publish = [](DWORD thread, HWND anchor, int rank) {
+    g_ui_thread = thread;
+    g_ui_anchor = anchor;
+    g_ui_rank = rank;
+    g_cached_ui_thread.store(thread, std::memory_order_relaxed);
+    g_cached_ui_anchor.store(anchor, std::memory_order_relaxed);
+    g_last_probe_tick.store(GetTickCount64(), std::memory_order_release);
+    g_cached_ui_rank.store(rank, std::memory_order_release);
+    return thread;
+  };
 
   // The foreground window is the application's own whenever it is in use, and the
   // one the user's next message goes to.
@@ -205,10 +269,7 @@ DWORD FindUiThreadId() {
     if (thread_id && process_id == GetCurrentProcessId()) {
       const int rank = UiWindowRank(foreground);
       if (rank > 0) {
-        g_ui_thread = thread_id;
-        g_ui_anchor = foreground;
-        g_ui_rank = rank;
-        return g_ui_thread;
+        return publish(thread_id, foreground, rank);
       }
     }
   }
@@ -216,10 +277,7 @@ DWORD FindUiThreadId() {
   UiThreadSearch search;
   search.process_id = GetCurrentProcessId();
   EnumWindows(FindUiThreadWindow, reinterpret_cast<LPARAM>(&search));
-  g_ui_thread = search.thread_id;
-  g_ui_anchor = search.anchor;
-  g_ui_rank = search.rank;
-  return g_ui_thread;
+  return publish(search.thread_id, search.anchor, search.rank);
 }
 
 bool PostToThread(DWORD thread_id, std::function<void()> task) {

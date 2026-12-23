@@ -1,5 +1,9 @@
 #include <algorithm>
+#include <atomic>
+#include <mutex>
 #include <optional>
+#include <unordered_map>
+#include <vector>
 #include "../../foundation/geometry.h"
 #include "../../foundation/log.h"
 #include "../../image.h"
@@ -46,271 +50,511 @@ static const void* kTrayIconIdKey = &kTrayIconIdKey;
 
 namespace nativeapi {
 
+namespace detail {
+void RegisterMacOSTrayIcon(TrayIconId id, std::shared_ptr<TrayIcon> tray);
+void UnregisterMacOSTrayIcon(TrayIconId id);
+}  // namespace detail
+
 // Private implementation class
 class TrayIcon::Impl {
  public:
-  std::shared_ptr<Image> image_;
-  bool icon_template_ = false;
-  Size icon_size_ = Size{18, 18};
-  TrayIconPosition icon_position_ = TrayIconPosition::Left;
-  std::optional<std::string> title_;
-  std::shared_ptr<View> content_view_;
-  NativeApiTrayContentHost* content_host_ = nil;
-  bool laying_out_content_ = false;
+  struct State : std::enable_shared_from_this<State> {
+    struct WrapperEntry {
+      TrayIcon* ptr = nullptr;
+      std::shared_ptr<std::atomic<bool>> alive;
+    };
 
-  Impl(NSStatusItem* status_item)
-      : ns_status_item_(status_item),
-        ns_status_bar_button_target_(nil),
-        menu_closed_listener_id_(0),
-        click_handler_setup_(false),
-        context_menu_trigger_(ContextMenuTrigger::None) {
-    if (status_item) {
-      // Check if ID already exists in the associated object
-      NSNumber* allocated_id = objc_getAssociatedObject(status_item, kTrayIconIdKey);
-      if (allocated_id) {
-        // Reuse allocated ID
-        id_ = static_cast<TrayIconId>([allocated_id longValue]);
-      } else {
-        // Allocate new ID and store it
-        id_ = IdAllocator::Allocate<TrayIcon>();
-        objc_setAssociatedObject(status_item, kTrayIconIdKey, [NSNumber numberWithLong:id_],
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    std::atomic<bool> alive_{true};
+    std::mutex wrappers_mutex_;
+    std::vector<WrapperEntry> wrappers_;
+    size_t listening_wrapper_count_ = 0;
+
+    std::shared_ptr<Image> image_;
+    bool icon_template_ = false;
+    Size icon_size_ = Size{18, 18};
+    TrayIconPosition icon_position_ = TrayIconPosition::Left;
+    std::optional<std::string> title_;
+    std::shared_ptr<View> content_view_;
+    NativeApiTrayContentHost* content_host_ = nil;
+    bool laying_out_content_ = false;
+
+    NSStatusItem* ns_status_item_ = nil;
+    NSStatusBarButtonTarget* ns_status_bar_button_target_ = nil;
+
+    TrayIconId id_ = IdAllocator::kInvalidId;
+    std::shared_ptr<Menu> context_menu_;
+    size_t menu_closed_listener_id_ = 0;
+    bool click_handler_setup_ = false;
+    ContextMenuTrigger context_menu_trigger_ = ContextMenuTrigger::None;
+
+    struct LiveStateRegistry {
+      std::mutex mutex;
+      std::unordered_map<TrayIconId, std::weak_ptr<State>> items;
+    };
+
+    static LiveStateRegistry& LiveStates() {
+      static auto* registry = new LiveStateRegistry();
+      return *registry;
+    }
+
+    static std::shared_ptr<State> FindLiveState(TrayIconId id) {
+      if (id == IdAllocator::kInvalidId) {
+        return nullptr;
       }
+      auto& reg = LiveStates();
+      std::lock_guard<std::mutex> lock(reg.mutex);
+      auto it = reg.items.find(id);
+      if (it == reg.items.end()) {
+        return nullptr;
+      }
+      return it->second.lock();
+    }
+
+    explicit State(NSStatusItem* status_item) : ns_status_item_(status_item) {
+      if (ns_status_item_) {
+#if !__has_feature(objc_arc)
+        [ns_status_item_ retain];
+#endif
+        // Check if ID already exists in the associated object
+        NSNumber* allocated_id = objc_getAssociatedObject(ns_status_item_, kTrayIconIdKey);
+        if (allocated_id) {
+          // Reuse allocated ID
+          id_ = static_cast<TrayIconId>([allocated_id unsignedLongLongValue]);
+        } else {
+          // Allocate new ID and store it
+          id_ = IdAllocator::Allocate<TrayIcon>();
+          objc_setAssociatedObject(ns_status_item_, kTrayIconIdKey,
+                                   [NSNumber numberWithUnsignedLongLong:id_],
+                                   OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+      }
+    }
+
+    ~State() { Cleanup(); }
+
+    void RegisterLiveState() {
+      if (id_ == IdAllocator::kInvalidId) {
+        return;
+      }
+      auto& reg = LiveStates();
+      std::lock_guard<std::mutex> lock(reg.mutex);
+      reg.items[id_] = weak_from_this();
+    }
+
+    void UnregisterLiveState() {
+      if (id_ == IdAllocator::kInvalidId) {
+        return;
+      }
+      auto& reg = LiveStates();
+      std::lock_guard<std::mutex> lock(reg.mutex);
+      auto it = reg.items.find(id_);
+      if (it != reg.items.end()) {
+        auto locked = it->second.lock();
+        if (!locked || locked.get() == this) {
+          reg.items.erase(it);
+        }
+      }
+    }
+
+    std::shared_ptr<std::atomic<bool>> AttachWrapper(TrayIcon* wrapper) {
+      auto entry_alive = std::make_shared<std::atomic<bool>>(true);
+      std::lock_guard<std::mutex> lock(wrappers_mutex_);
+      wrappers_.push_back({wrapper, entry_alive});
+      return entry_alive;
+    }
+
+    void DetachWrapper(TrayIcon* wrapper, const std::shared_ptr<std::atomic<bool>>& entry_alive) {
+      if (entry_alive) {
+        entry_alive->store(false, std::memory_order_release);
+      }
+      std::lock_guard<std::mutex> lock(wrappers_mutex_);
+      wrappers_.erase(
+          std::remove_if(wrappers_.begin(), wrappers_.end(),
+                         [wrapper](const WrapperEntry& entry) { return entry.ptr == wrapper; }),
+          wrappers_.end());
+    }
+
+    template <typename EventType>
+    void EmitTrayEvent() {
+      auto keep_alive = shared_from_this();
+      const TrayIconId id = id_;
+      std::vector<WrapperEntry> snapshot;
+      {
+        std::lock_guard<std::mutex> lock(wrappers_mutex_);
+        snapshot = wrappers_;
+      }
+      for (const auto& entry : snapshot) {
+        if (entry.alive && entry.alive->load(std::memory_order_acquire) && entry.ptr) {
+          entry.ptr->Emit<EventType>(id);
+        }
+      }
+    }
+
+    void Cleanup() {
+      alive_.store(false, std::memory_order_release);
+      UnregisterLiveState();
+
+      // Remove the menu closed listener before cleaning up
+      if (context_menu_ && menu_closed_listener_id_ != 0) {
+        context_menu_->RemoveListener(menu_closed_listener_id_);
+        menu_closed_listener_id_ = 0;
+      }
+
+      // Clean up event handlers if they were set up
+      if (click_handler_setup_) {
+        CleanupEventHandlers();
+      }
+
+      // The content view's layout hook points at this State.
+      DetachContentView();
+
+      // Then clean up the status item
+      if (ns_status_item_) {
+        // Clear menu reference
+        ns_status_item_.menu = nil;
+
+        // Clean up associated object
+        objc_setAssociatedObject(ns_status_item_, kTrayIconIdKey, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+        [[NSStatusBar systemStatusBar] removeStatusItem:ns_status_item_];
+#if !__has_feature(objc_arc)
+        [ns_status_item_ release];
+#endif
+        ns_status_item_ = nil;
+      }
+
+      // Finally, safely clean up context_menu_ after all UI references are cleared
+      if (context_menu_) {
+        context_menu_.reset();
+      }
+    }
+
+    // Puts image_ on the button the way the icon properties ask for. Works on a
+    // copy: the NSImage belongs to the caller's Image, which may be in use
+    // elsewhere (a menu item, another tray icon) at another size.
+    void ApplyIcon() {
+      if (!ns_status_item_ || !ns_status_item_.button) {
+        return;
+      }
+      NSStatusBarButton* button = ns_status_item_.button;
+      button.imagePosition =
+          icon_position_ == TrayIconPosition::Right ? NSImageRight : NSImageLeft;
+
+      // A content view replaces the image; image_ stays for when it is cleared.
+      NSImage* source =
+          image_ && !content_view_ ? (__bridge NSImage*)image_->GetNativeObject() : nil;
+      if (!source) {
+        [button setImage:nil];
+        return;
+      }
+
+      NSImage* ns_image = [source copy];
+      if (icon_size_.width > 0 && icon_size_.height > 0) {
+        [ns_image setSize:NSMakeSize(icon_size_.width, icon_size_.height)];
+      }
+      [ns_image setTemplate:icon_template_ ? YES : NO];
+      [button setImage:ns_image];
+#if !__has_feature(objc_arc)
+      [ns_image release];
+#endif
+    }
+
+    // Puts title_ on the button, or nothing while a content view is shown.
+    void ApplyTitle() {
+      if (!ns_status_item_ || !ns_status_item_.button) {
+        return;
+      }
+      NSString* title = @"";
+      if (title_.has_value() && !content_view_) {
+        title = [NSString stringWithUTF8String:title_->c_str()];
+      }
+      [ns_status_item_.button setTitle:title ?: @""];
+    }
+
+    void AttachContentView(std::shared_ptr<View> view) {
+      if (!ns_status_item_ || !ns_status_item_.button) {
+        return;
+      }
+      NSView* native = (__bridge NSView*)view->GetNativeObject();
+      if (!native) {
+        return;
+      }
+      if (auto parent = view->GetParent()) {
+        parent->RemoveSubview(view);
+      }
+
+      NSStatusBarButton* button = ns_status_item_.button;
+      // The button sits inset in the item's window; the window's content view is
+      // the whole item.
+      NSView* container = button.window.contentView ?: button;
+      content_host_ = [[NativeApiTrayContentHost alloc] initWithFrame:container.bounds];
+      content_host_.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+      content_host_.button = button;
+      [container addSubview:content_host_];
+      [content_host_ addSubview:native];
+      content_view_ = std::move(view);
+
+      // Every layout pass of the view's tree (a label's text changing, a
+      // subview added, a new preferred size) sizes the item first, and so does
+      // the menu bar giving the item its final height once it is placed.
+      std::weak_ptr<State> weak_state = weak_from_this();
+      auto& impl = ViewInternal::Of(*content_view_);
+      impl.host_layout = [weak_state] {
+        if (auto s = weak_state.lock()) {
+          if (s->alive_.load(std::memory_order_acquire)) {
+            s->LayoutContentView();
+          }
+        }
+      };
+      content_host_.resized = ^{
+        if (auto s = weak_state.lock()) {
+          if (s->alive_.load(std::memory_order_acquire) && s->content_view_ &&
+              !s->laying_out_content_) {
+            ViewInternal::Of(*s->content_view_).RelayoutTree();
+          }
+        }
+      };
+      impl.RelayoutTree();
+    }
+
+    void DetachContentView() {
+      if (!content_view_) {
+        return;
+      }
+      auto& impl = ViewInternal::Of(*content_view_);
+      impl.host_layout = nullptr;
+      content_host_.resized = nil;
+      NSView* native = (__bridge NSView*)content_view_->GetNativeObject();
+      if (native && native.superview == content_host_) {
+        [native removeFromSuperview];
+      }
+      [content_host_ removeFromSuperview];
+#if !__has_feature(objc_arc)
+      [content_host_ release];
+#endif
+      content_host_ = nil;
+      content_view_.reset();
+      if (ns_status_item_) {
+        ns_status_item_.length = NSVariableStatusItemLength;
+      }
+    }
+
+    // Sizes the item to the content view and centres the view in the item.
+    void LayoutContentView() {
+      if (!content_view_ || !content_host_ || !ns_status_item_ || !ns_status_item_.button) {
+        return;
+      }
+      laying_out_content_ = true;
+      auto& impl = ViewInternal::Of(*content_view_);
+      const Size preferred = content_view_->GetPreferredSize();
+      const Size intrinsic = impl.IntrinsicSize();
+      const double width = preferred.width > 0 ? preferred.width : intrinsic.width;
+
+      // The item is the status item's length plus the padding the menu bar puts
+      // around the button (none before macOS 26); the length asked for leaves
+      // room for it so the whole item is `width` wide.
+      // The window follows the length synchronously, so the padding is measured
+      // after the first assignment; before the item exists there is none to see.
+      NSStatusBarButton* button = ns_status_item_.button;
+      auto padding = [&] {
+        return std::max<CGFloat>(0, content_host_.bounds.size.width - button.frame.size.width);
+      };
+      ns_status_item_.length = std::max<CGFloat>(0, width - padding());
+      ns_status_item_.length = std::max<CGFloat>(0, width - padding());
+
+      // Until the item is placed its window has no height yet.
+      CGFloat bar = content_host_.bounds.size.height;
+      if (bar <= 0) {
+        bar = [[NSStatusBar systemStatusBar] thickness];
+      }
+      const double height = preferred.height > 0 ? preferred.height : bar;
+      // Stretched to the item's real width: the menu bar rounds the length, and
+      // an item may not be narrower than its padding. A sliver left uncovered at
+      // either edge would show the menu bar through it.
+      const double item_width = std::max<double>(width, content_host_.bounds.size.width);
+      impl.SetNativeFrame(Rectangle{0, (bar - height) / 2, item_width, height});
+      laying_out_content_ = false;
+    }
+
+    bool ShouldMonitorClicks() const {
+      return listening_wrapper_count_ > 0 ||
+             (context_menu_ != nullptr && context_menu_trigger_ != ContextMenuTrigger::None);
+    }
+
+    void UpdateClickHandlerState() {
+      if (!alive_.load(std::memory_order_acquire)) {
+        return;
+      }
+      if (ShouldMonitorClicks()) {
+        SetupEventHandlers();
+      } else {
+        CleanupEventHandlers();
+      }
+    }
+
+    bool OpenContextMenu() {
+      if (!context_menu_ || !ns_status_item_ || !ns_status_item_.button) {
+        return false;
+      }
+      NSMenu* native_menu = (__bridge NSMenu*)context_menu_->GetNativeObject();
+      if (!native_menu) {
+        return false;
+      }
+      ns_status_item_.menu = native_menu;
+      [ns_status_item_.button performClick:nil];
+      return true;
+    }
+
+    void SetupEventHandlers() {
+      if (click_handler_setup_) {
+        return;  // Already set up
+      }
+
+      if (!ns_status_item_ || !ns_status_item_.button) {
+        return;
+      }
+
+      // Create and set up button target
+      ns_status_bar_button_target_ = [[NSStatusBarButtonTarget alloc] init];
+
+      // Capture a weak_ptr<State> so the block holds a strong State reference
+      // across Emit() and checks alive_ afterward, preventing UAF if a
+      // listener destroys the last TrayIcon reference during dispatch.
+      std::weak_ptr<State> weak_state = weak_from_this();
+
+      ns_status_bar_button_target_.left_clicked_callback_ = ^{
+        auto s = weak_state.lock();
+        if (!s || !s->alive_.load(std::memory_order_acquire)) {
+          return;
+        }
+        s->EmitTrayEvent<TrayIconClickedEvent>();
+        if (!s->alive_.load(std::memory_order_acquire)) {
+          return;
+        }
+        if (s->context_menu_trigger_ == ContextMenuTrigger::Clicked) {
+          s->OpenContextMenu();
+        }
+      };
+
+      ns_status_bar_button_target_.right_clicked_callback_ = ^{
+        auto s = weak_state.lock();
+        if (!s || !s->alive_.load(std::memory_order_acquire)) {
+          return;
+        }
+        s->EmitTrayEvent<TrayIconRightClickedEvent>();
+        if (!s->alive_.load(std::memory_order_acquire)) {
+          return;
+        }
+        if (s->context_menu_trigger_ == ContextMenuTrigger::RightClicked) {
+          s->OpenContextMenu();
+        }
+      };
+
+      ns_status_bar_button_target_.double_clicked_callback_ = ^{
+        auto s = weak_state.lock();
+        if (!s || !s->alive_.load(std::memory_order_acquire)) {
+          return;
+        }
+        s->EmitTrayEvent<TrayIconDoubleClickedEvent>();
+        if (!s->alive_.load(std::memory_order_acquire)) {
+          return;
+        }
+        if (s->context_menu_trigger_ == ContextMenuTrigger::DoubleClicked) {
+          s->OpenContextMenu();
+        }
+      };
+
+      // Set up event handlers
+      [ns_status_item_.button setTarget:ns_status_bar_button_target_];
+      [ns_status_item_.button setAction:@selector(handleStatusItemEvent:)];
+
+      // Enable right-click handling
+      [ns_status_item_.button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
+
+      click_handler_setup_ = true;
+    }
+
+    void CleanupEventHandlers() {
+      if (!click_handler_setup_) {
+        return;  // Not set up
+      }
+
+      // Remove target and action first to prevent callbacks after cleanup
+      if (ns_status_item_ && ns_status_item_.button) {
+        [ns_status_item_.button setTarget:nil];
+        [ns_status_item_.button setAction:nil];
+      }
+
+      // Clean up blocks and target
+      if (ns_status_bar_button_target_) {
+        ns_status_bar_button_target_.left_clicked_callback_ = nil;
+        ns_status_bar_button_target_.right_clicked_callback_ = nil;
+        ns_status_bar_button_target_.double_clicked_callback_ = nil;
+#if !__has_feature(objc_arc)
+        [ns_status_bar_button_target_ release];
+#endif
+        ns_status_bar_button_target_ = nil;
+      }
+
+      click_handler_setup_ = false;
+    }
+  };
+
+  inline static thread_local std::shared_ptr<State> pending_wrap_state_;
+
+  std::shared_ptr<State> state;
+  TrayIcon* owner = nullptr;
+  std::shared_ptr<std::atomic<bool>> wrapper_alive;
+  bool is_owner = false;
+  bool listening = false;
+
+  Impl(TrayIcon* owner_tray, std::shared_ptr<State> shared_state, bool owns_registration)
+      : state(std::move(shared_state)), owner(owner_tray), is_owner(owns_registration) {
+    if (state) {
+      wrapper_alive = state->AttachWrapper(owner);
     }
   }
 
   ~Impl() {
-    // Remove the menu closed listener before cleaning up
-    if (context_menu_ && menu_closed_listener_id_ != 0) {
-      context_menu_->RemoveListener(menu_closed_listener_id_);
-      menu_closed_listener_id_ = 0;
-    }
-
-    // Clean up event handlers if they were set up
-    if (click_handler_setup_) {
-      CleanupEventHandlers();
-    }
-
-    // The content view's layout hook points at this Impl.
-    DetachContentView();
-
-    // Then clean up the status item
-    if (ns_status_item_) {
-      // Clear menu reference
-      ns_status_item_.menu = nil;
-
-      // Clean up associated object
-      objc_setAssociatedObject(ns_status_item_, kTrayIconIdKey, nil,
-                               OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-      [[NSStatusBar systemStatusBar] removeStatusItem:ns_status_item_];
-      ns_status_item_ = nil;
-    }
-
-    // Finally, safely clean up context_menu_ after all UI references are cleared
-    if (context_menu_) {
-      context_menu_.reset();  // Explicitly reset shared_ptr
-    }
-  }
-
-  // Puts image_ on the button the way the icon properties ask for. Works on a
-  // copy: the NSImage belongs to the caller's Image, which may be in use
-  // elsewhere (a menu item, another tray icon) at another size.
-  void ApplyIcon() {
-    if (!ns_status_item_ || !ns_status_item_.button) {
-      return;
-    }
-    NSStatusBarButton* button = ns_status_item_.button;
-    button.imagePosition = icon_position_ == TrayIconPosition::Right ? NSImageRight : NSImageLeft;
-
-    // A content view replaces the image; image_ stays for when it is cleared.
-    NSImage* source = image_ && !content_view_ ? (__bridge NSImage*)image_->GetNativeObject() : nil;
-    if (!source) {
-      [button setImage:nil];
-      return;
-    }
-
-    NSImage* ns_image = [source copy];
-    if (icon_size_.width > 0 && icon_size_.height > 0) {
-      [ns_image setSize:NSMakeSize(icon_size_.width, icon_size_.height)];
-    }
-    [ns_image setTemplate:icon_template_ ? YES : NO];
-    [button setImage:ns_image];
-  }
-
-  // Puts title_ on the button, or nothing while a content view is shown.
-  void ApplyTitle() {
-    if (!ns_status_item_ || !ns_status_item_.button) {
-      return;
-    }
-    NSString* title = @"";
-    if (title_.has_value() && !content_view_) {
-      title = [NSString stringWithUTF8String:title_->c_str()];
-    }
-    [ns_status_item_.button setTitle:title ?: @""];
-  }
-
-  void AttachContentView(std::shared_ptr<View> view) {
-    if (!ns_status_item_ || !ns_status_item_.button) {
-      return;
-    }
-    NSView* native = (__bridge NSView*)view->GetNativeObject();
-    if (!native) {
-      return;
-    }
-    if (auto parent = view->GetParent()) {
-      parent->RemoveSubview(view);
-    }
-
-    NSStatusBarButton* button = ns_status_item_.button;
-    // The button sits inset in the item's window; the window's content view is
-    // the whole item.
-    NSView* container = button.window.contentView ?: button;
-    content_host_ = [[NativeApiTrayContentHost alloc] initWithFrame:container.bounds];
-    content_host_.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    content_host_.button = button;
-    [container addSubview:content_host_];
-    [content_host_ addSubview:native];
-    content_view_ = std::move(view);
-
-    // Every layout pass of the view's tree (a label's text changing, a
-    // subview added, a new preferred size) sizes the item first, and so does
-    // the menu bar giving the item its final height once it is placed.
-    auto& impl = ViewInternal::Of(*content_view_);
-    impl.host_layout = [this] { LayoutContentView(); };
-    content_host_.resized = ^{
-      if (content_view_ && !laying_out_content_) {
-        ViewInternal::Of(*content_view_).RelayoutTree();
+    if (state) {
+      if (listening && state->listening_wrapper_count_ > 0) {
+        --state->listening_wrapper_count_;
+        listening = false;
       }
-    };
-    impl.RelayoutTree();
-  }
-
-  void DetachContentView() {
-    if (!content_view_) {
-      return;
-    }
-    auto& impl = ViewInternal::Of(*content_view_);
-    impl.host_layout = nullptr;
-    content_host_.resized = nil;
-    NSView* native = (__bridge NSView*)content_view_->GetNativeObject();
-    if (native && native.superview == content_host_) {
-      [native removeFromSuperview];
-    }
-    [content_host_ removeFromSuperview];
-#if !__has_feature(objc_arc)
-    [content_host_ release];
-#endif
-    content_host_ = nil;
-    content_view_.reset();
-    if (ns_status_item_) {
-      ns_status_item_.length = NSVariableStatusItemLength;
+      state->DetachWrapper(owner, wrapper_alive);
+      if (is_owner) {
+        detail::UnregisterMacOSTrayIcon(state->id_);
+        state->Cleanup();
+      } else {
+        state->UpdateClickHandlerState();
+      }
     }
   }
-
-  // Sizes the item to the content view and centres the view in the item.
-  void LayoutContentView() {
-    if (!content_view_ || !content_host_ || !ns_status_item_ || !ns_status_item_.button) {
-      return;
-    }
-    laying_out_content_ = true;
-    auto& impl = ViewInternal::Of(*content_view_);
-    const Size preferred = content_view_->GetPreferredSize();
-    const Size intrinsic = impl.IntrinsicSize();
-    const double width = preferred.width > 0 ? preferred.width : intrinsic.width;
-
-    // The item is the status item's length plus the padding the menu bar puts
-    // around the button (none before macOS 26); the length asked for leaves
-    // room for it so the whole item is `width` wide.
-    // The window follows the length synchronously, so the padding is measured
-    // after the first assignment; before the item exists there is none to see.
-    NSStatusBarButton* button = ns_status_item_.button;
-    auto padding = [&] {
-      return std::max<CGFloat>(0, content_host_.bounds.size.width - button.frame.size.width);
-    };
-    ns_status_item_.length = std::max<CGFloat>(0, width - padding());
-    ns_status_item_.length = std::max<CGFloat>(0, width - padding());
-
-    // Until the item is placed its window has no height yet.
-    CGFloat bar = content_host_.bounds.size.height;
-    if (bar <= 0) {
-      bar = [[NSStatusBar systemStatusBar] thickness];
-    }
-    const double height = preferred.height > 0 ? preferred.height : bar;
-    // Stretched to the item's real width: the menu bar rounds the length, and
-    // an item may not be narrower than its padding. A sliver left uncovered at
-    // either edge would show the menu bar through it.
-    const double item_width = std::max<double>(width, content_host_.bounds.size.width);
-    impl.SetNativeFrame(Rectangle{0, (bar - height) / 2, item_width, height});
-    laying_out_content_ = false;
-  }
-
-  void SetupEventHandlers() {
-    if (click_handler_setup_) {
-      return;  // Already set up
-    }
-
-    if (!ns_status_item_ || !ns_status_item_.button) {
-      return;
-    }
-
-    // Create and set up button target
-    ns_status_bar_button_target_ = [[NSStatusBarButtonTarget alloc] init];
-
-    // Set up event handlers
-    [ns_status_item_.button setTarget:ns_status_bar_button_target_];
-    [ns_status_item_.button setAction:@selector(handleStatusItemEvent:)];
-
-    // Enable right-click handling
-    [ns_status_item_.button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
-
-    click_handler_setup_ = true;
-  }
-
-  void CleanupEventHandlers() {
-    if (!click_handler_setup_) {
-      return;  // Not set up
-    }
-
-    // Clean up blocks first
-    if (ns_status_bar_button_target_) {
-      ns_status_bar_button_target_.left_clicked_callback_ = nil;
-      ns_status_bar_button_target_.right_clicked_callback_ = nil;
-      ns_status_bar_button_target_.double_clicked_callback_ = nil;
-      ns_status_bar_button_target_ = nil;
-    }
-
-    // Remove target and action to prevent callbacks after destruction
-    if (ns_status_item_ && ns_status_item_.button) {
-      [ns_status_item_.button setTarget:nil];
-      [ns_status_item_.button setAction:nil];
-    }
-
-    click_handler_setup_ = false;
-  }
-
-  NSStatusItem* ns_status_item_;
-  NSStatusBarButtonTarget* ns_status_bar_button_target_;
-
-  TrayIconId id_;
-  std::shared_ptr<Menu> context_menu_;
-  size_t menu_closed_listener_id_;
-  bool click_handler_setup_;
-  ContextMenuTrigger context_menu_trigger_;
 };
 
 TrayIcon::TrayIcon() : TrayIcon(nullptr) {}
 
 TrayIcon::TrayIcon(const std::string& identifier) : TrayIcon(nullptr) {
-  if (!identifier.empty() && pimpl_->ns_status_item_) {
-    pimpl_->ns_status_item_.autosaveName = [[NSString alloc]
-        initWithBytes:identifier.data() length:identifier.size() encoding:NSUTF8StringEncoding];
+  if (!identifier.empty() && pimpl_->state->ns_status_item_) {
+    NSString* autosave = [[NSString alloc] initWithBytes:identifier.data()
+                                                  length:identifier.size()
+                                                encoding:NSUTF8StringEncoding];
+    pimpl_->state->ns_status_item_.autosaveName = autosave;
+#if !__has_feature(objc_arc)
+    [autosave release];
+#endif
   }
 }
 
 TrayIcon::TrayIcon(void* tray) {
-  NSStatusItem* status_item = nullptr;
+  if (Impl::pending_wrap_state_) {
+    auto state = std::move(Impl::pending_wrap_state_);
+    pimpl_ = std::make_unique<Impl>(this, std::move(state), /*owns_registration=*/false);
+    return;
+  }
 
+  NSStatusItem* status_item = nil;
   if (tray == nullptr) {
     // Create platform-specific NSStatusItem
     NSStatusBar* status_bar = [NSStatusBar systemStatusBar];
@@ -320,127 +564,123 @@ TrayIcon::TrayIcon(void* tray) {
     }
   } else {
     status_item = (__bridge NSStatusItem*)tray;
+    if (NSNumber* existing_id = objc_getAssociatedObject(status_item, kTrayIconIdKey)) {
+      if (auto existing_state = Impl::State::FindLiveState(
+              static_cast<TrayIconId>([existing_id unsignedLongLongValue]))) {
+        pimpl_ = std::make_unique<Impl>(this, std::move(existing_state),
+                                        /*owns_registration=*/false);
+        return;
+      }
+    }
   }
 
-  // Initialize the Impl with the status item
-  pimpl_ = std::make_unique<Impl>(status_item);
+  auto state = std::make_shared<Impl::State>(status_item);
+  state->RegisterLiveState();
+  pimpl_ = std::make_unique<Impl>(this, state, /*owns_registration=*/true);
 
-  // Event handlers will be set up automatically when first listener is added
-  // via StartEventListening() override
+  if (state->id_ != IdAllocator::kInvalidId) {
+    Impl::pending_wrap_state_ = state;
+    auto manager_wrapper = std::make_shared<TrayIcon>(static_cast<void*>(nullptr));
+    Impl::pending_wrap_state_.reset();
+    detail::RegisterMacOSTrayIcon(state->id_, std::move(manager_wrapper));
+  }
 }
 
-TrayIcon::~TrayIcon() = default;
+TrayIcon::~TrayIcon() {
+  ShutdownEmitter();
+}
 
 void TrayIcon::StartEventListening() {
-  // Called automatically when first listener is added
-  // Set up platform event monitoring
-  pimpl_->SetupEventHandlers();
-
-  // Set up click handler blocks
-  if (pimpl_->ns_status_bar_button_target_) {
-    pimpl_->ns_status_bar_button_target_.left_clicked_callback_ = ^{
-      Emit<TrayIconClickedEvent>(pimpl_->id_);
-      // Auto-trigger context menu if configured
-      if (pimpl_->context_menu_trigger_ == ContextMenuTrigger::Clicked) {
-        OpenContextMenu();
-      }
-    };
-
-    pimpl_->ns_status_bar_button_target_.right_clicked_callback_ = ^{
-      Emit<TrayIconRightClickedEvent>(pimpl_->id_);
-      // Auto-trigger context menu if configured
-      if (pimpl_->context_menu_trigger_ == ContextMenuTrigger::RightClicked) {
-        OpenContextMenu();
-      }
-    };
-
-    pimpl_->ns_status_bar_button_target_.double_clicked_callback_ = ^{
-      Emit<TrayIconDoubleClickedEvent>(pimpl_->id_);
-      // Auto-trigger context menu if configured
-      if (pimpl_->context_menu_trigger_ == ContextMenuTrigger::DoubleClicked) {
-        OpenContextMenu();
-      }
-    };
+  if (!pimpl_->listening) {
+    pimpl_->listening = true;
+    ++pimpl_->state->listening_wrapper_count_;
+    pimpl_->state->UpdateClickHandlerState();
   }
 }
 
 void TrayIcon::StopEventListening() {
-  // Called automatically when last listener is removed
-  // Clean up platform event monitoring
-  pimpl_->CleanupEventHandlers();
+  if (pimpl_->listening) {
+    pimpl_->listening = false;
+    if (pimpl_->state->listening_wrapper_count_ > 0) {
+      --pimpl_->state->listening_wrapper_count_;
+    }
+    pimpl_->state->UpdateClickHandlerState();
+  }
 }
 
 TrayIconId TrayIcon::GetId() {
-  return pimpl_->id_;
+  return pimpl_->state->id_;
 }
 
 std::string TrayIcon::GetIdentifier() const {
-  const char* name = pimpl_->ns_status_item_.autosaveName.UTF8String;
+  const char* name = pimpl_->state->ns_status_item_.autosaveName.UTF8String;
   return name ? name : "";
 }
 
 void TrayIcon::SetIcon(std::shared_ptr<Image> image) {
-  pimpl_->image_ = image;
-  pimpl_->ApplyIcon();
+  pimpl_->state->image_ = image;
+  pimpl_->state->ApplyIcon();
 }
 
 std::shared_ptr<Image> TrayIcon::GetIcon() const {
-  return pimpl_->image_;
+  return pimpl_->state->image_;
 }
 
 void TrayIcon::SetIconTemplate(bool is_icon_template) {
-  pimpl_->icon_template_ = is_icon_template;
-  pimpl_->ApplyIcon();
+  pimpl_->state->icon_template_ = is_icon_template;
+  pimpl_->state->ApplyIcon();
 }
 
 bool TrayIcon::IsIconTemplate() const {
-  return pimpl_->icon_template_;
+  return pimpl_->state->icon_template_;
 }
 
 void TrayIcon::SetIconSize(Size size) {
-  pimpl_->icon_size_ = size;
-  pimpl_->ApplyIcon();
+  pimpl_->state->icon_size_ = size;
+  pimpl_->state->ApplyIcon();
 }
 
 Size TrayIcon::GetIconSize() const {
-  return pimpl_->icon_size_;
+  return pimpl_->state->icon_size_;
 }
 
 void TrayIcon::SetIconPosition(TrayIconPosition position) {
-  pimpl_->icon_position_ = position;
-  pimpl_->ApplyIcon();
+  pimpl_->state->icon_position_ = position;
+  pimpl_->state->ApplyIcon();
 }
 
 TrayIconPosition TrayIcon::GetIconPosition() const {
-  return pimpl_->icon_position_;
+  return pimpl_->state->icon_position_;
 }
 
 void TrayIcon::SetTitle(std::optional<std::string> title) {
-  pimpl_->title_ = std::move(title);
-  pimpl_->ApplyTitle();
+  pimpl_->state->title_ = std::move(title);
+  pimpl_->state->ApplyTitle();
 }
 
 std::optional<std::string> TrayIcon::GetTitle() {
-  if (pimpl_->title_.has_value() && !pimpl_->title_->empty()) {
-    return pimpl_->title_;
+  if (pimpl_->state->title_.has_value() && !pimpl_->state->title_->empty()) {
+    return pimpl_->state->title_;
   }
   return std::nullopt;
 }
 
 void TrayIcon::SetTooltip(std::optional<std::string> tooltip) {
-  if (pimpl_->ns_status_item_ && pimpl_->ns_status_item_.button) {
+  auto& st = *pimpl_->state;
+  if (st.ns_status_item_ && st.ns_status_item_.button) {
     if (tooltip.has_value()) {
       NSString* tooltip_string = [NSString stringWithUTF8String:tooltip.value().c_str()];
-      [pimpl_->ns_status_item_.button setToolTip:tooltip_string];
+      [st.ns_status_item_.button setToolTip:tooltip_string];
     } else {
-      [pimpl_->ns_status_item_.button setToolTip:nil];
+      [st.ns_status_item_.button setToolTip:nil];
     }
   }
 }
 
 std::optional<std::string> TrayIcon::GetTooltip() {
-  if (pimpl_->ns_status_item_ && pimpl_->ns_status_item_.button) {
-    NSString* tooltip_string = [pimpl_->ns_status_item_.button toolTip];
+  auto& st = *pimpl_->state;
+  if (st.ns_status_item_ && st.ns_status_item_.button) {
+    NSString* tooltip_string = [st.ns_status_item_.button toolTip];
     if (tooltip_string && [tooltip_string length] > 0) {
       return std::string([tooltip_string UTF8String]);
     }
@@ -449,56 +689,65 @@ std::optional<std::string> TrayIcon::GetTooltip() {
 }
 
 void TrayIcon::SetContentView(std::shared_ptr<View> view) {
-  if (view == pimpl_->content_view_) {
+  auto& st = *pimpl_->state;
+  if (view == st.content_view_) {
     return;
   }
-  pimpl_->DetachContentView();
+  st.DetachContentView();
   if (view) {
-    pimpl_->AttachContentView(std::move(view));
+    st.AttachContentView(std::move(view));
   }
-  pimpl_->ApplyIcon();
-  pimpl_->ApplyTitle();
+  st.ApplyIcon();
+  st.ApplyTitle();
 }
 
 std::shared_ptr<View> TrayIcon::GetContentView() const {
-  return pimpl_->content_view_;
+  return pimpl_->state->content_view_;
 }
 
 void TrayIcon::SetContextMenu(std::shared_ptr<Menu> menu) {
+  auto& st = *pimpl_->state;
   // Remove previous menu listener if it exists
-  if (pimpl_->context_menu_ && pimpl_->menu_closed_listener_id_ != 0) {
-    pimpl_->context_menu_->RemoveListener(pimpl_->menu_closed_listener_id_);
-    pimpl_->menu_closed_listener_id_ = 0;
+  if (st.context_menu_ && st.menu_closed_listener_id_ != 0) {
+    st.context_menu_->RemoveListener(st.menu_closed_listener_id_);
+    st.menu_closed_listener_id_ = 0;
   }
 
   // Store the menu reference
   // Don't set the menu directly to the status item, as this would cause
   // macOS to take over click handling and prevent our custom click events
   // Instead, we'll show the menu manually in our click handler
-  pimpl_->context_menu_ = menu;
+  st.context_menu_ = menu;
 
-  if (pimpl_->context_menu_) {
-    auto pimpl_raw = pimpl_.get();
-    pimpl_->menu_closed_listener_id_ = pimpl_->context_menu_->AddListener<MenuClosedEvent>(
-        [pimpl_raw](const MenuClosedEvent& event) {
-          if (pimpl_raw && pimpl_raw->ns_status_item_) {
-            pimpl_raw->ns_status_item_.menu = nil;
+  if (st.context_menu_) {
+    std::weak_ptr<Impl::State> weak_state = st.weak_from_this();
+    st.menu_closed_listener_id_ = st.context_menu_->AddListener<MenuClosedEvent>(
+        [weak_state](const MenuClosedEvent& /*event*/) {
+          if (auto s = weak_state.lock()) {
+            if (s->ns_status_item_) {
+              s->ns_status_item_.menu = nil;
+            }
           }
         });
   }
+
+  // Ensure button target/action is installed when a context menu trigger is
+  // configured even if no TrayIcon event listener is attached.
+  st.UpdateClickHandlerState();
 }
 
 std::shared_ptr<Menu> TrayIcon::GetContextMenu() {
-  return pimpl_->context_menu_;
+  return pimpl_->state->context_menu_;
 }
 
 Rectangle TrayIcon::GetBounds() {
   Rectangle bounds = {0, 0, 0, 0};
+  auto& st = *pimpl_->state;
 
-  if (pimpl_->ns_status_item_ && pimpl_->ns_status_item_.button && pimpl_->ns_status_item_.button.window) {
+  if (st.ns_status_item_ && st.ns_status_item_.button && st.ns_status_item_.button.window) {
     // With a content view the whole item is what the user sees and clicks.
-    NSView* item = pimpl_->content_host_ ? (NSView*)pimpl_->content_host_
-                                         : (NSView*)pimpl_->ns_status_item_.button;
+    NSView* item = st.content_host_ ? (NSView*)st.content_host_
+                                    : (NSView*)st.ns_status_item_.button;
     NSRect window_rect = [item convertRect:item.bounds toView:nil];
     NSRect screen_rect = [item.window convertRectToScreen:window_rect];
 
@@ -518,64 +767,48 @@ Rectangle TrayIcon::GetBounds() {
 }
 
 bool TrayIcon::SetVisible(bool visible) {
-  if (!pimpl_->ns_status_item_) {
+  auto& st = *pimpl_->state;
+  if (!st.ns_status_item_) {
     return false;
   }
 
-  [pimpl_->ns_status_item_ setVisible:visible ? YES : NO];
+  [st.ns_status_item_ setVisible:visible ? YES : NO];
   return true;
 }
 
 bool TrayIcon::IsVisible() {
-  if (pimpl_->ns_status_item_) {
-    return [pimpl_->ns_status_item_ isVisible] == YES;
+  auto& st = *pimpl_->state;
+  if (st.ns_status_item_) {
+    return [st.ns_status_item_ isVisible] == YES;
   }
   return false;
 }
 
 bool TrayIcon::OpenContextMenu() {
-  if (!pimpl_->context_menu_ || !pimpl_->ns_status_item_ || !pimpl_->ns_status_item_.button) {
-    return false;
-  }
-
-  // Use the Swift approach: set menu to status item and simulate click
-  // Get the native NSMenu object from our Menu wrapper
-  NSMenu* native_menu = (__bridge NSMenu*)pimpl_->context_menu_->GetNativeObject();
-  if (!native_menu) {
-    return false;
-  }
-
-  //  // Set our menu delegate to handle menu close events
-  //  [nativeMenu setDelegate:pimpl_->menu_delegate_];
-
-  // Set the menu to the status item (like Swift version)
-  pimpl_->ns_status_item_.menu = native_menu;
-
-  // Simulate a click to show the menu (like Swift version)
-  [pimpl_->ns_status_item_.button performClick:nil];
-
-  return true;
+  return pimpl_->state->OpenContextMenu();
 }
 
 bool TrayIcon::CloseContextMenu() {
-  if (!pimpl_->context_menu_) {
+  auto& st = *pimpl_->state;
+  if (!st.context_menu_) {
     return true;  // No menu to close, consider success
   }
 
   // Close the context menu
-  return pimpl_->context_menu_->Close();
+  return st.context_menu_->Close();
 }
 
 void TrayIcon::SetContextMenuTrigger(ContextMenuTrigger trigger) {
-  pimpl_->context_menu_trigger_ = trigger;
+  pimpl_->state->context_menu_trigger_ = trigger;
+  pimpl_->state->UpdateClickHandlerState();
 }
 
 ContextMenuTrigger TrayIcon::GetContextMenuTrigger() {
-  return pimpl_->context_menu_trigger_;
+  return pimpl_->state->context_menu_trigger_;
 }
 
 void* TrayIcon::GetNativeObjectInternal() const {
-  return (__bridge void*)pimpl_->ns_status_item_;
+  return (__bridge void*)pimpl_->state->ns_status_item_;
 }
 
 }  // namespace nativeapi

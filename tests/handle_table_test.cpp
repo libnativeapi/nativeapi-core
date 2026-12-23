@@ -356,6 +356,60 @@ void TestConcurrentInsertResolveRelease() {
   Check(Table().LiveCount() == baseline, "no handles leaked under concurrency");
 }
 
+void TestConcurrentReadersAndRetain() {
+  std::cout << "[concurrency] shared_mutex readers + single-lock Retain" << std::endl;
+
+  const size_t baseline = Table().LiveCount();
+  const auto shared_handle = Table().Insert(std::make_shared<FakeDerived>());
+  std::atomic<bool> stop{false};
+  std::atomic<int> failures{0};
+
+  std::vector<std::thread> readers;
+  for (int r = 0; r < 4; ++r) {
+    readers.emplace_back([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        auto resolved = Table().Resolve<FakeBase>(shared_handle);
+        if (!resolved || resolved->Kind() != 1 || !Table().Contains(shared_handle) ||
+            Table().GetTypeTag(shared_handle) != IdTypeTag<FakeDerived>::value) {
+          ++failures;
+        }
+      }
+    });
+  }
+
+  std::vector<std::thread> retainers;
+  for (int w = 0; w < 4; ++w) {
+    retainers.emplace_back([&] {
+      for (int i = 0; i < 300; ++i) {
+        const auto retained = Table().Retain(shared_handle);
+        if (retained == kInvalidHandle || retained == shared_handle) {
+          ++failures;
+          continue;
+        }
+        auto resolved = Table().Resolve<FakeDerived>(retained);
+        if (!resolved || resolved->extra != 77) {
+          ++failures;
+        }
+        if (!Table().Release(retained)) {
+          ++failures;
+        }
+      }
+    });
+  }
+
+  for (auto& t : retainers) {
+    t.join();
+  }
+  stop.store(true, std::memory_order_relaxed);
+  for (auto& t : readers) {
+    t.join();
+  }
+
+  Table().Release(shared_handle);
+  Check(failures.load() == 0, "concurrent shared_lock readers and Retain/Release succeeded");
+  Check(Table().LiveCount() == baseline, "no handles leaked after concurrent Retain stress");
+}
+
 int RunTests() {
   TestInsertResolveRoundTrip();
   TestNullAndInvalid();
@@ -369,6 +423,7 @@ int RunTests() {
   TestSlotReuseKeepsTableCompact();
   TestHandlesAreDistinct();
   TestConcurrentInsertResolveRelease();
+  TestConcurrentReadersAndRetain();
 
   if (g_failures != 0) {
     std::cerr << g_failures << " check(s) failed." << std::endl;

@@ -135,6 +135,24 @@ int main() {
     tray->SetTooltip("Restart Regression #97");
     const bool shown = tray->SetVisible(true);
 
+    // TrayManager::Get / GetAll must discover live trays.
+    {
+      auto& tm = nativeapi::TrayManager::GetInstance();
+      auto found = tm.Get(tray->GetId());
+      Check(found != nullptr && found->GetId() == tray->GetId(),
+            "TrayManager::Get returns live tray icon");
+      Check(found && found->GetTooltip().value_or("") == "Restart Regression #97",
+            "TrayManager::Get wrapper shares tray tooltip state");
+      bool in_all = false;
+      for (const auto& t : tm.GetAll()) {
+        if (t && t->GetId() == tray->GetId()) {
+          in_all = true;
+          break;
+        }
+      }
+      Check(in_all, "TrayManager::GetAll includes live tray icon");
+    }
+
     HWND host_hwnd = FindOwnWindow(HWND_MESSAGE, L"NativeApiHostWindow");
     Check(host_hwnd != nullptr, "NativeApiHostWindow exists");
     const DWORD host_tid = host_hwnd ? GetWindowThreadProcessId(host_hwnd, nullptr) : 0;
@@ -191,7 +209,8 @@ int main() {
 
       // Hidden icons must remain hidden across TaskbarCreated.
       Check(tray->SetVisible(false), "SetVisible(false) succeeds");
-      Check(!tray->IsVisible(), "tray icon is hidden after SetVisible(false)");
+      Check(WaitUntil([&] { return !tray->IsVisible(); }, 1000),
+            "tray icon is hidden after SetVisible(false)");
       SendMessageW(watcher_hwnd, taskbar_created, 0, 0);
       Check(!tray->IsVisible(), "hidden tray icon remains hidden after TaskbarCreated");
       Check(tray->SetVisible(true) && tray->IsVisible(),
@@ -207,10 +226,33 @@ int main() {
     }
 
     // Teardown safety: destroy icon and fire TaskbarCreated again.
+    const nativeapi::TrayIconId destroyed_id = tray->GetId();
     tray.reset();
+    Check(nativeapi::TrayManager::GetInstance().Get(destroyed_id) == nullptr,
+          "TrayManager::Get returns nullptr after TrayIcon destruction");
     if (watcher_hwnd) {
       SendMessageW(watcher_hwnd, taskbar_created, 0, 0);
       Check(true, "TaskbarCreated after TrayIcon destruction is a safe no-op");
+    }
+
+    // C7 UAF regression: destroying a TrayIcon inside its own click listener
+    // (with ContextMenuTrigger::Clicked configured) must not UAF `this->pimpl_`.
+    if (host_hwnd) {
+      auto self_destruct_tray = std::make_shared<nativeapi::TrayIcon>();
+      self_destruct_tray->SetContextMenuTrigger(nativeapi::ContextMenuTrigger::Clicked);
+      const nativeapi::TrayIconId sd_id = self_destruct_tray->GetId();
+      std::atomic<bool> sd_clicked{false};
+      self_destruct_tray->AddListener<nativeapi::TrayIconClickedEvent>(
+          [&](const nativeapi::TrayIconClickedEvent&) {
+            self_destruct_tray.reset();
+            sd_clicked.store(true, std::memory_order_release);
+          });
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      PostMessageW(host_hwnd, WM_USER + 1, static_cast<WPARAM>(sd_id), WM_LBUTTONUP);
+      Check(WaitUntil([&] { return sd_clicked.load(std::memory_order_acquire); }),
+            "self-destructing TrayIcon click listener completed without UAF");
+      Check(nativeapi::TrayManager::GetInstance().Get(sd_id) == nullptr,
+            "self-destructed TrayIcon is removed from TrayManager");
     }
   });
 

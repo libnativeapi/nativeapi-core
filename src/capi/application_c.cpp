@@ -330,12 +330,24 @@ native_window_list_t native_application_get_all_windows(void) {
     if (items.empty()) {
       return list;
     }
-    list.windows = new (std::nothrow) native_window_t[items.size()];
+    list.windows = new (std::nothrow) native_window_t[items.size()]();
     if (!list.windows) {
       return list;
     }
-    for (size_t i = 0; i < items.size(); ++i) {
-      list.windows[i] = nativeapi::HandleTable::GetInstance().Insert(items[i]);
+    size_t inserted = 0;
+    try {
+      for (size_t i = 0; i < items.size(); ++i) {
+        list.windows[i] = nativeapi::HandleTable::GetInstance().Insert(items[i]);
+        ++inserted;
+      }
+    } catch (...) {
+      for (size_t i = 0; i < inserted; ++i) {
+        nativeapi::HandleTable::GetInstance().Release(list.windows[i]);
+      }
+      delete[] list.windows;
+      list.windows = nullptr;
+      list.count = 0;
+      throw;
     }
     list.count = static_cast<long>(items.size());
     return list;
@@ -409,11 +421,14 @@ native_listener_id_t native_application_add_listener(native_application_event_ca
         [callback, holder](const nativeapi::ApplicationEvent& event) {
           if (holder->revoked()) return;
           native_application_event_t c_event = {};
+          struct EventGuard {
+            native_application_event_t* value;
+            ~EventGuard() { free_c_application_event(value); }
+          } guard{&c_event};
           if (!to_c_application_event(event, &c_event)) {
             return;
           }
           callback(&c_event, holder->get());
-          free_c_application_event(&c_event);
         }));
   } catch (...) {
     return 0;

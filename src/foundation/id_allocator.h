@@ -403,23 +403,21 @@ class IdAllocator {
     // An unregistered type fails to compile rather than returning kInvalidId.
     constexpr uint32_t type_value = GetTypeValue<T>();
 
-    // Atomically increment the sequence counter for this type and skip 0.
-    // Using relaxed memory ordering is safe here because we only need
-    // atomicity, not ordering guarantees between different operations. This
-    // provides optimal performance while maintaining thread safety.
-    uint32_t sequence = GetCounter<T>().fetch_add(1, std::memory_order_relaxed) + 1u;
-
-    // Check for overflow: if sequence wraps around to 0 in the low 24 bits,
-    // treat as allocation failure to avoid returning kInvalidId
-    if ((sequence & kSequenceMask) == 0u) {
-      // Sequence counter overflowed - this happens after 2^24 allocations
-      // Return kInvalidId to indicate allocation failure
-      return kInvalidId;
+    // Atomically increment the sequence counter and saturate at kSequenceMask
+    // (2^24 - 1) so further allocations always return kInvalidId instead of
+    // wrapping the 24-bit sequence field and colliding with live IDs.
+    auto& counter = GetCounter<T>();
+    uint32_t current = counter.load(std::memory_order_relaxed);
+    while (true) {
+      if (current >= kSequenceMask) {
+        return kInvalidId;
+      }
+      if (counter.compare_exchange_weak(current, current + 1u, std::memory_order_relaxed,
+                                        std::memory_order_relaxed)) {
+        const uint32_t sequence = current + 1u;
+        return (type_value << kTypeShift) | sequence;
+      }
     }
-
-    // Encode the ID: high 8 bits = type, low 24 bits = sequence
-    // This creates a unique ID that encodes both type and sequence information
-    return (type_value << kTypeShift) | (sequence & kSequenceMask);
   }
 
   /**

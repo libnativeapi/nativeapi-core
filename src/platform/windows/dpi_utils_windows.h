@@ -41,4 +41,8 @@ RECT LogicalToPhysicalRect(Rectangle bounds);
 // is gone.
 bool GetMonitorLogicalRects(HMONITOR monitor, Rectangle* bounds, Rectangle* work_area);
 
+// Invalidates the cached multi-monitor screen layout (e.g. on WM_DISPLAYCHANGE
+// or WM_DPICHANGED).
+void InvalidateScreenLayoutCache();
+
 }  // namespace nativeapi

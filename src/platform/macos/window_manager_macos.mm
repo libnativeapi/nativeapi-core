@@ -71,6 +71,9 @@ class WindowManager::Impl {
 using WindowEventTrampoline = void (*)(void* impl, NSWindow* window, const char* event_type);
 static WindowEventTrampoline g_window_event_trampoline = nullptr;
 
+static WindowId ResolveWindowId(NSWindow* ns_window);
+static WindowId LookupExistingWindowId(NSWindow* ns_window);
+
 }  // namespace nativeapi
 
 // MARK: - NSWindow Swizzling
@@ -84,15 +87,19 @@ static WindowEventTrampoline g_window_event_trampoline = nullptr;
 @implementation NSWindow (NativeAPISwizzle)
 
 - (void)na_swizzled_makeKeyAndOrderFront:(id)sender {
-  // Resolve window id and handle hook if present
-  if (nativeapi::WindowManager::GetInstance().HasWillShowHook()) {
-    auto windows = nativeapi::WindowManager::GetInstance().GetAll();
-    for (const auto& window : windows) {
-      if (window->GetNativeObject() == (__bridge void*)self) {
-        nativeapi::WindowManager::GetInstance().HandleWillShow(window->GetId());
-        // Hook handles all logic; never call original here
-        return;
-      }
+  // Resolve window id in O(1) via associated object + WindowRegistry without
+  // scanning or re-wrapping every NSWindow in [NSApp windows].
+  auto& manager = nativeapi::WindowManager::GetInstance();
+  if (manager.HasWillShowHook() && !NativeApiWindowIsClosed(self)) {
+    nativeapi::WindowId window_id = nativeapi::LookupExistingWindowId(self);
+    if (window_id == nativeapi::IdAllocator::kInvalidId &&
+        [[[NSApplication sharedApplication] windows] containsObject:self]) {
+      window_id = nativeapi::ResolveWindowId(self);
+    }
+    if (window_id != nativeapi::IdAllocator::kInvalidId) {
+      manager.HandleWillShow(window_id);
+      // Hook handles all logic; never call original here
+      return;
     }
   }
   // No window found in registry, call original implementation (swapped)
@@ -100,14 +107,17 @@ static WindowEventTrampoline g_window_event_trampoline = nullptr;
 }
 
 - (void)na_swizzled_orderOut:(id)sender {
-  // Resolve window id and handle hook if present
-  if (nativeapi::WindowManager::GetInstance().HasWillHideHook()) {
-    auto windows = nativeapi::WindowManager::GetInstance().GetAll();
-    for (const auto& window : windows) {
-      if (window->GetNativeObject() == (__bridge void*)self) {
-        nativeapi::WindowManager::GetInstance().HandleWillHide(window->GetId());
-        return;
-      }
+  // Resolve window id in O(1) via associated object + WindowRegistry.
+  auto& manager = nativeapi::WindowManager::GetInstance();
+  if (manager.HasWillHideHook() && !NativeApiWindowIsClosed(self)) {
+    nativeapi::WindowId window_id = nativeapi::LookupExistingWindowId(self);
+    if (window_id == nativeapi::IdAllocator::kInvalidId &&
+        [[[NSApplication sharedApplication] windows] containsObject:self]) {
+      window_id = nativeapi::ResolveWindowId(self);
+    }
+    if (window_id != nativeapi::IdAllocator::kInvalidId) {
+      manager.HandleWillHide(window_id);
+      return;
     }
   }
   // No window found in registry, call original implementation (swapped)
@@ -242,21 +252,40 @@ static void NativeAPIInstallNSWindowWillHideSwizzleOnce() {
 
 namespace nativeapi {
 
-// Resolve the WindowId of an NSWindow the same way Window's constructor does:
-// reuse the id stored as an associated object, otherwise wrap the NSWindow so
-// an id is allocated and attached. Newly seen windows are added to the registry
-// so listeners can call WindowManager::Get() straight from the callback.
-static WindowId ResolveWindowId(NSWindow* ns_window) {
-  if (ns_window == nil || [ns_window isKindOfClass:NSClassFromString(@"NativeApiShadowWindow")]) {
+static bool IsShadowHelperWindow(NSWindow* ns_window) {
+  static Class shadow_class = NSClassFromString(@"NativeApiShadowWindow");
+  if (!shadow_class) {
+    shadow_class = NSClassFromString(@"NativeApiShadowWindow");
+  }
+  return shadow_class && [ns_window isKindOfClass:shadow_class];
+}
+
+static WindowId LookupExistingWindowId(NSWindow* ns_window) {
+  if (ns_window == nil || IsShadowHelperWindow(ns_window)) {
     return IdAllocator::kInvalidId;
   }
-
   NSNumber* existing_id = objc_getAssociatedObject(ns_window, kWindowIdKey);
   if (existing_id) {
     WindowId window_id = [existing_id unsignedLongLongValue];
     if (WindowRegistry::GetInstance().Get(window_id)) {
       return window_id;
     }
+  }
+  return IdAllocator::kInvalidId;
+}
+
+// Resolve the WindowId of an NSWindow the same way Window's constructor does:
+// reuse the id stored as an associated object, otherwise wrap the NSWindow so
+// an id is allocated and attached. Newly seen windows are added to the registry
+// so listeners can call WindowManager::Get() straight from the callback.
+static WindowId ResolveWindowId(NSWindow* ns_window) {
+  if (ns_window == nil || IsShadowHelperWindow(ns_window)) {
+    return IdAllocator::kInvalidId;
+  }
+
+  WindowId existing = LookupExistingWindowId(ns_window);
+  if (existing != IdAllocator::kInvalidId) {
+    return existing;
   }
 
   auto window = std::make_shared<Window>((__bridge void*)ns_window);
@@ -385,23 +414,33 @@ void WindowManager::Impl::OnWindowEvent(NSWindow* window, const std::string& eve
     return;
   }
 
-  // The notifications are observed process-wide and AppKit posts them for its
-  // own helper windows too (NSMenuBarReplicantWindow resizes on every launch).
-  // Report only what WindowManager::GetAll() would return.
-  if (![[[NSApplication sharedApplication] windows] containsObject:window]) {
-    return;
+  // Fast path for already-registered application windows: avoid allocating and
+  // scanning [[NSApplication sharedApplication] windows] on every 60-120 Hz
+  // move/resize/focus notification.
+  WindowId window_id = IdAllocator::kInvalidId;
+  if (!NativeApiWindowIsClosed(window)) {
+    window_id = LookupExistingWindowId(window);
   }
-
-  // A closed window that is shown again is back among the application's.
-  if ([window isVisible] && NativeApiWindowIsClosed(window)) {
-    objc_setAssociatedObject(window, kWindowClosedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    // A reopened window has a new lifetime, not the old wrappers/decisions.
-    objc_setAssociatedObject(window, kWindowIdKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-  }
-
-  WindowId window_id = ResolveWindowId(window);
   if (window_id == IdAllocator::kInvalidId) {
-    return;
+    // The notifications are observed process-wide and AppKit posts them for its
+    // own helper windows too (NSMenuBarReplicantWindow resizes on every launch).
+    // Report only what WindowManager::GetAll() would return.
+    if (IsShadowHelperWindow(window) ||
+        ![[[NSApplication sharedApplication] windows] containsObject:window]) {
+      return;
+    }
+
+    // A closed window that is shown again is back among the application's.
+    if ([window isVisible] && NativeApiWindowIsClosed(window)) {
+      objc_setAssociatedObject(window, kWindowClosedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+      // A reopened window has a new lifetime, not the old wrappers/decisions.
+      objc_setAssociatedObject(window, kWindowIdKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    window_id = ResolveWindowId(window);
+    if (window_id == IdAllocator::kInvalidId) {
+      return;
+    }
   }
 
   // A child window that someone else shows (the embedding framework) still has
@@ -478,8 +517,12 @@ void WindowManager::Impl::OnWindowEvent(NSWindow* window, const std::string& eve
       }
     }
   } else if (event_type == "occlusion") {
-    Window wrapper((__bridge void*)window);
-    detail::WindowPropertyDispatch::RefreshOcclusion(wrapper);
+    if (auto existing = WindowRegistry::GetInstance().Get(window_id)) {
+      detail::WindowPropertyDispatch::RefreshOcclusion(*existing);
+    } else {
+      Window wrapper((__bridge void*)window);
+      detail::WindowPropertyDispatch::RefreshOcclusion(wrapper);
+    }
   } else if (event_type == "moved") {
     // Same top-left origin as Window::GetPosition()
     CGPoint top_left = NSRectExt::topLeft([window frame]);
@@ -521,32 +564,29 @@ std::shared_ptr<Window> WindowManager::Get(WindowId id) {
 }
 
 std::vector<std::shared_ptr<Window>> WindowManager::GetAll() {
-  NSArray* ns_windows = [[NSApplication sharedApplication] windows];
+  NSArray<NSWindow*>* ns_windows = [[NSApplication sharedApplication] windows];
 
-  // First, ensure all NSWindows are registered
-  for (NSWindow* ns_window in ns_windows) {
-    if ([ns_window isKindOfClass:NSClassFromString(@"NativeApiShadowWindow")]) continue;
-    if (NativeApiWindowIsClosed(ns_window)) continue;
-    // Create or get Window wrapper - this will handle ID assignment via associated object
-    auto window = std::make_shared<Window>((__bridge void*)ns_window);
-    WindowId window_id = window->GetId();
-
-    // Add to registry if not already present
-    if (!WindowRegistry::GetInstance().Get(window_id)) {
-      WindowRegistry::GetInstance().Add(window_id, window);
-    }
-  }
-
-  // Then return the registered wrappers of exactly those windows. The registry
-  // itself can still hold windows that went away without a close
-  // notification; those are not the application's windows any more.
   std::vector<std::shared_ptr<Window>> windows;
+  windows.reserve([ns_windows count]);
+
   for (NSWindow* ns_window in ns_windows) {
-    if (NativeApiWindowIsClosed(ns_window)) continue;
-    NSNumber* window_id = objc_getAssociatedObject(ns_window, kWindowIdKey);
-    if (auto window = window_id ? WindowRegistry::GetInstance().Get([window_id unsignedLongLongValue])
-                                : nullptr) {
-      windows.push_back(window);
+    if (IsShadowHelperWindow(ns_window) || NativeApiWindowIsClosed(ns_window)) {
+      continue;
+    }
+    std::shared_ptr<Window> window;
+    NSNumber* existing_id = objc_getAssociatedObject(ns_window, kWindowIdKey);
+    if (existing_id) {
+      window = WindowRegistry::GetInstance().Get([existing_id unsignedLongLongValue]);
+    }
+    if (!window) {
+      window = std::make_shared<Window>((__bridge void*)ns_window);
+      WindowId window_id = window->GetId();
+      if (window_id != IdAllocator::kInvalidId) {
+        WindowRegistry::GetInstance().Add(window_id, window);
+      }
+    }
+    if (window) {
+      windows.push_back(std::move(window));
     }
   }
   return windows;
