@@ -31,7 +31,7 @@ unsigned SourceOperationsFromActions(GdkDragAction actions) {
   for (DragOperation operation :
        {DragOperation::Copy, DragOperation::Move, DragOperation::Link}) {
     if (actions & ToGdkAction(operation)) {
-      result |= OperationBit(operation);
+      result |= DropTarget::Impl::OperationBit(operation);
     }
   }
   return result;

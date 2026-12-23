@@ -1,8 +1,10 @@
 #include "audio_capturer_impl.h"
 
 #include <limits>
+#if !defined(__wasi__)
 #include <mutex>
 #include <thread>
+#endif
 
 #include "foundation/base64.h"
 #include "foundation/dispatcher.h"
@@ -58,6 +60,7 @@ void detail::AudioSession::Samples(const void* bytes, size_t length) {
 class AudioCapturer::Impl {
  public:
   std::shared_ptr<detail::AudioSession> session = std::make_shared<detail::AudioSession>();
+#if !defined(__wasi__)
   std::mutex worker_mutex;
   std::thread worker;
 
@@ -75,6 +78,9 @@ class AudioCapturer::Impl {
       }
     }
   }
+#else
+  void JoinWorker() {}
+#endif
 };
 
 AudioCapturer::AudioCapturer() : pimpl_(std::make_unique<Impl>()) {
