@@ -143,6 +143,7 @@ struct CanvasViewMacBridge {
                    Color stroke_color,
                    double stroke_width,
                    void (*lut_fn)(const std::vector<GradientStop>&, double, bool, uint32_t*),
+                   size_t lut_size,
                    double (*angular_fn)(double, double, double, double),
                    CanvasMacGradientCache* grad_cache) {
     if (!ctx || bounds.size.width <= 0.0 || bounds.size.height <= 0.0) {
@@ -212,11 +213,11 @@ struct CanvasViewMacBridge {
                                             gradient_end_angle, gradient_stops)) {
         image = grad_cache->image;
       } else {
-        uint32_t lut[CanvasView::kGradientLutSize];
-        lut_fn(gradient_stops, 1.0, /*bgra_order=*/false, lut);
+        std::vector<uint32_t> lut(lut_size);
+        lut_fn(gradient_stops, 1.0, /*bgra_order=*/false, lut.data());
         std::vector<uint32_t> pixels(static_cast<size_t>(px_w) * static_cast<size_t>(px_h), 0u);
         const double inv_scale = 1.0 / safe_scale;
-        constexpr double kLutScale = static_cast<double>(CanvasView::kGradientLutSize - 1);
+        const double lut_scale = static_cast<double>(lut_size - 1);
         for (int py = 0; py < px_h; ++py) {
           uint32_t* row = pixels.data() + static_cast<size_t>(py) * static_cast<size_t>(px_w);
           const double ly = bounds.origin.y + (static_cast<double>(py) + 0.5) * inv_scale;
@@ -226,8 +227,7 @@ struct CanvasViewMacBridge {
             const double dx = lx - gradient_center.x;
             const double frac = angular_fn(dx, dy, gradient_start_angle, gradient_end_angle);
             const size_t idx =
-                std::min(CanvasView::kGradientLutSize - 1,
-                         static_cast<size_t>(frac * kLutScale + 0.5));
+                std::min(lut_size - 1, static_cast<size_t>(frac * lut_scale + 0.5));
             row[px] = lut[idx];
           }
         }
@@ -366,7 +366,7 @@ void CanvasView::AttachNativeCanvas() {
                               s->gradient_start_angle, s->gradient_end_angle, s->gradient_stops,
                               s->has_stroke, s->stroke_color, s->stroke_width,
                               &CanvasView::BuildPremultipliedGradientLut,
-                              &CanvasView::AngularFraction, cache);
+                              CanvasView::kGradientLutSize, &CanvasView::AngularFraction, cache);
   };
 }
 

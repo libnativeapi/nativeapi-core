@@ -192,7 +192,11 @@ bool BoardHasCustomFormat(NSPasteboard* board, const std::string& format) {
   }
 }
 
+#if __has_feature(objc_arc)
+void StopPollTimer(NSTimer* __strong& timer) {
+#else
 void StopPollTimer(NSTimer*& timer) {
+#endif
   if (timer) {
     [timer invalidate];
     ReleaseIfManual(timer);

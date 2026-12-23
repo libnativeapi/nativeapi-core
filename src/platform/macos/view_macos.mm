@@ -646,7 +646,11 @@ View::Impl::Platform::Platform(Impl* impl, NSView* view) : impl(impl), view(view
 
 namespace {
 
-void RemoveFrameObserver(id& observer) {
+#if __has_feature(objc_arc)
+void RemoveFrameObserver(NSObject* __strong& observer) {
+#else
+void RemoveFrameObserver(NSObject*& observer) {
+#endif
   if (!observer) return;
   [[NSNotificationCenter defaultCenter] removeObserver:observer];
 #if !__has_feature(objc_arc)
@@ -681,8 +685,12 @@ int FromNSEventModifiers(NSEventModifierFlags flags) {
 // (plus any active hover/capture views) instead of invoking O(N_views) monitor
 // blocks on every mouse move.
 struct MacViewInputRouter {
-  std::unordered_map<NSView*, ViewInternal::Impl*> by_view;
-  std::unordered_map<ViewInternal::Impl*, NSView*> view_for_impl;
+  static const void* ViewKey(NSView* view) {
+    return (__bridge const void*)view;
+  }
+
+  std::unordered_map<const void*, ViewInternal::Impl*> by_view;
+  std::unordered_map<ViewInternal::Impl*, const void*> view_for_impl;
   std::unordered_set<ViewInternal::Impl*> root_listeners;
   std::unordered_set<ViewInternal::Impl*> hovered_views;
   std::unordered_set<ViewInternal::Impl*> captured_views;
@@ -701,7 +709,7 @@ struct MacViewInputRouter {
     if (!impl || !impl->platform || !impl->platform->view) {
       return;
     }
-    NSView* ns_view = impl->platform->view;
+    const void* view_key = ViewKey(impl->platform->view);
     auto prev_it = view_for_impl.find(impl);
     if (prev_it != view_for_impl.end()) {
       if (impl->is_root) {
@@ -709,13 +717,13 @@ struct MacViewInputRouter {
       } else {
         root_listeners.erase(impl);
       }
-      if (prev_it->second == ns_view) {
+      if (prev_it->second == view_key) {
         return;
       }
       by_view.erase(prev_it->second);
     }
-    view_for_impl[impl] = ns_view;
-    by_view[ns_view] = impl;
+    view_for_impl[impl] = view_key;
+    by_view[view_key] = impl;
     if (impl->is_root) {
       root_listeners.insert(impl);
     } else {
@@ -785,7 +793,8 @@ struct MacViewInputRouter {
         }
       };
       if (NSView* content_view = win.contentView) {
-        if (auto it = by_view.find(content_view); it != by_view.end() && it->second->is_root) {
+        if (auto it = by_view.find(ViewKey(content_view));
+            it != by_view.end() && it->second->is_root) {
           add_candidate(it->second);
         }
       }
@@ -795,18 +804,18 @@ struct MacViewInputRouter {
       NSResponder* fr = win.firstResponder;
       if ([fr isKindOfClass:[NSView class]]) {
         NSView* fr_view = (NSView*)fr;
-        if (auto it = by_view.find(fr_view); it != by_view.end()) {
+        if (auto it = by_view.find(ViewKey(fr_view)); it != by_view.end()) {
           add_candidate(it->second);
         }
         if ([fr_view isKindOfClass:[NSTextView class]]) {
           id del = ((NSTextView*)fr_view).delegate;
           if ([del isKindOfClass:[NSView class]]) {
-            if (auto it = by_view.find((NSView*)del); it != by_view.end()) {
+            if (auto it = by_view.find(ViewKey((NSView*)del)); it != by_view.end()) {
               add_candidate(it->second);
             }
           }
           if (NSScrollView* sv = [fr_view enclosingScrollView]) {
-            if (auto it = by_view.find(sv); it != by_view.end()) {
+            if (auto it = by_view.find(ViewKey(sv)); it != by_view.end()) {
               add_candidate(it->second);
             }
           }
@@ -844,7 +853,7 @@ struct MacViewInputRouter {
 
     std::vector<ViewInternal::Impl*> hit_chain;
     for (NSView* cur = hit; cur != nil; cur = cur.superview) {
-      auto it = by_view.find(cur);
+      auto it = by_view.find(ViewKey(cur));
       if (it != by_view.end()) {
         ViewInternal::Impl* cand = it->second;
         if (cand->hit_test_visible && !cur.isHiddenOrHasHiddenAncestor) {
