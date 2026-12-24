@@ -17,6 +17,8 @@
 #include "../../window_manager.h"
 #include "../single_instance_posix.h"
 #include "application_system_events_linux.h"
+#include "gtk_x11_compat_linux.h"
+#include <fstream>
 
 namespace nativeapi {
 
@@ -810,6 +812,83 @@ void Application::SetPrimaryWindow(std::shared_ptr<Window> window) {
 std::vector<std::shared_ptr<Window>> Application::GetAllWindows() const {
   auto& window_manager = WindowManager::GetInstance();
   return window_manager.GetAll();
+}
+
+FrontmostApplication Application::GetFrontmostApplication() const {
+  FrontmostApplication info;
+#ifdef GDK_WINDOWING_X11
+  GdkDisplay* display = gdk_display_get_default();
+  if (!display || !GDK_IS_X11_DISPLAY(display)) {
+    return info;
+  }
+  ::Display* xdisplay = gdk_x11_display_get_xdisplay(display);
+  if (!xdisplay) {
+    return info;
+  }
+  Atom active_atom = XInternAtom(xdisplay, "_NET_ACTIVE_WINDOW", True);
+  if (active_atom == 0) {
+    return info;
+  }
+  Atom actual_type = 0;
+  int actual_format = 0;
+  unsigned long item_count = 0;
+  unsigned long bytes_after = 0;
+  unsigned char* prop_data = nullptr;
+  ::Window active_window = 0;
+  if (XGetWindowProperty(xdisplay, DefaultRootWindow(xdisplay), active_atom, 0, 1, False,
+                         XA_WINDOW, &actual_type, &actual_format, &item_count, &bytes_after,
+                         &prop_data) == Success &&
+      prop_data != nullptr) {
+    if (actual_format == 32 && item_count >= 1) {
+      active_window = *reinterpret_cast<::Window*>(prop_data);
+    }
+    XFree(prop_data);
+  }
+  if (active_window == 0) {
+    return info;
+  }
+
+  Atom pid_atom = XInternAtom(xdisplay, "_NET_WM_PID", True);
+  if (pid_atom != 0) {
+    prop_data = nullptr;
+    if (XGetWindowProperty(xdisplay, active_window, pid_atom, 0, 1, False, XA_CARDINAL,
+                           &actual_type, &actual_format, &item_count, &bytes_after,
+                           &prop_data) == Success &&
+        prop_data != nullptr) {
+      if (actual_format == 32 && item_count >= 1) {
+        const unsigned long pid = *reinterpret_cast<unsigned long*>(prop_data);
+        info.process_id = static_cast<size_t>(pid);
+      }
+      XFree(prop_data);
+    }
+  }
+
+  XClassHint class_hint{};
+  if (XGetClassHint(xdisplay, active_window, &class_hint) != 0) {
+    std::string res_name = class_hint.res_name ? class_hint.res_name : "";
+    std::string res_class = class_hint.res_class ? class_hint.res_class : "";
+    if (class_hint.res_name) {
+      XFree(class_hint.res_name);
+    }
+    if (class_hint.res_class) {
+      XFree(class_hint.res_class);
+    }
+    info.identifier = !res_name.empty() ? res_name : res_class;
+    info.name = !res_class.empty() ? res_class : res_name;
+  }
+
+  if (info.identifier.empty() && info.process_id > 0) {
+    std::ifstream comm("/proc/" + std::to_string(info.process_id) + "/comm");
+    std::string proc_name;
+    if (std::getline(comm, proc_name) && !proc_name.empty()) {
+      info.identifier = proc_name;
+      if (info.name.empty()) {
+        info.name = proc_name;
+      }
+    }
+  }
+#endif
+  return info;
 }
 
 void Application::StartEventListening() {

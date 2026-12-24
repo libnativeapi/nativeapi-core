@@ -307,6 +307,28 @@ class ApplicationSystemSessionChangedEvent : public ApplicationEvent {
 };
 
 /**
+ * @brief Snapshot of the operating system's currently active (frontmost) application.
+ *
+ * Returned by Application::GetFrontmostApplication(). When the foreground
+ * application cannot be determined (for example on Wayland, mobile platforms,
+ * or when no window is focused), `process_id` is 0 and `identifier` and `name`
+ * are empty strings.
+ */
+struct FrontmostApplication {
+  /** Operating system process ID, or 0 when unavailable. */
+  size_t process_id = 0;
+  /**
+   * Platform application identifier, or empty string when unavailable:
+   * - macOS: bundle identifier (e.g. `com.apple.Terminal`), falling back to executable name.
+   * - Windows: executable filename (e.g. `Code.exe`), or empty if inaccessible.
+   * - Linux (X11): `WM_CLASS` instance name (falling back to class name or `/proc/<pid>/comm`).
+   */
+  std::string identifier;
+  /** Human-readable application display name, or empty string when unavailable. */
+  std::string name;
+};
+
+/**
  * @brief Application is a singleton class that manages the application lifecycle
  *
  * The Application class provides centralized management of application-wide state,
@@ -832,6 +854,26 @@ class Application : public EventEmitter<ApplicationEvent> {
    * @return Vector of shared pointers to all application windows
    */
   std::vector<std::shared_ptr<Window>> GetAllWindows() const;
+
+  /**
+   * @brief Gets the operating system's currently frontmost (active) application.
+   *
+   * Returns a lightweight snapshot without requesting screen-recording or
+   * accessibility permissions. When the active application cannot be
+   * determined, returns a default-initialized FrontmostApplication with
+   * `process_id == 0` and empty `identifier` and `name`.
+   *
+   * @return Snapshot of the currently active application
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Queries `NSWorkspace.sharedWorkspace.frontmostApplication`
+   * - Windows: ✅ Fully supported - Queries `GetForegroundWindow()` and its owning process
+   * - Linux: ⚠️ X11 only - Queries `_NET_ACTIVE_WINDOW` (`_NET_WM_PID` / `WM_CLASS`); returns empty on Wayland
+   * - Android: ❌ Not applicable - Always returns an empty snapshot
+   * - iOS: ❌ Not applicable - Always returns an empty snapshot
+   * - OpenHarmony: ❌ Not applicable - Always returns an empty snapshot
+   */
+  FrontmostApplication GetFrontmostApplication() const;
 
   /**
    * @brief Sets the minimum severity written by NativeAPI's internal logger.

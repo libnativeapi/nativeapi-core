@@ -826,6 +826,33 @@ std::vector<std::shared_ptr<Window>> Application::GetAllWindows() const {
   return window_manager.GetAll();
 }
 
+FrontmostApplication Application::GetFrontmostApplication() const {
+  FrontmostApplication info;
+  HWND foreground = GetForegroundWindow();
+  if (!foreground) {
+    return info;
+  }
+  DWORD pid = 0;
+  GetWindowThreadProcessId(foreground, &pid);
+  if (pid == 0) {
+    return info;
+  }
+  info.process_id = static_cast<size_t>(pid);
+  HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (process) {
+    std::wstring path(32768, L'\0');
+    DWORD size = static_cast<DWORD>(path.size());
+    if (QueryFullProcessImageNameW(process, 0, path.data(), &size) && size > 0) {
+      path.resize(size);
+      std::filesystem::path image_path(path);
+      info.identifier = WStringToString(image_path.filename().wstring());
+      info.name = WStringToString(image_path.stem().wstring());
+    }
+    CloseHandle(process);
+  }
+  return info;
+}
+
 static void ScheduleMonitoringSync(Application* app, bool start, std::function<void()> fn) {
   if (IsMainThread()) {
     fn();

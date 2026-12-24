@@ -499,6 +499,7 @@ struct ReadState : std::enable_shared_from_this<ReadState> {
 struct Clipboard::Impl::Platform {
   NativeBoard board = nullptr;
   gulong signal = 0;
+  int64_t change_count = 0;
 };
 
 Clipboard::Impl::Impl(Clipboard* owner) : owner(owner), platform(std::make_unique<Platform>()) {}
@@ -581,7 +582,11 @@ bool Clipboard::Impl::Write(const ClipboardData& data) {
                             : gdk_content_provider_new_union(providers.data(), providers.size());
   const gboolean ok = gdk_clipboard_set_content(board, content);
   g_object_unref(content);
-  if (!ok) NATIVEAPI_LOG_WARN("Clipboard", "gdk_clipboard_set_content failed");
+  if (!ok) {
+    NATIVEAPI_LOG_WARN("Clipboard", "gdk_clipboard_set_content failed");
+  } else {
+    ++platform->change_count;
+  }
   return ok != FALSE;
 #else
   auto state = std::make_unique<PublishedData>();
@@ -635,6 +640,7 @@ bool Clipboard::Impl::Write(const ClipboardData& data) {
     gtk_clipboard_clear(board);
   else
     gtk_clipboard_set_can_store(board, nullptr, 0);
+  ++platform->change_count;
   return true;
 #endif
 }
@@ -708,6 +714,8 @@ bool Clipboard::Impl::WriteCustomFormatBase64(const std::string& format,
   if (!ok) {
     NATIVEAPI_LOG_WARN("Clipboard",
                        "gdk_clipboard_set_content failed for format '" << format << "'");
+  } else {
+    ++platform->change_count;
   }
   return ok != FALSE;
 #else
@@ -732,6 +740,7 @@ bool Clipboard::Impl::WriteCustomFormatBase64(const std::string& format,
   }
   state.release();
   gtk_clipboard_set_can_store(board, nullptr, 0);
+  ++platform->change_count;
   return true;
 #endif
 }
@@ -801,20 +810,29 @@ bool Clipboard::Impl::Start() {
 #if NATIVEAPI_GTK4
   platform->signal = g_signal_connect(
       platform->board, "changed",
-      G_CALLBACK(+[](GdkClipboard*, gpointer ptr) { static_cast<Impl*>(ptr)->Changed(); }), this);
+      G_CALLBACK(+[](GdkClipboard*, gpointer ptr) {
+        auto* impl = static_cast<Impl*>(ptr);
+        ++impl->platform->change_count;
+        impl->Changed();
+      }),
+      this);
 #else
   platform->signal = g_signal_connect(
       platform->board, "owner-change",
       G_CALLBACK(+[](GtkClipboard*, GdkEventOwnerChange*, gpointer ptr) {
-        static_cast<Impl*>(ptr)->Changed();
+        auto* impl = static_cast<Impl*>(ptr);
+        ++impl->platform->change_count;
+        impl->Changed();
       }),
       this);
 #endif
   return platform->signal != 0;
 }
 
-int64_t Clipboard::Impl::GetChangeCount() const { return 0; }
-bool Clipboard::Impl::IsConcealed() const { return false; }
+int64_t Clipboard::Impl::GetChangeCount() const { return platform->change_count; }
+bool Clipboard::Impl::IsConcealed() const {
+  return HasCustomFormat("x-kde-passwordManagerHint");
+}
 
 void Clipboard::Impl::Stop() {
   if (platform->board) {

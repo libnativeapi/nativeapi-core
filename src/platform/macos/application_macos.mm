@@ -907,4 +907,31 @@ std::vector<std::shared_ptr<Window>> Application::GetAllWindows() const {
   return window_manager.GetAll();
 }
 
+FrontmostApplication Application::GetFrontmostApplication() const {
+  FrontmostApplication info;
+  @autoreleasepool {
+    NSRunningApplication* app = [[NSWorkspace sharedWorkspace] frontmostApplication];
+    if (!app) {
+      return info;
+    }
+    const pid_t pid = app.processIdentifier;
+    if (pid > 0) {
+      info.process_id = static_cast<size_t>(pid);
+    }
+    NSString* bundle_id = app.bundleIdentifier;
+    if (bundle_id.length > 0) {
+      info.identifier = bundle_id.UTF8String;
+    } else if (NSString* executable = app.executableURL.lastPathComponent; executable.length > 0) {
+      info.identifier = executable.UTF8String;
+    }
+    NSString* localized_name = app.localizedName;
+    if (localized_name.length > 0) {
+      info.name = localized_name.UTF8String;
+    } else {
+      info.name = info.identifier;
+    }
+  }
+  return info;
+}
+
 }  // namespace nativeapi

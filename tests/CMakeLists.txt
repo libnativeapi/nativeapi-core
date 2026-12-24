@@ -932,6 +932,11 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NA
   target_link_libraries(application_single_instance_test PRIVATE nativeapi)
   add_test(NAME application_single_instance_test COMMAND application_single_instance_test)
   set_tests_properties(application_single_instance_test PROPERTIES TIMEOUT 20)
+
+  add_executable(application_frontmost_test application_frontmost_test.cpp)
+  target_link_libraries(application_frontmost_test PRIVATE nativeapi)
+  add_test(NAME application_frontmost_test COMMAND application_frontmost_test)
+  set_tests_properties(application_frontmost_test PROPERTIES TIMEOUT 20)
 endif()
 
 add_executable(notification_manager_test notification_manager_test.cpp)

@@ -83,5 +83,7 @@ std::vector<std::shared_ptr<Window>> Application::GetAllWindows() const {
 }
 #endif
 
+FrontmostApplication Application::GetFrontmostApplication() const { return {}; }
+
 void Application::StartEventListening() {}
 void Application::StopEventListening() {}

@@ -13,6 +13,14 @@
 #include "menu_c.h"
 #include "../application.h"
 
+void native_frontmost_application_free(native_frontmost_application_t* value) {
+  if (!value) return;
+  free_c_str(value->identifier);
+  value->identifier = nullptr;
+  free_c_str(value->name);
+  value->name = nullptr;
+}
+
 int native_application_run(void) {
   return nativeapi::capi::Call<int>("native_application_run", 0, [&]() -> int { return nativeapi::Application::GetInstance().Run(); });
 }
@@ -126,6 +134,10 @@ void native_application_set_primary_window(native_window_t window) {
 
 native_window_list_t native_application_get_all_windows(void) {
   return nativeapi::capi::Call<native_window_list_t>("native_application_get_all_windows", native_window_list_t{}, [&]() -> native_window_list_t { return nativeapi::capi::MakeSharedHandleList<native_window_list_t, native_window_t, &native_window_list_t::windows>(nativeapi::Application::GetInstance().GetAllWindows()); });
+}
+
+native_frontmost_application_t native_application_get_frontmost_application(void) {
+  return nativeapi::capi::Call<native_frontmost_application_t>("native_application_get_frontmost_application", native_frontmost_application_t{}, [&]() -> native_frontmost_application_t { return to_c_frontmost_application(nativeapi::Application::GetInstance().GetFrontmostApplication()); });
 }
 
 void native_application_set_log_level(native_log_level_t level) {

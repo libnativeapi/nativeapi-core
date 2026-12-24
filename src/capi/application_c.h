@@ -56,6 +56,12 @@ typedef enum {
   NATIVE_SYSTEM_SESSION_CHANGE_REASON_REMOTE_CONTROL = 9,
 } native_system_session_change_reason_t;
 
+typedef struct {
+  unsigned long process_id;
+  char* identifier;
+  char* name;
+} native_frontmost_application_t;
+
 /// Which concrete ApplicationEvent arrived.
 typedef enum {
   NATIVE_APPLICATION_EVENT_TYPE_STARTED = 0,
@@ -105,6 +111,10 @@ typedef struct {
 
 typedef void (*native_application_event_callback_t)(const native_application_event_t* event, void* user_data);
 typedef void (*native_application_event_callback_t_async)(const native_application_event_t* event, native_event_delivery_t delivery, void* user_data);
+
+/// Frees everything the struct owns.
+FFI_PLUGIN_EXPORT
+void native_frontmost_application_free(native_frontmost_application_t* value);
 
 FFI_PLUGIN_EXPORT
 int native_application_run(void);
@@ -183,6 +193,9 @@ FFI_PLUGIN_EXPORT
 native_window_list_t native_application_get_all_windows(void);
 
 FFI_PLUGIN_EXPORT
+native_frontmost_application_t native_application_get_frontmost_application(void);
+
+FFI_PLUGIN_EXPORT
 void native_application_set_log_level(native_log_level_t level);
 
 FFI_PLUGIN_EXPORT
@@ -240,6 +253,8 @@ inline native_system_shutdown_reason_t to_c_system_shutdown_reason(nativeapi::Sy
 inline nativeapi::SystemShutdownReason to_cpp_system_shutdown_reason(native_system_shutdown_reason_t value);
 inline native_system_session_change_reason_t to_c_system_session_change_reason(nativeapi::SystemSessionChangeReason value);
 inline nativeapi::SystemSessionChangeReason to_cpp_system_session_change_reason(native_system_session_change_reason_t value);
+inline native_frontmost_application_t to_c_frontmost_application(const nativeapi::FrontmostApplication& value);
+inline nativeapi::FrontmostApplication to_cpp_frontmost_application(const native_frontmost_application_t& value);
 
 inline native_log_level_t to_c_log_level(nativeapi::LogLevel value) {
   switch (value) {
@@ -357,6 +372,28 @@ inline nativeapi::SystemSessionChangeReason to_cpp_system_session_change_reason(
     default:
       return static_cast<nativeapi::SystemSessionChangeReason>(value);
   }
+}
+
+inline native_frontmost_application_t to_c_frontmost_application(const nativeapi::FrontmostApplication& value) {
+  native_frontmost_application_t result = {};
+  result.process_id = value.process_id;
+  result.identifier = to_c_str(value.identifier);
+  result.name = to_c_str(value.name);
+  return result;
+}
+
+inline bool try_to_cpp_frontmost_application(const native_frontmost_application_t& value, nativeapi::FrontmostApplication& result) {
+  result = {};
+  result.process_id = value.process_id;
+  result.identifier = value.identifier ? value.identifier : "";
+  result.name = value.name ? value.name : "";
+  return true;
+}
+
+inline nativeapi::FrontmostApplication to_cpp_frontmost_application(const native_frontmost_application_t& value) {
+  nativeapi::FrontmostApplication result = {};
+  (void)try_to_cpp_frontmost_application(value, result);
+  return result;
 }
 
 #endif  // __cplusplus
