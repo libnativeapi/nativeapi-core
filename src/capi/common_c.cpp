@@ -2,6 +2,7 @@
 // Any manual changes WILL BE LOST when this file is regenerated.
 
 #include "common_c.h"
+#include <cstring>
 #include <new>
 #include "event_delivery.h"
 #include "../foundation/dispatcher.h"
@@ -53,4 +54,18 @@ void native_handle_finalize_box(void* boxed_handle) {
 
 void native_user_data_revoke(void* user_data) {
   nativeapi::capi::RevokedUserData::Revoke(user_data);
+}
+
+native_bytes_t to_c_bytes(const std::vector<uint8_t>& value) {
+  native_bytes_t result = {nullptr, 0};
+  if (value.empty()) return result;
+  result.data = new (std::nothrow) uint8_t[value.size()];
+  if (!result.data) return result;
+  std::memcpy(result.data, value.data(), value.size());
+  result.length = value.size();
+  return result;
+}
+
+void free_native_bytes(native_bytes_t bytes) {
+  delete[] bytes.data;
 }
