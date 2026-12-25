@@ -103,6 +103,8 @@ class RunningApplication;
 class ClipboardScope;
 class Separator;
 class PermissionBatchResult;
+class GeoPlace;
+class GeocodeSession;
 namespace capi { class EventDelivery; }
 
 // ---------------------------------------------------------------------------
@@ -308,6 +310,15 @@ struct IdTypeTag<Separator> {
 template <>
 struct IdTypeTag<PermissionBatchResult> {
   static constexpr uint32_t value = 45;
+};
+// Slots 46..52 are reserved for parallel Wave 2/3 modules.
+template <>
+struct IdTypeTag<GeoPlace> {
+  static constexpr uint32_t value = 53;
+};
+template <>
+struct IdTypeTag<GeocodeSession> {
+  static constexpr uint32_t value = 54;
 };
 
 /**
