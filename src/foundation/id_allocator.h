@@ -103,6 +103,8 @@ class RunningApplication;
 class ClipboardScope;
 class Separator;
 class PermissionBatchResult;
+class MediaAsset;
+class MediaPickSession;
 namespace capi { class EventDelivery; }
 
 // ---------------------------------------------------------------------------
@@ -308,6 +310,14 @@ struct IdTypeTag<Separator> {
 template <>
 struct IdTypeTag<PermissionBatchResult> {
   static constexpr uint32_t value = 45;
+};
+template <>
+struct IdTypeTag<MediaAsset> {
+  static constexpr uint32_t value = 46;
+};
+template <>
+struct IdTypeTag<MediaPickSession> {
+  static constexpr uint32_t value = 47;
 };
 
 /**
