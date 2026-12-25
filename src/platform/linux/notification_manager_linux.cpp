@@ -1,7 +1,10 @@
+#include "../../foundation/dispatcher.h"
 #include "../../notification_manager.h"
 #include "../notification_utils.h"
 
 #include <gio/gio.h>
+#include <algorithm>
+#include <limits>
 #include <optional>
 #include <unordered_map>
 #include <utility>
@@ -42,6 +45,22 @@ void DismissSnapshot(const std::string& key) {
   if (process)
     g_object_unref(process);
 }
+
+void DispatchPermissionResult(std::function<void(const NotificationPermissionResult&)> callback,
+                              NotificationPermissionStatus status) {
+  if (!callback)
+    return;
+  NotificationPermissionResult result{status};
+  if (!RunOnMainThread([callback, result] { callback(result); }))
+    callback(result);
+}
+
+void DispatchBoolResult(std::function<void(bool)> callback, bool ok) {
+  if (!callback)
+    return;
+  if (!RunOnMainThread([callback, ok] { callback(ok); }))
+    callback(ok);
+}
 }  // namespace
 
 class NotificationManager::Impl {
@@ -52,9 +71,31 @@ class NotificationManager::Impl {
   struct Entry {
     guint32 id;
     std::string dismiss_key;
+    std::string payload;
   };
   std::unordered_map<std::string, Entry> ids;
+  std::unordered_map<std::string, NotificationChannel> channels;
+  std::unordered_map<std::string, guint> timers;
   std::optional<bool> omarchy;
+
+  struct ScheduledPayload {
+    NotificationManager* owner = nullptr;
+    NotificationRequest request;
+  };
+
+  void CancelTimer(const std::string& tag) {
+    auto it = timers.find(tag);
+    if (it == timers.end())
+      return;
+    g_source_remove(it->second);
+    timers.erase(it);
+  }
+
+  void CancelAllTimers() {
+    for (const auto& entry : timers)
+      g_source_remove(entry.second);
+    timers.clear();
+  }
 
   bool IsOmarchy() {
     if (omarchy.has_value())
@@ -94,6 +135,82 @@ class NotificationManager::Impl {
     return result;
   }
 
+  bool ShowRequestNow(NotificationManager* owner, const NotificationRequest& request) {
+    if (!proxy)
+      return Fail("Initialize first and provide a tag");
+    if (!detail::ValidateNotificationRequest(request, std::numeric_limits<size_t>::max(), error))
+      return false;
+
+    GVariantBuilder buttons, hints;
+    g_variant_builder_init(&buttons, G_VARIANT_TYPE("as"));
+    g_variant_builder_add(&buttons, "s", "default");
+    g_variant_builder_add(&buttons, "s", "Open");
+    for (size_t i = 0; i < request.actions.size(); ++i) {
+      g_variant_builder_add(&buttons, "s", std::to_string(i).c_str());
+      g_variant_builder_add(&buttons, "s", request.actions[i].c_str());
+    }
+    g_variant_builder_init(&hints, G_VARIANT_TYPE_VARDICT);
+    bool silent = request.is_silent;
+    if (!request.channel_id.empty()) {
+      auto ch = channels.find(request.channel_id);
+      if (ch != channels.end()) {
+        if (!ch->second.enable_sound)
+          silent = true;
+        guchar urgency = 1;  // NORMAL
+        switch (ch->second.importance) {
+          case NotificationImportance::Min:
+          case NotificationImportance::Low:
+            urgency = 0;  // LOW
+            break;
+          case NotificationImportance::High:
+            urgency = 2;  // CRITICAL
+            break;
+          case NotificationImportance::Default:
+          default:
+            urgency = 1;
+            break;
+        }
+        g_variant_builder_add(&hints, "{sv}", "urgency", g_variant_new_byte(urgency));
+      }
+    }
+    if (silent)
+      g_variant_builder_add(&hints, "{sv}", "suppress-sound", g_variant_new_boolean(true));
+
+    auto old = ids.find(request.tag);
+    guint32 replace = old == ids.end() ? 0 : old->second.id;
+    auto dismiss_key = IsOmarchy() ? NewDismissKey() : std::string{};
+    const auto summary = request.title + dismiss_key;
+    auto body = request.subtitle.empty()
+                    ? request.body
+                    : request.subtitle + (request.body.empty() ? "" : "\n" + request.body);
+    gchar* escaped = g_markup_escape_text(body.c_str(), -1);
+    auto* reply = Call("Notify", g_variant_new("(susssasa{sv}i)", app_name.c_str(), replace, "",
+                                               summary.c_str(), escaped, &buttons, &hints, -1));
+    g_free(escaped);
+    if (!reply)
+      return false;
+    guint32 id = 0;
+    if (g_variant_is_of_type(reply, G_VARIANT_TYPE("(u)")))
+      g_variant_get(reply, "(u)", &id);
+    g_variant_unref(reply);
+    if (!id)
+      return Fail("Invalid notification ID");
+    ids[request.tag] = {id, std::move(dismiss_key), request.payload};
+    owner->EmitAsync<NotificationShownEvent>(request.tag);
+    return true;
+  }
+
+  static gboolean OnTimeout(gpointer data) {
+    auto* scheduled = static_cast<ScheduledPayload*>(data);
+    auto* owner = scheduled->owner;
+    const std::string tag = scheduled->request.tag;
+    owner->pimpl_->timers.erase(tag);
+    if (!owner->pimpl_->ShowRequestNow(owner, scheduled->request)) {
+      owner->EmitAsync<NotificationFailedEvent>(tag, owner->pimpl_->error);
+    }
+    return G_SOURCE_REMOVE;
+  }
+
   static void Signal(GDBusProxy*, const char*, const char* name, GVariant* args, gpointer data) {
     auto& owner = *static_cast<NotificationManager*>(data);
     auto& ids = owner.pimpl_->ids;
@@ -119,8 +236,7 @@ class NotificationManager::Impl {
             return;
           index = static_cast<int>(number);
         }
-        owner.EmitAsync<NotificationActivatedEvent>(
-            detail::NotificationArgument(item.first, index));
+        owner.EmitAsync(detail::MakeActivatedEvent(item.first, index, item.second.payload));
       } else {
         owner.EmitAsync<NotificationClosedEvent>(
             item.first, reason == 1   ? NotificationCloseReason::TimedOut
@@ -176,12 +292,57 @@ bool NotificationManager::InitializeForApp(const std::string& app_name,
   return true;
 }
 void NotificationManager::Shutdown() {
+  pimpl_->CancelAllTimers();
   if (pimpl_->proxy) {
     g_signal_handlers_disconnect_by_data(pimpl_->proxy, this);
     g_clear_object(&pimpl_->proxy);
   }
   pimpl_->ids.clear();
   pimpl_->omarchy.reset();
+}
+void NotificationManager::GetPermissionStatusAsync(
+    std::function<void(const NotificationPermissionResult&)> callback) const {
+  DispatchPermissionResult(std::move(callback), NotificationPermissionStatus::Granted);
+}
+void NotificationManager::RequestPermissionAsync(
+    const NotificationPermissionOptions&,
+    std::function<void(const NotificationPermissionResult&)> callback) {
+  GetPermissionStatusAsync(std::move(callback));
+}
+bool NotificationManager::RegisterChannel(const NotificationChannel& channel) {
+  if (!detail::ValidateNotificationChannel(channel, pimpl_->error))
+    return false;
+  pimpl_->channels[channel.id] = channel;
+  pimpl_->error.clear();
+  return true;
+}
+void NotificationManager::PostAsync(const NotificationRequest& request,
+                                    std::function<void(bool)> callback) {
+  if (!detail::ValidateNotificationRequest(request, std::numeric_limits<size_t>::max(),
+                                           pimpl_->error)) {
+    DispatchBoolResult(std::move(callback), false);
+    return;
+  }
+  if (!pimpl_->proxy) {
+    pimpl_->Fail("Initialize notifications first");
+    DispatchBoolResult(std::move(callback), false);
+    return;
+  }
+  pimpl_->CancelTimer(request.tag);
+  if (request.delay_ms == 0) {
+    const bool ok = pimpl_->ShowRequestNow(this, request);
+    DispatchBoolResult(std::move(callback), ok);
+    return;
+  }
+  auto* scheduled = new Impl::ScheduledPayload{this, request};
+  const guint delay = static_cast<guint>(
+      std::min<int64_t>(request.delay_ms, static_cast<int64_t>(G_MAXUINT)));
+  guint source_id = g_timeout_add_full(
+      G_PRIORITY_DEFAULT, delay, Impl::OnTimeout, scheduled,
+      [](gpointer data) { delete static_cast<Impl::ScheduledPayload*>(data); });
+  pimpl_->timers[request.tag] = source_id;
+  pimpl_->error.clear();
+  DispatchBoolResult(std::move(callback), true);
 }
 bool NotificationManager::Show(const std::string& title,
                                const std::string& message,
@@ -197,42 +358,20 @@ bool NotificationManager::ShowLocal(const std::string& tag,
                                     const std::vector<std::string>& actions) {
   if (!pimpl_->proxy || tag.empty())
     return pimpl_->Fail("Initialize first and provide a tag");
-  GVariantBuilder buttons, hints;
-  g_variant_builder_init(&buttons, G_VARIANT_TYPE("as"));
-  g_variant_builder_add(&buttons, "s", "default");
-  g_variant_builder_add(&buttons, "s", "Open");
-  for (size_t i = 0; i < actions.size(); ++i) {
-    g_variant_builder_add(&buttons, "s", std::to_string(i).c_str());
-    g_variant_builder_add(&buttons, "s", actions[i].c_str());
-  }
-  g_variant_builder_init(&hints, G_VARIANT_TYPE_VARDICT);
-  if (is_silent)
-    g_variant_builder_add(&hints, "{sv}", "suppress-sound", g_variant_new_boolean(true));
-  auto old = pimpl_->ids.find(tag);
-  guint32 replace = old == pimpl_->ids.end() ? 0 : old->second.id;
-  auto dismiss_key = pimpl_->IsOmarchy() ? NewDismissKey() : std::string{};
-  const auto summary = title + dismiss_key;
-  auto body = subtitle.empty() ? message : subtitle + (message.empty() ? "" : "\n" + message);
-  gchar* escaped = g_markup_escape_text(body.c_str(), -1);
-  auto* reply =
-      pimpl_->Call("Notify", g_variant_new("(susssasa{sv}i)", pimpl_->app_name.c_str(), replace, "",
-                                           summary.c_str(), escaped, &buttons, &hints, -1));
-  g_free(escaped);
-  if (!reply)
-    return false;
-  guint32 id = 0;
-  if (g_variant_is_of_type(reply, G_VARIANT_TYPE("(u)")))
-    g_variant_get(reply, "(u)", &id);
-  g_variant_unref(reply);
-  if (!id)
-    return pimpl_->Fail("Invalid notification ID");
-  pimpl_->ids[tag] = {id, std::move(dismiss_key)};
-  EmitAsync<NotificationShownEvent>(tag);
-  return true;
+  pimpl_->CancelTimer(tag);
+  NotificationRequest request;
+  request.tag = tag;
+  request.title = title;
+  request.subtitle = subtitle;
+  request.body = message;
+  request.is_silent = is_silent;
+  request.actions = actions;
+  return pimpl_->ShowRequestNow(this, request);
 }
 bool NotificationManager::Remove(const std::string& tag) {
   if (!pimpl_->proxy)
     return pimpl_->Fail("Initialize notifications first");
+  pimpl_->CancelTimer(tag);
   auto it = pimpl_->ids.find(tag);
   if (it == pimpl_->ids.end())
     return true;
@@ -244,6 +383,25 @@ bool NotificationManager::Remove(const std::string& tag) {
   pimpl_->ids.erase(it);
   EmitAsync<NotificationClosedEvent>(tag, NotificationCloseReason::Unknown);
   return true;
+}
+bool NotificationManager::RemoveAll() {
+  if (!pimpl_->proxy)
+    return pimpl_->Fail("Initialize notifications first");
+  pimpl_->CancelAllTimers();
+  bool all_ok = true;
+  auto snapshot = std::move(pimpl_->ids);
+  pimpl_->ids.clear();
+  for (const auto& entry : snapshot) {
+    auto* reply = pimpl_->Call("CloseNotification", g_variant_new("(u)", entry.second.id));
+    if (!reply) {
+      all_ok = false;
+      continue;
+    }
+    g_variant_unref(reply);
+    DismissSnapshot(entry.second.dismiss_key);
+    EmitAsync<NotificationClosedEvent>(entry.first, NotificationCloseReason::Unknown);
+  }
+  return all_ok;
 }
 std::string NotificationManager::GetLastError() const {
   return pimpl_->error;
