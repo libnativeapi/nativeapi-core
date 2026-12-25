@@ -35,6 +35,21 @@ int main() {
                   AudioSession::GetInstance().GetCurrentRoute() == AudioRoute::Unknown,
               "WASI AudioSession must remain unsupported");
   {
+    AudioRecorder recorder;
+    AudioFileRecordOptions file_opts;
+    file_opts.output_path = "/tmp/wasi.m4a";
+    AudioStreamRecordOptions stream_opts;
+    ok &= check(!AudioRecorder::IsSupported() &&
+                    !AudioRecorder::IsFormatSupported(AudioRecordFormat::AacM4a) &&
+                    !AudioRecorder::IsFormatSupported(AudioRecordFormat::WavPcm16) &&
+                    !AudioRecorder::IsFormatSupported(AudioRecordFormat::OpusOgg) &&
+                    !recorder.StartToFile(file_opts) && !recorder.StartStream(stream_opts) &&
+                    !recorder.Pause() && !recorder.Resume() && !recorder.Stop() &&
+                    !recorder.Cancel() && recorder.GetState() == AudioRecorderState::Idle &&
+                    !recorder.IsActive() && recorder.GetDuration() == 0.0,
+                "WASI AudioRecorder must remain unsupported");
+  }
+  {
     FileDialog dialog(FileDialogMode::OpenFile);
     bool picker_called = false;
     dialog.OpenAsync([&](bool accepted) { picker_called = !accepted; });

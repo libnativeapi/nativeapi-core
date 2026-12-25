@@ -137,7 +137,7 @@ if(ANDROID)
     # position independent, which the NDK does not default to on x86_64.
     set_target_properties(nativeapi PROPERTIES POSITION_INDEPENDENT_CODE ON)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework UserNotifications" "-framework AVFoundation" "-weak_framework UniformTypeIdentifiers")
+    target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework UserNotifications" "-framework AVFoundation" "-framework AudioToolbox" "-framework CoreAudio" "-weak_framework UniformTypeIdentifiers")
     target_compile_definitions(nativeapi PRIVATE
       NATIVEAPI_APPLE_PERMISSION_CAMERA=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_CAMERA}>
       NATIVEAPI_APPLE_PERMISSION_MICROPHONE=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_MICROPHONE}>
@@ -173,7 +173,7 @@ elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
 elseif(APPLE)
     target_link_libraries(nativeapi PUBLIC "-framework Cocoa" "-framework CoreServices")
     target_link_libraries(nativeapi PUBLIC "-weak_framework ScreenCaptureKit" "-framework AVFoundation"
-      "-framework CoreAudio" "-framework CoreMedia" "-framework CoreVideo" "-framework VideoToolbox")
+      "-framework AudioToolbox" "-framework CoreAudio" "-framework CoreMedia" "-framework CoreVideo" "-framework VideoToolbox")
     target_link_libraries(nativeapi PUBLIC "-framework QuartzCore")
     target_link_libraries(nativeapi PUBLIC "-framework Carbon")
     target_link_libraries(nativeapi PUBLIC "-framework IOKit")
@@ -211,7 +211,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     # API 14+, and clipboard/ArkTS dispatch use the public NDK/N-API services.
     target_link_libraries(nativeapi PUBLIC hilog_ndk.z deviceinfo_ndk.z
       native_display_manager native_window_manager ohpreferences pasteboard udmf ace_napi.z uv dl
-      image_source image_packer pixelmap image_common asset_ndk.z ohfileuri ace_ndk.z ohinput)
+      image_source image_packer pixelmap image_common asset_ndk.z ohfileuri ace_ndk.z ohinput ohaudio)
     set_target_properties(nativeapi PROPERTIES POSITION_INDEPENDENT_CODE ON)
 elseif(WIN32)
     target_link_libraries(nativeapi PUBLIC user32 shell32 ole32 uuid comctl32 dwmapi gdiplus crypt32 advapi32 version)
