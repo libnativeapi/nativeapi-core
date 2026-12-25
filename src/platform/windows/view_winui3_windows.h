@@ -51,6 +51,10 @@ class XamlView {
   /// callbacks) commit a DComp frame immediately without waiting for input.
   static void FlushRoots();
 
+  /// Synchronizes an attached root XAML Island's backdrop transparency when
+  /// `Window::SetBackgroundColor` is called after the island has been created.
+  static void SyncWindowBackground(void* window, Color color);
+
   /// Same-source text measurement using a reusable WinUI 3 TextBlock on the
   /// active XAML UI thread so composite font fallback (XamlAutoFontFamily) and
   /// synthetic weight advances match live TextBlock layout exactly. Returns

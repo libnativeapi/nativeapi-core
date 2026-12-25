@@ -131,6 +131,7 @@ class WindowsStream : public CaptureStream {
           DirectXPixelFormat::R16G16B16A16Float, 2, size_);
       session_ = pool_.CreateCaptureSession(item_);
       session_.IsCursorCaptureEnabled(options.include_cursor);
+      DisableCaptureBorder();
       if (options.exclude_own_windows) {
         ApplyOwnWindowExclusion();
       }
@@ -284,6 +285,15 @@ class WindowsStream : public CaptureStream {
     }
     excluded_windows_.clear();
   }
+  void DisableCaptureBorder() {
+    try {
+      if (ApiInformation::IsPropertyPresent(
+              L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsBorderRequired")) {
+        session_.IsBorderRequired(false);
+      }
+    } catch (...) {
+    }
+  }
   void Resize() {
     // Recreate alone can leave a static target with no new damage/frame after
     // the oversized transition frame was discarded. Restart consumption of
@@ -295,6 +305,7 @@ class WindowsStream : public CaptureStream {
         DirectXPixelFormat::R16G16B16A16Float, 2, size_);
     session_ = pool_.CreateCaptureSession(item_);
     session_.IsCursorCaptureEnabled(include_cursor_);
+    DisableCaptureBorder();
     session_.StartCapture();
   }
   bool include_cursor_ = false;

@@ -718,6 +718,20 @@ thread_local int g_runtime_state = 0;  // 0 unknown, 1 running, -1 failed
 thread_local std::vector<XamlView::State*> g_root_views;
 thread_local bool g_flush_pending = false;
 thread_local winrt::event_token g_render_tick_token{};
+thread_local HHOOK g_root_key_hook = nullptr;
+
+static int CurrentWin32KeyModifiers() {
+  uint32_t mods = 0;
+  if (GetKeyState(VK_SHIFT) & 0x8000) mods |= static_cast<uint32_t>(ModifierKey::Shift);
+  if (GetKeyState(VK_CONTROL) & 0x8000) mods |= static_cast<uint32_t>(ModifierKey::Ctrl);
+  if (GetKeyState(VK_MENU) & 0x8000) mods |= static_cast<uint32_t>(ModifierKey::Alt);
+  if ((GetKeyState(VK_LWIN) & 0x8000) || (GetKeyState(VK_RWIN) & 0x8000)) {
+    mods |= static_cast<uint32_t>(ModifierKey::Meta);
+  }
+  return static_cast<int>(mods);
+}
+
+static void SyncRootKeyHook();
 
 }  // namespace
 
@@ -861,7 +875,44 @@ struct XamlView::State {
   X::UIElement::KeyUp_revoker raw_key_up;
   X::UIElement::PreviewKeyDown_revoker root_key_down;
   X::UIElement::PreviewKeyUp_revoker root_key_up;
+  int pending_hook_key_vk = 0;
+  bool pending_hook_key_down = false;
+  LONG pending_hook_key_time = 0;
+  bool pending_hook_key_consumed = false;
+  bool has_pending_hook_key = false;
   X::FrameworkElement::SizeChanged_revoker size_changed;
+
+  bool EmitRootKeyFromHook(int vk, bool down, LONG msg_time) {
+    if (!listening || !impl) return false;
+    auto lifetime = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+    has_pending_hook_key = true;
+    pending_hook_key_vk = vk;
+    pending_hook_key_down = down;
+    pending_hook_key_time = msg_time;
+    pending_hook_key_consumed = false;
+    const bool consumed =
+        impl->EmitKeyEvent(vk, down, CurrentWin32KeyModifiers(), "", true);
+    if (lifetime) {
+      if (consumed) {
+        has_pending_hook_key = false;
+      } else {
+        pending_hook_key_consumed = false;
+      }
+    }
+    return consumed;
+  }
+
+  bool EmitRootKeyFromXaml(int vk, bool down, LONG msg_time) {
+    if (!listening || !impl) return false;
+    if (has_pending_hook_key && pending_hook_key_vk == vk &&
+        pending_hook_key_down == down && pending_hook_key_time == msg_time) {
+      const bool consumed = pending_hook_key_consumed;
+      has_pending_hook_key = false;
+      return consumed;
+    }
+    has_pending_hook_key = false;
+    return impl->EmitKeyEvent(vk, down, CurrentWin32KeyModifiers(), "", true);
+  }
   /// A Focus() that came before the target was loaded, which XAML ignores:
   /// applied when it loads.
   X::FrameworkElement::Loaded_revoker focus_when_loaded;
@@ -977,9 +1028,11 @@ struct XamlView::State {
       source.SystemBackdrop(winrt::make<TransparentSystemBackdrop>());
       if (root_grid) root_grid.Background(nullptr);
       using_transparent_backdrop = true;
+      layout_dirty = true;
     } else if (!transparent && using_transparent_backdrop) {
       source.SystemBackdrop(nullptr);
       using_transparent_backdrop = false;
+      layout_dirty = true;
     }
   }
 
@@ -1175,6 +1228,7 @@ struct XamlView::State {
         winui3_perf::AddRootIsland(-1);
         removed_root = true;
       }
+      SyncRootKeyHook();
     }
     loaded.revoke();
     if (source) {
@@ -1464,6 +1518,61 @@ struct XamlView::State {
   }
 };
 
+namespace {
+
+static LRESULT CALLBACK RootKeyGetMsgProc(int code, WPARAM wparam, LPARAM lparam) {
+  HHOOK hook = g_root_key_hook;
+  if (code >= 0 && wparam == PM_REMOVE && lparam && !g_root_views.empty()) {
+    MSG* msg = reinterpret_cast<MSG*>(lparam);
+    const UINT message = msg->message;
+    if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN || message == WM_KEYUP ||
+        message == WM_SYSKEYUP) {
+      const int vk = static_cast<int>(msg->wParam);
+      if (vk != VK_PROCESSKEY) {
+        const HWND target_root = msg->hwnd ? GetAncestor(msg->hwnd, GA_ROOT) : nullptr;
+        const bool down = (message == WM_KEYDOWN || message == WM_SYSKEYDOWN);
+        auto roots = g_root_views;
+        for (XamlView::State* s : roots) {
+          if (std::find(g_root_views.begin(), g_root_views.end(), s) == g_root_views.end()) {
+            continue;
+          }
+          if (s && s->listening && s->window &&
+              (s->window == msg->hwnd || s->window == target_root)) {
+            if (s->EmitRootKeyFromHook(vk, down, static_cast<LONG>(msg->time))) {
+              // Suppress the queued key message so neither TranslateMessage (WM_CHAR)
+              // nor focused child controls / XAML elements process a consumed key.
+              msg->message = WM_NULL;
+              msg->wParam = 0;
+              msg->lParam = 0;
+            }
+            break;
+          }
+        }
+      }
+    }
+  }
+  return CallNextHookEx(hook, code, wparam, lparam);
+}
+
+static void SyncRootKeyHook() {
+  bool any_listening = false;
+  for (XamlView::State* s : g_root_views) {
+    if (s && s->listening && s->window) {
+      any_listening = true;
+      break;
+    }
+  }
+  if (any_listening && !g_root_key_hook) {
+    g_root_key_hook =
+        SetWindowsHookExW(WH_GETMESSAGE, RootKeyGetMsgProc, nullptr, GetCurrentThreadId());
+  } else if (!any_listening && g_root_key_hook) {
+    UnhookWindowsHookEx(g_root_key_hook);
+    g_root_key_hook = nullptr;
+  }
+}
+
+}  // namespace
+
 // ---------------------------------------------------------------------------
 // Creation
 // ---------------------------------------------------------------------------
@@ -1602,6 +1711,37 @@ bool XamlView::MeasureText(const std::string& text,
     ok = true;
   });
   return ok;
+}
+
+void XamlView::SyncWindowBackground(void* window, Color color) {
+  HWND hwnd = static_cast<HWND>(window);
+  if (!hwnd || g_root_views.empty()) {
+    return;
+  }
+  Guard("SyncWindowBackground", [hwnd, color] {
+    for (XamlView::State* s : g_root_views) {
+      if (!s || s->window != hwnd) {
+        continue;
+      }
+      const bool transparent = color.a < 255;
+      const bool no_redirection =
+          (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) != 0;
+      const Color bg =
+          (transparent && (color.a == 0 || !no_redirection)) ? Color{0, 0, 0, 0} : color;
+      if (s->shadow_receiver) {
+        s->shadow_receiver.Background(Brush(bg));
+      } else if (s->canvas) {
+        s->canvas.Background(Brush(bg));
+      }
+      s->ApplyRootTransparency(transparent);
+      if (transparent) {
+        s->ApplyRootThemeFromBrightness();
+      }
+      s->layout_dirty = true;
+      XamlView::FlushRoots();
+      break;
+    }
+  });
 }
 
 void XamlView::FlushRoots() {
@@ -1773,7 +1913,21 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
       s.source.SiteBridge().ResizePolicy(
           winrt::Microsoft::UI::Content::ContentSizePolicy::ResizeContentToParentWindow);
       s.source.Content(s.root_grid);
-      if (GetPropW(s.window, L"NativeAPITranslucentBackground") != nullptr) {
+      if (HANDLE translucent = GetPropW(s.window, L"NativeAPITranslucentBackground")) {
+        const bool no_redirection =
+            (GetWindowLongPtrW(s.window, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) != 0;
+        if (no_redirection) {
+          const auto stored = reinterpret_cast<uintptr_t>(translucent);
+          const Color bg{
+              static_cast<unsigned char>((stored >> 16) & 0xFF),
+              static_cast<unsigned char>((stored >> 8) & 0xFF),
+              static_cast<unsigned char>(stored & 0xFF),
+              static_cast<unsigned char>((stored >> 24) & 0xFF),
+          };
+          if (bg.a > 0 && s.shadow_receiver) {
+            s.shadow_receiver.Background(Brush(bg));
+          }
+        }
         s.ApplyRootTransparency(true);
       }
       s.FitIsland();
@@ -2789,22 +2943,30 @@ void XamlView::StartListening() {
       }
       auto make_key_handler = [state](bool is_down) {
         return [state, is_down](auto&&, const X::Input::KeyRoutedEventArgs& args) {
-          uint32_t mods = 0;
-          if (GetKeyState(VK_SHIFT) & 0x8000) mods |= static_cast<uint32_t>(ModifierKey::Shift);
-          if (GetKeyState(VK_CONTROL) & 0x8000) mods |= static_cast<uint32_t>(ModifierKey::Ctrl);
-          if (GetKeyState(VK_MENU) & 0x8000) mods |= static_cast<uint32_t>(ModifierKey::Alt);
-          if ((GetKeyState(VK_LWIN) & 0x8000) || (GetKeyState(VK_RWIN) & 0x8000)) {
-            mods |= static_cast<uint32_t>(ModifierKey::Meta);
-          }
           if (state->impl->EmitKeyEvent(static_cast<int>(args.Key()), is_down,
-                                        static_cast<int>(mods), "", true)) {
+                                        CurrentWin32KeyModifiers(), "", true)) {
             args.Handled(true);
           }
         };
       };
       if (s.window) {
-        s.root_key_down = s.element.PreviewKeyDown(winrt::auto_revoke, make_key_handler(true));
-        s.root_key_up = s.element.PreviewKeyUp(winrt::auto_revoke, make_key_handler(false));
+        s.root_key_down = s.element.PreviewKeyDown(
+            winrt::auto_revoke,
+            [state](auto&&, const X::Input::KeyRoutedEventArgs& args) {
+              if (state->EmitRootKeyFromXaml(static_cast<int>(args.Key()), true,
+                                             GetMessageTime())) {
+                args.Handled(true);
+              }
+            });
+        s.root_key_up = s.element.PreviewKeyUp(
+            winrt::auto_revoke,
+            [state](auto&&, const X::Input::KeyRoutedEventArgs& args) {
+              if (state->EmitRootKeyFromXaml(static_cast<int>(args.Key()), false,
+                                             GetMessageTime())) {
+                args.Handled(true);
+              }
+            });
+        SyncRootKeyHook();
       } else {
         s.raw_key_down = s.element.KeyDown(winrt::auto_revoke, make_key_handler(true));
         s.raw_key_up = s.element.KeyUp(winrt::auto_revoke, make_key_handler(false));
@@ -2849,6 +3011,10 @@ void XamlView::StopListening() {
   s.raw_key_up.revoke();
   s.root_key_down.revoke();
   s.root_key_up.revoke();
+  s.has_pending_hook_key = false;
+  if (s.window) {
+    SyncRootKeyHook();
+  }
 }
 
 void XamlView::ObserveResize(bool observe) {

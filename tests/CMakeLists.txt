@@ -175,6 +175,10 @@ if(WIN32)
   # Explicit interactive-desktop integration; never run under session-0 CTest.
   add_executable(screen_capture_windows_smoke screen_capture_windows_smoke.cpp)
   target_link_libraries(screen_capture_windows_smoke PRIVATE nativeapi propsys)
+  add_executable(image_base64_windows_test image_base64_windows_test.cpp)
+  target_link_libraries(image_base64_windows_test PRIVATE nativeapi)
+  add_test(NAME image_base64_windows_test COMMAND image_base64_windows_test)
+  set_tests_properties(image_base64_windows_test PROPERTIES TIMEOUT 20)
   add_executable(tray_template_windows_test tray_template_windows_test.cpp)
   target_link_libraries(tray_template_windows_test PRIVATE nativeapi)
   add_test(NAME tray_template_windows_test COMMAND tray_template_windows_test)
@@ -491,6 +495,14 @@ if(WIN32 AND NATIVEAPI_ENABLE_WINUI3)
   add_executable(winui3_dialog_test winui3_dialog_test.cpp ../cmake/winui3-example.manifest)
   target_link_libraries(winui3_dialog_test PRIVATE nativeapi)
   nativeapi_deploy_winui3(winui3_dialog_test)
+  add_executable(winui3_root_key_and_backdrop_windows_test
+                 winui3_root_key_and_backdrop_windows_test.cpp ../cmake/winui3-example.manifest)
+  target_link_libraries(winui3_root_key_and_backdrop_windows_test PRIVATE nativeapi)
+  nativeapi_deploy_winui3(winui3_root_key_and_backdrop_windows_test)
+  add_test(NAME winui3_root_key_and_backdrop_windows_test
+           COMMAND winui3_root_key_and_backdrop_windows_test)
+  set_tests_properties(winui3_root_key_and_backdrop_windows_test
+                       PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
 endif()
 
 if(WIN32)
