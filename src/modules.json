@@ -8,7 +8,7 @@
     "ios": {"frameworks": ["UIKit", "Foundation", "CoreGraphics", "UserNotifications"]},
     "linux": {"libs": ["pthread", "dl", "m"]},
     "macos": {
-      "frameworks": ["Cocoa", "CoreServices", "QuartzCore", "Carbon", "IOKit", "CoreGraphics", "ApplicationServices", "AVFoundation", "CoreMedia", "CoreVideo", "VideoToolbox"],
+      "frameworks": ["Cocoa", "CoreServices", "QuartzCore", "Carbon", "IOKit", "CoreGraphics", "ApplicationServices", "AVFoundation", "CoreMedia", "CoreVideo", "VideoToolbox", "CoreBluetooth"],
       "weak_frameworks": ["ServiceManagement", "ScreenCaptureKit", "UniformTypeIdentifiers"]
     },
     "windows": {"libs": ["user32", "shell32", "ole32", "oleaut32", "uuid", "comctl32", "dwmapi", "gdi32", "gdiplus", "crypt32", "advapi32", "version", "psapi", "shlwapi", "d3d11", "dxgi", "windowsapp", "runtimeobject", "mfplat", "mfreadwrite", "mfuuid", "windowscodecs"]}
@@ -191,6 +191,7 @@
     "ohos": {
       "accessibility_manager": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "audio_capturer": ["geometry", "positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
+      "bluetooth_le": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "canvas_view": ["color", "event_request", "geometry", "ohos_arkui", "positioning_strategy", "view", "view_controls", "view_controls_ext", "view_layout", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape", "window_taskbar"],
       "capture_source": ["color", "event_request", "geometry", "ohos_arkui", "positioning_strategy", "screen_capture", "screen_capture_common", "screen_capturer", "screen_recorder", "view", "view_controls", "view_controls_ext", "view_layout", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape", "window_taskbar"],
       "clipboard": ["geometry", "ohos_file_uri", "positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
