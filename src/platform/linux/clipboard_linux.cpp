@@ -115,6 +115,11 @@ struct PublishedData {
       gtk_selection_data_set(selection, gtk_selection_data_get_target(selection), 8,
                              reinterpret_cast<const guchar*>(value.data()),
                              static_cast<gint>(value.size()));
+    } else if (info == 7) {
+      static constexpr char kSecret[] = "secret";
+      gtk_selection_data_set(selection, gtk_selection_data_get_target(selection), 8,
+                             reinterpret_cast<const guchar*>(kSecret),
+                             static_cast<gint>(sizeof(kSecret) - 1));
     } else {
       gtk_selection_data_set(selection, gtk_selection_data_get_target(selection), 8, nullptr, 0);
     }
@@ -222,6 +227,9 @@ struct ReadState : std::enable_shared_from_this<ReadState> {
           gdk_content_formats_contain_mime_type(avail, "text/uri-list")) {
         formats.push_back(ClipboardReadFormat::FilePaths);
       }
+      if (gdk_content_formats_contain_mime_type(avail, "x-kde-passwordManagerHint")) {
+        data.is_concealed = true;
+      }
     }
     Next();
 #else
@@ -244,6 +252,9 @@ struct ReadState : std::enable_shared_from_this<ReadState> {
               if (name && (std::strcmp(name, "text/html") == 0 ||
                            std::strcmp(name, "text/html;charset=utf-8") == 0)) {
                 self->html = targets[i];
+              }
+              if (name && std::strcmp(name, "x-kde-passwordManagerHint") == 0) {
+                self->data.is_concealed = true;
               }
               g_free(name);
             }
@@ -577,6 +588,10 @@ bool Clipboard::Impl::Write(const ClipboardData& data) {
   if (providers.empty()) {
     return gdk_clipboard_set_content(board, nullptr) != FALSE;
   }
+  if (data.is_concealed) {
+    static constexpr char kSecret[] = "secret";
+    add_bytes("x-kde-passwordManagerHint", kSecret, sizeof(kSecret) - 1);
+  }
   GdkContentProvider* content =
       providers.size() == 1 ? providers[0]
                             : gdk_content_provider_new_union(providers.data(), providers.size());
@@ -624,7 +639,10 @@ bool Clipboard::Impl::Write(const ClipboardData& data) {
     add("x-special/gnome-copied-files", 5);
   }
   const bool empty = state->names.empty();
-  if (empty) add("application/x-nativeapi-empty", 0);
+  if (empty)
+    add("application/x-nativeapi-empty", 0);
+  else if (data.is_concealed)
+    add("x-kde-passwordManagerHint", 7);
   std::vector<GtkTargetEntry> targets;
   for (size_t i = 0; i < state->names.size(); ++i)
     targets.push_back({const_cast<gchar*>(state->names[i].c_str()), 0, infos[i]});
@@ -898,7 +916,9 @@ bool ClipboardScope::Impl::WriteCustomFormatBase64(const std::string& format,
 int64_t ClipboardScope::Impl::GetChangeCount() const {
   return clipboard_internal::GetMemoryScopeChangeCount(platform->state.get());
 }
-bool ClipboardScope::Impl::IsConcealed() const { return false; }
+bool ClipboardScope::Impl::IsConcealed() const {
+  return clipboard_internal::IsMemoryScopeConcealed(platform->state.get());
+}
 bool ClipboardScope::Impl::HasFormat(ClipboardReadFormat format) const {
   return clipboard_internal::HasMemoryScopeFormat(platform->state.get(), format);
 }

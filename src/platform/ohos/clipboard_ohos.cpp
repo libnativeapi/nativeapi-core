@@ -1,5 +1,7 @@
+#include <atomic>
 #include <cstring>
 #include <exception>
+#include <initializer_list>
 #include "../../clipboard_impl.h"
 #include "../../foundation/log.h"
 #include "ohos_file_uri.h"
@@ -12,17 +14,45 @@
 #include <database/udmf/udmf_err_code.h>
 #include <database/udmf/udmf_meta.h>
 #include <database/udmf/uds.h>
-#include <atomic>
 
 namespace nativeapi {
 namespace {
 using Pasteboard = std::unique_ptr<OH_Pasteboard, decltype(&OH_Pasteboard_Destroy)>;
 using Data = std::unique_ptr<OH_UdmfData, decltype(&OH_UdmfData_Destroy)>;
+using Property = std::unique_ptr<OH_UdmfProperty, decltype(&OH_UdmfProperty_Destroy)>;
 using Record = std::unique_ptr<OH_UdmfRecord, decltype(&OH_UdmfRecord_Destroy)>;
 using Text = std::unique_ptr<OH_UdsPlainText, decltype(&OH_UdsPlainText_Destroy)>;
 using Html = std::unique_ptr<OH_UdsHtml, decltype(&OH_UdsHtml_Destroy)>;
 using Pixel = std::unique_ptr<OH_UdsPixelMap, decltype(&OH_UdsPixelMap_Destroy)>;
 using File = std::unique_ptr<OH_UdsFileUri, decltype(&OH_UdsFileUri_Destroy)>;
+
+bool PasteboardHasAnyType(OH_Pasteboard* board,
+                          std::initializer_list<const char*> types,
+                          const char* mime_prefix = nullptr) {
+  if (!board || !OH_Pasteboard_HasData(board))
+    return false;
+  for (const char* type : types) {
+    if (type && OH_Pasteboard_HasType(board, type))
+      return true;
+  }
+  unsigned int count = 0;
+  // Owned by `board` and released by OH_Pasteboard_Destroy().
+  char** mime_types = OH_Pasteboard_GetMimeTypes(board, &count);
+  if (!mime_types || count == 0)
+    return false;
+  const size_t prefix_len = mime_prefix ? std::strlen(mime_prefix) : 0;
+  for (unsigned int i = 0; i < count; ++i) {
+    if (!mime_types[i])
+      continue;
+    for (const char* type : types) {
+      if (type && std::strcmp(mime_types[i], type) == 0)
+        return true;
+    }
+    if (mime_prefix && std::strncmp(mime_types[i], mime_prefix, prefix_len) == 0)
+      return true;
+  }
+  return false;
+}
 bool RecordHasType(OH_UdmfRecord* record, const char* type) {
   unsigned count = 0;
   char** types = OH_UdmfRecord_GetTypes(record, &count);
@@ -189,6 +219,15 @@ bool WriteData(const ClipboardData& value) {
         OH_UdmfData_AddRecord(data.get(), file_record.get()) != UDMF_E_OK)
       return false;
   }
+  if (value.is_local_only || value.is_concealed) {
+    // Restrict UDMF share option to intra-device cross-app (LocalDevice) so
+    // the pasteboard payload is not synced across distributed devices.
+    Property prop(OH_UdmfProperty_Create(data.get()), OH_UdmfProperty_Destroy);
+    if (!prop || OH_UdmfProperty_SetShareOption(prop.get(), SHARE_OPTIONS_CROSS_APP) != UDMF_E_OK) {
+      NATIVEAPI_LOG_ERROR("Clipboard", "OH_UdmfProperty_SetShareOption failed for local-only data");
+      return false;
+    }
+  }
   const int status = OH_Pasteboard_SetData(board.get(), data.get());
   if (status != ERR_OK) {
     NATIVEAPI_LOG_ERROR("Clipboard", "OH_Pasteboard_SetData failed, status=" << status);
@@ -259,16 +298,45 @@ bool Clipboard::Impl::WriteCustomFormatBase64(const std::string&, const std::str
   return false;
 }
 int64_t Clipboard::Impl::GetChangeCount() const {
-  return 0;
+  if (!ohos::IsInitialized())
+    return 0;
+  Pasteboard board(OH_Pasteboard_Create(), OH_Pasteboard_Destroy);
+  if (!board)
+    return 0;
+  return static_cast<int64_t>(OH_Pasteboard_GetChangeCount(board.get()));
 }
 bool Clipboard::Impl::IsConcealed() const {
   return false;
 }
-bool Clipboard::Impl::HasFormat(ClipboardReadFormat) const {
-  return false;
+bool Clipboard::Impl::HasFormat(ClipboardReadFormat format) const {
+  if (!ohos::IsInitialized())
+    return false;
+  Pasteboard board(OH_Pasteboard_Create(), OH_Pasteboard_Destroy);
+  if (!board)
+    return false;
+  switch (format) {
+    case ClipboardReadFormat::Text:
+      return PasteboardHasAnyType(board.get(), {UDMF_META_PLAIN_TEXT, "text/plain"});
+    case ClipboardReadFormat::Html:
+      return PasteboardHasAnyType(board.get(), {UDMF_META_HTML, "text/html"});
+    case ClipboardReadFormat::Rtf:
+      return PasteboardHasAnyType(board.get(), {"general.rtf", "text/rtf", "application/rtf"});
+    case ClipboardReadFormat::Image:
+      return PasteboardHasAnyType(board.get(),
+                                  {UDMF_META_OPENHARMONY_PIXEL_MAP, "pixelMap"}, "image/");
+    case ClipboardReadFormat::FilePaths:
+      return PasteboardHasAnyType(board.get(), {UDMF_META_GENERAL_FILE_URI, "text/uri"});
+    default:
+      return false;
+  }
 }
-bool Clipboard::Impl::HasCustomFormat(const std::string&) const {
-  return false;
+bool Clipboard::Impl::HasCustomFormat(const std::string& format) const {
+  if (!ohos::IsInitialized() || format.empty())
+    return false;
+  Pasteboard board(OH_Pasteboard_Create(), OH_Pasteboard_Destroy);
+  if (!board)
+    return false;
+  return PasteboardHasAnyType(board.get(), {format.c_str()});
 }
 bool Clipboard::Impl::Start() {
   if (!ohos::IsInitialized())
