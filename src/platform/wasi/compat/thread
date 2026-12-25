@@ -42,6 +42,7 @@ class thread {
   id get_id() const noexcept { return {}; }
   void join() noexcept {}
   void detach() noexcept {}
+  void swap(thread&) noexcept {}
 
   static unsigned int hardware_concurrency() noexcept { return 1; }
 };

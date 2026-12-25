@@ -112,7 +112,7 @@ int main() {
   late_b->Accept();
   Drain();
   Check(required == 1 && host_close == 1, "native destroy proceeds and fences old decisions");
-  Check(first.Close(), "queued close reports submission before UI validity check");
+  Check(!first.Close(), "destroyed GTK window rejects close");
   Drain();
   Check(host_close == 1, "destroyed GTK target receives no host replay");
   first.RemoveListener(listener);

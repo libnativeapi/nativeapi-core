@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <pango/pangocairo.h>
 #include <string>
 #include <unordered_map>
@@ -2292,6 +2293,18 @@ Size View::Impl::GetNativeIntrinsicSize() const {
       temp_probe_fixed = probe_fixed;
     }
   }
+  const int label_spacing_units =
+      (temp_probe_fixed && GTK_IS_LABEL(widget) && line_spacing != 0.0)
+          ? static_cast<int>(std::lround(std::clamp(
+                line_spacing * PANGO_SCALE,
+                static_cast<double>(std::numeric_limits<int>::min()),
+                static_cast<double>(std::numeric_limits<int>::max()))))
+          : 0;
+  if (label_spacing_units != 0) {
+    // Parenting a detached GtkLabel into the probe window can clear its cached
+    // PangoLayout; re-apply line spacing before measuring and after detaching.
+    pango_layout_set_spacing(gtk_label_get_layout(GTK_LABEL(widget)), label_spacing_units);
+  }
   gtk_widget_get_preferred_size(widget, &minimum, &natural);
   if (temp_probe_fixed) {
 #if NATIVEAPI_GTK4
@@ -2299,6 +2312,9 @@ Size View::Impl::GetNativeIntrinsicSize() const {
 #else
     gtk_container_remove(GTK_CONTAINER(temp_probe_fixed), widget);
 #endif
+    if (label_spacing_units != 0) {
+      pango_layout_set_spacing(gtk_label_get_layout(GTK_LABEL(widget)), label_spacing_units);
+    }
   }
   if (has_request) {
     gtk_widget_set_size_request(widget, request_width, request_height);
