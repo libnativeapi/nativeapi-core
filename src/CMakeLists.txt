@@ -137,7 +137,7 @@ if(ANDROID)
     # position independent, which the NDK does not default to on x86_64.
     set_target_properties(nativeapi PROPERTIES POSITION_INDEPENDENT_CODE ON)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework UserNotifications")
+    target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework CoreImage" "-framework Vision" "-framework UserNotifications")
     target_compile_definitions(nativeapi PRIVATE
       NATIVEAPI_APPLE_PERMISSION_CAMERA=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_CAMERA}>
       NATIVEAPI_APPLE_PERMISSION_MICROPHONE=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_MICROPHONE}>
@@ -174,7 +174,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(nativeapi PUBLIC PkgConfig::GTK PkgConfig::X11 PkgConfig::XI pthread)
 elseif(APPLE)
-    target_link_libraries(nativeapi PUBLIC "-framework Cocoa" "-framework CoreServices")
+    target_link_libraries(nativeapi PUBLIC "-framework Cocoa" "-framework CoreServices" "-framework CoreImage" "-framework Vision")
     target_link_libraries(nativeapi PUBLIC "-weak_framework ScreenCaptureKit" "-framework AVFoundation"
       "-framework CoreMedia" "-framework CoreVideo" "-framework VideoToolbox")
     target_link_libraries(nativeapi PUBLIC "-framework QuartzCore")
