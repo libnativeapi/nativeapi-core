@@ -4,6 +4,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #if _WIN32
@@ -68,6 +69,47 @@ FFI_PLUGIN_EXPORT void native_handle_finalize_box(void* boxed_handle);
 /// A binding must not pass a revoked value again.
 FFI_PLUGIN_EXPORT void native_user_data_revoke(void* user_data);
 
+/// Borrowed read-only binary buffer passed into the C ABI or callbacks.
+/// `data` may be NULL when `length == 0`.
+typedef struct {
+  const uint8_t* data;
+  size_t length;
+} native_bytes_view_t;
+
+/// Owned heap-allocated binary buffer returned by the C ABI or stored in structs.
+/// Free with free_native_bytes(). `data` may be NULL when `length == 0`.
+typedef struct {
+  uint8_t* data;
+  size_t length;
+} native_bytes_t;
+
+/// Frees a buffer returned by the C ABI. Safe when `bytes.data` is NULL.
+FFI_PLUGIN_EXPORT void free_native_bytes(native_bytes_t bytes);
+
 #ifdef __cplusplus
+}
+
+#include <vector>
+
+/// Copies a C++ byte vector into an owning `native_bytes_t` buffer.
+/// Caller must free the result with `free_native_bytes()`.
+native_bytes_t to_c_bytes(const std::vector<uint8_t>& value);
+
+/// Copies a borrowed `native_bytes_view_t` into a C++ byte vector.
+/// Returns false when `length > 0` and `data == nullptr`.
+inline bool try_to_cpp_bytes(native_bytes_view_t view, std::vector<uint8_t>& out) {
+  if (view.length > 0 && !view.data) return false;
+  if (view.length == 0) {
+    out.clear();
+  } else {
+    out.assign(view.data, view.data + view.length);
+  }
+  return true;
+}
+
+/// Copies a `native_bytes_t` buffer into a C++ byte vector.
+/// Returns false when `length > 0` and `data == nullptr`.
+inline bool try_to_cpp_bytes(native_bytes_t bytes, std::vector<uint8_t>& out) {
+  return try_to_cpp_bytes(native_bytes_view_t{bytes.data, bytes.length}, out);
 }
 #endif
