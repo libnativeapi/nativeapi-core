@@ -11,6 +11,10 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.DisplayCutout;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -118,7 +122,99 @@ public final class NativeApiHost {
   public static void attachActivity(Activity activity) {
     if (activity != null) {
       nativeAttachActivity(activity);
+      installWindowInsetsListener(activity);
     }
+  }
+
+  /**
+   * Installs a non-destructive {@link View.OnApplyWindowInsetsListener} on
+   * {@code activity}'s decor view so safe-area and software keyboard inset
+   * changes are forwarded to nativeapi without swallowing insets from the host.
+   */
+  public static void installWindowInsetsListener(final Activity activity) {
+    if (activity == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.KITKAT_WATCH) {
+      return;
+    }
+    runOnMainThreadSync(
+        new MainCallable() {
+          @Override
+          public boolean call() {
+            if (isActivityInvalid(activity)) {
+              return false;
+            }
+            final Window window = activity.getWindow();
+            if (window == null) {
+              return false;
+            }
+            final View decorView = window.getDecorView();
+            if (decorView == null) {
+              return false;
+            }
+            decorView.setOnApplyWindowInsetsListener(
+                new View.OnApplyWindowInsetsListener() {
+                  @Override
+                  public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                    dispatchInsetsToNative(activity, v, insets);
+                    return v.onApplyWindowInsets(insets);
+                  }
+                });
+            decorView.requestApplyInsets();
+            return true;
+          }
+        });
+  }
+
+  private static void dispatchInsetsToNative(Activity activity, View view, WindowInsets insets) {
+    if (activity == null || view == null || insets == null) {
+      return;
+    }
+    float density = 1.0f;
+    if (view.getResources() != null && view.getResources().getDisplayMetrics() != null) {
+      final float d = view.getResources().getDisplayMetrics().density;
+      if (d > 0.0f) {
+        density = d;
+      }
+    }
+    double safeTop = 0.0;
+    double safeRight = 0.0;
+    double safeBottom = 0.0;
+    double safeLeft = 0.0;
+    double kbTop = 0.0;
+    double kbRight = 0.0;
+    double kbBottom = 0.0;
+    double kbLeft = 0.0;
+
+    if (Build.VERSION.SDK_INT >= 30) {
+      final android.graphics.Insets safe =
+          insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+      safeTop = safe.top / density;
+      safeRight = safe.right / density;
+      safeBottom = safe.bottom / density;
+      safeLeft = safe.left / density;
+
+      final android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
+      kbTop = ime.top / density;
+      kbRight = ime.right / density;
+      kbBottom = ime.bottom / density;
+      kbLeft = ime.left / density;
+    } else {
+      safeTop = insets.getSystemWindowInsetTop() / density;
+      safeRight = insets.getSystemWindowInsetRight() / density;
+      safeBottom = insets.getSystemWindowInsetBottom() / density;
+      safeLeft = insets.getSystemWindowInsetLeft() / density;
+      if (Build.VERSION.SDK_INT >= 28) {
+        final DisplayCutout cutout = insets.getDisplayCutout();
+        if (cutout != null) {
+          safeTop = Math.max(safeTop, cutout.getSafeInsetTop() / density);
+          safeRight = Math.max(safeRight, cutout.getSafeInsetRight() / density);
+          safeBottom = Math.max(safeBottom, cutout.getSafeInsetBottom() / density);
+          safeLeft = Math.max(safeLeft, cutout.getSafeInsetLeft() / density);
+        }
+      }
+    }
+
+    nativeDispatchWindowInsets(
+        activity, safeTop, safeRight, safeBottom, safeLeft, kbTop, kbRight, kbBottom, kbLeft);
   }
 
   public static void detachActivity(Activity activity) {
@@ -223,6 +319,7 @@ public final class NativeApiHost {
           @Override
           public void onActivityCreated(Activity activity, Bundle savedInstanceState) {
             nativeDispatchActivityLifecycle(activity, LIFECYCLE_CREATED);
+            installWindowInsetsListener(activity);
             if (savedInstanceState == null && activity != null) {
               final Intent launchIntent = activity.getIntent();
               if (launchIntent != null
@@ -378,6 +475,17 @@ public final class NativeApiHost {
   private static native boolean nativeDispatchNewIntent(Intent intent, boolean isLaunch);
 
   private static native void nativeDispatchConfigurationChanged(Configuration newConfig);
+
+  private static native void nativeDispatchWindowInsets(
+      Activity activity,
+      double safeTop,
+      double safeRight,
+      double safeBottom,
+      double safeLeft,
+      double kbTop,
+      double kbRight,
+      double kbBottom,
+      double kbLeft);
 
   private static native boolean nativeDispatchActivityResult(
       int requestCode, int resultCode, Intent data);

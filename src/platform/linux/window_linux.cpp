@@ -11,6 +11,7 @@
 #include "../../foundation/log.h"
 #include "../../window.h"
 #include "../../window_close_dispatch.h"
+#include "../../window_mobile_helpers.h"
 #include "../../window_shape.h"
 #include "../../window_manager.h"
 #include "../../window_registry.h"
@@ -5470,5 +5471,155 @@ bool Window::IsKeyboardGrabbed() const {
 bool Window::SetTitleBarColors(const Color&, const Color&) { return false; }
 bool Window::ResetTitleBarColors() { return false; }
 #endif
+
+namespace {
+
+struct LinuxKeepScreenOnState {
+  GtkWidget* widget = nullptr;
+  bool requested = false;
+  guint inhibit_cookie = 0;
+  GtkApplication* inhibit_app = nullptr;
+  gulong map_handler = 0;
+  gulong unmap_handler = 0;
+};
+
+constexpr const char* kLinuxKeepScreenOnKey = "nativeapi-keep-screen-on-state";
+
+GtkApplication* ResolveGtkApplicationForWindow(GtkWidget* widget) {
+  if (widget && GTK_IS_WINDOW(widget)) {
+    if (GtkApplication* app = gtk_window_get_application(GTK_WINDOW(widget))) {
+      return app;
+    }
+  }
+  GApplication* def = g_application_get_default();
+  if (def && GTK_IS_APPLICATION(def)) {
+    return GTK_APPLICATION(def);
+  }
+  return nullptr;
+}
+
+void ReleaseLinuxInhibit(LinuxKeepScreenOnState* state) {
+  if (!state || state->inhibit_cookie == 0) {
+    return;
+  }
+  if (state->inhibit_app) {
+    gtk_application_uninhibit(state->inhibit_app, state->inhibit_cookie);
+    g_object_unref(state->inhibit_app);
+    state->inhibit_app = nullptr;
+  }
+  state->inhibit_cookie = 0;
+}
+
+bool RefreshLinuxInhibit(LinuxKeepScreenOnState* state, bool visible) {
+  if (!state || !state->widget) {
+    return false;
+  }
+  if (!state->requested || !visible) {
+    ReleaseLinuxInhibit(state);
+    return true;
+  }
+  if (state->inhibit_cookie != 0) {
+    return true;
+  }
+  GtkApplication* app = ResolveGtkApplicationForWindow(state->widget);
+  if (!app) {
+    return false;
+  }
+  GtkWindow* gtk_win = GTK_IS_WINDOW(state->widget) ? GTK_WINDOW(state->widget) : nullptr;
+  guint cookie = gtk_application_inhibit(app, gtk_win, GTK_APPLICATION_INHIBIT_IDLE,
+                                         "nativeapi Window keep screen on");
+  if (cookie == 0) {
+    return false;
+  }
+  state->inhibit_cookie = cookie;
+  state->inhibit_app = GTK_APPLICATION(g_object_ref(app));
+  return true;
+}
+
+void OnLinuxKeepScreenOnMap(GtkWidget*, gpointer user_data) {
+  auto* state = static_cast<LinuxKeepScreenOnState*>(user_data);
+  RefreshLinuxInhibit(state, true);
+}
+
+void OnLinuxKeepScreenOnUnmap(GtkWidget*, gpointer user_data) {
+  auto* state = static_cast<LinuxKeepScreenOnState*>(user_data);
+  ReleaseLinuxInhibit(state);
+}
+
+void DestroyLinuxKeepScreenOnState(gpointer user_data) {
+  auto* state = static_cast<LinuxKeepScreenOnState*>(user_data);
+  if (!state) return;
+  ReleaseLinuxInhibit(state);
+  delete state;
+}
+
+LinuxKeepScreenOnState* GetLinuxKeepScreenOnState(GtkWidget* widget, bool create) {
+  if (!widget) return nullptr;
+  auto* state = static_cast<LinuxKeepScreenOnState*>(
+      g_object_get_data(G_OBJECT(widget), kLinuxKeepScreenOnKey));
+  if (!state && create) {
+    state = new LinuxKeepScreenOnState();
+    state->widget = widget;
+    state->map_handler =
+        g_signal_connect(widget, "map", G_CALLBACK(OnLinuxKeepScreenOnMap), state);
+    state->unmap_handler =
+        g_signal_connect(widget, "unmap", G_CALLBACK(OnLinuxKeepScreenOnUnmap), state);
+    g_object_set_data_full(G_OBJECT(widget), kLinuxKeepScreenOnKey, state,
+                           DestroyLinuxKeepScreenOnState);
+  }
+  return state;
+}
+
+}  // namespace
+
+EdgeInsets Window::GetSafeAreaInsets() const { return {0.0, 0.0, 0.0, 0.0}; }
+EdgeInsets Window::GetKeyboardInsets() const { return {0.0, 0.0, 0.0, 0.0}; }
+bool Window::SetEdgeToEdge(bool) { return false; }
+bool Window::IsEdgeToEdge() const { return false; }
+bool Window::SetSystemBarContentBrightness(Brightness) { return false; }
+Brightness Window::GetSystemBarContentBrightness() const { return Brightness::System; }
+
+bool Window::SetKeepScreenOn(bool is_keep_screen_on) {
+  GtkWidget* widget = pimpl_->widget_;
+  if (!widget) {
+    return false;
+  }
+  auto* state = GetLinuxKeepScreenOnState(widget, is_keep_screen_on);
+  if (!state) {
+    return !is_keep_screen_on;
+  }
+  if (!is_keep_screen_on) {
+    state->requested = false;
+    ReleaseLinuxInhibit(state);
+    return true;
+  }
+  state->requested = true;
+  if (gtk_widget_get_mapped(widget)) {
+    if (!RefreshLinuxInhibit(state, true)) {
+      state->requested = false;
+      return false;
+    }
+  } else if (!ResolveGtkApplicationForWindow(widget)) {
+    state->requested = false;
+    return false;
+  }
+  return true;
+}
+
+bool Window::IsKeepScreenOn() const {
+  GtkWidget* widget = pimpl_->widget_;
+  if (!widget) {
+    return false;
+  }
+  auto* state = GetLinuxKeepScreenOnState(widget, false);
+  return state && state->requested;
+}
+
+bool Window::SetPreferredOrientation(WindowOrientation) { return false; }
+WindowOrientation Window::GetPreferredOrientation() const {
+  return WindowOrientation::Unspecified;
+}
+bool Window::SetScreenLuminance(double) { return false; }
+double Window::GetScreenLuminance() const { return -1.0; }
 
 }  // namespace nativeapi

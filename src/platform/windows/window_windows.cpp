@@ -20,6 +20,7 @@
 #include "../../foundation/log.h"
 #include "../../window.h"
 #include "../../window_close_dispatch.h"
+#include "../../window_mobile_helpers.h"
 #include "../../window_shape.h"
 #include "../../window_manager.h"
 #include "../../window_registry.h"
@@ -3880,6 +3881,99 @@ WindowDockSide Window::GetDockSide() const {
 }
 
 bool Window::IsDockingSupported() { return GetShellWindow() != nullptr; }
+
+namespace {
+detail::KeepScreenOnRegistry& WinKeepScreenOnRegistry() {
+  static auto* registry = new detail::KeepScreenOnRegistry(
+      []() -> bool {
+        return SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED) != 0;
+      },
+      []() {
+        SetThreadExecutionState(ES_CONTINUOUS);
+      });
+  return *registry;
+}
+
+uintptr_t WinKeepScreenOnKey(HWND hwnd) {
+  return reinterpret_cast<uintptr_t>(hwnd);
+}
+
+const wchar_t* kKeepScreenOnHandlerProp = L"NativeAPIKeepScreenOnHandler";
+
+void EnsureWinKeepScreenOnObserver(HWND hwnd) {
+  if (!hwnd || GetPropW(hwnd, kKeepScreenOnHandlerProp)) {
+    return;
+  }
+  auto& dispatcher = WindowMessageDispatcher::GetInstance();
+  int handler_id = dispatcher.RegisterHandler(
+      hwnd, {WM_SHOWWINDOW, WM_SIZE, WM_DESTROY, WM_NCDESTROY},
+      [hwnd](HWND target, UINT msg, WPARAM wparam, LPARAM) -> std::optional<LRESULT> {
+        if (target != hwnd) return std::nullopt;
+        if (msg == WM_SHOWWINDOW) {
+          WinKeepScreenOnRegistry().SetVisible(WinKeepScreenOnKey(hwnd),
+                                               wparam != FALSE && !IsIconic(hwnd));
+        } else if (msg == WM_SIZE) {
+          if (wparam == SIZE_MINIMIZED) {
+            WinKeepScreenOnRegistry().SetVisible(WinKeepScreenOnKey(hwnd), false);
+          } else if (IsWindowVisible(hwnd)) {
+            WinKeepScreenOnRegistry().SetVisible(WinKeepScreenOnKey(hwnd), true);
+          }
+        } else if (msg == WM_DESTROY || msg == WM_NCDESTROY) {
+          WinKeepScreenOnRegistry().Unregister(WinKeepScreenOnKey(hwnd));
+          HANDLE prop = RemovePropW(hwnd, kKeepScreenOnHandlerProp);
+          if (prop) {
+            int id = static_cast<int>(reinterpret_cast<intptr_t>(prop));
+            WindowMessageDispatcher::GetInstance().UnregisterHandler(id);
+          }
+        }
+        return std::nullopt;
+      });
+  if (handler_id != 0) {
+    SetPropW(hwnd, kKeepScreenOnHandlerProp,
+             reinterpret_cast<HANDLE>(static_cast<intptr_t>(handler_id)));
+  }
+}
+}  // namespace
+
+EdgeInsets Window::GetSafeAreaInsets() const { return {0.0, 0.0, 0.0, 0.0}; }
+EdgeInsets Window::GetKeyboardInsets() const { return {0.0, 0.0, 0.0, 0.0}; }
+bool Window::SetEdgeToEdge(bool) { return false; }
+bool Window::IsEdgeToEdge() const { return false; }
+bool Window::SetSystemBarContentBrightness(Brightness) { return false; }
+Brightness Window::GetSystemBarContentBrightness() const { return Brightness::System; }
+
+bool Window::SetKeepScreenOn(bool is_keep_screen_on) {
+  HWND hwnd = pimpl_->hwnd_;
+  if (NeedsOwnerThreadMarshal(hwnd)) {
+    return RunOnOwnerThread(hwnd, GetId(), false, [is_keep_screen_on](Window& w) {
+      return w.SetKeepScreenOn(is_keep_screen_on);
+    });
+  }
+  if (!hwnd || !::IsWindow(hwnd)) {
+    return false;
+  }
+  if (is_keep_screen_on) {
+    EnsureWinKeepScreenOnObserver(hwnd);
+  }
+  const bool visible = IsWindowVisible(hwnd) != FALSE && !IsIconic(hwnd);
+  return WinKeepScreenOnRegistry().SetRequested(WinKeepScreenOnKey(hwnd), is_keep_screen_on,
+                                                visible);
+}
+
+bool Window::IsKeepScreenOn() const {
+  HWND hwnd = pimpl_->hwnd_;
+  if (!hwnd || !::IsWindow(hwnd)) {
+    return false;
+  }
+  return WinKeepScreenOnRegistry().IsRequested(WinKeepScreenOnKey(hwnd));
+}
+
+bool Window::SetPreferredOrientation(WindowOrientation) { return false; }
+WindowOrientation Window::GetPreferredOrientation() const {
+  return WindowOrientation::Unspecified;
+}
+bool Window::SetScreenLuminance(double) { return false; }
+double Window::GetScreenLuminance() const { return -1.0; }
 
 }  // namespace nativeapi
 

@@ -254,3 +254,20 @@ bool Window::GrabKeyboard() { return false; }
 bool Window::UngrabKeyboard() { return false; }
 bool Window::IsKeyboardGrabbed() const { return false; }
 bool Window::IsKeyboardGrabSupported() { return false; }
+
+#ifndef NATIVEAPI_WINDOW_CUSTOM_MOBILE_POLICIES
+EdgeInsets Window::GetSafeAreaInsets() const { return {0.0, 0.0, 0.0, 0.0}; }
+EdgeInsets Window::GetKeyboardInsets() const { return {0.0, 0.0, 0.0, 0.0}; }
+bool Window::SetEdgeToEdge(bool) { return false; }
+bool Window::IsEdgeToEdge() const { return false; }
+bool Window::SetSystemBarContentBrightness(Brightness) { return false; }
+Brightness Window::GetSystemBarContentBrightness() const { return Brightness::System; }
+bool Window::SetKeepScreenOn(bool) { return false; }
+bool Window::IsKeepScreenOn() const { return false; }
+bool Window::SetPreferredOrientation(WindowOrientation) { return false; }
+WindowOrientation Window::GetPreferredOrientation() const {
+  return WindowOrientation::Unspecified;
+}
+bool Window::SetScreenLuminance(double) { return false; }
+double Window::GetScreenLuminance() const { return -1.0; }
+#endif
