@@ -1,84 +1,180 @@
 // clang-format off
 #include <windows.h>
-#include <wincred.h>
+#include <dpapi.h>
+#include <knownfolders.h>
+#include <shlobj.h>
 // clang-format on
 
 #include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <cstring>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "../../foundation/log.h"
 #include "../../secure_storage.h"
+#include "../shared/secure_storage_common.h"
 #include "string_utils_windows.h"
 
 namespace nativeapi {
-
 namespace {
 
-#ifdef CRED_MAX_CREDENTIAL_BLOB_SIZE
-constexpr size_t kMaxCredentialBlobSize = CRED_MAX_CREDENTIAL_BLOB_SIZE;
-#else
-constexpr size_t kMaxCredentialBlobSize = 2560;
-#endif
+using namespace secure_storage_detail;
 
-#ifdef CRED_MAX_GENERIC_TARGET_NAME_LENGTH
-constexpr size_t kMaxTargetNameLength = CRED_MAX_GENERIC_TARGET_NAME_LENGTH;
-#else
-constexpr size_t kMaxTargetNameLength = 32767;
-#endif
+constexpr size_t kMaxEncryptedFileBytes = 262144;
 
-#ifdef CRED_MAX_USERNAME_LENGTH
-constexpr size_t kMaxUserNameLength = CRED_MAX_USERNAME_LENGTH;
-#else
-constexpr size_t kMaxUserNameLength = 513;
-#endif
-
-template <typename T>
-struct ScopedCredBuffer {
-  T ptr = nullptr;
-  ScopedCredBuffer() = default;
-  ~ScopedCredBuffer() {
-    if (ptr) CredFree(ptr);
+struct ScopedLocalBuffer {
+  BYTE* ptr = nullptr;
+  DWORD size = 0;
+  bool zero_on_free = false;
+  ~ScopedLocalBuffer() {
+    if (ptr) {
+      if (zero_on_free && size > 0) {
+        SecureZeroMemory(ptr, size);
+      }
+      LocalFree(ptr);
+    }
   }
-  ScopedCredBuffer(const ScopedCredBuffer&) = delete;
-  ScopedCredBuffer& operator=(const ScopedCredBuffer&) = delete;
+  ScopedLocalBuffer() = default;
+  ScopedLocalBuffer(const ScopedLocalBuffer&) = delete;
+  ScopedLocalBuffer& operator=(const ScopedLocalBuffer&) = delete;
 };
 
-using ScopedCredential = ScopedCredBuffer<PCREDENTIALW>;
-using ScopedCredentialList = ScopedCredBuffer<PCREDENTIALW*>;
+struct ScopedWinHandle {
+  HANDLE handle = INVALID_HANDLE_VALUE;
+  ~ScopedWinHandle() {
+    if (handle != INVALID_HANDLE_VALUE) {
+      CloseHandle(handle);
+    }
+  }
+  ScopedWinHandle() = default;
+  explicit ScopedWinHandle(HANDLE h) : handle(h) {}
+  ScopedWinHandle(const ScopedWinHandle&) = delete;
+  ScopedWinHandle& operator=(const ScopedWinHandle&) = delete;
+};
 
-bool HasEmbeddedNul(const std::string& value) {
-  return value.find('\0') != std::string::npos;
+std::wstring ResolveLocalAppDataW() {
+  PWSTR known_path = nullptr;
+  const HRESULT hr =
+      SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_CREATE, nullptr, &known_path);
+  if (SUCCEEDED(hr) && known_path) {
+    std::wstring result(known_path);
+    CoTaskMemFree(known_path);
+    return result;
+  }
+  if (known_path) {
+    CoTaskMemFree(known_path);
+  }
+  const DWORD needed = GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0);
+  if (needed > 1) {
+    std::wstring env_path(needed, L'\0');
+    const DWORD written = GetEnvironmentVariableW(L"LOCALAPPDATA", env_path.data(), needed);
+    if (written > 0 && written < needed) {
+      env_path.resize(written);
+      return env_path;
+    }
+  }
+  return {};
 }
 
-bool EnumerateScopedCredentials(const std::wstring& prefix_w,
-                                DWORD& out_count,
-                                ScopedCredentialList& out_list,
-                                DWORD& out_error) {
-  out_count = 0;
-  out_error = ERROR_SUCCESS;
-  // CredEnumerateW only accepts a wildcard '*' at the very end of the filter.
-  // If the scope itself contains '*', enumerate all and filter by exact prefix.
-  const bool prefix_has_wildcard = prefix_w.find(L'*') != std::wstring::npos;
-  const std::wstring filter = prefix_has_wildcard ? std::wstring() : (prefix_w + L"*");
-  const LPCWSTR filter_ptr = prefix_has_wildcard ? nullptr : filter.c_str();
-  if (!CredEnumerateW(filter_ptr, 0, &out_count, &out_list.ptr)) {
-    out_error = GetLastError();
+bool EnsureDirectoryW(const std::wstring& path) {
+  if (path.empty()) {
+    return false;
+  }
+  const int res = SHCreateDirectoryExW(nullptr, path.c_str(), nullptr);
+  return res == ERROR_SUCCESS || res == ERROR_ALREADY_EXISTS || res == ERROR_FILE_EXISTS;
+}
+
+bool WriteFileAtomicallyW(const std::wstring& target_path, const BYTE* data, DWORD size) {
+  static std::atomic<uint64_t> counter{0};
+  const uint64_t seq = counter.fetch_add(1, std::memory_order_relaxed);
+  const std::wstring tmp_path = target_path + L".tmp." + std::to_wstring(GetCurrentProcessId()) +
+                                L"." + std::to_wstring(GetCurrentThreadId()) + L"." +
+                                std::to_wstring(seq);
+  {
+    ScopedWinHandle file(CreateFileW(tmp_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                     FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (file.handle == INVALID_HANDLE_VALUE) {
+      return false;
+    }
+    DWORD offset = 0;
+    while (offset < size) {
+      DWORD written = 0;
+      if (!WriteFile(file.handle, data + offset, size - offset, &written, nullptr) ||
+          written == 0) {
+        DeleteFileW(tmp_path.c_str());
+        return false;
+      }
+      offset += written;
+    }
+    if (!FlushFileBuffers(file.handle)) {
+      DeleteFileW(tmp_path.c_str());
+      return false;
+    }
+  }
+  if (!MoveFileExW(tmp_path.c_str(), target_path.c_str(),
+                   MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    DeleteFileW(tmp_path.c_str());
     return false;
   }
   return true;
 }
 
-bool TargetMatchesPrefix(const CREDENTIALW* cred, const std::wstring& prefix_w) {
-  if (!cred || cred->Type != CRED_TYPE_GENERIC || !cred->TargetName) {
-    return false;
+SecureStorageStatus ReadFileBytesW(const std::wstring& path, std::vector<BYTE>& out) {
+  out.clear();
+  ScopedWinHandle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+  if (file.handle == INVALID_HANDLE_VALUE) {
+    const DWORD err = GetLastError();
+    if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+      return SecureStorageStatus::NotFound;
+    }
+    if (err == ERROR_ACCESS_DENIED) {
+      return SecureStorageStatus::AccessDenied;
+    }
+    return SecureStorageStatus::IoError;
   }
-  const std::wstring target(cred->TargetName);
-  return target.size() >= prefix_w.size() &&
-         target.compare(0, prefix_w.size(), prefix_w) == 0;
+
+  LARGE_INTEGER size{};
+  if (!GetFileSizeEx(file.handle, &size) || size.QuadPart < 0 ||
+      static_cast<uint64_t>(size.QuadPart) > kMaxEncryptedFileBytes) {
+    return SecureStorageStatus::AccessDenied;
+  }
+  out.resize(static_cast<size_t>(size.QuadPart));
+  size_t offset = 0;
+  while (offset < out.size()) {
+    DWORD bytes_read = 0;
+    const DWORD to_read = static_cast<DWORD>(out.size() - offset);
+    if (!ReadFile(file.handle, out.data() + offset, to_read, &bytes_read, nullptr)) {
+      out.clear();
+      return SecureStorageStatus::IoError;
+    }
+    if (bytes_read == 0) {
+      break;
+    }
+    offset += bytes_read;
+  }
+  out.resize(offset);
+  return SecureStorageStatus::Ok;
+}
+
+SecureStorageStatus MapDpapiError(DWORD err) {
+  switch (err) {
+    case ERROR_ACCESS_DENIED:
+    case ERROR_INVALID_DATA:
+    case static_cast<DWORD>(NTE_BAD_KEY_STATE):
+    case static_cast<DWORD>(NTE_BAD_DATA):
+      return SecureStorageStatus::AccessDenied;
+    case ERROR_INVALID_PARAMETER:
+      return SecureStorageStatus::InvalidArgument;
+    default:
+      return SecureStorageStatus::AccessDenied;
+  }
 }
 
 }  // namespace
@@ -87,160 +183,254 @@ class SecureStorage::Impl {
  public:
   explicit Impl(std::string scope)
       : scope_(std::move(scope)),
-        valid_scope_(!HasEmbeddedNul(scope_)),
-        prefix_w_(valid_scope_ ? StringToWString("nativeapi:" + scope_ + ":") : std::wstring()),
-        scope_w_(valid_scope_ ? StringToWString(scope_) : std::wstring()) {
-    if (prefix_w_.empty()) {
-      valid_scope_ = false;
-    }
-  }
+        entropy_("nativeapi.secstore.v2:" + scope_),
+        scope_hash_w_(StringToWString(HexSha256(scope_))) {}
 
   ~Impl() = default;
 
-  bool BuildTargetName(const std::string& key, std::wstring& out_target) const {
-    if (!valid_scope_ || HasEmbeddedNul(key)) {
+  void SetAccessibility(SecureStorageAccessibility accessibility) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    accessibility_ = accessibility;
+  }
+
+  SecureStorageAccessibility GetAccessibility() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return accessibility_;
+  }
+
+  std::wstring ScopeDirW() const {
+    const std::wstring base = ResolveLocalAppDataW();
+    if (base.empty() || scope_hash_w_.empty()) {
+      return {};
+    }
+    return base + L"\\NativeAPI\\SecureStorage\\" + scope_hash_w_;
+  }
+
+  std::wstring KeyFilePathW(const std::string& key) const {
+    const std::wstring dir = ScopeDirW();
+    if (dir.empty()) {
+      return {};
+    }
+    return dir + L"\\" + StringToWString(HexSha256(key)) + L".sec";
+  }
+
+  bool DecryptBlob(const std::vector<BYTE>& ciphertext,
+                   WindowsPlaintextRecord& out_rec,
+                   SecureStorageStatus& out_status) const {
+    if (ciphertext.empty()) {
+      out_status = SecureStorageStatus::AccessDenied;
       return false;
     }
-    const std::wstring key_w = StringToWString(key);
-    if (!key.empty() && key_w.empty()) {
+    DATA_BLOB in_blob{};
+    in_blob.cbData = static_cast<DWORD>(ciphertext.size());
+    in_blob.pbData = const_cast<BYTE*>(ciphertext.data());
+
+    DATA_BLOB entropy_blob{};
+    entropy_blob.cbData = static_cast<DWORD>(entropy_.size());
+    entropy_blob.pbData = reinterpret_cast<BYTE*>(const_cast<char*>(entropy_.data()));
+
+    DATA_BLOB out_blob{};
+    if (!CryptUnprotectData(&in_blob, nullptr, &entropy_blob, nullptr, nullptr,
+                            CRYPTPROTECT_UI_FORBIDDEN, &out_blob)) {
+      const DWORD err = GetLastError();
+      NATIVEAPI_LOG_ERROR("SecureStorage", "CryptUnprotectData failed, error=" << err);
+      out_status = MapDpapiError(err);
       return false;
     }
-    out_target = prefix_w_ + key_w;
-    return !out_target.empty() && out_target.size() <= kMaxTargetNameLength;
+    ScopedLocalBuffer guard;
+    guard.ptr = out_blob.pbData;
+    guard.size = out_blob.cbData;
+    guard.zero_on_free = true;
+
+    if (!ParseWindowsRecord(out_blob.pbData, out_blob.cbData, out_rec)) {
+      out_status = SecureStorageStatus::AccessDenied;
+      return false;
+    }
+    out_status = SecureStorageStatus::Ok;
+    return true;
   }
 
   bool Set(const std::string& key, const std::string& value) {
-    std::wstring target_w;
-    if (!BuildTargetName(key, target_w) || value.size() > kMaxCredentialBlobSize) {
+    if (!IsValidScope(scope_) || !IsValidKey(key) || !IsValidValueSize(value.size())) {
       return false;
     }
-    CREDENTIALW cred{};
-    cred.Type = CRED_TYPE_GENERIC;
-    cred.TargetName = const_cast<LPWSTR>(target_w.c_str());
-    cred.CredentialBlobSize = static_cast<DWORD>(value.size());
-    cred.CredentialBlob =
-        value.empty() ? nullptr : reinterpret_cast<LPBYTE>(const_cast<char*>(value.data()));
-    cred.Persist = CRED_PERSIST_LOCAL_MACHINE;
-    if (!scope_w_.empty() && scope_w_.size() <= kMaxUserNameLength) {
-      cred.UserName = const_cast<LPWSTR>(scope_w_.c_str());
+    const std::wstring dir = ScopeDirW();
+    const std::wstring file_path = KeyFilePathW(key);
+    if (dir.empty() || file_path.empty() || !EnsureDirectoryW(dir)) {
+      return false;
     }
-    if (!CredWriteW(&cred, 0)) {
-      NATIVEAPI_LOG_ERROR("SecureStorage", "CredWriteW failed, error=" << GetLastError());
+
+    WindowsPlaintextRecord rec;
+    rec.accessibility = GetAccessibility();
+    rec.key = key;
+    rec.value = value;
+    std::string plain = SerializeWindowsRecord(rec);
+
+    DATA_BLOB in_blob{};
+    in_blob.cbData = static_cast<DWORD>(plain.size());
+    in_blob.pbData = reinterpret_cast<BYTE*>(plain.data());
+
+    DATA_BLOB entropy_blob{};
+    entropy_blob.cbData = static_cast<DWORD>(entropy_.size());
+    entropy_blob.pbData = reinterpret_cast<BYTE*>(const_cast<char*>(entropy_.data()));
+
+    DATA_BLOB out_blob{};
+    const BOOL ok = CryptProtectData(&in_blob, L"nativeapi.secure_storage", &entropy_blob, nullptr,
+                                     nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out_blob);
+    if (!plain.empty()) {
+      SecureZeroMemory(plain.data(), plain.size());
+    }
+    if (!ok) {
+      NATIVEAPI_LOG_ERROR("SecureStorage", "CryptProtectData failed, error=" << GetLastError());
+      return false;
+    }
+
+    ScopedLocalBuffer guard;
+    guard.ptr = out_blob.pbData;
+    guard.size = out_blob.cbData;
+
+    if (!WriteFileAtomicallyW(file_path, out_blob.pbData, out_blob.cbData)) {
+      NATIVEAPI_LOG_ERROR("SecureStorage", "Atomic DPAPI file write failed");
       return false;
     }
     return true;
   }
 
-  std::string Get(const std::string& key, const std::string& default_value) const {
-    std::wstring target_w;
-    if (!BuildTargetName(key, target_w)) {
-      return default_value;
+  SecureReadResult Read(const std::string& key) const {
+    if (!IsValidScope(scope_) || !IsValidKey(key)) {
+      return {SecureStorageStatus::InvalidArgument, {}};
     }
-    ScopedCredential cred;
-    if (!CredReadW(target_w.c_str(), CRED_TYPE_GENERIC, 0, &cred.ptr)) {
-      const DWORD error = GetLastError();
-      if (error != ERROR_NOT_FOUND) {
-        NATIVEAPI_LOG_ERROR("SecureStorage", "CredReadW failed, error=" << error);
-      }
-      return default_value;
+    const std::wstring file_path = KeyFilePathW(key);
+    if (file_path.empty()) {
+      return {SecureStorageStatus::Unsupported, {}};
     }
-    if (!cred.ptr) {
-      return default_value;
+    std::vector<BYTE> ciphertext;
+    const SecureStorageStatus read_status = ReadFileBytesW(file_path, ciphertext);
+    if (read_status != SecureStorageStatus::Ok) {
+      return {read_status, {}};
     }
-    if (cred.ptr->CredentialBlobSize == 0) {
-      return std::string();
+    WindowsPlaintextRecord rec;
+    SecureStorageStatus dec_status = SecureStorageStatus::Ok;
+    if (!DecryptBlob(ciphertext, rec, dec_status)) {
+      return {dec_status, {}};
     }
-    if (!cred.ptr->CredentialBlob) {
-      return default_value;
+    if (rec.key != key) {
+      return {SecureStorageStatus::AccessDenied, {}};
     }
-    return std::string(reinterpret_cast<const char*>(cred.ptr->CredentialBlob),
-                       static_cast<size_t>(cred.ptr->CredentialBlobSize));
+    return {SecureStorageStatus::Ok, std::move(rec.value)};
   }
 
   bool Remove(const std::string& key) {
-    std::wstring target_w;
-    if (!BuildTargetName(key, target_w)) {
+    if (!IsValidScope(scope_) || !IsValidKey(key)) {
       return false;
     }
-    if (!CredDeleteW(target_w.c_str(), CRED_TYPE_GENERIC, 0)) {
-      const DWORD error = GetLastError();
-      if (error != ERROR_NOT_FOUND) {
-        NATIVEAPI_LOG_ERROR("SecureStorage", "CredDeleteW failed, error=" << error);
+    const std::wstring file_path = KeyFilePathW(key);
+    if (file_path.empty()) {
+      return false;
+    }
+    if (!DeleteFileW(file_path.c_str())) {
+      const DWORD err = GetLastError();
+      if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) {
+        NATIVEAPI_LOG_ERROR("SecureStorage", "DeleteFileW failed, error=" << err);
       }
       return false;
-    }
-    return true;
-  }
-
-  template <typename Fn>
-  bool ForEachScopedCredential(const char* op_name, Fn&& fn) const {
-    if (!valid_scope_) return false;
-    DWORD count = 0;
-    DWORD error = ERROR_SUCCESS;
-    ScopedCredentialList list;
-    if (!EnumerateScopedCredentials(prefix_w_, count, list, error)) {
-      if (error == ERROR_NOT_FOUND) return true;
-      NATIVEAPI_LOG_ERROR("SecureStorage", "CredEnumerateW (" << op_name << ") failed, error="
-                                                              << error);
-      return false;
-    }
-    for (DWORD i = 0; i < count; ++i) {
-      if (TargetMatchesPrefix(list.ptr[i], prefix_w_)) {
-        fn(list.ptr[i]);
-      }
     }
     return true;
   }
 
   bool Clear() {
-    bool all_ok = true;
-    if (!ForEachScopedCredential("Clear", [&](const CREDENTIALW* cred) {
-          if (!CredDeleteW(cred->TargetName, CRED_TYPE_GENERIC, 0)) {
-            const DWORD del_error = GetLastError();
-            if (del_error != ERROR_NOT_FOUND) {
-              NATIVEAPI_LOG_ERROR("SecureStorage",
-                                  "CredDeleteW (Clear) failed, error=" << del_error);
-              all_ok = false;
-            }
-          }
-        })) {
+    if (!IsValidScope(scope_)) {
       return false;
     }
+    const std::wstring dir = ScopeDirW();
+    if (dir.empty()) {
+      return false;
+    }
+    const DWORD attrs = GetFileAttributesW(dir.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+      return true;
+    }
+    WIN32_FIND_DATAW find_data{};
+    HANDLE find = FindFirstFileW((dir + L"\\*").c_str(), &find_data);
+    if (find == INVALID_HANDLE_VALUE) {
+      return true;
+    }
+    bool all_ok = true;
+    do {
+      const std::wstring name(find_data.cFileName);
+      if (name == L"." || name == L"..") {
+        continue;
+      }
+      if ((find_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        const std::wstring child = dir + L"\\" + name;
+        if (!DeleteFileW(child.c_str())) {
+          const DWORD err = GetLastError();
+          if (err != ERROR_FILE_NOT_FOUND) {
+            all_ok = false;
+          }
+        }
+      }
+    } while (FindNextFileW(find, &find_data));
+    FindClose(find);
+    RemoveDirectoryW(dir.c_str());
     return all_ok;
   }
 
   bool Contains(const std::string& key) const {
-    std::wstring target_w;
-    if (!BuildTargetName(key, target_w)) return false;
-    ScopedCredential cred;
-    return CredReadW(target_w.c_str(), CRED_TYPE_GENERIC, 0, &cred.ptr) != FALSE;
+    if (!IsValidScope(scope_) || !IsValidKey(key)) {
+      return false;
+    }
+    const std::wstring file_path = KeyFilePathW(key);
+    if (file_path.empty()) {
+      return false;
+    }
+    const DWORD attrs = GetFileAttributesW(file_path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
   }
 
   std::vector<std::string> GetKeys() const {
     std::vector<std::string> keys;
-    ForEachScopedCredential("GetKeys", [&](const CREDENTIALW* cred) {
-      keys.push_back(WStringToString(std::wstring(cred->TargetName).substr(prefix_w_.size())));
-    });
-    std::sort(keys.begin(), keys.end());
+    for (const auto& entry : GetAll()) {
+      keys.push_back(entry.first);
+    }
     return keys;
   }
 
-  size_t GetSize() const { return GetKeys().size(); }
-
   std::map<std::string, std::string> GetAll() const {
     std::map<std::string, std::string> values;
-    ForEachScopedCredential("GetAll", [&](const CREDENTIALW* cred) {
-      const std::string key =
-          WStringToString(std::wstring(cred->TargetName).substr(prefix_w_.size()));
-      if (cred->CredentialBlobSize == 0) {
-        values.emplace(key, std::string());
-      } else if (cred->CredentialBlob) {
-        values.emplace(key, std::string(reinterpret_cast<const char*>(cred->CredentialBlob),
-                                        static_cast<size_t>(cred->CredentialBlobSize)));
-      } else {
-        values.emplace(key, Get(key, ""));
+    if (!IsValidScope(scope_)) {
+      return values;
+    }
+    const std::wstring dir = ScopeDirW();
+    if (dir.empty()) {
+      return values;
+    }
+    WIN32_FIND_DATAW find_data{};
+    HANDLE find = FindFirstFileW((dir + L"\\*.sec").c_str(), &find_data);
+    if (find == INVALID_HANDLE_VALUE) {
+      return values;
+    }
+    do {
+      if ((find_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        continue;
       }
-    });
+      const std::wstring file_name(find_data.cFileName);
+      if (file_name.size() <= 4) {
+        continue;
+      }
+      const std::string expected_hash =
+          WStringToString(file_name.substr(0, file_name.size() - 4));
+      std::vector<BYTE> ciphertext;
+      if (ReadFileBytesW(dir + L"\\" + file_name, ciphertext) != SecureStorageStatus::Ok) {
+        continue;
+      }
+      WindowsPlaintextRecord rec;
+      SecureStorageStatus dec_status = SecureStorageStatus::Ok;
+      if (DecryptBlob(ciphertext, rec, dec_status) && HexSha256(rec.key) == expected_hash) {
+        values.emplace(std::move(rec.key), std::move(rec.value));
+      }
+    } while (FindNextFileW(find, &find_data));
+    FindClose(find);
     return values;
   }
 
@@ -248,10 +438,15 @@ class SecureStorage::Impl {
 
  private:
   std::string scope_;
-  bool valid_scope_ = true;
-  std::wstring prefix_w_;
-  std::wstring scope_w_;
+  std::string entropy_;
+  std::wstring scope_hash_w_;
+  mutable std::mutex mutex_;
+  SecureStorageAccessibility accessibility_ = SecureStorageAccessibility::AfterFirstUnlock;
 };
+
+bool SecureStorage::IsSupported() {
+  return !ResolveLocalAppDataW().empty();
+}
 
 SecureStorage::SecureStorage() : SecureStorage("default") {}
 
@@ -259,12 +454,20 @@ SecureStorage::SecureStorage(const std::string& scope) : pimpl_(std::make_unique
 
 SecureStorage::~SecureStorage() = default;
 
+void SecureStorage::SetAccessibility(SecureStorageAccessibility accessibility) {
+  pimpl_->SetAccessibility(accessibility);
+}
+
+SecureStorageAccessibility SecureStorage::GetAccessibility() const {
+  return pimpl_->GetAccessibility();
+}
+
 bool SecureStorage::Set(const std::string& key, const std::string& value) {
   return pimpl_->Set(key, value);
 }
 
-std::string SecureStorage::Get(const std::string& key, const std::string& default_value) const {
-  return pimpl_->Get(key, default_value);
+SecureReadResult SecureStorage::Read(const std::string& key) const {
+  return pimpl_->Read(key);
 }
 
 bool SecureStorage::Remove(const std::string& key) {
@@ -283,20 +486,12 @@ std::vector<std::string> SecureStorage::GetKeys() const {
   return pimpl_->GetKeys();
 }
 
-size_t SecureStorage::GetSize() const {
-  return pimpl_->GetSize();
-}
-
 std::map<std::string, std::string> SecureStorage::GetAll() const {
   return pimpl_->GetAll();
 }
 
 std::string SecureStorage::GetScope() const {
   return pimpl_->GetScope();
-}
-
-bool SecureStorage::IsAvailable() {
-  return true;
 }
 
 }  // namespace nativeapi

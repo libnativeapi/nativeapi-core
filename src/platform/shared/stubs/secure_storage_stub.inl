@@ -9,21 +9,25 @@ class SecureStorage::Impl {
 
   ~Impl() = default;
 
-  bool Set(const std::string& key, const std::string& value) { return false; }
-
-  std::string Get(const std::string& key, const std::string& default_value) const {
-    return default_value;
+  void SetAccessibility(SecureStorageAccessibility accessibility) {
+    accessibility_ = accessibility;
   }
 
-  bool Remove(const std::string& key) { return false; }
+  SecureStorageAccessibility GetAccessibility() const { return accessibility_; }
+
+  bool Set(const std::string&, const std::string&) { return false; }
+
+  SecureReadResult Read(const std::string&) const {
+    return {SecureStorageStatus::Unsupported, {}};
+  }
+
+  bool Remove(const std::string&) { return false; }
 
   bool Clear() { return false; }
 
-  bool Contains(const std::string& key) const { return false; }
+  bool Contains(const std::string&) const { return false; }
 
   std::vector<std::string> GetKeys() const { return {}; }
-
-  size_t GetSize() const { return 0; }
 
   std::map<std::string, std::string> GetAll() const { return {}; }
 
@@ -31,7 +35,12 @@ class SecureStorage::Impl {
 
  private:
   std::string scope_;
+  SecureStorageAccessibility accessibility_ = SecureStorageAccessibility::AfterFirstUnlock;
 };
+
+bool SecureStorage::IsSupported() {
+  return false;
+}
 
 SecureStorage::SecureStorage() : SecureStorage("default") {}
 
@@ -39,12 +48,20 @@ SecureStorage::SecureStorage(const std::string& scope) : pimpl_(std::make_unique
 
 SecureStorage::~SecureStorage() = default;
 
+void SecureStorage::SetAccessibility(SecureStorageAccessibility accessibility) {
+  pimpl_->SetAccessibility(accessibility);
+}
+
+SecureStorageAccessibility SecureStorage::GetAccessibility() const {
+  return pimpl_->GetAccessibility();
+}
+
 bool SecureStorage::Set(const std::string& key, const std::string& value) {
   return pimpl_->Set(key, value);
 }
 
-std::string SecureStorage::Get(const std::string& key, const std::string& default_value) const {
-  return pimpl_->Get(key, default_value);
+SecureReadResult SecureStorage::Read(const std::string& key) const {
+  return pimpl_->Read(key);
 }
 
 bool SecureStorage::Remove(const std::string& key) {
@@ -63,20 +80,12 @@ std::vector<std::string> SecureStorage::GetKeys() const {
   return pimpl_->GetKeys();
 }
 
-size_t SecureStorage::GetSize() const {
-  return pimpl_->GetSize();
-}
-
 std::map<std::string, std::string> SecureStorage::GetAll() const {
   return pimpl_->GetAll();
 }
 
 std::string SecureStorage::GetScope() const {
   return pimpl_->GetScope();
-}
-
-bool SecureStorage::IsAvailable() {
-  return false;
 }
 
 }  // namespace nativeapi
