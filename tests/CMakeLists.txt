@@ -19,7 +19,7 @@ if(WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
   add_test(NAME wasi_clipboard_test COMMAND wasi_clipboard_test)
 
   # These tests exercise shared arithmetic without desktop APIs or threads.
-  foreach(test window_shape view_layout screen_layout positioning_strategy ohos_window_mask window_shadow_blur menu_backend_support)
+  foreach(test window_shape view_layout screen_layout positioning_strategy ohos_window_mask window_shadow_blur menu_backend_support biometric_auth)
     add_executable(${test}_test ${test}_test.cpp)
     target_link_libraries(${test}_test PRIVATE nativeapi)
     add_test(NAME ${test}_test COMMAND ${test}_test)
@@ -434,6 +434,11 @@ add_test(NAME ohos_runtime_test COMMAND ohos_runtime_test)
 add_executable(ios_runtime_test ios_runtime_test.cpp)
 target_link_libraries(ios_runtime_test PRIVATE nativeapi Threads::Threads)
 add_test(NAME ios_runtime_test COMMAND ios_runtime_test)
+
+add_executable(biometric_auth_test biometric_auth_test.cpp)
+target_link_libraries(biometric_auth_test PRIVATE nativeapi Threads::Threads)
+add_test(NAME biometric_auth_test COMMAND biometric_auth_test)
+set_tests_properties(biometric_auth_test PROPERTIES TIMEOUT 20)
 
 add_executable(log_test log_test.cpp)
 target_link_libraries(log_test PRIVATE nativeapi)
