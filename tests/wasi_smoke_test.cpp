@@ -24,7 +24,11 @@ int main() {
               "No synthetic windows or displays should be reported");
   ok &= check(!View::IsSupported() && !FileDialog::IsSupported() && !SecureStorage::IsAvailable() &&
                   !LaunchAtLogin::IsSupported() && !NotificationManager::IsSupported() &&
-                  !TrayManager::GetInstance().IsSupported(),
+                  !TrayManager::GetInstance().IsSupported() &&
+                  !BackgroundTaskManager::IsSupported() &&
+                  BackgroundTaskManager::GetInstance().BeginTask("wasi", nullptr) == 0 &&
+                  !BackgroundTaskManager::GetInstance().EndTask(1) &&
+                  BackgroundTaskManager::GetInstance().GetRemainingTimeMs(1) == 0,
               "Desktop services must report unavailable");
   {
     FileDialog dialog(FileDialogMode::OpenFile);
