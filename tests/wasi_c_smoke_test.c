@@ -53,6 +53,7 @@ int wasi_c_smoke_test(void) {
          !native_audio_session_is_supported() &&
          !native_audio_session_set_active(true) &&
          native_audio_session_get_current_route() == NATIVE_AUDIO_ROUTE_UNKNOWN &&
+         !native_audio_player_is_supported() &&
          !native_tray_manager_is_supported() &&
          !native_menu_is_backend_supported(NATIVE_MENU_BACKEND_NATIVE) &&
          !native_menu_is_backend_supported(NATIVE_MENU_BACKEND_WIN_UI3);
