@@ -5,10 +5,10 @@
   "winui3_replaced_sources": ["platform/windows/message_dialog_windows.cpp"],
   "platform_links": {
     "android": {"libs": ["log", "android"]},
-    "ios": {"frameworks": ["UIKit", "Foundation", "CoreGraphics"]},
+    "ios": {"frameworks": ["UIKit", "Foundation", "CoreGraphics", "StoreKit"]},
     "linux": {"libs": ["pthread", "dl", "m"]},
     "macos": {
-      "frameworks": ["Cocoa", "CoreServices", "QuartzCore", "Carbon", "IOKit", "CoreGraphics", "ApplicationServices", "AVFoundation", "CoreMedia", "CoreVideo", "VideoToolbox"],
+      "frameworks": ["Cocoa", "CoreServices", "StoreKit", "QuartzCore", "Carbon", "IOKit", "CoreGraphics", "ApplicationServices", "AVFoundation", "CoreMedia", "CoreVideo", "VideoToolbox"],
       "weak_frameworks": ["ServiceManagement", "ScreenCaptureKit", "UniformTypeIdentifiers"]
     },
     "windows": {"libs": ["user32", "shell32", "ole32", "oleaut32", "uuid", "comctl32", "dwmapi", "gdi32", "gdiplus", "crypt32", "advapi32", "version", "psapi", "shlwapi", "d3d11", "dxgi", "windowsapp", "runtimeobject", "mfplat", "mfreadwrite", "mfuuid", "windowscodecs"]}
@@ -75,6 +75,7 @@
       "drop_target": ["color", "drag_source", "event_request", "geometry", "image", "view", "view_controls", "view_controls_ext", "view_layout", "window", "window_close", "window_close_dispatch", "window_manager", "window_property_dispatch", "window_registry", "window_shadow", "window_shape", "window_taskbar"],
       "file_dialog": ["color", "dialog", "event_request", "geometry", "image", "view", "view_controls", "view_controls_ext", "view_layout", "window", "window_close", "window_close_dispatch", "window_manager", "window_property_dispatch", "window_registry", "window_shadow", "window_shape", "window_taskbar"],
       "image": ["geometry"],
+      "in_app_review": ["ios_runtime", "protocol_handler", "window", "window_close", "window_close_dispatch", "window_manager", "window_property_dispatch", "window_registry"],
       "ios_runtime": ["protocol_handler", "window", "window_close", "window_close_dispatch", "window_manager", "window_property_dispatch", "window_registry"],
       "keyboard_monitor": ["keyboard"],
       "menu": ["color", "event_request", "geometry", "image", "keyboard", "placement", "positioning_strategy", "view", "view_controls", "view_controls_ext", "view_layout", "window", "window_close", "window_close_dispatch", "window_manager", "window_property_dispatch", "window_registry", "window_shadow", "window_shape", "window_taskbar"],
@@ -204,6 +205,7 @@
       "file_manager": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "font_manager": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "geometry": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
+      "in_app_review": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "keyboard": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "keyboard_monitor": ["keyboard", "positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "launch_at_login": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
