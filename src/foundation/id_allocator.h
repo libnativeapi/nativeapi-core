@@ -103,6 +103,7 @@ class RunningApplication;
 class ClipboardScope;
 class Separator;
 class PermissionBatchResult;
+class AudioRecorder;
 namespace capi { class EventDelivery; }
 
 // ---------------------------------------------------------------------------
@@ -308,6 +309,11 @@ struct IdTypeTag<Separator> {
 template <>
 struct IdTypeTag<PermissionBatchResult> {
   static constexpr uint32_t value = 45;
+};
+// Slots 46..50 are reserved for parallel Wave 3 modules; AudioRecorder owns slot 51.
+template <>
+struct IdTypeTag<AudioRecorder> {
+  static constexpr uint32_t value = 51;
 };
 
 /**
