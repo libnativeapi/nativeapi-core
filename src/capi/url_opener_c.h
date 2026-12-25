@@ -29,11 +29,15 @@ typedef enum {
   NATIVE_URL_OPEN_ERROR_CODE_INVOCATION_FAILED = 5,
 } native_url_open_error_code_t;
 
-typedef struct {
+typedef struct native_url_open_result_t native_url_open_result_t;
+/// Arguments are borrowed until event_delivery_complete(delivery, ...), which is required exactly once.
+typedef void (*native_url_opener_open_async_callback_t)(const native_url_open_result_t* arg0, native_event_delivery_t delivery, void* user_data);
+
+struct native_url_open_result_t {
   bool success;
   native_url_open_error_code_t error_code;
   char* error_message;
-} native_url_open_result_t;
+};
 
 /// Frees everything the struct owns.
 FFI_PLUGIN_EXPORT
@@ -47,6 +51,9 @@ bool native_url_opener_can_open(const char* url);
 
 FFI_PLUGIN_EXPORT
 native_url_open_result_t native_url_opener_open(const char* url);
+
+FFI_PLUGIN_EXPORT
+void native_url_opener_open_async(const char* url, native_url_opener_open_async_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data);
 
 #ifdef __cplusplus
 }

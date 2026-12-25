@@ -5,6 +5,7 @@
 #include <mutex>
 #include <vector>
 
+#include "platform/shared/protocol_link_utils.h"
 #include "protocol_handler_dispatch.h"
 
 namespace nativeapi {
@@ -14,6 +15,11 @@ namespace {
 constexpr size_t kMaxPendingUrls = 32;
 
 std::atomic<bool> g_host_attached{false};
+
+detail::InboundLinkDeduplicator& InboundDeduplicator() {
+  static auto* dedup = new detail::InboundLinkDeduplicator();
+  return *dedup;
+}
 
 // RFC 3986: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ), lower-cased.
 std::optional<std::string> NormalizeScheme(const std::string& scheme) {
@@ -152,6 +158,26 @@ void ProtocolHandlerDispatch::Deliver(const std::string& url, bool is_launch) {
   ProtocolHandler::GetInstance().pimpl_->Deliver(url, is_launch);
 }
 
+void ProtocolHandlerDispatch::DeliverFromRuntime(const std::string& url, bool is_launch) {
+  if (url.empty())
+    return;
+  if (!InboundDeduplicator().ShouldDeliver(InboundLinkSource::Runtime, url, is_launch))
+    return;
+  Deliver(url, is_launch);
+}
+
+void ProtocolHandlerDispatch::DeliverFromHostBridge(const std::string& url, bool is_launch) {
+  if (url.empty())
+    return;
+  if (!InboundDeduplicator().ShouldDeliver(InboundLinkSource::HostBridge, url, is_launch))
+    return;
+  Deliver(url, is_launch);
+}
+
+void ProtocolHandlerDispatch::ResetInboundDeduplicator() {
+  InboundDeduplicator().Reset();
+}
+
 void ProtocolHandlerDispatch::MarkHostAttached() {
   g_host_attached.store(true);
 }
@@ -173,5 +199,5 @@ extern "C" void nativeapi_protocol_handler_host_deliver(const char* url, int is_
   if (!url)
     return;
   nativeapi::detail::ProtocolHandlerDispatch::MarkHostAttached();
-  nativeapi::detail::ProtocolHandlerDispatch::Deliver(url, is_launch != 0);
+  nativeapi::detail::ProtocolHandlerDispatch::DeliverFromHostBridge(url, is_launch != 0);
 }

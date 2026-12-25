@@ -50,6 +50,13 @@ int main() {
   bool write_called = false;
   Clipboard::GetInstance().WriteTextAsync("hello", [&](bool success) { write_called = !success; });
   ok &= check(write_called, "Unsupported clipboard async writes must complete with failure");
+  bool url_async_called = false;
+  UrlOpener::GetInstance().OpenAsync("https://example.com", [&](const UrlOpenResult& result) {
+    url_async_called =
+        !result.success && result.error_code == UrlOpenErrorCode::kUnsupportedPlatform;
+  });
+  ok &= check(url_async_called,
+              "Unsupported UrlOpener::OpenAsync must complete with kUnsupportedPlatform");
   ok &= check(!IsMainThreadDispatchSupported() && !RunMainThreadLoopFor(1),
               "No native event loop should be advertised");
   bool dispatched = false;
