@@ -10,6 +10,11 @@ set(NATIVEAPI_LINUX_BACKEND "GTK4" CACHE STRING "Linux GTK backend (GTK4 or GTK3
 set_property(CACHE NATIVEAPI_LINUX_BACKEND PROPERTY STRINGS GTK4 GTK3)
 set(NATIVEAPI_INCLUDE_MODULES "" CACHE STRING "Comma/semicolon-separated module stems to include (with automatic dependency resolution)")
 set(NATIVEAPI_EXCLUDE_MODULES "" CACHE STRING "Comma/semicolon-separated module stems or features to exclude")
+set(NATIVEAPI_MOBILE_EXCLUDE_MODULES
+    "tray_icon,tray_manager,window_taskbar,launch_at_login,screen_capturer,screen_recorder,audio_capturer"
+    CACHE STRING "Desktop-only module stems excluded when NATIVEAPI_MOBILE_PRESET is enabled")
+option(NATIVEAPI_MOBILE_PRESET
+    "Exclude desktop-only modules (NATIVEAPI_MOBILE_EXCLUDE_MODULES) for leaner mobile builds" OFF)
 
 # Enable Objective-C++
 if(APPLE)
@@ -64,6 +69,27 @@ elseif(WIN32)
     endif()
 else()
     set(PLATFORM_SOURCES "")
+endif()
+
+# Apply optional mobile pruning preset before module filtering.
+set(_nativeapi_mobile_preset "${NATIVEAPI_MOBILE_PRESET}")
+if(NOT _nativeapi_mobile_preset AND DEFINED ENV{NATIVEAPI_MOBILE_PRESET})
+  string(TOUPPER "$ENV{NATIVEAPI_MOBILE_PRESET}" _env_mobile_preset)
+  if(_env_mobile_preset STREQUAL "1" OR _env_mobile_preset STREQUAL "ON" OR
+     _env_mobile_preset STREQUAL "TRUE" OR _env_mobile_preset STREQUAL "YES")
+    set(_nativeapi_mobile_preset ON)
+  endif()
+endif()
+if(_nativeapi_mobile_preset)
+  set(_effective_exclude "${NATIVEAPI_EXCLUDE_MODULES}")
+  if("${_effective_exclude}" STREQUAL "" AND DEFINED ENV{NATIVEAPI_EXCLUDE_MODULES})
+    set(_effective_exclude "$ENV{NATIVEAPI_EXCLUDE_MODULES}")
+  endif()
+  if("${_effective_exclude}" STREQUAL "")
+    set(NATIVEAPI_EXCLUDE_MODULES "${NATIVEAPI_MOBILE_EXCLUDE_MODULES}")
+  else()
+    set(NATIVEAPI_EXCLUDE_MODULES "${_effective_exclude},${NATIVEAPI_MOBILE_EXCLUDE_MODULES}")
+  endif()
 endif()
 
 # Apply optional module include/exclude filtering before creating the library target.
@@ -128,7 +154,8 @@ if(ANDROID)
     # position independent, which the NDK does not default to on x86_64.
     set_target_properties(nativeapi PROPERTIES POSITION_INDEPENDENT_CODE ON)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework UserNotifications")
+    target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics"
+      "-framework Security" "-framework UserNotifications" "-framework UniformTypeIdentifiers")
     target_compile_options(nativeapi PRIVATE "-x" "objective-c++")
 elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(nativeapi PUBLIC PkgConfig::GTK PkgConfig::X11 PkgConfig::XI pthread)
@@ -147,7 +174,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     # API 14+, and clipboard/ArkTS dispatch use the public NDK/N-API services.
     target_link_libraries(nativeapi PUBLIC hilog_ndk.z deviceinfo_ndk.z
       native_display_manager native_window_manager ohpreferences pasteboard udmf ace_napi.z uv dl
-      image_source image_packer pixelmap image_common asset_ndk.z ohfileuri ace_ndk.z ohinput)
+      image_source image_packer pixelmap image_common asset_ndk.z huks_ndk.z ohfileuri ace_ndk.z ohinput)
     set_target_properties(nativeapi PROPERTIES POSITION_INDEPENDENT_CODE ON)
 elseif(WIN32)
     target_link_libraries(nativeapi PUBLIC user32 shell32 ole32 uuid comctl32 dwmapi gdiplus crypt32 advapi32 version)

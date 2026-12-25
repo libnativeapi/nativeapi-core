@@ -12,10 +12,19 @@ bool native_tray_manager_is_supported(void) {
 }
 
 native_tray_icon_t native_tray_manager_get(native_tray_icon_id_t id) {
+#if defined(NATIVEAPI_EXCLUDE_TRAY_ICON)
+  (void)id;
+  return 0;
+#else
   return nativeapi::capi::Call<native_tray_icon_t>("native_tray_manager_get", 0, [&]() -> native_tray_icon_t { return nativeapi::capi::Insert(nativeapi::TrayManager::GetInstance().Get(id)); });
+#endif
 }
 
 native_tray_icon_list_t native_tray_manager_get_all(void) {
+#if defined(NATIVEAPI_EXCLUDE_TRAY_ICON)
+  return native_tray_icon_list_t{};
+#else
   return nativeapi::capi::Call<native_tray_icon_list_t>("native_tray_manager_get_all", native_tray_icon_list_t{}, [&]() -> native_tray_icon_list_t { return nativeapi::capi::MakeSharedHandleList<native_tray_icon_list_t, native_tray_icon_t, &native_tray_icon_list_t::tray_icons>(nativeapi::TrayManager::GetInstance().GetAll()); });
+#endif
 }
 
