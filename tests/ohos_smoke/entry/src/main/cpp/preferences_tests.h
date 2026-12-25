@@ -42,6 +42,8 @@ struct PreferencesWork {
           "bounded disposable preference scope");
     if (scope.rfind("nativeapi-pref-test-", 0) != 0 || scope.size() >= 70) return;
     Preferences a(scope), b(scope), defaults;
+    Check(Preferences::IsSupported() && native_preferences_is_supported(),
+          "OHOS preferences must report supported");
     auto c = native_preferences_create_with_scope(scope.c_str());
     auto c_default = native_preferences_create();
     Check(a.GetScope() == scope && b.GetScope() == scope &&
@@ -55,10 +57,19 @@ struct PreferencesWork {
       Check(a.Clear() && b.GetAll().empty() && PreferenceMap(c).empty(), "clear is visible to existing C++ and C instances");
       Check(!a.Remove("missing") && !native_preferences_remove(c, "missing"), "removing an absent key must return false");
       Check(a.Get("missing", "fallback 中文🙂") == "fallback 中文🙂" &&
-        PreferenceString(native_preferences_get(c, "missing", "fallback 中文🙂")) == "fallback 中文🙂" && !b.Contains("missing"),
+        PreferenceString(native_preferences_get(c, "missing", "fallback 中文🙂")) == "fallback 中文🙂" && !b.Contains("missing") &&
+        !a.GetOptional("missing").has_value() && native_preferences_get_optional(c, "missing") == nullptr,
         "missing C++/C reads preserve explicit Unicode defaults");
-      Check(a.Set("unicode", "中文🙂") && b.Get("unicode") == "中文🙂", "existing instance sees C++ Unicode publication");
-      Check(b.Set("empty", "") && a.Contains("empty") && a.Get("empty", "fallback").empty(), "empty values remain present");
+      Check(a.Set("unicode", "中文🙂") && b.Get("unicode") == "中文🙂" &&
+        b.GetOptional("unicode") == std::optional<std::string>("中文🙂"), "existing instance sees C++ Unicode publication");
+      Check(b.Set("empty", "") && a.Contains("empty") && a.Get("empty", "fallback").empty() &&
+        a.GetOptional("empty").has_value() && a.GetOptional("empty")->empty(), "empty values remain present");
+      if (char* empty_c = native_preferences_get_optional(c, "empty")) {
+        Check(empty_c[0] == '\0', "C GetOptional returns non-NULL empty string for empty value");
+        free_c_str(empty_c);
+      } else {
+        Check(false, "C GetOptional returned NULL for empty value");
+      }
       Check(native_preferences_set(c, "key/路径", "line1\nline2=\\n\t🙂") &&
         a.Get("key/路径") == "line1\nline2=\\n\t🙂", "C publication preserves delimiters and Unicode exactly");
       Check(a.Set("replace", "old") && native_preferences_set(c, "replace", "new") && b.Get("replace") == "new", "replacement is visible through existing instances");

@@ -23,6 +23,7 @@ int main() {
                   DisplayManager::GetInstance().GetAll().empty(),
               "No synthetic windows or displays should be reported");
   ok &= check(!View::IsSupported() && !FileDialog::IsSupported() && !SecureStorage::IsAvailable() &&
+                  !Preferences::IsSupported() && !Preferences().GetOptional("k").has_value() &&
                   !LaunchAtLogin::IsSupported() && !NotificationManager::IsSupported() &&
                   !TrayManager::GetInstance().IsSupported(),
               "Desktop services must report unavailable");

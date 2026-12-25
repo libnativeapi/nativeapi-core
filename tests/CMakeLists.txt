@@ -71,6 +71,11 @@ add_executable(protocol_handler_test protocol_handler_test.cpp)
 target_link_libraries(protocol_handler_test PRIVATE nativeapi)
 add_test(NAME protocol_handler_test COMMAND protocol_handler_test)
 
+add_executable(preferences_test preferences_test.cpp)
+target_link_libraries(preferences_test PRIVATE nativeapi)
+add_test(NAME preferences_test COMMAND preferences_test)
+set_tests_properties(preferences_test PROPERTIES TIMEOUT 20)
+
 add_executable(window_shape_test window_shape_test.cpp)
 target_link_libraries(window_shape_test PRIVATE nativeapi)
 add_test(NAME window_shape_test COMMAND window_shape_test)
