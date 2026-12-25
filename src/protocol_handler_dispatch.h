@@ -1,6 +1,8 @@
 #pragma once
 
 // Private platform/host protocol; not part of API_HEADERS or the umbrella.
+#include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -37,6 +39,12 @@ class ProtocolHandlerDispatch {
   // Mobile hosts (Android/iOS/OpenHarmony) mark the process as able to receive URLs.
   static void MarkHostAttached();
   static bool IsHostAttached();
+
+  // Priority inbound URL interceptor (used by WebAuthSession so OAuth callback
+  // redirects are consumed before polluting ProtocolHandler listeners or initial URL).
+  using UrlInterceptor = std::function<bool(const std::string& url, bool is_launch)>;
+  static uint64_t AddUrlInterceptor(UrlInterceptor interceptor);
+  static void RemoveUrlInterceptor(uint64_t token);
 };
 
 }  // namespace nativeapi::detail

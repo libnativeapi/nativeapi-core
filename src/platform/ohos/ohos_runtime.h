@@ -33,8 +33,15 @@ bool RunSync(std::function<void()> work);
 using WantHandler = std::function<bool(napi_env env, napi_value want, bool is_launch)>;
 void AddWantHandler(WantHandler handler);
 uint64_t RegisterWantHandler(WantHandler handler);
+uint64_t PrependWantHandler(WantHandler handler);
 void UnregisterWantHandler(uint64_t token);
 bool HandleAbilityWant(napi_env env, napi_value want, bool is_launch);
+
+// UIAbility lifecycle broadcast observers (0=Create, 1=Foreground, 2=Background, 3=Destroy).
+using AbilityLifecycleObserver = std::function<void(int32_t event)>;
+uint64_t AddAbilityLifecycleObserver(AbilityLifecycleObserver observer);
+void RemoveAbilityLifecycleObserver(uint64_t token);
+void NotifyAbilityLifecycleObserver(int32_t event);
 
 // UIAbility.onConfigurationUpdate(newConfig) observer chain (color mode,
 // language, font scale, etc.). Runs on the UI thread.
