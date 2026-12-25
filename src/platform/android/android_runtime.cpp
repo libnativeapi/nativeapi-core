@@ -285,7 +285,10 @@ void CacheHostClass(JNIEnv* env, jclass host_class) {
   }
 }
 
-jclass AcquireHostClass(JNIEnv* env) {
+jclass AcquireHostClassInternal(JNIEnv* env) {
+  if (!env)
+    return nullptr;
+  jobject app_ctx = nullptr;
   {
     std::lock_guard<std::mutex> lock(init_mutex);
     if (g_host_class) {
@@ -294,13 +297,47 @@ jclass AcquireHostClass(JNIEnv* env) {
         return local;
       }
     }
+    app_ctx = g_application_context;
   }
   jclass found = env->FindClass("dev/nativeapi/NativeApiHost");
-  if (ClearException(env) || !found) {
-    return nullptr;
+  if (!ClearException(env) && found) {
+    CacheHostClass(env, found);
+    return found;
   }
-  CacheHostClass(env, found);
-  return found;
+  // On non-Java worker threads FindClass uses the boot ClassLoader; fall back
+  // to the ApplicationContext's ClassLoader when available.
+  if (app_ctx) {
+    jclass ctx_cls = env->GetObjectClass(app_ctx);
+    jmethodID get_cl =
+        ctx_cls ? env->GetMethodID(ctx_cls, "getClassLoader", "()Ljava/lang/ClassLoader;")
+                : nullptr;
+    jobject cl = (!ClearException(env) && get_cl) ? env->CallObjectMethod(app_ctx, get_cl)
+                                                  : nullptr;
+    if (ctx_cls)
+      env->DeleteLocalRef(ctx_cls);
+    if (!ClearException(env) && cl) {
+      jclass cl_cls = env->GetObjectClass(cl);
+      jmethodID load_cls =
+          cl_cls ? env->GetMethodID(cl_cls, "loadClass",
+                                    "(Ljava/lang/String;)Ljava/lang/Class;")
+                 : nullptr;
+      jstring name = (!ClearException(env) && load_cls)
+                         ? env->NewStringUTF("dev.nativeapi.NativeApiHost")
+                         : nullptr;
+      jclass loaded = name ? static_cast<jclass>(env->CallObjectMethod(cl, load_cls, name))
+                           : nullptr;
+      if (name)
+        env->DeleteLocalRef(name);
+      if (cl_cls)
+        env->DeleteLocalRef(cl_cls);
+      env->DeleteLocalRef(cl);
+      if (!ClearException(env) && loaded) {
+        CacheHostClass(env, loaded);
+        return loaded;
+      }
+    }
+  }
+  return nullptr;
 }
 
 bool IsValidLifecycleEvent(jint event) {
@@ -309,6 +346,10 @@ bool IsValidLifecycleEvent(jint event) {
 }
 
 }  // namespace
+
+jclass AcquireHostClass(JNIEnv* env) {
+  return AcquireHostClassInternal(env);
+}
 
 void SetJavaVM(JavaVM* vm) {
   if (!vm)
