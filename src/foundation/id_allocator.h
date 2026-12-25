@@ -102,6 +102,7 @@ class AudioCapturer;
 class RunningApplication;
 class ClipboardScope;
 class Separator;
+class AudioPlayer;
 namespace capi { class EventDelivery; }
 
 // ---------------------------------------------------------------------------
@@ -303,6 +304,11 @@ template <>
 struct IdTypeTag<Separator> {
   static constexpr uint32_t value = 44;
   using Base = View;
+};
+// Reserved Wave 2/3 slots 45..51 belong to sibling modules in epic #144.
+template <>
+struct IdTypeTag<AudioPlayer> {
+  static constexpr uint32_t value = 52;
 };
 
 /**
