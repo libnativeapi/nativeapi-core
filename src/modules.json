@@ -5,7 +5,7 @@
   "winui3_replaced_sources": ["platform/windows/message_dialog_windows.cpp"],
   "platform_links": {
     "android": {"libs": ["log", "android"]},
-    "ios": {"frameworks": ["UIKit", "Foundation", "CoreGraphics"]},
+    "ios": {"frameworks": ["UIKit", "Foundation", "CoreGraphics", "UserNotifications"]},
     "linux": {"libs": ["pthread", "dl", "m"]},
     "macos": {
       "frameworks": ["Cocoa", "CoreServices", "QuartzCore", "Carbon", "IOKit", "CoreGraphics", "ApplicationServices", "AVFoundation", "CoreMedia", "CoreVideo", "VideoToolbox"],
@@ -211,6 +211,7 @@
       "notification_manager": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "ohos_arkui": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "ohos_file_uri": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
+      "permission_manager": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "placement": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "positioning_strategy": ["color", "event_request", "geometry", "ohos_arkui", "placement", "view", "view_controls", "view_controls_ext", "view_layout", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape", "window_taskbar"],
       "preferences": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
