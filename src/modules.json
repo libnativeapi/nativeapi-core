@@ -213,6 +213,7 @@
       "ohos_file_uri": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "placement": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "positioning_strategy": ["color", "event_request", "geometry", "ohos_arkui", "placement", "view", "view_controls", "view_controls_ext", "view_layout", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape", "window_taskbar"],
+      "power_monitor": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "preferences": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "protocol_handler": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "screen_capture": ["capture_source", "positioning_strategy", "screen_capture_common", "screen_capturer", "screen_recorder", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
