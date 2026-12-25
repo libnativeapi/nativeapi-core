@@ -1,6 +1,7 @@
 #pragma once
 // Internal checked helpers for public ArkTS APIs. No values may escape their UI scope.
 #include <napi/native_api.h>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -60,5 +61,82 @@ inline napi_value Number(napi_env env, double number) {
   napi_value value = nullptr;
   napi_create_double(env, number, &value);
   return value;
+}
+inline napi_value CreateString(napi_env env, const std::string& text) {
+  napi_value value = nullptr;
+  if (napi_create_string_utf8(env, text.data(), text.size(), &value) != napi_ok) {
+    ClearException(env);
+    return nullptr;
+  }
+  return value;
+}
+inline bool Int32Property(napi_env env, napi_value object, const char* name, int32_t& out) {
+  napi_value value = nullptr;
+  if (!Property(env, object, name, value) || !value ||
+      napi_get_value_int32(env, value, &out) != napi_ok) {
+    ClearException(env);
+    return false;
+  }
+  return true;
+}
+inline bool DoubleProperty(napi_env env, napi_value object, const char* name, double& out) {
+  napi_value value = nullptr;
+  if (!Property(env, object, name, value) || !value ||
+      napi_get_value_double(env, value, &out) != napi_ok) {
+    ClearException(env);
+    return false;
+  }
+  return true;
+}
+inline bool BoolProperty(napi_env env, napi_value object, const char* name, bool& out) {
+  napi_value value = nullptr;
+  if (!Property(env, object, name, value) || !value ||
+      napi_get_value_bool(env, value, &out) != napi_ok) {
+    ClearException(env);
+    return false;
+  }
+  return true;
+}
+inline bool IsPromise(napi_env env, napi_value value) {
+  bool is_promise = false;
+  if (!env || !value || napi_is_promise(env, value, &is_promise) != napi_ok) {
+    if (env)
+      ClearException(env);
+    return false;
+  }
+  return is_promise;
+}
+inline bool ErrorCode(napi_env env, napi_value error, int32_t& out) {
+  if (!env || !error)
+    return false;
+  napi_valuetype type = napi_undefined;
+  if (napi_typeof(env, error, &type) != napi_ok) {
+    ClearException(env);
+    return false;
+  }
+  if (type == napi_number) {
+    if (napi_get_value_int32(env, error, &out) != napi_ok) {
+      ClearException(env);
+      return false;
+    }
+    return true;
+  }
+  if (type == napi_object)
+    return Int32Property(env, error, "code", out);
+  return false;
+}
+inline std::string ErrorMessage(napi_env env, napi_value error) {
+  if (!env || !error)
+    return {};
+  napi_valuetype type = napi_undefined;
+  if (napi_typeof(env, error, &type) != napi_ok) {
+    ClearException(env);
+    return {};
+  }
+  if (type == napi_string)
+    return String(env, error);
+  if (type == napi_object)
+    return StringProperty(env, error, "message");
+  return {};
 }
 }  // namespace nativeapi::ohos::js
