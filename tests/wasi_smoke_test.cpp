@@ -57,6 +57,17 @@ int main() {
   });
   ok &= check(url_async_called,
               "Unsupported UrlOpener::OpenAsync must complete with kUnsupportedPlatform");
+  ok &= check(!WebAuthSession::IsSupported() && !WebAuthSession::IsEphemeralSupported(),
+              "WASI WebAuthSession must report unsupported");
+  {
+    WebAuthSession auth("https://example.com/oauth", "myapp");
+    bool auth_called = false;
+    const bool started = auth.Start([&](const WebAuthResult& r) {
+      auth_called = (r.status == WebAuthStatus::BrowserUnavailable);
+    });
+    ok &= check(!started && auth_called && !auth.IsActive(),
+                "Unsupported WebAuthSession::Start must report BrowserUnavailable");
+  }
   ok &= check(!IsMainThreadDispatchSupported() && !RunMainThreadLoopFor(1),
               "No native event loop should be advertised");
   bool dispatched = false;

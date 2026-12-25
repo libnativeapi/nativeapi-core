@@ -551,6 +551,7 @@ bool HandleApplicationLifecycle(napi_env env, napi_value context, AbilityLifecyc
         state->observed_brightness = Brightness::Light;
     }
     NotifyLifecycle(state, event);
+    NotifyAbilityLifecycleObserver(static_cast<int32_t>(event));
     return true;
   }
   if (!same || !state->alive)
@@ -558,13 +559,17 @@ bool HandleApplicationLifecycle(napi_env env, napi_value context, AbilityLifecyc
   const bool visible_before = Visible(state);
   switch (event) {
     case AbilityLifecycle::Foreground:
-      if (state->foreground)
+      if (state->foreground) {
+        NotifyAbilityLifecycleObserver(static_cast<int32_t>(event));
         return true;
+      }
       state->foreground = true;
       break;
     case AbilityLifecycle::Background:
-      if (!state->foreground)
+      if (!state->foreground) {
+        NotifyAbilityLifecycleObserver(static_cast<int32_t>(event));
         return true;
+      }
       state->foreground = false;
       break;
     case AbilityLifecycle::Destroy:
@@ -580,13 +585,17 @@ bool HandleApplicationLifecycle(napi_env env, napi_value context, AbilityLifecyc
     state->context = nullptr;
     DetachContext(env, context);
     NotifyLifecycle(state, event);
+    NotifyAbilityLifecycleObserver(static_cast<int32_t>(event));
     napi_delete_reference(env, reference);
     if (state->generation == generation) {
       state->terminating = false;
       state->quit.reset();
     }
-  } else if (visible_before != Visible(state)) {
-    NotifyLifecycle(state, event);
+  } else {
+    if (visible_before != Visible(state)) {
+      NotifyLifecycle(state, event);
+    }
+    NotifyAbilityLifecycleObserver(static_cast<int32_t>(event));
   }
   return true;
 }

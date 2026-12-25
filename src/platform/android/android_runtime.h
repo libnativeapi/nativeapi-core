@@ -72,6 +72,7 @@ using ConfigurationChangedHandler = std::function<void(JNIEnv* env, jobject new_
 
 void AddNewIntentHandler(NewIntentHandler handler);
 uint64_t RegisterNewIntentHandler(NewIntentHandler handler);
+uint64_t PrependNewIntentHandler(NewIntentHandler handler);
 void RemoveNewIntentHandler(uint64_t token);
 
 uint64_t AddActivityLifecycleHandler(ActivityLifecycleHandler handler);
