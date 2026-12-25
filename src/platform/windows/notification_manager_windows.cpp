@@ -15,6 +15,10 @@
 #include <winrt/Windows.Data.Xml.Dom.h>
 #include <winrt/Windows.UI.Notifications.h>
 // clang-format on
+#include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 
@@ -127,16 +131,48 @@ Toast::ToastNotification MakeToast(const std::string& tag,
   toast.Group(L"nativeapi");
   return toast;
 }
+
+void DispatchPermissionResult(std::function<void(const NotificationPermissionResult&)> callback,
+                              NotificationPermissionStatus status) {
+  if (!callback)
+    return;
+  NotificationPermissionResult result{status};
+  if (!RunOnMainThread([callback, result] { callback(result); }))
+    callback(result);
+}
+
+void DispatchBoolResult(std::function<void(bool)> callback, bool ok) {
+  if (!callback)
+    return;
+  if (!RunOnMainThread([callback, ok] { callback(ok); }))
+    callback(ok);
+}
+
+struct ScheduledContext {
+  std::shared_ptr<std::atomic<bool>> cancelled;
+  NotificationManager* owner = nullptr;
+  uint64_t generation = 0;
+  NotificationRequest request;
+};
 }  // namespace
+
 class NotificationManager::Impl {
  public:
   struct Entry {
     uint64_t generation;
     Toast::ToastNotification toast;
+    std::string payload;
+  };
+  struct PendingTimer {
+    uint64_t generation = 0;
+    HANDLE handle = nullptr;
+    std::shared_ptr<std::atomic<bool>> cancelled;
   };
   DWORD apartment = 0;
   uint64_t generation = 0;
   std::unordered_map<std::string, Entry> active;
+  std::unordered_map<std::string, PendingTimer> timers;
+  std::unordered_map<std::string, NotificationChannel> channels;
   Toast::ToastNotifier notifier{nullptr};
   std::string app;
   std::string error;
@@ -144,6 +180,7 @@ class NotificationManager::Impl {
   struct CallbackState {
     std::mutex mutex;
     NotificationManager* owner = nullptr;
+    std::unordered_map<std::string, std::string> payloads;
   };
   std::shared_ptr<CallbackState> state = std::make_shared<CallbackState>();
   winrt::Microsoft::Windows::AppNotifications::AppNotificationManager manager{nullptr};
@@ -151,7 +188,166 @@ class NotificationManager::Impl {
   bool registered = false;
   DWORD thread = 0;
 #endif
+
+  void CancelTimer(const std::string& tag) {
+    auto it = timers.find(tag);
+    if (it == timers.end())
+      return;
+    if (it->second.cancelled)
+      it->second.cancelled->store(true, std::memory_order_release);
+    if (it->second.handle)
+      DeleteTimerQueueTimer(nullptr, it->second.handle, nullptr);
+    timers.erase(it);
+  }
+
+  void CancelAllTimers() {
+    for (auto& entry : timers) {
+      if (entry.second.cancelled)
+        entry.second.cancelled->store(true, std::memory_order_release);
+      if (entry.second.handle)
+        DeleteTimerQueueTimer(nullptr, entry.second.handle, nullptr);
+    }
+    timers.clear();
+  }
+
+  bool ShowRequestNow(NotificationManager* owner, const NotificationRequest& request) {
+    if (notifier) {
+      if (!detail::ValidateNotificationRequest(request, 5, error))
+        return false;
+      try {
+        bool silent = request.is_silent;
+        if (!request.channel_id.empty()) {
+          auto ch = channels.find(request.channel_id);
+          if (ch != channels.end() && !ch->second.enable_sound)
+            silent = true;
+        }
+        auto toast = MakeToast(request.tag, request.title, request.subtitle, request.body, silent,
+                               request.actions);
+        auto current_generation = ++generation;
+        const std::string tag = request.tag;
+        const std::string payload = request.payload;
+        auto finish =
+            owner->CreateGuardedCallback(std::function<void(std::unique_ptr<NotificationEvent>)>(
+                [owner, tag, current_generation](auto event) {
+                  auto it = owner->pimpl_->active.find(tag);
+                  if (it == owner->pimpl_->active.end() ||
+                      it->second.generation != current_generation)
+                    return;
+                  auto* closed = dynamic_cast<NotificationClosedEvent*>(event.get());
+                  if (!closed || closed->GetReason() != NotificationCloseReason::TimedOut)
+                    owner->pimpl_->active.erase(it);
+                  owner->EmitAsync(std::move(event));
+                }));
+        toast.Activated(
+            [finish, tag, payload](auto&&, const winrt::Windows::Foundation::IInspectable& args) {
+              auto activation = args.try_as<Toast::ToastActivatedEventArgs>();
+              auto value = activation ? activation.Arguments() : winrt::hstring{};
+              int index = value.empty() ? -1 : _wtoi(value.c_str());
+              RunOnMainThread([finish, tag, index, payload] {
+                finish(detail::MakeActivatedEvent(tag, index, payload));
+              });
+            });
+        toast.Dismissed([finish, tag](auto&&, const Toast::ToastDismissedEventArgs& args) {
+          auto reason = args.Reason();
+          RunOnMainThread([finish, tag, reason] {
+            finish(std::make_unique<NotificationClosedEvent>(
+                tag, reason == Toast::ToastDismissalReason::TimedOut
+                         ? NotificationCloseReason::TimedOut
+                     : reason == Toast::ToastDismissalReason::UserCanceled
+                         ? NotificationCloseReason::UserCanceled
+                         : NotificationCloseReason::Unknown));
+          });
+        });
+        toast.Failed([finish, tag](auto&&, const Toast::ToastFailedEventArgs& args) {
+          auto failure = winrt::to_string(winrt::hresult_error(args.ErrorCode()).message());
+          RunOnMainThread([finish, tag, failure] {
+            finish(std::make_unique<NotificationFailedEvent>(tag, failure));
+          });
+        });
+        notifier.Show(toast);
+        active.insert_or_assign(tag, Entry{current_generation, toast, payload});
+        error.clear();
+        owner->EmitAsync<NotificationShownEvent>(tag);
+        return true;
+      } catch (const winrt::hresult_error& e) {
+        error = winrt::to_string(e.message());
+        return false;
+      }
+    }
+#ifdef NATIVEAPI_ENABLE_WINUI3
+    if (registered && thread == GetCurrentThreadId()) {
+      if (!detail::ValidateNotificationRequest(request, 5, error))
+        return false;
+      try {
+        namespace B = winrt::Microsoft::Windows::AppNotifications::Builder;
+        B::AppNotificationBuilder builder;
+        if (!request.title.empty())
+          builder.AddText(winrt::to_hstring(request.title));
+        if (!request.subtitle.empty())
+          builder.AddText(winrt::to_hstring(request.subtitle));
+        if (!request.body.empty())
+          builder.AddText(winrt::to_hstring(request.body));
+        builder.AddArgument(L"tag", winrt::to_hstring(request.tag));
+        builder.AddArgument(L"action", L"open");
+        for (size_t i = 0; i < request.actions.size(); ++i) {
+          B::AppNotificationButton button(winrt::to_hstring(request.actions[i]));
+          button.AddArgument(L"tag", winrt::to_hstring(request.tag));
+          button.AddArgument(L"action", L"button");
+          if (i > 0)
+            button.AddArgument(L"index", winrt::to_hstring(std::to_string(i)));
+          builder.AddButton(button);
+        }
+        auto notification = builder.BuildNotification();
+        notification.Tag(ToastTag(request.tag));
+        notification.Group(L"nativeapi");
+        {
+          std::lock_guard<std::mutex> lock(state->mutex);
+          state->payloads[request.tag] = request.payload;
+        }
+        manager.Show(notification);
+        if (!notification.Id()) {
+          error = "Windows did not assign a notification ID";
+          NATIVEAPI_LOG_WARN("NotificationManager", "PostAsync failed: " << error);
+          return false;
+        }
+        error.clear();
+        owner->EmitAsync<NotificationShownEvent>(request.tag);
+        return true;
+      } catch (const winrt::hresult_error& e) {
+        error = winrt::to_string(e.message());
+        NATIVEAPI_LOG_ERROR("NotificationManager", "PostAsync failed: " << error);
+        return false;
+      }
+    }
+#endif
+    error = "Call Initialize or InitializeForApp first";
+    return false;
+  }
+
+  static VOID CALLBACK OnScheduledTimer(PVOID parameter, BOOLEAN) {
+    std::unique_ptr<ScheduledContext> ctx(static_cast<ScheduledContext*>(parameter));
+    if (!ctx || !ctx->cancelled || ctx->cancelled->load(std::memory_order_acquire))
+      return;
+    auto shared_ctx = std::shared_ptr<ScheduledContext>(std::move(ctx));
+    RunOnMainThread([shared_ctx] {
+      if (shared_ctx->cancelled->load(std::memory_order_acquire))
+        return;
+      auto* owner = shared_ctx->owner;
+      auto& timers = owner->pimpl_->timers;
+      auto it = timers.find(shared_ctx->request.tag);
+      if (it == timers.end() || it->second.generation != shared_ctx->generation)
+        return;
+      if (it->second.handle)
+        DeleteTimerQueueTimer(nullptr, it->second.handle, nullptr);
+      timers.erase(it);
+      if (!owner->pimpl_->ShowRequestNow(owner, shared_ctx->request)) {
+        owner->EmitAsync<NotificationFailedEvent>(shared_ctx->request.tag,
+                                                  owner->pimpl_->error);
+      }
+    });
+  }
 };
+
 NotificationManager::NotificationManager() : pimpl_(std::make_unique<Impl>()) {}
 NotificationManager& NotificationManager::GetInstance() {
   static NotificationManager instance;
@@ -199,55 +395,15 @@ bool NotificationManager::ShowLocal(const std::string& tag,
     pimpl_->error = "Call InitializeForApp and provide a tag and up to five actions";
     return false;
   }
-  try {
-    auto toast = MakeToast(tag, title, subtitle, message, is_silent, actions);
-    // Windows calls handlers on arbitrary threads. Check the generation back
-    // on the UI thread so a late dismissal cannot close a replacement toast.
-    auto generation = ++pimpl_->generation;
-    auto finish = CreateGuardedCallback(std::function<void(std::unique_ptr<NotificationEvent>)>(
-        [this, tag, generation](auto event) {
-          auto it = pimpl_->active.find(tag);
-          if (it == pimpl_->active.end() || it->second.generation != generation)
-            return;
-          auto* closed = dynamic_cast<NotificationClosedEvent*>(event.get());
-          // A timed-out banner can still be activated from the action center.
-          if (!closed || closed->GetReason() != NotificationCloseReason::TimedOut)
-            pimpl_->active.erase(it);
-          EmitAsync(std::move(event));
-        }));
-    toast.Activated([finish, tag](auto&&, const winrt::Windows::Foundation::IInspectable& args) {
-      auto activation = args.try_as<Toast::ToastActivatedEventArgs>();
-      auto value = activation ? activation.Arguments() : winrt::hstring{};
-      int index = value.empty() ? -1 : _wtoi(value.c_str());
-      RunOnMainThread([finish, tag, index] {
-        finish(
-            std::make_unique<NotificationActivatedEvent>(detail::NotificationArgument(tag, index)));
-      });
-    });
-    toast.Dismissed([finish, tag](auto&&, const Toast::ToastDismissedEventArgs& args) {
-      auto reason = args.Reason();
-      RunOnMainThread([finish, tag, reason] {
-        finish(std::make_unique<NotificationClosedEvent>(
-            tag, reason == Toast::ToastDismissalReason::TimedOut ? NotificationCloseReason::TimedOut
-                 : reason == Toast::ToastDismissalReason::UserCanceled
-                     ? NotificationCloseReason::UserCanceled
-                     : NotificationCloseReason::Unknown));
-      });
-    });
-    toast.Failed([finish, tag](auto&&, const Toast::ToastFailedEventArgs& args) {
-      auto error = winrt::to_string(winrt::hresult_error(args.ErrorCode()).message());
-      RunOnMainThread(
-          [finish, tag, error] { finish(std::make_unique<NotificationFailedEvent>(tag, error)); });
-    });
-    pimpl_->notifier.Show(toast);
-    pimpl_->active.insert_or_assign(tag, Impl::Entry{generation, toast});
-    pimpl_->error.clear();
-    EmitAsync<NotificationShownEvent>(tag);
-    return true;
-  } catch (const winrt::hresult_error& e) {
-    pimpl_->error = winrt::to_string(e.message());
-    return false;
-  }
+  pimpl_->CancelTimer(tag);
+  NotificationRequest request;
+  request.tag = tag;
+  request.title = title;
+  request.subtitle = subtitle;
+  request.body = message;
+  request.is_silent = is_silent;
+  request.actions = actions;
+  return pimpl_->ShowRequestNow(this, request);
 }
 bool NotificationManager::Initialize() {
   if (pimpl_->notifier)
@@ -268,8 +424,16 @@ bool NotificationManager::Initialize() {
     pimpl_->token =
         pimpl_->manager.NotificationInvoked([state = pimpl_->state](auto&&, auto&& args) {
           std::lock_guard<std::mutex> lock(state->mutex);
-          if (state->owner)
-            state->owner->EmitAsync<NotificationActivatedEvent>(winrt::to_string(args.Argument()));
+          if (!state->owner)
+            return;
+          const std::string argument = winrt::to_string(args.Argument());
+          NotificationActivatedEvent parsed(argument);
+          std::string payload;
+          auto it = state->payloads.find(parsed.GetTag());
+          if (it != state->payloads.end())
+            payload = it->second;
+          state->owner->EmitAsync<NotificationActivatedEvent>(
+              argument, parsed.GetTag(), parsed.GetActionIndex(), payload);
         });
     pimpl_->manager.Register();
     pimpl_->registered = true;
@@ -293,6 +457,7 @@ bool NotificationManager::Initialize() {
 #endif
 }
 void NotificationManager::Shutdown() {
+  pimpl_->CancelAllTimers();
   pimpl_->active.clear();
   pimpl_->notifier = nullptr;
   if (pimpl_->apartment == GetCurrentThreadId()) {
@@ -303,6 +468,7 @@ void NotificationManager::Shutdown() {
   {
     std::lock_guard<std::mutex> lock(pimpl_->state->mutex);
     pimpl_->state->owner = nullptr;
+    pimpl_->state->payloads.clear();
   }
   try {
     if (pimpl_->manager) {
@@ -319,6 +485,81 @@ void NotificationManager::Shutdown() {
   pimpl_->token = {};
   pimpl_->registered = false;
 #endif
+}
+void NotificationManager::GetPermissionStatusAsync(
+    std::function<void(const NotificationPermissionResult&)> callback) const {
+  if (!callback)
+    return;
+  NotificationPermissionStatus status = NotificationPermissionStatus::Granted;
+  try {
+    if (pimpl_->notifier) {
+      status = pimpl_->notifier.Setting() == Toast::NotificationSetting::Enabled
+                   ? NotificationPermissionStatus::Granted
+                   : NotificationPermissionStatus::Denied;
+    }
+#ifdef NATIVEAPI_ENABLE_WINUI3
+    else if (pimpl_->manager) {
+      status = pimpl_->manager.Setting() ==
+                       winrt::Microsoft::Windows::AppNotifications::AppNotificationSetting::Enabled
+                   ? NotificationPermissionStatus::Granted
+                   : NotificationPermissionStatus::Denied;
+    }
+#endif
+  } catch (const winrt::hresult_error&) {
+    status = NotificationPermissionStatus::Granted;
+  }
+  DispatchPermissionResult(std::move(callback), status);
+}
+void NotificationManager::RequestPermissionAsync(
+    const NotificationPermissionOptions&,
+    std::function<void(const NotificationPermissionResult&)> callback) {
+  GetPermissionStatusAsync(std::move(callback));
+}
+bool NotificationManager::RegisterChannel(const NotificationChannel& channel) {
+  if (!detail::ValidateNotificationChannel(channel, pimpl_->error))
+    return false;
+  pimpl_->channels[channel.id] = channel;
+  pimpl_->error.clear();
+  return true;
+}
+void NotificationManager::PostAsync(const NotificationRequest& request,
+                                    std::function<void(bool)> callback) {
+  if (!detail::ValidateNotificationRequest(request, 5, pimpl_->error)) {
+    DispatchBoolResult(std::move(callback), false);
+    return;
+  }
+  pimpl_->CancelTimer(request.tag);
+  if (request.delay_ms == 0) {
+    const bool ok = pimpl_->ShowRequestNow(this, request);
+    DispatchBoolResult(std::move(callback), ok);
+    return;
+  }
+  bool ready = static_cast<bool>(pimpl_->notifier);
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  ready = ready || (pimpl_->registered && pimpl_->thread == GetCurrentThreadId());
+#endif
+  if (!ready) {
+    pimpl_->error = "Call Initialize or InitializeForApp first";
+    DispatchBoolResult(std::move(callback), false);
+    return;
+  }
+  auto cancelled = std::make_shared<std::atomic<bool>>(false);
+  const uint64_t timer_generation = ++pimpl_->generation;
+  auto* ctx = new ScheduledContext{cancelled, this, timer_generation, request};
+  HANDLE timer = nullptr;
+  const DWORD due = request.delay_ms > 0x7FFFFFFFLL
+                        ? static_cast<DWORD>(0x7FFFFFFFU)
+                        : static_cast<DWORD>(request.delay_ms);
+  if (!CreateTimerQueueTimer(&timer, nullptr, Impl::OnScheduledTimer, ctx, due, 0,
+                             WT_EXECUTEDEFAULT | WT_EXECUTEONLYONCE)) {
+    delete ctx;
+    pimpl_->error = "Failed to schedule delayed notification timer";
+    DispatchBoolResult(std::move(callback), false);
+    return;
+  }
+  pimpl_->timers.insert_or_assign(request.tag, Impl::PendingTimer{timer_generation, timer, cancelled});
+  pimpl_->error.clear();
+  DispatchBoolResult(std::move(callback), true);
 }
 bool NotificationManager::Show(const std::string& title,
                                const std::string& message,
@@ -372,6 +613,7 @@ bool NotificationManager::Show(const std::string& title,
   return false;
 }
 bool NotificationManager::Remove(const std::string& tag) {
+  pimpl_->CancelTimer(tag);
   if (pimpl_->notifier) {
     try {
       auto it = pimpl_->active.find(tag);
@@ -393,6 +635,10 @@ bool NotificationManager::Remove(const std::string& tag) {
     return false;
   }
   try {
+    {
+      std::lock_guard<std::mutex> lock(pimpl_->state->mutex);
+      pimpl_->state->payloads.erase(tag);
+    }
     auto operation = pimpl_->manager.RemoveByTagAndGroupAsync(winrt::to_hstring(tag), L"nativeapi");
     WaitForWinRT(operation);
     operation.GetResults();
@@ -406,6 +652,47 @@ bool NotificationManager::Remove(const std::string& tag) {
   pimpl_->error = "Initialize notifications first";
 #endif
   return false;
+}
+bool NotificationManager::RemoveAll() {
+  pimpl_->CancelAllTimers();
+  if (pimpl_->notifier) {
+    try {
+      for (const auto& entry : pimpl_->active) {
+        pimpl_->notifier.Hide(entry.second.toast);
+        EmitAsync<NotificationClosedEvent>(entry.first, NotificationCloseReason::Unknown);
+      }
+      pimpl_->active.clear();
+      pimpl_->error.clear();
+      return true;
+    } catch (const winrt::hresult_error& e) {
+      pimpl_->error = winrt::to_string(e.message());
+      return false;
+    }
+  }
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  if (!pimpl_->registered || pimpl_->thread != GetCurrentThreadId()) {
+    pimpl_->error = "Initialize notifications on the calling UI thread first";
+    return false;
+  }
+  try {
+    {
+      std::lock_guard<std::mutex> lock(pimpl_->state->mutex);
+      pimpl_->state->payloads.clear();
+    }
+    auto operation = pimpl_->manager.RemoveAllAsync();
+    WaitForWinRT(operation);
+    operation.GetResults();
+    pimpl_->error.clear();
+    return true;
+  } catch (const winrt::hresult_error& e) {
+    pimpl_->error = winrt::to_string(e.message());
+    NATIVEAPI_LOG_WARN("NotificationManager", "RemoveAll failed: " << pimpl_->error);
+    return false;
+  }
+#else
+  pimpl_->error = "Initialize notifications first";
+  return false;
+#endif
 }
 std::string NotificationManager::GetLastError() const {
   return pimpl_->error;
