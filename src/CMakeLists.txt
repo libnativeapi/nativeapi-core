@@ -6,6 +6,15 @@ cmake_minimum_required(VERSION 3.10)
 project(nativeapi VERSION 0.0.1 LANGUAGES CXX)
 
 option(NATIVEAPI_ENABLE_WINUI3 "Use WinUI 3 for Windows UI components (MSVC only)" OFF)
+option(NATIVEAPI_APPLE_PERMISSION_CAMERA "Include Apple AVFoundation camera permission support" ON)
+option(NATIVEAPI_APPLE_PERMISSION_MICROPHONE "Include Apple AVFoundation microphone permission support" ON)
+option(NATIVEAPI_APPLE_PERMISSION_PHOTOS "Include Apple Photos permission support" ON)
+option(NATIVEAPI_APPLE_PERMISSION_LOCATION "Include Apple CoreLocation permission support" ON)
+option(NATIVEAPI_APPLE_PERMISSION_BLUETOOTH "Include Apple CoreBluetooth permission support" ON)
+option(NATIVEAPI_APPLE_PERMISSION_CONTACTS "Include Apple Contacts permission support" ON)
+option(NATIVEAPI_APPLE_PERMISSION_CALENDAR "Include Apple EventKit calendar permission support" ON)
+option(NATIVEAPI_APPLE_PERMISSION_REMINDERS "Include Apple EventKit reminders permission support" ON)
+option(NATIVEAPI_APPLE_PERMISSION_SENSORS "Include Apple CoreMotion sensors permission support (iOS)" ON)
 set(NATIVEAPI_LINUX_BACKEND "GTK4" CACHE STRING "Linux GTK backend (GTK4 or GTK3)")
 set_property(CACHE NATIVEAPI_LINUX_BACKEND PROPERTY STRINGS GTK4 GTK3)
 set(NATIVEAPI_INCLUDE_MODULES "" CACHE STRING "Comma/semicolon-separated module stems to include (with automatic dependency resolution)")
@@ -129,6 +138,38 @@ if(ANDROID)
     set_target_properties(nativeapi PROPERTIES POSITION_INDEPENDENT_CODE ON)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework UserNotifications" "-weak_framework UniformTypeIdentifiers")
+    target_compile_definitions(nativeapi PRIVATE
+      NATIVEAPI_APPLE_PERMISSION_CAMERA=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_CAMERA}>
+      NATIVEAPI_APPLE_PERMISSION_MICROPHONE=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_MICROPHONE}>
+      NATIVEAPI_APPLE_PERMISSION_PHOTOS=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_PHOTOS}>
+      NATIVEAPI_APPLE_PERMISSION_LOCATION=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_LOCATION}>
+      NATIVEAPI_APPLE_PERMISSION_BLUETOOTH=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_BLUETOOTH}>
+      NATIVEAPI_APPLE_PERMISSION_CONTACTS=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_CONTACTS}>
+      NATIVEAPI_APPLE_PERMISSION_CALENDAR=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_CALENDAR}>
+      NATIVEAPI_APPLE_PERMISSION_REMINDERS=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_REMINDERS}>
+      NATIVEAPI_APPLE_PERMISSION_SENSORS=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_SENSORS}>
+    )
+    if(NATIVEAPI_APPLE_PERMISSION_CAMERA OR NATIVEAPI_APPLE_PERMISSION_MICROPHONE)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework AVFoundation")
+    endif()
+    if(NATIVEAPI_APPLE_PERMISSION_PHOTOS)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework Photos")
+    endif()
+    if(NATIVEAPI_APPLE_PERMISSION_LOCATION)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework CoreLocation")
+    endif()
+    if(NATIVEAPI_APPLE_PERMISSION_BLUETOOTH)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework CoreBluetooth")
+    endif()
+    if(NATIVEAPI_APPLE_PERMISSION_CONTACTS)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework Contacts")
+    endif()
+    if(NATIVEAPI_APPLE_PERMISSION_CALENDAR OR NATIVEAPI_APPLE_PERMISSION_REMINDERS)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework EventKit")
+    endif()
+    if(NATIVEAPI_APPLE_PERMISSION_SENSORS)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework CoreMotion")
+    endif()
     target_compile_options(nativeapi PRIVATE "-x" "objective-c++")
 elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(nativeapi PUBLIC PkgConfig::GTK PkgConfig::X11 PkgConfig::XI pthread)
@@ -141,6 +182,32 @@ elseif(APPLE)
     target_link_libraries(nativeapi PUBLIC "-framework IOKit")
     target_link_libraries(nativeapi PUBLIC "-weak_framework ServiceManagement"
       "-weak_framework UniformTypeIdentifiers")
+    target_compile_definitions(nativeapi PRIVATE
+      NATIVEAPI_APPLE_PERMISSION_CAMERA=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_CAMERA}>
+      NATIVEAPI_APPLE_PERMISSION_MICROPHONE=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_MICROPHONE}>
+      NATIVEAPI_APPLE_PERMISSION_PHOTOS=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_PHOTOS}>
+      NATIVEAPI_APPLE_PERMISSION_LOCATION=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_LOCATION}>
+      NATIVEAPI_APPLE_PERMISSION_BLUETOOTH=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_BLUETOOTH}>
+      NATIVEAPI_APPLE_PERMISSION_CONTACTS=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_CONTACTS}>
+      NATIVEAPI_APPLE_PERMISSION_CALENDAR=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_CALENDAR}>
+      NATIVEAPI_APPLE_PERMISSION_REMINDERS=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_REMINDERS}>
+      NATIVEAPI_APPLE_PERMISSION_SENSORS=0
+    )
+    if(NATIVEAPI_APPLE_PERMISSION_PHOTOS)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework Photos")
+    endif()
+    if(NATIVEAPI_APPLE_PERMISSION_LOCATION)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework CoreLocation")
+    endif()
+    if(NATIVEAPI_APPLE_PERMISSION_BLUETOOTH)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework CoreBluetooth")
+    endif()
+    if(NATIVEAPI_APPLE_PERMISSION_CONTACTS)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework Contacts")
+    endif()
+    if(NATIVEAPI_APPLE_PERMISSION_CALENDAR OR NATIVEAPI_APPLE_PERMISSION_REMINDERS)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework EventKit")
+    endif()
     target_compile_options(nativeapi PRIVATE "-x" "objective-c++")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     # Full Preferences enumeration/flush requires API 23; display queries use
