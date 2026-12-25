@@ -435,6 +435,11 @@ add_executable(ios_runtime_test ios_runtime_test.cpp)
 target_link_libraries(ios_runtime_test PRIVATE nativeapi Threads::Threads)
 add_test(NAME ios_runtime_test COMMAND ios_runtime_test)
 
+add_executable(background_task_test background_task_test.cpp)
+target_link_libraries(background_task_test PRIVATE nativeapi Threads::Threads)
+add_test(NAME background_task_test COMMAND background_task_test)
+set_tests_properties(background_task_test PROPERTIES TIMEOUT 20)
+
 add_executable(log_test log_test.cpp)
 target_link_libraries(log_test PRIVATE nativeapi)
 add_test(NAME log_test COMMAND log_test)
