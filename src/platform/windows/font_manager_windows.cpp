@@ -5,6 +5,7 @@
 
 #include "../../font_manager_impl.h"
 #include "string_utils_windows.h"
+#include "window_identity_windows.h"
 
 #include <atomic>
 #include <future>
@@ -107,6 +108,7 @@ struct FontManager::Impl::Platform {
       // HWND_BROADCAST messages such as WM_FONTCHANGE are delivered.
       HWND w = CreateWindowExW(0, kFontMonitorWindowClass, L"", WS_OVERLAPPED, 0, 0, 0, 0, nullptr,
                                nullptr, wc.hInstance, impl);
+      detail::MarkInternalWindow(w);
       hwnd.store(w, std::memory_order_release);
       ready.set_value(w);
       if (!w) {

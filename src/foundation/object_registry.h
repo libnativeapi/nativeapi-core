@@ -51,6 +51,22 @@ class ObjectRegistry {
   }
 
   /**
+   * @brief Return the existing object for `id`, or insert and return `candidate`.
+   *
+   * Keeps concurrent registrations for the same ID deduplicated to a single
+   * shared instance.
+   */
+  std::shared_ptr<TObject> GetOrAdd(TId id, std::shared_ptr<TObject> candidate) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = objects_.find(id);
+    if (it != objects_.end() && it->second) {
+      return it->second;
+    }
+    objects_[id] = candidate;
+    return candidate;
+  }
+
+  /**
    * @brief Get the object associated with an ID.
    *
    * This operation is O(1) average-case.

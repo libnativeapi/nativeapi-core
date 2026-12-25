@@ -20,6 +20,7 @@
 #include "dpi_utils_windows.h"
 #include "string_utils_windows.h"
 #include "ui_thread_windows.h"
+#include "window_identity_windows.h"
 
 #pragma comment(lib, "psapi.lib")
 #pragma comment(lib, "dwmapi.lib")
@@ -27,38 +28,27 @@
 namespace nativeapi {
 
 // Property name for storing window ID in HWND (must match window_windows.cpp)
-static const wchar_t* kWindowIdProperty = L"NativeAPIWindowId";
+static const wchar_t* kWindowIdProperty = detail::kWindowIdProperty;
 
 // Helper function to get window ID from HWND
-// First tries to read from custom property, then creates Window object if needed
+// Atomically reads or assigns the stable WindowId and registers one shared
+// Window wrapper in WindowRegistry.
 static WindowId GetWindowIdFromHwnd(HWND hwnd) {
-  if (!hwnd) {
+  if (!hwnd || !IsWindow(hwnd)) {
     return IdAllocator::kInvalidId;
   }
 
-  // First, try to get window ID from HWND's custom property. A window can carry
-  // an ID without being registered (created by Window(), or wrapped by a
-  // binding), so make sure WindowManager::Get() can find it either way.
-  HANDLE prop_handle = GetPropW(hwnd, kWindowIdProperty);
-  if (prop_handle) {
-    WindowId window_id = static_cast<WindowId>(reinterpret_cast<uintptr_t>(prop_handle));
-    if (window_id != IdAllocator::kInvalidId && window_id != 0) {
-      if (!WindowRegistry::GetInstance().Get(window_id)) {
-        WindowRegistry::GetInstance().Add(window_id, std::make_shared<Window>(hwnd));
-      }
-      return window_id;
-    }
+  bool newly_assigned = false;
+  const WindowId window_id = detail::GetOrAssignWindowId(hwnd, &newly_assigned);
+  if (window_id == IdAllocator::kInvalidId) {
+    return IdAllocator::kInvalidId;
+  }
+  if (newly_assigned) {
+    detail::InvalidateUiThreadCache();
   }
 
-  // If property doesn't exist, create a new Window object and register it
-  // Use shared_ptr so it can be properly registered in WindowRegistry
-  auto window = std::make_shared<Window>(hwnd);
-  WindowId window_id = window->GetId();
-
-  // Register the window manually since constructor's shared_from_this() fails
-  // during construction (shared_ptr control block not fully initialized yet)
-  if (window_id != IdAllocator::kInvalidId) {
-    WindowRegistry::GetInstance().Add(window_id, window);
+  if (!WindowRegistry::GetInstance().Get(window_id)) {
+    WindowRegistry::GetInstance().GetOrAdd(window_id, std::make_shared<Window>(hwnd));
   }
 
   return window_id;
@@ -107,6 +97,10 @@ static void WithObserver(Fn fn) {
 // so no window ids are ever allocated for them.
 static HWINEVENTHOOK g_foreground_hook = nullptr;
 static HWND g_focused_hwnd = nullptr;
+// Remembers the last eligible application window that held focus in this
+// process even after focus moves to another process (such as Explorer when
+// clicking a system tray icon), so GetCurrent() stays anchored to it.
+static HWND g_last_focused_hwnd = nullptr;
 
 // The WinEvent callback is a free function and cannot name the private
 // WindowManager::Impl, so it dispatches through this trampoline, installed by
@@ -123,6 +117,27 @@ static bool IsOwnProcessWindow(HWND hwnd) {
   DWORD process_id = 0;
   GetWindowThreadProcessId(hwnd, &process_id);
   return process_id == GetCurrentProcessId();
+}
+
+// Whether `hwnd` is a visible top-level application window of this process
+// eligible to be treated as the active/focused window (never a child,
+// message-only host such as NativeApiHostWindow, internal nativeapi helper,
+// OS/runtime helper, hidden window, no-activate window, or unmanaged tool window).
+static bool IsEligibleActiveWindow(HWND hwnd) {
+  if (!IsOwnProcessWindow(hwnd) || detail::IsInternalOrHelperWindow(hwnd)) {
+    return false;
+  }
+  if (!IsWindowVisible(hwnd)) {
+    return false;
+  }
+  const LONG_PTR ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+  if (ex_style & WS_EX_NOACTIVATE) {
+    return false;
+  }
+  if (GetPropW(hwnd, kWindowIdProperty)) {
+    return true;
+  }
+  return !(ex_style & WS_EX_TOOLWINDOW);
 }
 
 static void DispatchPending(const PendingDispatch& dispatch) {
@@ -250,10 +265,7 @@ namespace {
 // to the library, otherwise what the user sees as a window. Tooltips, menus and
 // other helper windows move and resize as well and must not get an id for it.
 static bool IsReportableWindow(HWND hwnd) {
-  if (!IsWindow(hwnd) || GetAncestor(hwnd, GA_ROOT) != hwnd) {
-    return false;
-  }
-  if (GetWindowLongPtr(hwnd, GWL_STYLE) & WS_CHILD) {
+  if (detail::IsInternalOrHelperWindow(hwnd)) {
     return false;
   }
   if (GetPropW(hwnd, kWindowIdProperty)) {
@@ -365,6 +377,9 @@ static bool IsShowCommand(int cmd) {
 // Intercept show/hide commands and invoke hooks if registered
 // Returns true if hook handled the operation (skip original implementation)
 static bool TryHandleWithHook(HWND hwnd, int cmd) {
+  if (detail::IsInternalOrHelperWindow(hwnd)) {
+    return false;
+  }
   WindowId window_id = GetWindowIdFromHwnd(hwnd);
   if (window_id == IdAllocator::kInvalidId) {
     return false;
@@ -830,7 +845,10 @@ class WindowManager::Impl {
 
     // Seed the tracked window and existing reportable windows.
     HWND foreground = GetForegroundWindow();
-    HWND focused = IsOwnProcessWindow(foreground) ? foreground : nullptr;
+    if (foreground) {
+      foreground = GetAncestor(foreground, GA_ROOT);
+    }
+    HWND focused = IsEligibleActiveWindow(foreground) ? foreground : nullptr;
 
     struct ExistingWindow {
       HWND hwnd;
@@ -854,6 +872,7 @@ class WindowManager::Impl {
     {
       std::lock_guard<std::mutex> lock(g_observer_mutex);
       g_focused_hwnd = focused;
+      g_last_focused_hwnd = focused;
       for (const auto& entry : existing) {
         g_window_snapshots[entry.hwnd] = entry.snapshot;
         WatchWindowGeometry(entry.hwnd);
@@ -884,6 +903,7 @@ class WindowManager::Impl {
       g_full_screen_changed_fn = nullptr;
       g_full_screen_changed_context = nullptr;
       g_focused_hwnd = nullptr;
+      g_last_focused_hwnd = nullptr;
       tracked.reserve(g_window_snapshots.size());
       for (const auto& [hwnd, snapshot] : g_window_snapshots) {
         tracked.push_back(hwnd);
@@ -1022,6 +1042,12 @@ class WindowManager::Impl {
       return;
     }
     if (event == EVENT_OBJECT_DESTROY) {
+      if (g_focused_hwnd == hwnd) {
+        g_focused_hwnd = nullptr;
+      }
+      if (g_last_focused_hwnd == hwnd) {
+        g_last_focused_hwnd = nullptr;
+      }
       auto pit = g_pending_geometry.find(hwnd);
       if (pit != g_pending_geometry.end()) {
         if (pit->second.timer_armed && IsWindow(hwnd)) {
@@ -1140,16 +1166,23 @@ class WindowManager::Impl {
     }
   }
 
-  // Translate a foreground change into blurred/focused events. Only windows of
-  // this process are reported: focus moving to another application blurs the
-  // window we were tracking and focuses nothing.
+  // Translate a foreground change into blurred/focused events. Only eligible
+  // application windows of this process are reported: focus moving to another
+  // application or to an internal/hidden host window (such as TrayIcon/Menu's
+  // NativeApiHostWindow) blurs the tracked window without allocating an ID for
+  // the helper window.
   void OnForegroundChangedLocked(HWND hwnd, PendingDispatch& out) {
-    if (hwnd == g_focused_hwnd) {
+    HWND root = hwnd ? GetAncestor(hwnd, GA_ROOT) : nullptr;
+    HWND next_focused = IsEligibleActiveWindow(root) ? root : nullptr;
+    if (next_focused == g_focused_hwnd) {
       return;
     }
 
     HWND previous = g_focused_hwnd;
-    g_focused_hwnd = IsOwnProcessWindow(hwnd) ? hwnd : nullptr;
+    g_focused_hwnd = next_focused;
+    if (next_focused) {
+      g_last_focused_hwnd = next_focused;
+    }
 
     if (previous && IsWindow(previous)) {
       QueueEventLocked<WindowBlurredEvent>(previous, out);
@@ -1270,7 +1303,8 @@ static BOOL CALLBACK EnumWindowsCallback(HWND hwnd, LPARAM lParam) {
 
   // Only include this process's visible windows that have a title (filters out
   // helper/background windows and every other application's windows).
-  if (IsOwnProcessWindow(hwnd) && IsWindowVisible(hwnd)) {
+  if (IsOwnProcessWindow(hwnd) && !detail::IsInternalOrHelperWindow(hwnd) &&
+      IsWindowVisible(hwnd)) {
     int length = TryGetWindowTextLength(hwnd);
     if (length > 0) {
       // Check if it's a normal window (not tool window, etc.)
@@ -1313,7 +1347,8 @@ namespace {
 
 struct CurrentWindowCandidates {
   HWND first_visible = nullptr;
-  HWND first_hidden = nullptr;
+  HWND first_hidden_known = nullptr;
+  HWND first_hidden_titled = nullptr;
 };
 
 // A top-level window of this process that GetCurrent() can fall back to when no
@@ -1321,10 +1356,7 @@ struct CurrentWindowCandidates {
 // library, or a normal titled top-level window (including one that is created
 // hidden and shown after its first frame, as a Flutter runner's is).
 BOOL CALLBACK FindCurrentWindowCandidates(HWND hwnd, LPARAM data) {
-  if (!IsOwnProcessWindow(hwnd) || !IsWindow(hwnd) || GetAncestor(hwnd, GA_ROOT) != hwnd) {
-    return TRUE;
-  }
-  if (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD) {
+  if (!IsOwnProcessWindow(hwnd) || detail::IsInternalOrHelperWindow(hwnd)) {
     return TRUE;
   }
   const LONG_PTR ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -1333,18 +1365,23 @@ BOOL CALLBACK FindCurrentWindowCandidates(HWND hwnd, LPARAM data) {
   }
   auto* candidates = reinterpret_cast<CurrentWindowCandidates*>(data);
   const bool visible = IsWindowVisible(hwnd) != FALSE;
-  if (!visible && (candidates->first_visible || candidates->first_hidden)) {
-    return TRUE;
-  }
-  if (!GetPropW(hwnd, kWindowIdProperty) && TryGetWindowTextLength(hwnd) <= 0) {
-    return TRUE;
-  }
+  const bool known = GetPropW(hwnd, kWindowIdProperty) != nullptr;
   if (visible) {
-    if (!candidates->first_visible) {
-      candidates->first_visible = hwnd;
+    if (!known && TryGetWindowTextLength(hwnd) <= 0) {
+      return TRUE;
     }
-  } else if (!candidates->first_hidden) {
-    candidates->first_hidden = hwnd;
+    candidates->first_visible = hwnd;
+    return FALSE;  // EnumWindows walks Z-order front-to-back; first visible wins.
+  }
+  if (known) {
+    if (!candidates->first_hidden_known) {
+      candidates->first_hidden_known = hwnd;
+    }
+    return TRUE;
+  }
+  if (!candidates->first_hidden_known && !candidates->first_hidden_titled &&
+      TryGetWindowTextLength(hwnd) > 0) {
+    candidates->first_hidden_titled = hwnd;
   }
   return TRUE;
 }
@@ -1353,27 +1390,45 @@ BOOL CALLBACK FindCurrentWindowCandidates(HWND hwnd, LPARAM data) {
 
 std::shared_ptr<Window> WindowManager::GetCurrent() {
   HWND hwnd = GetActiveWindow();
-  if (!IsOwnProcessWindow(hwnd)) {
+  if (hwnd) {
+    hwnd = GetAncestor(hwnd, GA_ROOT);
+  }
+  if (!IsEligibleActiveWindow(hwnd)) {
     HWND foreground = GetForegroundWindow();
     if (foreground) {
       foreground = GetAncestor(foreground, GA_ROOT);
     }
-    hwnd = IsOwnProcessWindow(foreground) ? foreground : nullptr;
+    hwnd = IsEligibleActiveWindow(foreground) ? foreground : nullptr;
   }
+  HWND last_focused = nullptr;
   if (!hwnd) {
     HWND tracked_focused = nullptr;
     {
       std::lock_guard<std::mutex> lock(g_observer_mutex);
       tracked_focused = g_focused_hwnd;
+      last_focused = g_last_focused_hwnd;
     }
-    if (tracked_focused && IsWindow(tracked_focused) && IsOwnProcessWindow(tracked_focused)) {
+    if (IsEligibleActiveWindow(tracked_focused)) {
       hwnd = tracked_focused;
+    } else if (IsEligibleActiveWindow(last_focused)) {
+      hwnd = last_focused;
     }
   }
   if (!hwnd) {
     CurrentWindowCandidates candidates;
     EnumWindows(FindCurrentWindowCandidates, reinterpret_cast<LPARAM>(&candidates));
-    hwnd = candidates.first_visible ? candidates.first_visible : candidates.first_hidden;
+    if (candidates.first_visible) {
+      hwnd = candidates.first_visible;
+    } else if (last_focused && IsOwnProcessWindow(last_focused) &&
+               !detail::IsInternalOrHelperWindow(last_focused) &&
+               !(GetWindowLongPtrW(last_focused, GWL_EXSTYLE) &
+                 (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))) {
+      hwnd = last_focused;
+    } else if (candidates.first_hidden_known) {
+      hwnd = candidates.first_hidden_known;
+    } else {
+      hwnd = candidates.first_hidden_titled;
+    }
   }
   if (hwnd) {
     WindowId window_id = GetWindowIdFromHwnd(hwnd);
@@ -1462,7 +1517,7 @@ std::shared_ptr<Window> WindowManager::GetWindowAtPoint(Point point, WindowId ex
     }
   }
   // Another application's window on top means the point is covered.
-  if (!found || !IsOwnProcessWindow(found)) {
+  if (!found || !IsOwnProcessWindow(found) || detail::IsInternalOrHelperWindow(found)) {
     return nullptr;
   }
   WindowId window_id = GetWindowIdFromHwnd(found);

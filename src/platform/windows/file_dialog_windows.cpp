@@ -5,6 +5,7 @@
 #include "../../file_dialog_impl.h"
 #include "../../foundation/log.h"
 #include "string_utils_windows.h"
+#include "window_identity_windows.h"
 #ifdef NATIVEAPI_ENABLE_WINUI3
 #include "winui3_runtime_windows.h"
 #include "winrt_wait_windows.h"
@@ -18,6 +19,7 @@ namespace {
 struct FallbackPickerWindow {
   HWND window = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"File picker", WS_POPUP,
       0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+  FallbackPickerWindow() { detail::MarkInternalWindow(window); }
   ~FallbackPickerWindow() { if (window) DestroyWindow(window); }
 };
 struct PickerOwner {

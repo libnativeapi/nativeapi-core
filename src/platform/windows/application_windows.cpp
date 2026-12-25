@@ -22,6 +22,7 @@
 #include "dpi_utils_windows.h"
 #include "single_instance_windows.h"
 #include "string_utils_windows.h"
+#include "window_identity_windows.h"
 #include "window_taskbar_windows.h"
 
 #pragma comment(lib, "dwmapi.lib")
@@ -485,6 +486,7 @@ class Application::Impl {
                          "CreateWindowExW for theme monitor failed, error=" << GetLastError());
       return;
     }
+    detail::MarkInternalWindow(theme_hwnd_);
     RegisterSessionNotifications();
   }
 
