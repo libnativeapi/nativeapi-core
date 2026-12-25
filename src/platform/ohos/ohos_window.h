@@ -86,6 +86,13 @@ struct WindowState {
   std::optional<uint32_t> supported_window_modes;
   std::deque<std::pair<bool, std::shared_ptr<SdkRequest>>> mode_requests;
   std::function<void()> cancel_modes;
+  EdgeInsets observed_safe_area_insets{};
+  EdgeInsets observed_keyboard_insets{};
+  bool edge_to_edge = false;
+  Brightness system_bar_content_brightness = Brightness::System;
+  bool keep_screen_on = false;
+  WindowOrientation preferred_orientation = WindowOrientation::Unspecified;
+  double screen_luminance = -1.0;
 };
 std::shared_ptr<WindowState> FindWindowState(void* token);
 std::vector<std::shared_ptr<WindowState>> WindowStates();
@@ -126,4 +133,6 @@ bool ObserveWindowShadowGeometry(const std::shared_ptr<WindowState>& state);
 void ReleaseWindowShadowGeometry(const std::shared_ptr<WindowState>& state);
 void ObserveWindowControlButtons(const std::shared_ptr<WindowState>& state);
 void RefreshWindowFullscreen(const std::shared_ptr<WindowState>& state);
+EdgeInsets ReadWindowSafeAreaInsets(const std::shared_ptr<WindowState>& state);
+EdgeInsets ReadWindowKeyboardInsets(const std::shared_ptr<WindowState>& state);
 }  // namespace nativeapi::ohos

@@ -9,11 +9,13 @@
 #include "../../window.h"
 #include "../../window_shape.h"
 #include "../../window_manager.h"
+#include "../../window_mobile_helpers.h"
 #include "../../window_registry.h"
 #include "coordinate_utils_macos.h"
 
 // Import Cocoa headers
 #import <Cocoa/Cocoa.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #include "window_mouse_forwarding_macos.h"
@@ -42,6 +44,126 @@ static const void* kWindowShapeFrameKey = &kWindowShapeFrameKey;
 // becomes the child of a visible one, so a hidden child is only attached once
 // it is shown; see Window::SetParentWindow().
 static const void* kWindowPendingParentKey = &kWindowPendingParentKey;
+static const void* kWindowKeepScreenOnGuardKey = &kWindowKeepScreenOnGuardKey;
+
+namespace {
+IOPMAssertionID g_macos_keep_screen_on_assertion = kIOPMNullAssertionID;
+
+nativeapi::detail::KeepScreenOnRegistry& MacKeepScreenOnRegistry() {
+  static auto* registry = new nativeapi::detail::KeepScreenOnRegistry(
+      []() -> bool {
+        if (g_macos_keep_screen_on_assertion != kIOPMNullAssertionID) {
+          return true;
+        }
+        IOReturn result = IOPMAssertionCreateWithName(
+            kIOPMAssertionTypePreventUserIdleDisplaySleep, kIOPMAssertionLevelOn,
+            CFSTR("nativeapi Window keep screen on"), &g_macos_keep_screen_on_assertion);
+        if (result != kIOReturnSuccess) {
+          g_macos_keep_screen_on_assertion = kIOPMNullAssertionID;
+          NATIVEAPI_LOG_WARN("Window",
+                             "IOPMAssertionCreateWithName failed with status=" << result);
+          return false;
+        }
+        return true;
+      },
+      []() {
+        if (g_macos_keep_screen_on_assertion != kIOPMNullAssertionID) {
+          IOPMAssertionRelease(g_macos_keep_screen_on_assertion);
+          g_macos_keep_screen_on_assertion = kIOPMNullAssertionID;
+        }
+      });
+  return *registry;
+}
+
+uintptr_t MacWindowKeepScreenOnKey(NSWindow* window) {
+  return reinterpret_cast<uintptr_t>((__bridge void*)window);
+}
+}  // namespace
+
+@interface NativeApiKeepScreenOnGuard : NSObject
+@property(nonatomic, assign) uintptr_t windowKey;
+@property(nonatomic, strong) id closeObserver;
+@property(nonatomic, strong) id miniaturizeObserver;
+@property(nonatomic, strong) id deminiaturizeObserver;
+- (instancetype)initWithWindow:(NSWindow*)window;
+@end
+
+@implementation NativeApiKeepScreenOnGuard
+- (instancetype)initWithWindow:(NSWindow*)window {
+  self = [super init];
+  if (self && window) {
+    _windowKey = MacWindowKeepScreenOnKey(window);
+    uintptr_t key = _windowKey;
+    NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
+    _closeObserver = [center addObserverForName:NSWindowWillCloseNotification
+                                         object:window
+                                          queue:nil
+                                     usingBlock:^(NSNotification*) {
+                                       MacKeepScreenOnRegistry().Unregister(key);
+                                     }];
+    _miniaturizeObserver = [center addObserverForName:NSWindowDidMiniaturizeNotification
+                                               object:window
+                                                queue:nil
+                                           usingBlock:^(NSNotification*) {
+                                             MacKeepScreenOnRegistry().SetVisible(key, false);
+                                           }];
+    _deminiaturizeObserver = [center addObserverForName:NSWindowDidDeminiaturizeNotification
+                                                 object:window
+                                                  queue:nil
+                                             usingBlock:^(NSNotification*) {
+                                               MacKeepScreenOnRegistry().SetVisible(key, true);
+                                             }];
+#if !__has_feature(objc_arc)
+    [_closeObserver retain];
+    [_miniaturizeObserver retain];
+    [_deminiaturizeObserver retain];
+#endif
+  }
+  return self;
+}
+
+- (void)dealloc {
+  NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
+  if (_closeObserver) {
+    [center removeObserver:_closeObserver];
+#if !__has_feature(objc_arc)
+    [_closeObserver release];
+#endif
+    _closeObserver = nil;
+  }
+  if (_miniaturizeObserver) {
+    [center removeObserver:_miniaturizeObserver];
+#if !__has_feature(objc_arc)
+    [_miniaturizeObserver release];
+#endif
+    _miniaturizeObserver = nil;
+  }
+  if (_deminiaturizeObserver) {
+    [center removeObserver:_deminiaturizeObserver];
+#if !__has_feature(objc_arc)
+    [_deminiaturizeObserver release];
+#endif
+    _deminiaturizeObserver = nil;
+  }
+  MacKeepScreenOnRegistry().Unregister(_windowKey);
+#if !__has_feature(objc_arc)
+  [super dealloc];
+#endif
+}
+@end
+
+static void EnsureMacKeepScreenOnGuard(NSWindow* window) {
+  if (!window) return;
+  if (!objc_getAssociatedObject(window, kWindowKeepScreenOnGuardKey)) {
+    NativeApiKeepScreenOnGuard* guard =
+        [[NativeApiKeepScreenOnGuard alloc] initWithWindow:window];
+    objc_setAssociatedObject(window, kWindowKeepScreenOnGuardKey, guard,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+#if !__has_feature(objc_arc)
+    [guard release];
+#endif
+  }
+}
 // Window::SetVisualEffect() state, on the NSWindow like the rest: the effect in force, the
 // view that draws it, and the background the content view controller had before the effect
 // made it clear.
@@ -1223,6 +1345,7 @@ void Window::Show() {
   window.animationBehavior = saved_anim;
   NativeApiAttachPendingParentWindow(window);
   NativeApiRefreshLightDismiss(window);
+  MacKeepScreenOnRegistry().SetVisible(MacWindowKeepScreenOnKey(window), true);
 }
 
 void Window::ShowInactive() {
@@ -1238,11 +1361,13 @@ void Window::ShowInactive() {
   window.animationBehavior = saved_anim;
   NativeApiAttachPendingParentWindow(window);
   NativeApiRefreshLightDismiss(window);
+  MacKeepScreenOnRegistry().SetVisible(MacWindowKeepScreenOnKey(window), true);
 }
 
 void Window::Hide() {
   NSWindow* window = pimpl_->ns_window_;
   if (!window) return;
+  MacKeepScreenOnRegistry().SetVisible(MacWindowKeepScreenOnKey(window), false);
   if (auto* light_dismiss = NativeApiGetLightDismissController(window, false)) {
     [light_dismiss stopMonitoring];
   }
@@ -2517,6 +2642,61 @@ bool Window::IsVisibleOnFullScreen() const {
 }
 
 bool Window::IsVisibleOnFullScreenSupported() { return true; }
+
+EdgeInsets Window::GetSafeAreaInsets() const {
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window || pimpl_->closed_ || !IsFullScreen()) {
+    return {0.0, 0.0, 0.0, 0.0};
+  }
+  if (@available(macOS 12.0, *)) {
+    NSScreen* screen = window.screen;
+    if (screen) {
+      const NSEdgeInsets insets = screen.safeAreaInsets;
+      return {static_cast<double>(insets.top), static_cast<double>(insets.right),
+              static_cast<double>(insets.bottom), static_cast<double>(insets.left)};
+    }
+  }
+  return {0.0, 0.0, 0.0, 0.0};
+}
+
+EdgeInsets Window::GetKeyboardInsets() const {
+  return {0.0, 0.0, 0.0, 0.0};
+}
+
+bool Window::SetEdgeToEdge(bool) { return false; }
+bool Window::IsEdgeToEdge() const { return false; }
+
+bool Window::SetSystemBarContentBrightness(Brightness) { return false; }
+Brightness Window::GetSystemBarContentBrightness() const { return Brightness::System; }
+
+bool Window::SetKeepScreenOn(bool is_keep_screen_on) {
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window || pimpl_->closed_) {
+    return false;
+  }
+  if (is_keep_screen_on) {
+    EnsureMacKeepScreenOnGuard(window);
+  }
+  const bool visible = [window isVisible] && ![window isMiniaturized];
+  return MacKeepScreenOnRegistry().SetRequested(MacWindowKeepScreenOnKey(window),
+                                                is_keep_screen_on, visible);
+}
+
+bool Window::IsKeepScreenOn() const {
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window || pimpl_->closed_) {
+    return false;
+  }
+  return MacKeepScreenOnRegistry().IsRequested(MacWindowKeepScreenOnKey(window));
+}
+
+bool Window::SetPreferredOrientation(WindowOrientation) { return false; }
+WindowOrientation Window::GetPreferredOrientation() const {
+  return WindowOrientation::Unspecified;
+}
+
+bool Window::SetScreenLuminance(double) { return false; }
+double Window::GetScreenLuminance() const { return -1.0; }
 
 }  // namespace nativeapi
 
