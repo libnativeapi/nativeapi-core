@@ -38,13 +38,11 @@ class Application::Impl {
 
   bool Initialize() {
     // Initialize GTK
-#if NATIVEAPI_GTK4
     if (linux_gtk::InitCheck()) {
+#if NATIVEAPI_GTK4
       linux_gtk::TryInitLibadwaita();
-    }
-#else
-    gtk_init(nullptr, nullptr);
 #endif
+    }
 
     // Create GTK application. Honor NATIVEAPI_APPLICATION_ID when set by a host
     // (e.g. CrossSwiftUI reading Bundle.main.bundleIdentifier) and mirror it to
