@@ -58,17 +58,31 @@ jobject Context();
 // release the returned reference with env->DeleteLocalRef (or PopLocalFrame).
 jobject AcquireCurrentActivity(JNIEnv* env);
 
+// Returns a local reference to dev.nativeapi.NativeApiHost using the cached
+// GlobalRef or ApplicationContext.getClassLoader().loadClass(...) so it works
+// safely from native worker threads. Caller owns the returned local ref.
+jclass AcquireHostClass(JNIEnv* env);
+
+// Loads an application or library class using ApplicationContext's ClassLoader
+// (safe on native threads where JNIEnv::FindClass only searches boot classes),
+// falling back to FindClass. Class name uses dot notation (e.g.
+// "androidx.appcompat.app.AppCompatDelegate"). Caller owns the local ref.
+jclass LoadAppClass(JNIEnv* env, const char* binary_class_name);
+
 // Main-thread ALooper task queue and foreground clipboard polling timer.
 bool Post(std::function<void()> work);
 bool RunSync(std::function<void()> work);
 bool SetClipboardPoll(std::function<void()> callback);
 
-// Lifecycle, NewIntent, and ConfigurationChanged chains of responsibility
-// (multi-module subscription).
+// Lifecycle, NewIntent, ConfigurationChanged, TrimMemory, and DisplayEvent
+// chains of responsibility (multi-module subscription).
 using ActivityLifecycleHandler =
     std::function<void(JNIEnv* env, jobject activity, ActivityLifecycle event)>;
 using NewIntentHandler = std::function<bool(JNIEnv* env, jobject intent, bool is_launch)>;
 using ConfigurationChangedHandler = std::function<void(JNIEnv* env, jobject new_config)>;
+using TrimMemoryHandler = std::function<void(JNIEnv* env, int level)>;
+// event_type: 0 = added, 1 = removed, 2 = changed
+using DisplayEventHandler = std::function<void(JNIEnv* env, int event_type, int display_id)>;
 
 void AddNewIntentHandler(NewIntentHandler handler);
 uint64_t RegisterNewIntentHandler(NewIntentHandler handler);
@@ -80,9 +94,17 @@ void RemoveActivityLifecycleHandler(uint64_t token);
 uint64_t AddConfigurationChangedHandler(ConfigurationChangedHandler handler);
 void RemoveConfigurationChangedHandler(uint64_t token);
 
+uint64_t AddTrimMemoryHandler(TrimMemoryHandler handler);
+void RemoveTrimMemoryHandler(uint64_t token);
+
+uint64_t AddDisplayEventHandler(DisplayEventHandler handler);
+void RemoveDisplayEventHandler(uint64_t token);
+
 void DispatchActivityLifecycle(JNIEnv* env, jobject activity, ActivityLifecycle event);
 bool DispatchNewIntent(JNIEnv* env, jobject intent, bool is_launch);
 void DispatchConfigurationChanged(JNIEnv* env, jobject new_config);
+void DispatchTrimMemory(JNIEnv* env, int level);
+void DispatchDisplayEvent(JNIEnv* env, int event_type, int display_id);
 
 // Dynamic requestCode allocation & single-shot callback consumption routing tables.
 // Allocated codes are 16-bit safe (0x7000..0x77FF for ActivityResult and

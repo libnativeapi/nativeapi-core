@@ -15,6 +15,7 @@
 #include "../../foundation/dispatcher.h"
 #include "../../menu.h"
 #include "../../window_manager.h"
+#include "../shared/application_mobile_utils.h"
 #include "../single_instance_posix.h"
 #include "application_system_events_linux.h"
 #include "gtk_x11_compat_linux.h"
@@ -225,7 +226,11 @@ class Application::Impl {
     if (label.empty()) {
       launcher_count_visible_ = false;
       launcher_count_ = 0;
-      return EmitLauncherEntryUpdate();
+      const bool ok = EmitLauncherEntryUpdate();
+      if (ok) {
+        badge_label_.clear();
+      }
+      return ok;
     }
     char* end = nullptr;
     long long count = std::strtoll(label.c_str(), &end, 10);
@@ -234,7 +239,36 @@ class Application::Impl {
     }
     launcher_count_visible_ = true;
     launcher_count_ = count;
-    return EmitLauncherEntryUpdate();
+    const bool ok = EmitLauncherEntryUpdate();
+    if (ok) {
+      badge_label_ = label;
+    }
+    return ok;
+  }
+
+  std::string GetBadgeLabel() const { return badge_label_; }
+
+  std::string GetSystemLocale() const {
+    const gchar* const* langs = g_get_language_names();
+    if (langs) {
+      for (int i = 0; langs[i] != nullptr; ++i) {
+        std::string normalized = detail::NormalizeBcp47Locale(langs[i]);
+        if (!normalized.empty()) {
+          return normalized;
+        }
+      }
+    }
+    const char* env_vars[] = {"LC_ALL", "LC_MESSAGES", "LANG"};
+    for (const char* name : env_vars) {
+      const char* val = std::getenv(name);
+      if (val && val[0] != '\0') {
+        std::string normalized = detail::NormalizeBcp47Locale(val);
+        if (!normalized.empty()) {
+          return normalized;
+        }
+      }
+    }
+    return "";
   }
 
   bool SetBrightness(Brightness brightness) {
@@ -555,6 +589,7 @@ class Application::Impl {
   bool launcher_progress_visible_ = false;
   long long launcher_count_ = 0;
   bool launcher_count_visible_ = false;
+  std::string badge_label_;
   std::string original_theme_name_;
   Brightness brightness_override_ = Brightness::System;
   bool event_monitoring_ = false;
@@ -773,6 +808,10 @@ bool Application::IsActive() const {
   return active;
 }
 
+ApplicationLifecyclePhase Application::GetLifecyclePhase() const {
+  return IsActive() ? ApplicationLifecyclePhase::Active : ApplicationLifecyclePhase::Inactive;
+}
+
 bool Application::Deactivate() { return false; }
 
 bool Application::SetDockIconVisible(bool visible) {
@@ -787,12 +826,20 @@ bool Application::SetBadgeLabel(const std::string& label) {
   return pimpl_->SetBadgeLabel(label);
 }
 
+std::string Application::GetBadgeLabel() const {
+  return pimpl_->GetBadgeLabel();
+}
+
 bool Application::SetBrightness(Brightness brightness) {
   return pimpl_->SetBrightness(brightness);
 }
 
 Brightness Application::GetSystemBrightness() const {
   return pimpl_->GetSystemBrightness();
+}
+
+std::string Application::GetSystemLocale() const {
+  return pimpl_->GetSystemLocale();
 }
 
 bool Application::SetMenuBar(std::shared_ptr<Menu> menu) {

@@ -2,11 +2,12 @@ package dev.nativeapi;
 
 import android.app.Activity;
 import android.app.Application;
-import android.content.ComponentCallbacks;
+import android.content.ComponentCallbacks2;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -36,9 +37,15 @@ public final class NativeApiHost {
   public static final int LIFECYCLE_STOPPED = 4;
   public static final int LIFECYCLE_DESTROYED = 5;
 
+  public static final int DISPLAY_ADDED = 0;
+  public static final int DISPLAY_REMOVED = 1;
+  public static final int DISPLAY_CHANGED = 2;
+
   private static final String PROXY_FRAGMENT_TAG = "dev.nativeapi.NativeApiHost.ProxyFragment";
   private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
   private static final AtomicBoolean CALLBACKS_REGISTERED = new AtomicBoolean(false);
+  private static final Object DISPLAY_LOCK = new Object();
+  private static DisplayManager.DisplayListener sDisplayListener;
 
   private NativeApiHost() {}
 
@@ -141,6 +148,62 @@ public final class NativeApiHost {
   public static void onConfigurationChanged(Configuration newConfig) {
     if (newConfig != null) {
       nativeDispatchConfigurationChanged(newConfig);
+    }
+  }
+
+  public static void onTrimMemory(int level) {
+    nativeDispatchTrimMemory(level);
+  }
+
+  public static boolean registerDisplayListener(final Context context) {
+    if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.JELLY_BEAN_MR1) {
+      return false;
+    }
+    synchronized (DISPLAY_LOCK) {
+      if (sDisplayListener != null) {
+        return true;
+      }
+      final Object service = context.getSystemService(Context.DISPLAY_SERVICE);
+      if (!(service instanceof DisplayManager)) {
+        return false;
+      }
+      final DisplayManager dm = (DisplayManager) service;
+      final DisplayManager.DisplayListener listener =
+          new DisplayManager.DisplayListener() {
+            @Override
+            public void onDisplayAdded(int displayId) {
+              nativeDispatchDisplayEvent(DISPLAY_ADDED, displayId);
+            }
+
+            @Override
+            public void onDisplayRemoved(int displayId) {
+              nativeDispatchDisplayEvent(DISPLAY_REMOVED, displayId);
+            }
+
+            @Override
+            public void onDisplayChanged(int displayId) {
+              nativeDispatchDisplayEvent(DISPLAY_CHANGED, displayId);
+            }
+          };
+      dm.registerDisplayListener(listener, MAIN_HANDLER);
+      sDisplayListener = listener;
+      return true;
+    }
+  }
+
+  public static void unregisterDisplayListener(final Context context) {
+    if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.JELLY_BEAN_MR1) {
+      return;
+    }
+    synchronized (DISPLAY_LOCK) {
+      if (sDisplayListener == null) {
+        return;
+      }
+      final Object service = context.getSystemService(Context.DISPLAY_SERVICE);
+      if (service instanceof DisplayManager) {
+        ((DisplayManager) service).unregisterDisplayListener(sDisplayListener);
+      }
+      sDisplayListener = null;
     }
   }
 
@@ -262,7 +325,7 @@ public final class NativeApiHost {
         });
 
     application.registerComponentCallbacks(
-        new ComponentCallbacks() {
+        new ComponentCallbacks2() {
           @Override
           public void onConfigurationChanged(Configuration newConfig) {
             if (newConfig != null) {
@@ -271,7 +334,14 @@ public final class NativeApiHost {
           }
 
           @Override
-          public void onLowMemory() {}
+          public void onLowMemory() {
+            nativeDispatchTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE);
+          }
+
+          @Override
+          public void onTrimMemory(int level) {
+            nativeDispatchTrimMemory(level);
+          }
         });
   }
 
@@ -378,6 +448,10 @@ public final class NativeApiHost {
   private static native boolean nativeDispatchNewIntent(Intent intent, boolean isLaunch);
 
   private static native void nativeDispatchConfigurationChanged(Configuration newConfig);
+
+  private static native void nativeDispatchTrimMemory(int level);
+
+  private static native void nativeDispatchDisplayEvent(int eventType, int displayId);
 
   private static native boolean nativeDispatchActivityResult(
       int requestCode, int resultCode, Intent data);

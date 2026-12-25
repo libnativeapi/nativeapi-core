@@ -25,6 +25,14 @@ char* native_device_info_get_os_version(void) {
   return nativeapi::capi::Call<char*>("native_device_info_get_os_version", nullptr, [&]() -> char* { return to_c_str(nativeapi::DeviceInfo::GetInstance().GetOsVersion()); });
 }
 
+int native_device_info_get_os_api_level(void) {
+  return nativeapi::capi::Call<int>("native_device_info_get_os_api_level", 0, [&]() -> int { return nativeapi::DeviceInfo::GetInstance().GetOsApiLevel(); });
+}
+
+native_device_form_factor_t native_device_info_get_form_factor(void) {
+  return nativeapi::capi::Call<native_device_form_factor_t>("native_device_info_get_form_factor", static_cast<native_device_form_factor_t>(NATIVE_DEVICE_FORM_FACTOR_UNKNOWN), [&]() -> native_device_form_factor_t { return to_c_device_form_factor(nativeapi::DeviceInfo::GetInstance().GetFormFactor()); });
+}
+
 char* native_device_info_get_kernel_version(void) {
   return nativeapi::capi::Call<char*>("native_device_info_get_kernel_version", nullptr, [&]() -> char* { return to_c_str(nativeapi::DeviceInfo::GetInstance().GetKernelVersion()); });
 }

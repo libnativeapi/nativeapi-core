@@ -9,6 +9,7 @@
 #include "../../foundation/log.h"
 #include "../../image.h"
 #include "../../window_manager.h"
+#include "../shared/application_mobile_utils.h"
 #include "ohos_application.h"
 #include "ohos_napi.h"
 #include "ohos_runtime.h"
@@ -23,10 +24,16 @@ struct AppState {
   bool alive = false, foreground = false, primary_override = false;
   bool terminating = false, sdk_hidden = false;
   int visibility_pending = -1;
+  detail::OhosLifecyclePhaseMachine phase_machine;
+  std::string badge_label;
   std::function<void(bool)> visibility_notify;
   std::function<void(Brightness)> brightness_notify;
+  std::function<void(MemoryPressureLevel)> memory_notify;
+  std::function<void(std::string)> locale_notify;
   std::optional<Brightness> observed_brightness;
+  std::string observed_locale;
   uint64_t config_handler_token = 0;
+  uint64_t memory_handler_token = 0;
   uint64_t generation = 0;
   std::shared_ptr<EventRequest> quit;
   std::function<void(ohos::AbilityLifecycle)> notify;
@@ -45,7 +52,9 @@ void Cleanup(void* data) {
   state->env = nullptr;
   state->alive = state->foreground = state->terminating = state->sdk_hidden = false;
   state->visibility_pending = -1;
+  state->phase_machine.Reset(ApplicationLifecyclePhase::Background);
   state->observed_brightness.reset();
+  state->observed_locale.clear();
   ++state->generation;
   if (state->cleanup)
     state->cleanup();
@@ -171,18 +180,34 @@ Application::Application()
             exit_code_ = 0;
             primary_window_.reset();
             InvalidateQuitRequest();
+            pimpl_->state->phase_machine.Reset(ApplicationLifecyclePhase::Inactive);
             Emit<ApplicationStartedEvent>();
             break;
-          case ohos::AbilityLifecycle::Foreground:
-            Emit<ApplicationActivatedEvent>();
+          case ohos::AbilityLifecycle::Foreground: {
+            const auto transition = pimpl_->state->phase_machine.OnForeground();
+            if (transition.emit_activated)
+              Emit<ApplicationActivatedEvent>();
+            for (const auto phase : transition.phases)
+              Emit<ApplicationLifecyclePhaseChangedEvent>(phase);
             break;
-          case ohos::AbilityLifecycle::Background:
-            Emit<ApplicationDeactivatedEvent>();
+          }
+          case ohos::AbilityLifecycle::Background: {
+            const auto transition = pimpl_->state->phase_machine.OnBackground();
+            if (transition.emit_deactivated)
+              Emit<ApplicationDeactivatedEvent>();
+            for (const auto phase : transition.phases)
+              Emit<ApplicationLifecyclePhaseChangedEvent>(phase);
             break;
-          case ohos::AbilityLifecycle::Destroy:
+          }
+          case ohos::AbilityLifecycle::Destroy: {
             running_ = false;
             primary_window_.reset();
             pimpl_->state->primary_override = true;
+            const auto transition = pimpl_->state->phase_machine.OnDestroy();
+            if (transition.emit_deactivated)
+              Emit<ApplicationDeactivatedEvent>();
+            for (const auto phase : transition.phases)
+              Emit<ApplicationLifecyclePhaseChangedEvent>(phase);
             if (!pimpl_->state->terminating) {
               exit_code_ = 0;
               detail::ApplicationQuitDispatch::NotifyRequired();
@@ -190,18 +215,31 @@ Application::Application()
               InvalidateQuitRequest();
             Emit<ApplicationExitingEvent>(exit_code_);
             break;
+          }
         }
       }));
   pimpl_->state->visibility_notify =
       CreateGuardedCallback<bool>(std::function<void(bool)>([this](bool visible) {
-        if (visible)
+        const auto transition = visible ? pimpl_->state->phase_machine.OnForeground()
+                                        : pimpl_->state->phase_machine.OnBackground();
+        if (transition.emit_activated)
           Emit<ApplicationActivatedEvent>();
-        else
+        if (transition.emit_deactivated)
           Emit<ApplicationDeactivatedEvent>();
+        for (const auto phase : transition.phases)
+          Emit<ApplicationLifecyclePhaseChangedEvent>(phase);
       }));
   pimpl_->state->brightness_notify =
       CreateGuardedCallback<Brightness>(std::function<void(Brightness)>([this](Brightness mode) {
         Emit<ApplicationSystemBrightnessChangedEvent>(mode);
+      }));
+  pimpl_->state->memory_notify = CreateGuardedCallback<MemoryPressureLevel>(
+      std::function<void(MemoryPressureLevel)>([this](MemoryPressureLevel level) {
+        Emit<ApplicationMemoryWarningEvent>(level);
+      }));
+  pimpl_->state->locale_notify =
+      CreateGuardedCallback<std::string>(std::function<void(std::string)>([this](std::string loc) {
+        Emit<ApplicationLocaleChangedEvent>(std::move(loc));
       }));
   pimpl_->state->cleanup = CreateGuardedCallback<>(std::function<void()>([this] {
     initialized_ = running_ = false;
@@ -213,26 +251,47 @@ Application::Application()
         if (!state || !new_config || (state->env && state->env != env))
           return;
         int32_t mode = -1;
-        if (!ohos::js::Int32Property(env, new_config, "colorMode", mode))
+        if (ohos::js::Int32Property(env, new_config, "colorMode", mode)) {
+          Brightness brightness = Brightness::System;
+          if (mode == 0)
+            brightness = Brightness::Dark;
+          else if (mode == 1)
+            brightness = Brightness::Light;
+          if (brightness != Brightness::System &&
+              (!state->observed_brightness || *state->observed_brightness != brightness)) {
+            state->observed_brightness = brightness;
+            if (state->brightness_notify)
+              state->brightness_notify(brightness);
+          }
+        }
+        std::string lang =
+            detail::NormalizeBcp47Locale(ohos::js::StringProperty(env, new_config, "language"));
+        if (!lang.empty() && lang != state->observed_locale) {
+          state->observed_locale = lang;
+          if (state->locale_notify)
+            state->locale_notify(std::move(lang));
+        }
+      });
+  pimpl_->state->memory_handler_token = ohos::AddMemoryLevelHandler(
+      [weak = std::weak_ptr<AppState>(pimpl_->state)](napi_env env, int32_t level) {
+        auto state = weak.lock();
+        if (!state || (state->env && state->env != env))
           return;
-        Brightness brightness = Brightness::System;
-        if (mode == 0)
-          brightness = Brightness::Dark;
-        else if (mode == 1)
-          brightness = Brightness::Light;
-        else
-          return;
-        if (state->observed_brightness && *state->observed_brightness == brightness)
-          return;
-        state->observed_brightness = brightness;
-        if (state->brightness_notify)
-          state->brightness_notify(brightness);
+        auto mapped = detail::OhosMemoryLevelToPressureLevel(level);
+        if (mapped && state->memory_notify)
+          state->memory_notify(*mapped);
       });
 }
 Application::~Application() {
-  if (pimpl_ && pimpl_->state && pimpl_->state->config_handler_token) {
-    ohos::RemoveConfigurationUpdateHandler(pimpl_->state->config_handler_token);
-    pimpl_->state->config_handler_token = 0;
+  if (pimpl_ && pimpl_->state) {
+    if (pimpl_->state->config_handler_token) {
+      ohos::RemoveConfigurationUpdateHandler(pimpl_->state->config_handler_token);
+      pimpl_->state->config_handler_token = 0;
+    }
+    if (pimpl_->state->memory_handler_token) {
+      ohos::RemoveMemoryLevelHandler(pimpl_->state->memory_handler_token);
+      pimpl_->state->memory_handler_token = 0;
+    }
   }
   ShutdownEmitter();
   InvalidateQuitRequest();
@@ -293,6 +352,14 @@ bool Application::IsRunning() const {
 bool Application::IsVisible() const {
   bool result = false;
   ohos::WithEnvironment([&](napi_env) { result = Visible(pimpl_->state); });
+  return result;
+}
+bool Application::IsActive() const {
+  return IsVisible();
+}
+ApplicationLifecyclePhase Application::GetLifecyclePhase() const {
+  ApplicationLifecyclePhase result = ApplicationLifecyclePhase::Background;
+  ohos::WithEnvironment([&](napi_env) { result = pimpl_->state->phase_machine.CurrentPhase(); });
   return result;
 }
 bool Application::IsSingleInstance() const {
@@ -372,7 +439,18 @@ bool Application::SetBadgeLabel(const std::string& label) {
     if (ohos::js::Module(env, "@ohos.notificationManager", module))
       submitted = request->Start(env, "setBadgeNumber", module, {ohos::Number(env, number)});
   });
-  return request->Result(submitted);
+  const bool ok = request->Result(submitted);
+  if (ok) {
+    ohos::WithEnvironment([&](napi_env) {
+      pimpl_->state->badge_label = number > 0 ? label : "";
+    });
+  }
+  return ok;
+}
+std::string Application::GetBadgeLabel() const {
+  std::string result;
+  ohos::WithEnvironment([&](napi_env) { result = pimpl_->state->badge_label; });
+  return result;
 }
 
 bool Application::SetBrightness(Brightness brightness) {
@@ -419,6 +497,26 @@ Brightness Application::GetSystemBrightness() const {
   });
   return result;
 }
+std::string Application::GetSystemLocale() const {
+  std::string result;
+  ohos::WithContext([&](napi_env env, napi_value context) {
+    napi_value config = nullptr;
+    if (ohos::js::Property(env, context, "config", config)) {
+      result = detail::NormalizeBcp47Locale(ohos::js::StringProperty(env, config, "language"));
+    }
+  });
+  if (result.empty()) {
+    ohos::WithEnvironment([&](napi_env env) {
+      napi_value i18n = nullptr, system_obj = nullptr, val = nullptr;
+      if (ohos::js::Module(env, "@ohos.i18n", i18n) &&
+          ohos::js::Property(env, i18n, "System", system_obj) &&
+          ohos::js::Call(env, system_obj, "getSystemLocale", {}, val)) {
+        result = detail::NormalizeBcp47Locale(ohos::js::String(env, val));
+      }
+    });
+  }
+  return result;
+}
 std::shared_ptr<Window> Application::GetPrimaryWindow() const {
   std::shared_ptr<Window> result;
   ohos::WithEnvironment([&](napi_env) {
@@ -453,10 +551,13 @@ std::vector<std::shared_ptr<Window>> Application::GetAllWindows() const {
 #define NATIVEAPI_APPLICATION_CUSTOM_RUNNING
 #define NATIVEAPI_APPLICATION_CUSTOM_SINGLE_INSTANCE
 #define NATIVEAPI_APPLICATION_CUSTOM_VISIBILITY
+#define NATIVEAPI_APPLICATION_CUSTOM_ACTIVE
+#define NATIVEAPI_APPLICATION_CUSTOM_LIFECYCLE_PHASE
 #define NATIVEAPI_APPLICATION_CUSTOM_ICON
 #define NATIVEAPI_APPLICATION_CUSTOM_BADGE
 #define NATIVEAPI_APPLICATION_CUSTOM_BRIGHTNESS
 #define NATIVEAPI_APPLICATION_CUSTOM_SYSTEM_BRIGHTNESS
+#define NATIVEAPI_APPLICATION_CUSTOM_LOCALE
 #define NATIVEAPI_APPLICATION_CUSTOM_PRIMARY_WINDOW
 #define NATIVEAPI_APPLICATION_CUSTOM_ALL_WINDOWS
 #include "../shared/stubs/application_noop.inl"
@@ -541,14 +642,18 @@ bool HandleApplicationLifecycle(napi_env env, napi_value context, AbilityLifecyc
     state->foreground = state->terminating = state->primary_override = state->sdk_hidden = false;
     state->visibility_pending = -1;
     state->observed_brightness.reset();
+    state->observed_locale.clear();
     int32_t initial_mode = -1;
     napi_value config = nullptr;
-    if (ohos::js::Property(env, context, "config", config) &&
-        ohos::js::Int32Property(env, config, "colorMode", initial_mode)) {
-      if (initial_mode == 0)
-        state->observed_brightness = Brightness::Dark;
-      else if (initial_mode == 1)
-        state->observed_brightness = Brightness::Light;
+    if (ohos::js::Property(env, context, "config", config)) {
+      if (ohos::js::Int32Property(env, config, "colorMode", initial_mode)) {
+        if (initial_mode == 0)
+          state->observed_brightness = Brightness::Dark;
+        else if (initial_mode == 1)
+          state->observed_brightness = Brightness::Light;
+      }
+      state->observed_locale =
+          detail::NormalizeBcp47Locale(ohos::js::StringProperty(env, config, "language"));
     }
     NotifyLifecycle(state, event);
     return true;

@@ -1,6 +1,8 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+
 #include <string>
+
 #include "../../display.h"
 
 namespace nativeapi {
@@ -8,7 +10,17 @@ namespace nativeapi {
 // Private implementation class
 class Display::Impl {
  public:
-  Impl(UIScreen* screen) : ui_screen_(screen) {}
+  explicit Impl(UIScreen* screen) : ui_screen_(screen) {
+#if !__has_feature(objc_arc)
+    [ui_screen_ retain];
+#endif
+  }
+
+  ~Impl() {
+#if !__has_feature(objc_arc)
+    [ui_screen_ release];
+#endif
+  }
 
   const DisplayId id_ = IdAllocator::Allocate<Display>();
   UIScreen* ui_screen_;
@@ -27,13 +39,12 @@ std::string Display::GetName() const {
     return "Unknown";
   }
 
-  // iOS doesn't provide a friendly name for screens
-  // Use scale factor and size to differentiate
   CGFloat scale = pimpl_->ui_screen_.scale;
   CGRect bounds = pimpl_->ui_screen_.bounds;
 
-  return std::string("Screen ") + std::to_string((int)bounds.size.width) + "x" +
-         std::to_string((int)bounds.size.height) + "@" + std::to_string((int)scale) + "x";
+  return std::string("Screen ") + std::to_string(static_cast<int>(bounds.size.width)) + "x" +
+         std::to_string(static_cast<int>(bounds.size.height)) + "@" +
+         std::to_string(static_cast<int>(scale)) + "x";
 }
 
 Point Display::GetPosition() const {
@@ -60,6 +71,33 @@ Rectangle Display::GetWorkArea() const {
   }
 
   CGRect bounds = pimpl_->ui_screen_.bounds;
+  if ([NSThread isMainThread]) {
+    if (@available(iOS 13.0, *)) {
+      @autoreleasepool {
+        UIApplication* app = [UIApplication sharedApplication];
+        for (UIScene* scene in app.connectedScenes) {
+          if (![scene isKindOfClass:[UIWindowScene class]]) {
+            continue;
+          }
+          UIWindowScene* ws = (UIWindowScene*)scene;
+          if (ws.screen != pimpl_->ui_screen_) {
+            continue;
+          }
+          for (UIWindow* window in ws.windows) {
+            if (window.isKeyWindow || !window.hidden) {
+              UIEdgeInsets insets = window.safeAreaInsets;
+              double w = static_cast<double>(bounds.size.width - insets.left - insets.right);
+              double h = static_cast<double>(bounds.size.height - insets.top - insets.bottom);
+              if (w > 0.0 && h > 0.0) {
+                return Rectangle{static_cast<double>(bounds.origin.x + insets.left),
+                                 static_cast<double>(bounds.origin.y + insets.top), w, h};
+              }
+            }
+          }
+        }
+      }
+    }
+  }
   return Rectangle{static_cast<double>(bounds.origin.x), static_cast<double>(bounds.origin.y),
                    static_cast<double>(bounds.size.width), static_cast<double>(bounds.size.height)};
 }
@@ -77,13 +115,41 @@ DisplayOrientation Display::GetOrientation() const {
     return DisplayOrientation::kPortrait;
   }
 
-  // Check orientation based on screen bounds
+  if ([NSThread isMainThread]) {
+    if (@available(iOS 13.0, *)) {
+      @autoreleasepool {
+        UIApplication* app = [UIApplication sharedApplication];
+        for (UIScene* scene in app.connectedScenes) {
+          if (![scene isKindOfClass:[UIWindowScene class]]) {
+            continue;
+          }
+          UIWindowScene* ws = (UIWindowScene*)scene;
+          if (ws.screen != pimpl_->ui_screen_) {
+            continue;
+          }
+          switch (ws.interfaceOrientation) {
+            case UIInterfaceOrientationPortrait:
+              return DisplayOrientation::kPortrait;
+            case UIInterfaceOrientationPortraitUpsideDown:
+              return DisplayOrientation::kPortraitFlipped;
+            case UIInterfaceOrientationLandscapeLeft:
+              return DisplayOrientation::kLandscape;
+            case UIInterfaceOrientationLandscapeRight:
+              return DisplayOrientation::kLandscapeFlipped;
+            case UIInterfaceOrientationUnknown:
+            default:
+              break;
+          }
+        }
+      }
+    }
+  }
+
   CGRect bounds = pimpl_->ui_screen_.bounds;
   if (bounds.size.width > bounds.size.height) {
     return DisplayOrientation::kLandscape;
-  } else {
-    return DisplayOrientation::kPortrait;
   }
+  return DisplayOrientation::kPortrait;
 }
 
 int Display::GetRefreshRate() const {
@@ -91,12 +157,16 @@ int Display::GetRefreshRate() const {
     return 60;
   }
 
-  // iOS doesn't expose refresh rate directly, return standard 60Hz
+  if (@available(iOS 10.3, *)) {
+    const NSInteger fps = pimpl_->ui_screen_.maximumFramesPerSecond;
+    if (fps > 0) {
+      return static_cast<int>(fps);
+    }
+  }
   return 60;
 }
 
 int Display::GetBitDepth() const {
-  // iOS devices typically use 32-bit color depth
   return 32;
 }
 

@@ -8,6 +8,8 @@ class WasiDeviceInfoImpl final : public DeviceInfo::Impl {
   std::string GetManufacturer() const override { return ""; }
   std::string GetOsName() const override { return "WASI"; }
   std::string GetOsVersion() const override { return ""; }
+  int GetOsApiLevel() const override { return 0; }
+  DeviceFormFactor GetFormFactor() const override { return DeviceFormFactor::Unknown; }
   std::string GetKernelVersion() const override { return ""; }
   std::string GetArchitecture() const override {
 #ifdef __wasm64__

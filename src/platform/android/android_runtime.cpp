@@ -110,6 +110,16 @@ detail::HandlerChain<ConfigurationChangedHandler>& GetConfigurationHandlers() {
   return *chain;
 }
 
+detail::HandlerChain<TrimMemoryHandler>& GetTrimMemoryHandlers() {
+  static auto* chain = new detail::HandlerChain<TrimMemoryHandler>();
+  return *chain;
+}
+
+detail::HandlerChain<DisplayEventHandler>& GetDisplayEventHandlers() {
+  static auto* chain = new detail::HandlerChain<DisplayEventHandler>();
+  return *chain;
+}
+
 detail::RequestRouter<ActivityResultCallback>& GetActivityResultRouter() {
   static auto* router = new detail::RequestRouter<ActivityResultCallback>(
       detail::kActivityResultRequestCodeMin, detail::kActivityResultRequestCodeMax);
@@ -285,22 +295,51 @@ void CacheHostClass(JNIEnv* env, jclass host_class) {
   }
 }
 
-jclass AcquireHostClass(JNIEnv* env) {
-  {
-    std::lock_guard<std::mutex> lock(init_mutex);
-    if (g_host_class) {
-      jclass local = static_cast<jclass>(env->NewLocalRef(g_host_class));
-      if (!ClearException(env) && local) {
-        return local;
-      }
-    }
-  }
-  jclass found = env->FindClass("dev/nativeapi/NativeApiHost");
-  if (ClearException(env) || !found) {
+jclass LoadClassViaAppClassLoader(JNIEnv* env, const char* binary_class_name) {
+  if (!env || !binary_class_name || !binary_class_name[0]) {
     return nullptr;
   }
-  CacheHostClass(env, found);
-  return found;
+  jobject app_context = ApplicationContext();
+  if (!app_context) {
+    return nullptr;
+  }
+  jclass ctx_cls = env->GetObjectClass(app_context);
+  if (ClearException(env) || !ctx_cls) {
+    return nullptr;
+  }
+  jmethodID get_loader =
+      env->GetMethodID(ctx_cls, "getClassLoader", "()Ljava/lang/ClassLoader;");
+  env->DeleteLocalRef(ctx_cls);
+  if (ClearException(env) || !get_loader) {
+    return nullptr;
+  }
+  jobject loader = env->CallObjectMethod(app_context, get_loader);
+  if (ClearException(env) || !loader) {
+    return nullptr;
+  }
+  jclass loader_cls = env->GetObjectClass(loader);
+  jmethodID load_class =
+      loader_cls ? env->GetMethodID(loader_cls, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;")
+                 : nullptr;
+  if (loader_cls) {
+    env->DeleteLocalRef(loader_cls);
+  }
+  if (ClearException(env) || !load_class) {
+    env->DeleteLocalRef(loader);
+    return nullptr;
+  }
+  jstring name_str = env->NewStringUTF(binary_class_name);
+  if (ClearException(env) || !name_str) {
+    env->DeleteLocalRef(loader);
+    return nullptr;
+  }
+  jclass loaded = static_cast<jclass>(env->CallObjectMethod(loader, load_class, name_str));
+  env->DeleteLocalRef(name_str);
+  env->DeleteLocalRef(loader);
+  if (ClearException(env) || !loaded) {
+    return nullptr;
+  }
+  return loaded;
 }
 
 bool IsValidLifecycleEvent(jint event) {
@@ -459,6 +498,47 @@ jobject AcquireCurrentActivity(JNIEnv* env) {
   return GetActivityStack().AcquireTop(env);
 }
 
+jclass LoadAppClass(JNIEnv* env, const char* binary_class_name) {
+  if (!env || !binary_class_name || !binary_class_name[0]) {
+    return nullptr;
+  }
+  if (jclass loaded = LoadClassViaAppClassLoader(env, binary_class_name)) {
+    return loaded;
+  }
+  std::string slash_name(binary_class_name);
+  for (char& ch : slash_name) {
+    if (ch == '.') {
+      ch = '/';
+    }
+  }
+  jclass found = env->FindClass(slash_name.c_str());
+  if (ClearException(env) || !found) {
+    return nullptr;
+  }
+  return found;
+}
+
+jclass AcquireHostClass(JNIEnv* env) {
+  if (!env) {
+    return nullptr;
+  }
+  {
+    std::lock_guard<std::mutex> lock(init_mutex);
+    if (g_host_class) {
+      jclass local = static_cast<jclass>(env->NewLocalRef(g_host_class));
+      if (!ClearException(env) && local) {
+        return local;
+      }
+    }
+  }
+  jclass found = LoadAppClass(env, "dev.nativeapi.NativeApiHost");
+  if (!found) {
+    return nullptr;
+  }
+  CacheHostClass(env, found);
+  return found;
+}
+
 void AddNewIntentHandler(NewIntentHandler handler) {
   (void)RegisterNewIntentHandler(std::move(handler));
 }
@@ -485,6 +565,22 @@ uint64_t AddConfigurationChangedHandler(ConfigurationChangedHandler handler) {
 
 void RemoveConfigurationChangedHandler(uint64_t token) {
   (void)GetConfigurationHandlers().Remove(token);
+}
+
+uint64_t AddTrimMemoryHandler(TrimMemoryHandler handler) {
+  return GetTrimMemoryHandlers().Add(std::move(handler));
+}
+
+void RemoveTrimMemoryHandler(uint64_t token) {
+  (void)GetTrimMemoryHandlers().Remove(token);
+}
+
+uint64_t AddDisplayEventHandler(DisplayEventHandler handler) {
+  return GetDisplayEventHandlers().Add(std::move(handler));
+}
+
+void RemoveDisplayEventHandler(uint64_t token) {
+  (void)GetDisplayEventHandlers().Remove(token);
 }
 
 void DispatchActivityLifecycle(JNIEnv* env, jobject activity, ActivityLifecycle event) {
@@ -541,6 +637,38 @@ void DispatchConfigurationChanged(JNIEnv* env, jobject new_config) {
       NATIVEAPI_LOG_ERROR("Android", "ConfigurationChangedHandler threw an exception");
     }
     ClearException(env);
+  }
+}
+
+void DispatchTrimMemory(JNIEnv* env, int level) {
+  auto handlers = GetTrimMemoryHandlers().Snapshot();
+  for (auto& handler : handlers) {
+    if (!handler)
+      continue;
+    try {
+      handler(env, level);
+    } catch (...) {
+      NATIVEAPI_LOG_ERROR("Android", "TrimMemoryHandler threw an exception");
+    }
+    if (env) {
+      ClearException(env);
+    }
+  }
+}
+
+void DispatchDisplayEvent(JNIEnv* env, int event_type, int display_id) {
+  auto handlers = GetDisplayEventHandlers().Snapshot();
+  for (auto& handler : handlers) {
+    if (!handler)
+      continue;
+    try {
+      handler(env, event_type, display_id);
+    } catch (...) {
+      NATIVEAPI_LOG_ERROR("Android", "DisplayEventHandler threw an exception");
+    }
+    if (env) {
+      ClearException(env);
+    }
   }
 }
 
@@ -996,6 +1124,20 @@ Java_dev_nativeapi_NativeApiHost_nativeDispatchConfigurationChanged(JNIEnv* env,
   nativeapi::android::DispatchConfigurationChanged(env, new_config);
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_dev_nativeapi_NativeApiHost_nativeDispatchTrimMemory(JNIEnv* env, jclass, jint level) {
+  nativeapi::android::DispatchTrimMemory(env, static_cast<int>(level));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_nativeapi_NativeApiHost_nativeDispatchDisplayEvent(JNIEnv* env,
+                                                            jclass,
+                                                            jint event_type,
+                                                            jint display_id) {
+  nativeapi::android::DispatchDisplayEvent(env, static_cast<int>(event_type),
+                                           static_cast<int>(display_id));
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_dev_nativeapi_NativeApiHost_nativeDispatchActivityResult(JNIEnv* env,
                                                               jclass,
@@ -1054,6 +1196,16 @@ nativeapi_android_dispatch_new_intent(JNIEnv* env, jobject intent, jboolean is_l
 extern "C" JNIEXPORT void JNICALL
 nativeapi_android_dispatch_configuration_changed(JNIEnv* env, jobject new_config) {
   nativeapi::android::DispatchConfigurationChanged(env, new_config);
+}
+
+extern "C" JNIEXPORT void JNICALL nativeapi_android_dispatch_trim_memory(JNIEnv* env, jint level) {
+  nativeapi::android::DispatchTrimMemory(env, static_cast<int>(level));
+}
+
+extern "C" JNIEXPORT void JNICALL
+nativeapi_android_dispatch_display_event(JNIEnv* env, jint event_type, jint display_id) {
+  nativeapi::android::DispatchDisplayEvent(env, static_cast<int>(event_type),
+                                           static_cast<int>(display_id));
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
