@@ -103,6 +103,7 @@ class RunningApplication;
 class ClipboardScope;
 class Separator;
 class PermissionBatchResult;
+class BlePeripheral;
 namespace capi { class EventDelivery; }
 
 // ---------------------------------------------------------------------------
@@ -308,6 +309,10 @@ struct IdTypeTag<Separator> {
 template <>
 struct IdTypeTag<PermissionBatchResult> {
   static constexpr uint32_t value = 45;
+};
+template <>
+struct IdTypeTag<BlePeripheral> {
+  static constexpr uint32_t value = 58;
 };
 
 /**
