@@ -1,10 +1,13 @@
 #include "../message_dialog_state.h"
 #include <algorithm>
+#include <atomic>
+#include <functional>
 #include <memory>
 #include <vector>
 #include "../../dialog.h"
 #include "../../foundation/log.h"
 #include "../../message_dialog.h"
+#include "../shared/file_io_common.h"
 
 #include "gtk_compat_linux.h"
 
@@ -39,8 +42,8 @@ class MessageDialog::Impl {
   }
 
   ~Impl() {
+    alive_->store(false, std::memory_order_release);
 #if NATIVEAPI_GTK4
-    *alive_ = false;
     Close();
 #else
     if (dialog_) {
@@ -164,7 +167,7 @@ class MessageDialog::Impl {
     if (!modal) {
       struct AsyncCtx {
         Impl* impl;
-        std::shared_ptr<bool> alive;
+        std::shared_ptr<std::atomic<bool>> alive;
       };
       auto* ctx = new AsyncCtx{this, alive_};
       gtk_alert_dialog_choose(
@@ -172,13 +175,16 @@ class MessageDialog::Impl {
           +[](GObject* source, GAsyncResult* res, gpointer data) {
             std::unique_ptr<AsyncCtx> ctx(static_cast<AsyncCtx*>(data));
             const int chosen = FinishAlertChoice(source, res);
-            if (!*ctx->alive) {
+            if (!ctx->alive->load(std::memory_order_acquire)) {
               return;
             }
             Impl* impl = ctx->impl;
             impl->ApplyChosenResult(chosen);
             impl->state_.open = false;
             impl->ReleaseCancellable();
+            auto cb = std::move(impl->async_callback_);
+            impl->async_callback_ = {};
+            if (cb) cb(true);
           },
           ctx);
       g_object_unref(dialog);
@@ -308,6 +314,36 @@ class MessageDialog::Impl {
 #endif
   }
 
+  void OpenAsync(DialogModality modality, std::function<void(bool)> callback) {
+    auto alive = alive_;
+    auto cb_shared = std::make_shared<std::function<void(bool)>>(std::move(callback));
+    auto start = [this, alive, modality, cb_shared]() {
+      if (!alive->load(std::memory_order_acquire)) {
+        if (*cb_shared) (*cb_shared)(false);
+        return;
+      }
+      if (state_.open) {
+        if (*cb_shared) (*cb_shared)(false);
+        return;
+      }
+      async_callback_ = *cb_shared;
+      // Use non-modal presentation path internally so OpenAsync never enters a
+      // nested GMainLoop or gtk_dialog_run() on the UI thread.
+      (void)modality;
+      const bool started = Open(DialogModality::None);
+      if (!started) {
+        auto cb = std::move(async_callback_);
+        async_callback_ = {};
+        if (cb) cb(false);
+      }
+    };
+    if (IsMainThread()) {
+      start();
+    } else {
+      file_io::DeliverOnMainOrInline(std::move(start));
+    }
+  }
+
   bool Close() {
 #if NATIVEAPI_GTK4
     if (!state_.open) {
@@ -361,7 +397,6 @@ class MessageDialog::Impl {
   GCancellable* cancellable_ = nullptr;
   GMainLoop* modal_loop_ = nullptr;
   std::vector<MessageDialogResult> button_results_;
-  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 #else
   static constexpr gint kResponsePrimary = 1;
   static constexpr gint kResponseSecondary = 2;
@@ -409,6 +444,9 @@ class MessageDialog::Impl {
     if (!gtk_window_get_modal(GTK_WINDOW(dialog))) {
       gtk_widget_destroy(GTK_WIDGET(dialog));
       impl->dialog_ = nullptr;
+      auto cb = std::move(impl->async_callback_);
+      impl->async_callback_ = {};
+      if (cb) cb(true);
     }
   }
 
@@ -420,6 +458,9 @@ class MessageDialog::Impl {
       impl->checkbox_ = nullptr;
       impl->progress_bar_ = nullptr;
       impl->state_.open = false;
+      auto cb = std::move(impl->async_callback_);
+      impl->async_callback_ = {};
+      if (cb) cb(true);
     }
   }
 
@@ -431,6 +472,8 @@ class MessageDialog::Impl {
 
   std::string title_;
   std::string message_;
+  std::function<void(bool)> async_callback_;
+  std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
 };
 
 // MessageDialog implementation
@@ -448,6 +491,9 @@ std::string MessageDialog::GetMessage() const { return pimpl_->GetMessage(); }
 DialogModality MessageDialog::GetModality() const { return modality_; }
 void MessageDialog::SetModality(DialogModality modality) { modality_ = modality; }
 bool MessageDialog::Open() { return pimpl_->Open(GetModality()); }
+void MessageDialog::OpenAsync(std::function<void(bool)> callback) {
+  pimpl_->OpenAsync(GetModality(), std::move(callback));
+}
 bool MessageDialog::Close() { return pimpl_->Close(); }
 bool MessageDialog::IsExtendedSupported() { return true; }
 #include "../message_dialog_extensions.inc"

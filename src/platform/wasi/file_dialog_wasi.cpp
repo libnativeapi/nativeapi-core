@@ -1,8 +1,10 @@
 // Single-threaded WASI backend: plain WASI reports unsupported; browser reactors
 // can attach a file-picker host for OpenFile and OpenFiles via OpenAsync().
 #include "../../file_dialog_impl.h"
+#include "../shared/file_io_common.h"
 #include "file_dialog_wasi.h"
 
+#include <fstream>
 #include <map>
 #include <string>
 #include <utility>
@@ -254,6 +256,77 @@ bool FileDialog::Impl::Close() {
     State().host.cancel(request_id);
   FinishRequest(request_id, FileDialogResult::Cancelled, {});
   return true;
+}
+
+int64_t FileDialog::Impl::GetSelectedFileSize(size_t index) const {
+  std::lock_guard<std::mutex> lock(state_mutex);
+  if (opening || index >= selected_files.size())
+    return -1;
+  if (selected_files[index].byte_size >= 0)
+    return selected_files[index].byte_size;
+  if (!selected_files[index].data_base64.empty())
+    return file_io::Base64DecodedSize(selected_files[index].data_base64);
+  return -1;
+}
+
+void FileDialog::Impl::CopySelectedFileToPathAsync(size_t index,
+                                                   const std::string& destination_path,
+                                                   std::function<void(bool)> callback) const {
+  std::string b64;
+  {
+    std::lock_guard<std::mutex> lock(state_mutex);
+    if (opening || index >= selected_files.size()) {
+      if (callback) callback(false);
+      return;
+    }
+    b64 = selected_files[index].data_base64;
+  }
+
+  std::ofstream out(destination_path, std::ios::binary | std::ios::trunc);
+  if (!out.is_open()) {
+    if (callback) callback(false);
+    return;
+  }
+
+  auto decode_char = [](unsigned char c) -> int {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+  };
+
+  int val = 0;
+  int valb = -8;
+  char chunk[4096];
+  size_t pos = 0;
+  for (unsigned char c : b64) {
+    if (c == '=') break;
+    const int d = decode_char(c);
+    if (d == -1) continue;
+    val = (val << 6) + d;
+    valb += 6;
+    if (valb >= 0) {
+      chunk[pos++] = static_cast<char>((val >> valb) & 0xFF);
+      valb -= 8;
+      if (pos == sizeof(chunk)) {
+        out.write(chunk, static_cast<std::streamsize>(pos));
+        pos = 0;
+      }
+    }
+  }
+  if (pos > 0) {
+    out.write(chunk, static_cast<std::streamsize>(pos));
+  }
+  out.flush();
+  const bool ok = out.good();
+  if (callback) callback(ok);
+}
+
+void FileDialog::Impl::WriteSavedFileFromPathAsync(const std::string&,
+                                                   std::function<void(bool)> callback) const {
+  if (callback) callback(false);
 }
 
 }  // namespace nativeapi

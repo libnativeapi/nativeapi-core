@@ -12,13 +12,16 @@
 
 #include <algorithm>
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "../../dialog.h"
 #include "../../foundation/log.h"
 #include "../../message_dialog.h"
+#include "../shared/file_io_common.h"
 #include "string_utils_windows.h"
 
 namespace nativeapi {
@@ -80,9 +83,10 @@ class MessageDialog::Impl {
   MessageDialogState state_;
 
   Impl(const std::string& title, const std::string& message)
-      : title_(title), message_(message) {}
+      : title_(title), message_(message), alive_(std::make_shared<std::atomic<bool>>(true)) {}
 
   ~Impl() {
+    alive_->store(false, std::memory_order_release);
     if (state_.open) {
       Close();
     }
@@ -171,6 +175,29 @@ class MessageDialog::Impl {
     dialog_hwnd_.store(nullptr);
     state_.open = false;
     return opened;
+  }
+
+  void OpenAsync(DialogModality modality, std::function<void(bool)> callback) {
+    auto alive = alive_;
+    auto cb_shared = std::make_shared<std::function<void(bool)>>(std::move(callback));
+    if (!state_.parent) {
+      // Parentless TaskDialogIndirect can run on its own worker thread with its
+      // own modal pump without blocking the UI thread.
+      std::thread([this, alive, modality, cb_shared]() {
+        bool ok = false;
+        if (alive->load(std::memory_order_acquire)) {
+          ok = Open(modality);
+        }
+        file_io::DeliverOnMainOrInline([cb_shared, ok]() {
+          if (*cb_shared) (*cb_shared)(ok);
+        });
+      }).detach();
+      return;
+    }
+    file_io::DeliverOnMainOrInline([this, alive, modality, cb_shared]() {
+      const bool ok = alive->load(std::memory_order_acquire) ? Open(modality) : false;
+      if (*cb_shared) (*cb_shared)(ok);
+    });
   }
 
   bool Close() {
@@ -320,6 +347,7 @@ class MessageDialog::Impl {
   std::string title_;
   std::string message_;
   std::atomic<HWND> dialog_hwnd_{nullptr};
+  std::shared_ptr<std::atomic<bool>> alive_;
 };
 
 // MessageDialog implementation
@@ -358,6 +386,10 @@ void MessageDialog::SetModality(DialogModality modality) {
 bool MessageDialog::Open() {
   DialogModality modality = GetModality();
   return pimpl_->Open(modality);
+}
+
+void MessageDialog::OpenAsync(std::function<void(bool)> callback) {
+  pimpl_->OpenAsync(GetModality(), std::move(callback));
 }
 
 bool MessageDialog::Close() {

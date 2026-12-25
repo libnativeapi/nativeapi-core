@@ -1,9 +1,12 @@
 #include <stdexcept>
+#include <thread>
 #include <windows.h>
 #include <shobjidl.h>
 #include <wrl/client.h>
 #include "../../file_dialog_impl.h"
 #include "../../foundation/log.h"
+#include "../shared/file_io_common.h"
+#include "file_io_windows.h"
 #include "string_utils_windows.h"
 #ifdef NATIVEAPI_ENABLE_WINUI3
 #include "winui3_runtime_windows.h"
@@ -46,7 +49,11 @@ bool FileDialog::IsSupported() { return true; }
 bool FileDialog::IsModeSupported(FileDialogMode mode) {
   return mode >= FileDialogMode::OpenFile && mode <= FileDialogMode::SelectFolders;
 }
-FileDialog::Impl::~Impl() = default;
+FileDialog::Impl::~Impl() {
+  if (alive) {
+    alive->store(false, std::memory_order_release);
+  }
+}
 bool FileDialog::Impl::Close() {
   try { return open && cancel && cancel(); }
 #ifdef NATIVEAPI_ENABLE_WINUI3
@@ -233,5 +240,101 @@ bool FileDialog::Impl::Open() {
   paths.clear();
   result = FileDialogResult::Failed;
   return false;
+}
+
+void FileDialog::Impl::OpenAsync(std::function<void(bool)> callback) {
+  auto alive_token = alive;
+  auto cb_shared = std::make_shared<std::function<void(bool)>>(std::move(callback));
+
+  auto run_dialog = [this, alive_token, cb_shared]() {
+    if (!alive_token->load(std::memory_order_acquire)) {
+      if (*cb_shared) (*cb_shared)(false);
+      return;
+    }
+    bool accepted = false;
+    try {
+      (void)Open();
+    } catch (const std::exception& e) {
+      std::lock_guard<std::mutex> lock(state_mutex);
+      paths.clear();
+      error = e.what();
+      result = FileDialogResult::Failed;
+    } catch (...) {
+      std::lock_guard<std::mutex> lock(state_mutex);
+      paths.clear();
+      error = "Unexpected picker failure";
+      result = FileDialogResult::Failed;
+    }
+    {
+      std::lock_guard<std::mutex> lock(state_mutex);
+      opening = false;
+      open = false;
+      accepted = (result == FileDialogResult::Accepted);
+    }
+    if (*cb_shared) (*cb_shared)(accepted);
+  };
+
+  file_io::DeliverOnMainOrInline(std::move(run_dialog));
+}
+
+int64_t FileDialog::Impl::GetSelectedFileSize(size_t index) const {
+  std::string path;
+  {
+    std::lock_guard<std::mutex> lock(state_mutex);
+    if (opening) return -1;
+    if (index < selected_files.size() && selected_files[index].byte_size >= 0) {
+      return selected_files[index].byte_size;
+    }
+    if (index >= paths.size()) return -1;
+    path = paths[index];
+  }
+  return win_file_io::GetWindowsFileSize(path);
+}
+
+void FileDialog::Impl::CopySelectedFileToPathAsync(size_t index,
+                                                   const std::string& destination_path,
+                                                   std::function<void(bool)> callback) const {
+  std::string src_path;
+  {
+    std::lock_guard<std::mutex> lock(state_mutex);
+    if (opening || index >= paths.size()) {
+      file_io::DeliverOnMainOrInline([cb = std::move(callback)]() {
+        if (cb) cb(false);
+      });
+      return;
+    }
+    src_path = paths[index];
+  }
+
+  std::thread([src_path, dst = destination_path, cb = std::move(callback)]() mutable {
+    const bool ok =
+        (win_file_io::StreamCopyWindowsFile(src_path, dst) == FileReadTextStatus::Ok);
+    file_io::DeliverOnMainOrInline([cb = std::move(cb), ok]() {
+      if (cb) cb(ok);
+    });
+  }).detach();
+}
+
+void FileDialog::Impl::WriteSavedFileFromPathAsync(const std::string& source_path,
+                                                   std::function<void(bool)> callback) const {
+  std::string dst_path;
+  {
+    std::lock_guard<std::mutex> lock(state_mutex);
+    if (opening || paths.empty()) {
+      file_io::DeliverOnMainOrInline([cb = std::move(callback)]() {
+        if (cb) cb(false);
+      });
+      return;
+    }
+    dst_path = paths.front();
+  }
+
+  std::thread([src = source_path, dst_path, cb = std::move(callback)]() mutable {
+    const bool ok =
+        (win_file_io::StreamCopyWindowsFile(src, dst_path) == FileReadTextStatus::Ok);
+    file_io::DeliverOnMainOrInline([cb = std::move(cb), ok]() {
+      if (cb) cb(ok);
+    });
+  }).detach();
 }
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include "dialog.h"
@@ -64,9 +65,9 @@ class MessageDialog : public Dialog {
    * - macOS: ✅ Supported (NSAlert; non-blocking sheet when parent window is set).
    * - Windows: ✅ Supported (Win32 TaskDialogIndirect and WinUI3 backends).
    * - Linux: ✅ Supported (GTK 3 GtkMessageDialog and GTK 4 GtkAlertDialog).
-   * - Android: ❌ Not supported.
-   * - iOS: ❌ Not supported.
-   * - OpenHarmony: ✅ Native ArkUI controls after UI host initialization; API 23+.
+   * - Android: ✅ Supported (AlertDialog.Builder with title, message, 3 buttons, input, checkbox, and progress bar).
+   * - iOS: ✅ Supported (UIAlertController with title, message, 3 buttons, and text input; checkbox/progress recorded only).
+   * - OpenHarmony: ✅ Native ArkUI controls after UI host initialization (API 23+), with promptAction.showDialog fallback for OpenAsync().
    */
   static bool IsExtendedSupported();
   /** Empty labels hide buttons. At least one label must be nonempty. Configure before Open. */
@@ -145,10 +146,33 @@ class MessageDialog : public Dialog {
    * dismissal; calling it on the ArkTS UI thread returns false because that thread
    * must keep processing events. Application modality covers windows attached to
    * this nativeapi instance, including windows attached while the dialog is open.
+   * On Android and iOS, prefer OpenAsync() on the UI thread; calling synchronous
+   * Open() on the UI thread returns false.
    *
    * @return true if the dialog was successfully opened, false otherwise
    */
   bool Open() override;
+
+  /**
+   * @brief Asynchronously presents the dialog without blocking the UI thread.
+   *
+   * Presents the dialog and invokes @p callback once when dismissed (or
+   * immediately with false if presentation failed or is unsupported). Inspect
+   * GetResult(), GetInputText(), and IsCheckboxChecked() inside @p callback.
+   *
+   * @param callback Completion receiving true when the dialog was presented and
+   *                 dismissed, or false on failure or unsupported platform.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Non-blocking sheet when parent window is set, or async main-queue modal presentation.
+   * - Windows: ✅ Fully supported - Non-blocking WinUI3 ContentDialog or async Win32 dialog dispatch.
+   * - Linux: ✅ Fully supported - Non-blocking GtkAlertDialog (GTK 4) or GtkMessageDialog response signal (GTK 3).
+   * - Android: ✅ Fully supported - Non-blocking AlertDialog on the Android UI thread.
+   * - iOS: ✅ Fully supported - Non-blocking UIAlertController on the top presenting view controller.
+   * - OpenHarmony: ✅ Fully supported - Non-blocking ArkUI native dialog (or promptAction.showDialog fallback) on the UI thread.
+   * - WebAssembly: ❌ Not supported - Invokes callback with false.
+   */
+  void OpenAsync(std::function<void(bool)> callback);
 
   /**
    * @brief Close the dialog programmatically.

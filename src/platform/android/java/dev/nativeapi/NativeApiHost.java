@@ -1,9 +1,11 @@
 package dev.nativeapi;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Application;
 import android.content.ComponentCallbacks;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
@@ -11,7 +13,13 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.View;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -39,6 +47,16 @@ public final class NativeApiHost {
   private static final String PROXY_FRAGMENT_TAG = "dev.nativeapi.NativeApiHost.ProxyFragment";
   private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
   private static final AtomicBoolean CALLBACKS_REGISTERED = new AtomicBoolean(false);
+  private static final ConcurrentHashMap<Long, ActiveMessageDialog> ACTIVE_DIALOGS =
+      new ConcurrentHashMap<Long, ActiveMessageDialog>();
+
+  private static final class ActiveMessageDialog {
+    AlertDialog dialog;
+    EditText input;
+    CheckBox checkbox;
+    ProgressBar progress;
+    final AtomicBoolean settled = new AtomicBoolean(false);
+  }
 
   private NativeApiHost() {}
 
@@ -217,6 +235,255 @@ public final class NativeApiHost {
         });
   }
 
+  /**
+   * Presents an {@link AlertDialog} on the main thread with optional text input,
+   * checkbox, and progress bar, reporting dismissal via
+   * {@link #nativeDispatchMessageDialogResult(long, int, String, boolean)}.
+   */
+  public static boolean showMessageDialog(
+      final Activity activity,
+      final long token,
+      final String title,
+      final String message,
+      final String primaryLabel,
+      final String secondaryLabel,
+      final String closeLabel,
+      final boolean inputEnabled,
+      final String initialInput,
+      final String checkboxLabel,
+      final boolean checkboxChecked,
+      final double progressValue) {
+    if (activity == null || token == 0) {
+      return false;
+    }
+    return runOnMainThreadSync(
+        new MainCallable() {
+          @Override
+          public boolean call() {
+            if (isActivityInvalid(activity)) {
+              return false;
+            }
+            try {
+              final ActiveMessageDialog entry = new ActiveMessageDialog();
+              final AlertDialog.Builder builder = new AlertDialog.Builder(activity);
+              if (title != null && !title.isEmpty()) {
+                builder.setTitle(title);
+              }
+              if (message != null && !message.isEmpty()) {
+                builder.setMessage(message);
+              }
+
+              final boolean hasCheckbox = checkboxLabel != null && !checkboxLabel.isEmpty();
+              final boolean hasProgress = progressValue != -2.0;
+              if (inputEnabled || hasCheckbox || hasProgress) {
+                final LinearLayout container = new LinearLayout(activity);
+                container.setOrientation(LinearLayout.VERTICAL);
+                final int pad =
+                    (int) (16 * activity.getResources().getDisplayMetrics().density);
+                container.setPadding(pad, pad / 2, pad, 0);
+
+                if (inputEnabled) {
+                  final EditText edit = new EditText(activity);
+                  if (initialInput != null) {
+                    edit.setText(initialInput);
+                  }
+                  container.addView(edit);
+                  entry.input = edit;
+                }
+                if (hasCheckbox) {
+                  final CheckBox box = new CheckBox(activity);
+                  box.setText(checkboxLabel);
+                  box.setChecked(checkboxChecked);
+                  container.addView(box);
+                  entry.checkbox = box;
+                }
+                if (hasProgress) {
+                  final ProgressBar bar =
+                      new ProgressBar(
+                          activity, null, android.R.attr.progressBarStyleHorizontal);
+                  bar.setMax(1000);
+                  applyProgress(bar, progressValue);
+                  container.addView(bar);
+                  entry.progress = bar;
+                }
+                builder.setView(container);
+              }
+
+              final Runnable settleClose =
+                  new Runnable() {
+                    @Override
+                    public void run() {
+                      settleMessageDialog(token, entry, 3);
+                    }
+                  };
+
+              final boolean hasAnyButton =
+                  (primaryLabel != null && !primaryLabel.isEmpty())
+                      || (secondaryLabel != null && !secondaryLabel.isEmpty())
+                      || (closeLabel != null && !closeLabel.isEmpty());
+
+              if (primaryLabel != null && !primaryLabel.isEmpty()) {
+                builder.setPositiveButton(
+                    primaryLabel,
+                    new DialogInterface.OnClickListener() {
+                      @Override
+                      public void onClick(DialogInterface d, int which) {
+                        settleMessageDialog(token, entry, 1);
+                      }
+                    });
+              }
+              if (secondaryLabel != null && !secondaryLabel.isEmpty()) {
+                builder.setNeutralButton(
+                    secondaryLabel,
+                    new DialogInterface.OnClickListener() {
+                      @Override
+                      public void onClick(DialogInterface d, int which) {
+                        settleMessageDialog(token, entry, 2);
+                      }
+                    });
+              }
+              if (closeLabel != null && !closeLabel.isEmpty()) {
+                builder.setNegativeButton(
+                    closeLabel,
+                    new DialogInterface.OnClickListener() {
+                      @Override
+                      public void onClick(DialogInterface d, int which) {
+                        settleClose.run();
+                      }
+                    });
+              } else if (!hasAnyButton) {
+                builder.setPositiveButton(
+                    "OK",
+                    new DialogInterface.OnClickListener() {
+                      @Override
+                      public void onClick(DialogInterface d, int which) {
+                        settleClose.run();
+                      }
+                    });
+              }
+
+              builder.setOnCancelListener(
+                  new DialogInterface.OnCancelListener() {
+                    @Override
+                    public void onCancel(DialogInterface d) {
+                      settleClose.run();
+                    }
+                  });
+              builder.setOnDismissListener(
+                  new DialogInterface.OnDismissListener() {
+                    @Override
+                    public void onDismiss(DialogInterface d) {
+                      settleClose.run();
+                    }
+                  });
+
+              final AlertDialog dialog = builder.create();
+              entry.dialog = dialog;
+              ACTIVE_DIALOGS.put(token, entry);
+              dialog.show();
+              return true;
+            } catch (RuntimeException e) {
+              ACTIVE_DIALOGS.remove(token);
+              return false;
+            }
+          }
+        });
+  }
+
+  public static boolean updateMessageDialog(
+      final long token,
+      final String title,
+      final String message,
+      final boolean inputEnabled,
+      final String inputText,
+      final String checkboxLabel,
+      final boolean checkboxChecked,
+      final double progressValue) {
+    final ActiveMessageDialog entry = ACTIVE_DIALOGS.get(token);
+    if (entry == null) {
+      return false;
+    }
+    MAIN_HANDLER.post(
+        new Runnable() {
+          @Override
+          public void run() {
+            if (entry.dialog == null || !entry.dialog.isShowing()) {
+              return;
+            }
+            if (title != null) {
+              entry.dialog.setTitle(title);
+            }
+            if (message != null) {
+              entry.dialog.setMessage(message);
+            }
+            if (entry.input != null) {
+              entry.input.setVisibility(inputEnabled ? View.VISIBLE : View.GONE);
+              if (inputText != null && !inputText.equals(entry.input.getText().toString())) {
+                entry.input.setText(inputText);
+              }
+            }
+            if (entry.checkbox != null) {
+              final boolean visible = checkboxLabel != null && !checkboxLabel.isEmpty();
+              entry.checkbox.setVisibility(visible ? View.VISIBLE : View.GONE);
+              if (visible) {
+                entry.checkbox.setText(checkboxLabel);
+                entry.checkbox.setChecked(checkboxChecked);
+              }
+            }
+            if (entry.progress != null) {
+              applyProgress(entry.progress, progressValue);
+            }
+          }
+        });
+    return true;
+  }
+
+  public static boolean dismissMessageDialog(final long token) {
+    final ActiveMessageDialog entry = ACTIVE_DIALOGS.get(token);
+    if (entry == null) {
+      return false;
+    }
+    MAIN_HANDLER.post(
+        new Runnable() {
+          @Override
+          public void run() {
+            if (entry.dialog != null && entry.dialog.isShowing()) {
+              entry.dialog.dismiss();
+            }
+            settleMessageDialog(token, entry, 3);
+          }
+        });
+    return true;
+  }
+
+  private static void applyProgress(ProgressBar bar, double progressValue) {
+    if (progressValue == -2.0) {
+      bar.setVisibility(View.GONE);
+      return;
+    }
+    bar.setVisibility(View.VISIBLE);
+    if (progressValue == -1.0) {
+      bar.setIndeterminate(true);
+    } else {
+      bar.setIndeterminate(false);
+      final double clamped = Math.max(0.0, Math.min(1.0, progressValue));
+      bar.setProgress((int) Math.round(clamped * 1000.0));
+    }
+  }
+
+  private static void settleMessageDialog(long token, ActiveMessageDialog entry, int result) {
+    if (!entry.settled.compareAndSet(false, true)) {
+      return;
+    }
+    ACTIVE_DIALOGS.remove(token);
+    final String inputText =
+        entry.input != null && entry.input.getText() != null
+            ? entry.input.getText().toString()
+            : "";
+    final boolean checked = entry.checkbox != null && entry.checkbox.isChecked();
+    nativeDispatchMessageDialogResult(token, result, inputText, checked);
+  }
+
   private static void registerApplicationCallbacks(Application application) {
     application.registerActivityLifecycleCallbacks(
         new Application.ActivityLifecycleCallbacks() {
@@ -384,4 +651,7 @@ public final class NativeApiHost {
 
   private static native boolean nativeDispatchRequestPermissionsResult(
       int requestCode, String[] permissions, int[] grantResults);
+
+  private static native void nativeDispatchMessageDialogResult(
+      long token, int result, String inputText, boolean checkboxChecked);
 }

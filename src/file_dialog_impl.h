@@ -1,5 +1,8 @@
 #pragma once
+#include <atomic>
+#include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include "file_dialog.h"
 #include "window.h"
@@ -8,6 +11,7 @@ struct FileDialogSelectedFile {
   std::string name;
   std::string mime_type;
   std::string data_base64;
+  int64_t byte_size = -1;
 };
 class FileDialog::Impl {
  public:
@@ -21,10 +25,14 @@ class FileDialog::Impl {
   }
   ~Impl();
   bool Open();
-#if defined(__wasi__)
   void OpenAsync(std::function<void(bool)> callback);
-#endif
   bool Close();
+  int64_t GetSelectedFileSize(size_t index) const;
+  void CopySelectedFileToPathAsync(size_t index,
+                                   const std::string& destination_path,
+                                   std::function<void(bool)> callback) const;
+  void WriteSavedFileFromPathAsync(const std::string& source_path,
+                                   std::function<void(bool)> callback) const;
   FileDialogMode mode;
   DialogModality modality = DialogModality::Window;
   FileDialogResult result = FileDialogResult::None;
@@ -37,12 +45,17 @@ class FileDialog::Impl {
   std::vector<std::string> paths;
   std::vector<FileDialogSelectedFile> selected_files;
   std::string error;
+  // Optional platform-retained resources (for example iOS security-scoped URLs)
+  // released on ClearSelectedFiles(), subsequent Open()/OpenAsync(), or teardown.
+  std::shared_ptr<void> platform_data;
+  // Shared liveness token for asynchronous callbacks that may outlive Impl.
+  std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
   // Public callers use this gate; platform implementations own `open` while
   // running their native event loop. Result fields are published on return.
   mutable std::mutex state_mutex;
   bool opening = false;
   bool open = false;
-  // Platform cancellation is installed only for the duration of Open().
+  // Platform cancellation is installed only for the duration of Open()/OpenAsync().
   std::function<bool()> cancel;
 #if defined(__wasi__)
   uint64_t active_request_id = 0;

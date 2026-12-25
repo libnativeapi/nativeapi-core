@@ -164,4 +164,43 @@ std::string FileManager::GetUserStateDirectory() const {
   return pimpl_->GetUserStateDirectory();
 }
 
+std::string FileManager::GetDocumentsDirectory() const {
+  return pimpl_->GetDocumentsDirectory();
+}
+
+std::string FileManager::GetCacheDirectory() const {
+  return pimpl_->GetCacheDirectory();
+}
+
+std::string FileManager::GetTempDirectory() const {
+  return pimpl_->GetTempDirectory();
+}
+
+void FileManager::ImportUriToCacheAsync(
+    const std::string& uri,
+    std::function<void(const FileImportResult&)> callback) const {
+  if (uri.empty() || uri.find('\0') != std::string::npos) {
+    if (callback) {
+      FileImportResult invalid;
+      invalid.status = FileReadTextStatus::InvalidPath;
+      callback(invalid);
+    }
+    return;
+  }
+  pimpl_->ImportUriToCacheAsync(uri, std::move(callback));
+}
+
+void FileManager::ExportFileToUriAsync(const std::string& source_path,
+                                       const std::string& destination_uri,
+                                       std::function<void(bool)> callback) const {
+  if (source_path.empty() || source_path.find('\0') != std::string::npos ||
+      destination_uri.empty() || destination_uri.find('\0') != std::string::npos) {
+    if (callback) {
+      callback(false);
+    }
+    return;
+  }
+  pimpl_->ExportFileToUriAsync(source_path, destination_uri, std::move(callback));
+}
+
 }  // namespace nativeapi

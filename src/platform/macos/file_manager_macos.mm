@@ -12,6 +12,7 @@ asm(".linker_option \"-framework\", \"CoreServices\"");
 #include <mutex>
 #include <string>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 #include <unordered_map>
 #include <utility>
@@ -19,6 +20,7 @@ asm(".linker_option \"-framework\", \"CoreServices\"");
 
 #include "../../file_manager.h"
 #include "../../foundation/log.h"
+#include "../shared/file_io_common.h"
 
 namespace nativeapi {
 namespace {
@@ -371,26 +373,88 @@ class MacosFileManagerImpl final : public FileManager::Impl {
   }
 
   std::string GetUserConfigDirectory() const override {
-    return QueryApplicationSupportDirectory();
+    return QuerySearchPathDirectory(NSApplicationSupportDirectory);
   }
 
   std::string GetUserStateDirectory() const override {
-    return QueryApplicationSupportDirectory();
+    return QuerySearchPathDirectory(NSApplicationSupportDirectory);
+  }
+
+  std::string GetDocumentsDirectory() const override {
+    return QuerySearchPathDirectory(NSDocumentDirectory);
+  }
+
+  std::string GetCacheDirectory() const override {
+    return QuerySearchPathDirectory(NSCachesDirectory);
+  }
+
+  std::string GetTempDirectory() const override {
+    @autoreleasepool {
+      NSString* temp = NSTemporaryDirectory();
+      if (!temp || [temp length] == 0) {
+        return {};
+      }
+      const char* utf8 = [temp UTF8String];
+      return utf8 ? StripTrailingSlash(std::string(utf8)) : std::string{};
+    }
+  }
+
+  void ImportUriToCacheAsync(
+      const std::string& uri,
+      std::function<void(const FileImportResult&)> callback) const override {
+    std::string cache_dir = GetCacheDirectory();
+    if (cache_dir.empty()) {
+      cache_dir = GetTempDirectory();
+    }
+    std::thread([uri, cache_dir, cb = std::move(callback)]() mutable {
+      FileImportResult result;
+      const std::string local_src = file_io::UriToLocalPathIfFileScheme(uri);
+      const std::string display_name = file_io::ExtractDisplayName(local_src);
+      const std::string dst_path = file_io::GenerateUniqueCacheFilePath(cache_dir, display_name);
+      if (dst_path.empty()) {
+        result.status = FileReadTextStatus::IoError;
+      } else {
+        int64_t written = -1;
+        const FileReadTextStatus st = file_io::StreamCopyPosixFile(local_src, dst_path, &written);
+        result.status = st;
+        if (st == FileReadTextStatus::Ok) {
+          result.local_path = dst_path;
+          result.display_name = display_name;
+          result.mime_type = file_io::InferMimeTypeFromName(display_name);
+          result.byte_size = written;
+        }
+      }
+      file_io::DeliverOnMainOrInline([cb = std::move(cb), result = std::move(result)]() {
+        if (cb) cb(result);
+      });
+    }).detach();
+  }
+
+  void ExportFileToUriAsync(const std::string& source_path,
+                            const std::string& destination_uri,
+                            std::function<void(bool)> callback) const override {
+    std::thread([source_path, destination_uri, cb = std::move(callback)]() mutable {
+      const std::string local_dst = file_io::UriToLocalPathIfFileScheme(destination_uri);
+      const bool ok =
+          (file_io::StreamCopyPosixFile(source_path, local_dst) == FileReadTextStatus::Ok);
+      file_io::DeliverOnMainOrInline([cb = std::move(cb), ok]() {
+        if (cb) cb(ok);
+      });
+    }).detach();
   }
 
  private:
-  static std::string QueryApplicationSupportDirectory() {
+  static std::string QuerySearchPathDirectory(NSSearchPathDirectory dir) {
     @autoreleasepool {
       NSArray<NSURL*>* urls =
-          [[NSFileManager defaultManager] URLsForDirectory:NSApplicationSupportDirectory
-                                                 inDomains:NSUserDomainMask];
+          [[NSFileManager defaultManager] URLsForDirectory:dir inDomains:NSUserDomainMask];
       NSURL* first = [urls firstObject];
       NSString* path = [first path];
       if (!path || [path length] == 0) {
         return {};
       }
       const char* utf8 = [path UTF8String];
-      return utf8 ? std::string(utf8) : std::string{};
+      return utf8 ? StripTrailingSlash(std::string(utf8)) : std::string{};
     }
   }
 

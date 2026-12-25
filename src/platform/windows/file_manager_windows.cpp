@@ -18,6 +18,8 @@
 
 #include "../../file_manager.h"
 #include "../../foundation/log.h"
+#include "../shared/file_io_common.h"
+#include "file_io_windows.h"
 #include "string_utils_windows.h"
 
 namespace nativeapi {
@@ -389,6 +391,80 @@ class WindowsFileManagerImpl final : public FileManager::Impl {
 
   std::string GetUserStateDirectory() const override {
     return QueryKnownFolder(FOLDERID_LocalAppData);
+  }
+
+  std::string GetDocumentsDirectory() const override {
+    return QueryKnownFolder(FOLDERID_Documents);
+  }
+
+  std::string GetCacheDirectory() const override {
+    return QueryKnownFolder(FOLDERID_LocalAppData);
+  }
+
+  std::string GetTempDirectory() const override {
+    wchar_t buf[MAX_PATH + 2] = {};
+    const DWORD len = GetTempPathW(MAX_PATH + 1, buf);
+    if (len == 0) {
+      return {};
+    }
+    std::wstring wide;
+    if (len <= MAX_PATH + 1) {
+      wide.assign(buf, len);
+    } else {
+      wide.resize(len + 1);
+      const DWORD actual = GetTempPathW(static_cast<DWORD>(wide.size()), wide.data());
+      if (actual == 0) return {};
+      wide.resize(actual);
+    }
+    while (wide.size() > 3 && (wide.back() == L'\\' || wide.back() == L'/')) {
+      wide.pop_back();
+    }
+    return WideToUtf8(wide);
+  }
+
+  void ImportUriToCacheAsync(
+      const std::string& uri,
+      std::function<void(const FileImportResult&)> callback) const override {
+    std::string cache_dir = GetCacheDirectory();
+    if (cache_dir.empty()) {
+      cache_dir = GetTempDirectory();
+    }
+    std::thread([uri, cache_dir, cb = std::move(callback)]() mutable {
+      FileImportResult result;
+      const std::string local_src = file_io::UriToLocalPathIfFileScheme(uri);
+      const std::string display_name = file_io::ExtractDisplayName(local_src);
+      const std::string dst_path = file_io::GenerateUniqueCacheFilePath(cache_dir, display_name);
+      if (dst_path.empty()) {
+        result.status = FileReadTextStatus::IoError;
+      } else {
+        int64_t written = -1;
+        const FileReadTextStatus st =
+            win_file_io::StreamCopyWindowsFile(local_src, dst_path, &written);
+        result.status = st;
+        if (st == FileReadTextStatus::Ok) {
+          result.local_path = dst_path;
+          result.display_name = display_name;
+          result.mime_type = file_io::InferMimeTypeFromName(display_name);
+          result.byte_size = written;
+        }
+      }
+      file_io::DeliverOnMainOrInline([cb = std::move(cb), result = std::move(result)]() {
+        if (cb) cb(result);
+      });
+    }).detach();
+  }
+
+  void ExportFileToUriAsync(const std::string& source_path,
+                            const std::string& destination_uri,
+                            std::function<void(bool)> callback) const override {
+    std::thread([source_path, destination_uri, cb = std::move(callback)]() mutable {
+      const std::string local_dst = file_io::UriToLocalPathIfFileScheme(destination_uri);
+      const bool ok = (win_file_io::StreamCopyWindowsFile(source_path, local_dst) ==
+                       FileReadTextStatus::Ok);
+      file_io::DeliverOnMainOrInline([cb = std::move(cb), ok]() {
+        if (cb) cb(ok);
+      });
+    }).detach();
   }
 
  private:

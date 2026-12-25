@@ -30,6 +30,25 @@ class UnsupportedFileManagerImpl final : public FileManager::Impl {
   }
   std::string GetUserConfigDirectory() const override { return {}; }
   std::string GetUserStateDirectory() const override { return {}; }
+  std::string GetDocumentsDirectory() const override { return {}; }
+  std::string GetCacheDirectory() const override { return {}; }
+  std::string GetTempDirectory() const override { return {}; }
+  void ImportUriToCacheAsync(
+      const std::string&,
+      std::function<void(const FileImportResult&)> callback) const override {
+    if (callback) {
+      FileImportResult unsupported;
+      unsupported.status = FileReadTextStatus::Unsupported;
+      callback(unsupported);
+    }
+  }
+  void ExportFileToUriAsync(const std::string&,
+                            const std::string&,
+                            std::function<void(bool)> callback) const override {
+    if (callback) {
+      callback(false);
+    }
+  }
 };
 
 }  // namespace
