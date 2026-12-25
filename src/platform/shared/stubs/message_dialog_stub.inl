@@ -35,6 +35,11 @@ void MessageDialog::SetModality(DialogModality modality) {
 bool MessageDialog::Open() {
   return false;
 }
+void MessageDialog::OpenAsync(std::function<void(bool)> callback) {
+  if (callback) {
+    callback(false);
+  }
+}
 bool MessageDialog::Close() {
   return false;
 }

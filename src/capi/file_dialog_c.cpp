@@ -117,6 +117,32 @@ char* native_file_dialog_get_selected_file_data_base64(native_file_dialog_t file
   return nativeapi::capi::WithHandle<nativeapi::FileDialog, char*>(file_dialog, "native_file_dialog_get_selected_file_data_base64", nullptr, [&](const auto& self) -> char* { return to_c_str(self->GetSelectedFileDataBase64(index)); });
 }
 
+long long native_file_dialog_get_selected_file_size(native_file_dialog_t file_dialog, unsigned long index) {
+  return nativeapi::capi::WithHandle<nativeapi::FileDialog, long long>(file_dialog, "native_file_dialog_get_selected_file_size", 0, [&](const auto& self) -> long long { return self->GetSelectedFileSize(index); });
+}
+
+void native_file_dialog_copy_selected_file_to_path_async(native_file_dialog_t file_dialog, unsigned long index, const char* destination_path, native_file_dialog_copy_selected_file_to_path_async_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
+  auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
+  nativeapi::capi::WithHandleVoid<nativeapi::FileDialog>(file_dialog, "native_file_dialog_copy_selected_file_to_path_async", [&](const auto& self) {
+    std::function<void(bool)> callback_cpp;
+    if (callback) {
+      callback_cpp = [callback, callback_holder](bool arg0) { if (!callback_holder->revoked()) callback(arg0, callback_holder->get()); };
+    }
+    self->CopySelectedFileToPathAsync(index, std::string(destination_path ? destination_path : ""), callback_cpp);
+  });
+}
+
+void native_file_dialog_write_saved_file_from_path_async(native_file_dialog_t file_dialog, const char* source_path, native_file_dialog_write_saved_file_from_path_async_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
+  auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
+  nativeapi::capi::WithHandleVoid<nativeapi::FileDialog>(file_dialog, "native_file_dialog_write_saved_file_from_path_async", [&](const auto& self) {
+    std::function<void(bool)> callback_cpp;
+    if (callback) {
+      callback_cpp = [callback, callback_holder](bool arg0) { if (!callback_holder->revoked()) callback(arg0, callback_holder->get()); };
+    }
+    self->WriteSavedFileFromPathAsync(std::string(source_path ? source_path : ""), callback_cpp);
+  });
+}
+
 void native_file_dialog_clear_selected_files(native_file_dialog_t file_dialog) {
   nativeapi::capi::WithHandleVoid<nativeapi::FileDialog>(file_dialog, "native_file_dialog_clear_selected_files", [&](const auto& self) { self->ClearSelectedFiles(); });
 }

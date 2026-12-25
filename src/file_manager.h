@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -79,15 +80,29 @@ struct FileReadTextResult {
   std::string content;
 };
 
-/** Interacts with the operating system's file manager and default path handlers.
+/** Result of importing a file or virtual URI into the app cache directory. */
+struct FileImportResult {
+  /** Outcome of the import operation. */
+  FileReadTextStatus status = FileReadTextStatus::Ok;
+  /** Local readable file path inside the cache directory when status is Ok; empty otherwise. */
+  std::string local_path;
+  /** Display file name reported by the OS or derived from the source path or URI. */
+  std::string display_name;
+  /** MIME type reported by the OS or inferred from the file extension, if available. */
+  std::string mime_type;
+  /** Byte size of the imported file, or -1 if unknown or failed. */
+  int64_t byte_size = -1;
+};
+
+/** Interacts with the operating system's file manager, sandbox directories, and streaming URI I/O.
  *
  * @note Platform availability:
- * - macOS: ✅ NSWorkspace Finder reveal/launch and FSEvents directory watching.
- * - Windows: ✅ Shell32 Explorer selection/launch and ReadDirectoryChangesW directory watching.
- * - Linux: ✅ freedesktop FileManager1/GIO launch and inotify directory watching.
- * - Android: ❌ Not implemented in this native layer.
- * - iOS: ❌ Not implemented in this native layer.
- * - OpenHarmony: ❌ Not implemented in this native layer.
+ * - macOS: ✅ NSWorkspace Finder reveal/launch, FSEvents watching, standard directories, UTF-8 text read, and streaming URI copy.
+ * - Windows: ✅ Shell32 Explorer reveal/launch, ReadDirectoryChangesW watching, KnownFolders directories, UTF-8 text read, and streaming URI copy.
+ * - Linux: ✅ freedesktop FileManager1/GIO launch, inotify watching, XDG directories, UTF-8 text read, and streaming URI copy.
+ * - Android: ✅ Standard sandbox directories, local UTF-8 text read, and ContentResolver streaming URI import/export (Reveal/OpenPath/WatchDirectory unsupported).
+ * - iOS: ✅ Standard sandbox directories, local UTF-8 text read, and security-scoped NSFileCoordinator streaming URI import/export (Reveal/OpenPath/WatchDirectory unsupported).
+ * - OpenHarmony: ✅ Standard sandbox directories, local UTF-8 text read, and @ohos.file.fs streaming URI import/export (Reveal/OpenPath/WatchDirectory unsupported).
  * - WebAssembly: ❌ Not implemented in this native layer.
  */
 class FileManager : public EventEmitter<FileWatchEvent> {
@@ -198,9 +213,9 @@ class FileManager : public EventEmitter<FileWatchEvent> {
    * - macOS: ✅ Fully supported - Bounded POSIX file read with strict UTF-8 validation.
    * - Windows: ✅ Fully supported - Bounded Win32 CreateFileW/ReadFile with strict UTF-8 validation.
    * - Linux: ✅ Fully supported - Bounded POSIX file read with strict UTF-8 validation.
-   * - Android: ❌ Not applicable - Returns FileReadTextStatus::Unsupported; host supplies file contents.
-   * - iOS: ❌ Not applicable - Returns FileReadTextStatus::Unsupported; host supplies file contents.
-   * - OpenHarmony: ❌ Not applicable - Returns FileReadTextStatus::Unsupported; host supplies file contents.
+   * - Android: ✅ Fully supported - Bounded POSIX file read on app-accessible local sandbox paths.
+   * - iOS: ✅ Fully supported - Bounded POSIX file read on app-accessible local sandbox paths.
+   * - OpenHarmony: ✅ Fully supported - Bounded POSIX file read on app-accessible local sandbox paths.
    * - WebAssembly: ❌ Not applicable - Returns FileReadTextStatus::Unsupported.
    */
   FileReadTextResult ReadUtf8TextFile(const std::string& path,
@@ -222,9 +237,9 @@ class FileManager : public EventEmitter<FileWatchEvent> {
    * - macOS: ✅ Fully supported - Returns NSApplicationSupportDirectory (typically ~/Library/Application Support).
    * - Windows: ✅ Fully supported - Returns FOLDERID_RoamingAppData (%APPDATA%) via SHGetKnownFolderPath with KF_FLAG_DONT_VERIFY.
    * - Linux: ✅ Fully supported - Returns $XDG_CONFIG_HOME when set to an absolute path, otherwise $HOME/.config.
-   * - Android: ❌ Not applicable - Returns empty string; host provides app storage paths.
-   * - iOS: ❌ Not applicable - Returns empty string; host provides app container paths.
-   * - OpenHarmony: ❌ Not applicable - Returns empty string; host provides context paths.
+   * - Android: ✅ Fully supported - Returns Context.getFilesDir() from the initialized ApplicationContext.
+   * - iOS: ✅ Fully supported - Returns NSApplicationSupportDirectory inside the app container.
+   * - OpenHarmony: ✅ Fully supported - Returns context.preferencesDir (falling back to context.filesDir) from the attached AbilityContext.
    * - WebAssembly: ❌ Not applicable - Returns empty string.
    */
   std::string GetUserConfigDirectory() const;
@@ -246,12 +261,111 @@ class FileManager : public EventEmitter<FileWatchEvent> {
    * - macOS: ✅ Fully supported - Returns NSApplicationSupportDirectory (typically ~/Library/Application Support).
    * - Windows: ✅ Fully supported - Returns FOLDERID_LocalAppData (%LOCALAPPDATA%) via SHGetKnownFolderPath with KF_FLAG_DONT_VERIFY.
    * - Linux: ✅ Fully supported - Returns $XDG_STATE_HOME when set to an absolute path, otherwise $HOME/.local/state.
-   * - Android: ❌ Not applicable - Returns empty string; host provides app storage paths.
-   * - iOS: ❌ Not applicable - Returns empty string; host provides app container paths.
-   * - OpenHarmony: ❌ Not applicable - Returns empty string; host provides context paths.
+   * - Android: ✅ Fully supported - Returns Context.getNoBackupFilesDir() (falling back to getFilesDir()).
+   * - iOS: ✅ Fully supported - Returns NSApplicationSupportDirectory inside the app container.
+   * - OpenHarmony: ✅ Fully supported - Returns context.filesDir from the attached AbilityContext.
    * - WebAssembly: ❌ Not applicable - Returns empty string.
    */
   std::string GetUserStateDirectory() const;
+
+  /**
+   * @brief Returns the user or app-sandbox documents directory without creating it.
+   *
+   * @return Absolute path to the documents directory, or an empty string if
+   *         unavailable on this platform or in the current environment.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Returns NSDocumentDirectory (typically ~/Documents).
+   * - Windows: ✅ Fully supported - Returns FOLDERID_Documents via SHGetKnownFolderPath with KF_FLAG_DONT_VERIFY.
+   * - Linux: ✅ Fully supported - Returns $XDG_DOCUMENTS_DIR, GLib G_USER_DIRECTORY_DOCUMENTS, or $HOME/Documents.
+   * - Android: ✅ Fully supported - Returns Context.getFilesDir() from the initialized ApplicationContext.
+   * - iOS: ✅ Fully supported - Returns NSDocumentDirectory inside the app container.
+   * - OpenHarmony: ✅ Fully supported - Returns context.filesDir from the attached AbilityContext.
+   * - WebAssembly: ❌ Not applicable - Returns empty string.
+   */
+  std::string GetDocumentsDirectory() const;
+
+  /**
+   * @brief Returns the user or app-sandbox cache directory without creating it.
+   *
+   * @return Absolute path to the cache directory, or an empty string if
+   *         unavailable on this platform or in the current environment.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Returns NSCachesDirectory (typically ~/Library/Caches).
+   * - Windows: ✅ Fully supported - Returns FOLDERID_LocalAppData via SHGetKnownFolderPath with KF_FLAG_DONT_VERIFY.
+   * - Linux: ✅ Fully supported - Returns $XDG_CACHE_HOME when set to an absolute path, otherwise $HOME/.cache.
+   * - Android: ✅ Fully supported - Returns Context.getCacheDir() from the initialized ApplicationContext.
+   * - iOS: ✅ Fully supported - Returns NSCachesDirectory inside the app container.
+   * - OpenHarmony: ✅ Fully supported - Returns context.cacheDir from the attached AbilityContext.
+   * - WebAssembly: ❌ Not applicable - Returns empty string.
+   */
+  std::string GetCacheDirectory() const;
+
+  /**
+   * @brief Returns the system or app-sandbox temporary directory without creating it.
+   *
+   * @return Absolute path to the temporary directory, or an empty string if
+   *         unavailable on this platform or in the current environment.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Returns NSTemporaryDirectory().
+   * - Windows: ✅ Fully supported - Returns GetTempPathW().
+   * - Linux: ✅ Fully supported - Returns $TMPDIR when set to an absolute path, otherwise GLib g_get_tmp_dir() / "/tmp".
+   * - Android: ✅ Fully supported - Returns java.io.tmpdir or Context.getCacheDir().
+   * - iOS: ✅ Fully supported - Returns NSTemporaryDirectory() inside the app container.
+   * - OpenHarmony: ✅ Fully supported - Returns context.tempDir (falling back to context.cacheDir).
+   * - WebAssembly: ❌ Not applicable - Returns empty string.
+   */
+  std::string GetTempDirectory() const;
+
+  /**
+   * @brief Asynchronously streams a file path or virtual URI into a local cache file.
+   *
+   * Reads @p uri in 64 KB chunks on a worker thread and writes a local copy
+   * inside GetCacheDirectory() without loading the entire file into memory.
+   * Invokes @p callback on the main thread when main-thread dispatch is available.
+   *
+   * @param uri Local file path, file:// URL, Android SAF content:// URI,
+   *            OpenHarmony document URI, or iOS security-scoped file URL.
+   * @param callback Completion receiving a FileImportResult describing the outcome.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - 64 KB chunked POSIX stream copy into cache directory.
+   * - Windows: ✅ Fully supported - 64 KB chunked Win32 stream copy into cache directory.
+   * - Linux: ✅ Fully supported - 64 KB chunked POSIX stream copy into cache directory.
+   * - Android: ✅ Fully supported - ContentResolver 64 KB chunked stream copy for content:// URIs or POSIX copy for local paths.
+   * - iOS: ✅ Fully supported - Security-scoped NSFileCoordinator 64 KB chunked stream copy into app Caches.
+   * - OpenHarmony: ✅ Fully supported - @ohos.file.fs descriptor 64 KB chunked stream copy into app cacheDir.
+   * - WebAssembly: ❌ Not applicable - Invokes callback with FileReadTextStatus::Unsupported.
+   */
+  void ImportUriToCacheAsync(const std::string& uri,
+                             std::function<void(const FileImportResult&)> callback) const;
+
+  /**
+   * @brief Asynchronously streams a local source file to a destination path or virtual URI.
+   *
+   * Reads @p source_path in 64 KB chunks on a worker thread and writes it to
+   * @p destination_uri without loading the entire file into memory. Invokes
+   * @p callback on the main thread when main-thread dispatch is available.
+   *
+   * @param source_path Local readable file path.
+   * @param destination_uri Local file path, file:// URL, Android SAF content:// URI,
+   *                        or OpenHarmony document URI.
+   * @param callback Completion receiving true on success or false on failure.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - 64 KB chunked POSIX stream copy.
+   * - Windows: ✅ Fully supported - 64 KB chunked Win32 stream copy.
+   * - Linux: ✅ Fully supported - 64 KB chunked POSIX stream copy.
+   * - Android: ✅ Fully supported - ContentResolver OutputStream 64 KB chunked copy for content:// URIs or POSIX copy for local paths.
+   * - iOS: ✅ Fully supported - Security-scoped NSFileCoordinator 64 KB chunked stream copy.
+   * - OpenHarmony: ✅ Fully supported - @ohos.file.fs descriptor 64 KB chunked stream copy.
+   * - WebAssembly: ❌ Not applicable - Invokes callback with false.
+   */
+  void ExportFileToUriAsync(const std::string& source_path,
+                            const std::string& destination_uri,
+                            std::function<void(bool)> callback) const;
 
   FileManager(const FileManager&) = delete;
   FileManager& operator=(const FileManager&) = delete;
@@ -275,6 +389,15 @@ class FileManager : public EventEmitter<FileWatchEvent> {
                                                 size_t max_bytes) const = 0;
     virtual std::string GetUserConfigDirectory() const = 0;
     virtual std::string GetUserStateDirectory() const = 0;
+    virtual std::string GetDocumentsDirectory() const = 0;
+    virtual std::string GetCacheDirectory() const = 0;
+    virtual std::string GetTempDirectory() const = 0;
+    virtual void ImportUriToCacheAsync(
+        const std::string& uri,
+        std::function<void(const FileImportResult&)> callback) const = 0;
+    virtual void ExportFileToUriAsync(const std::string& source_path,
+                                      const std::string& destination_uri,
+                                      std::function<void(bool)> callback) const = 0;
   };
 
  private:

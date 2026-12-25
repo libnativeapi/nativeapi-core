@@ -23,6 +23,7 @@
 
 #include "../../file_manager.h"
 #include "../../foundation/log.h"
+#include "../shared/file_io_common.h"
 
 namespace nativeapi {
 namespace {
@@ -465,6 +466,77 @@ class LinuxFileManagerImpl final : public FileManager::Impl {
 
   std::string GetUserStateDirectory() const override {
     return ResolveXdgDirectory("XDG_STATE_HOME", "/.local/state");
+  }
+
+  std::string GetDocumentsDirectory() const override {
+    if (const char* override_dir = std::getenv("XDG_DOCUMENTS_DIR");
+        override_dir && override_dir[0] == '/') {
+      return TrimTrailingSlashes(std::string(override_dir));
+    }
+    if (const char* glib_docs = g_get_user_special_dir(G_USER_DIRECTORY_DOCUMENTS);
+        glib_docs && glib_docs[0] == '/') {
+      return TrimTrailingSlashes(std::string(glib_docs));
+    }
+    const std::string home = ResolveHomeDirectory();
+    return home.empty() ? std::string{} : (home + "/Documents");
+  }
+
+  std::string GetCacheDirectory() const override {
+    return ResolveXdgDirectory("XDG_CACHE_HOME", "/.cache");
+  }
+
+  std::string GetTempDirectory() const override {
+    if (const char* tmp_env = std::getenv("TMPDIR"); tmp_env && tmp_env[0] == '/') {
+      return TrimTrailingSlashes(std::string(tmp_env));
+    }
+    if (const char* glib_tmp = g_get_tmp_dir(); glib_tmp && glib_tmp[0] == '/') {
+      return TrimTrailingSlashes(std::string(glib_tmp));
+    }
+    return "/tmp";
+  }
+
+  void ImportUriToCacheAsync(
+      const std::string& uri,
+      std::function<void(const FileImportResult&)> callback) const override {
+    std::string cache_dir = GetCacheDirectory();
+    if (cache_dir.empty()) {
+      cache_dir = GetTempDirectory();
+    }
+    std::thread([uri, cache_dir, cb = std::move(callback)]() mutable {
+      FileImportResult result;
+      const std::string local_src = file_io::UriToLocalPathIfFileScheme(uri);
+      const std::string display_name = file_io::ExtractDisplayName(local_src);
+      const std::string dst_path = file_io::GenerateUniqueCacheFilePath(cache_dir, display_name);
+      if (dst_path.empty()) {
+        result.status = FileReadTextStatus::IoError;
+      } else {
+        int64_t written = -1;
+        const FileReadTextStatus st = file_io::StreamCopyPosixFile(local_src, dst_path, &written);
+        result.status = st;
+        if (st == FileReadTextStatus::Ok) {
+          result.local_path = dst_path;
+          result.display_name = display_name;
+          result.mime_type = file_io::InferMimeTypeFromName(display_name);
+          result.byte_size = written;
+        }
+      }
+      file_io::DeliverOnMainOrInline([cb = std::move(cb), result = std::move(result)]() {
+        if (cb) cb(result);
+      });
+    }).detach();
+  }
+
+  void ExportFileToUriAsync(const std::string& source_path,
+                            const std::string& destination_uri,
+                            std::function<void(bool)> callback) const override {
+    std::thread([source_path, destination_uri, cb = std::move(callback)]() mutable {
+      const std::string local_dst = file_io::UriToLocalPathIfFileScheme(destination_uri);
+      const bool ok =
+          (file_io::StreamCopyPosixFile(source_path, local_dst) == FileReadTextStatus::Ok);
+      file_io::DeliverOnMainOrInline([cb = std::move(cb), ok]() {
+        if (cb) cb(ok);
+      });
+    }).detach();
   }
 
  private:

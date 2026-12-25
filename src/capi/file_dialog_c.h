@@ -44,6 +44,10 @@ typedef enum {
 
 typedef void (*native_file_dialog_open_async_callback_t)(bool arg0, void* user_data);
 
+typedef void (*native_file_dialog_copy_selected_file_to_path_async_callback_t)(bool arg0, void* user_data);
+
+typedef void (*native_file_dialog_write_saved_file_from_path_async_callback_t)(bool arg0, void* user_data);
+
 /// Opaque FileDialog handle.
 ///
 /// A generational index into the library's handle table, NOT a pointer:
@@ -129,6 +133,15 @@ char* native_file_dialog_get_selected_file_mime_type(native_file_dialog_t file_d
 /// Caller owns the returned string; free it with free_c_str().
 FFI_PLUGIN_EXPORT
 char* native_file_dialog_get_selected_file_data_base64(native_file_dialog_t file_dialog, unsigned long index);
+
+FFI_PLUGIN_EXPORT
+long long native_file_dialog_get_selected_file_size(native_file_dialog_t file_dialog, unsigned long index);
+
+FFI_PLUGIN_EXPORT
+void native_file_dialog_copy_selected_file_to_path_async(native_file_dialog_t file_dialog, unsigned long index, const char* destination_path, native_file_dialog_copy_selected_file_to_path_async_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data);
+
+FFI_PLUGIN_EXPORT
+void native_file_dialog_write_saved_file_from_path_async(native_file_dialog_t file_dialog, const char* source_path, native_file_dialog_write_saved_file_from_path_async_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data);
 
 FFI_PLUGIN_EXPORT
 void native_file_dialog_clear_selected_files(native_file_dialog_t file_dialog);

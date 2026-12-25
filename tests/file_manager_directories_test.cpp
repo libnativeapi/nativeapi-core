@@ -47,15 +47,27 @@ int main() {
   const auto& fm = nativeapi::FileManager::GetInstance();
   const std::string config_dir = fm.GetUserConfigDirectory();
   const std::string state_dir = fm.GetUserStateDirectory();
+  const std::string docs_dir = fm.GetDocumentsDirectory();
+  const std::string cache_dir = fm.GetCacheDirectory();
+  const std::string temp_dir = fm.GetTempDirectory();
 
 #if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
   Check(fm.IsSupported(), "FileManager::IsSupported() is true on desktop");
   Check(!config_dir.empty(), "GetUserConfigDirectory() returns non-empty path on desktop");
   Check(!state_dir.empty(), "GetUserStateDirectory() returns non-empty path on desktop");
+  Check(!docs_dir.empty(), "GetDocumentsDirectory() returns non-empty path on desktop");
+  Check(!cache_dir.empty(), "GetCacheDirectory() returns non-empty path on desktop");
+  Check(!temp_dir.empty(), "GetTempDirectory() returns non-empty path on desktop");
   Check(std::filesystem::path(config_dir).is_absolute(),
         "GetUserConfigDirectory() returns an absolute path");
   Check(std::filesystem::path(state_dir).is_absolute(),
         "GetUserStateDirectory() returns an absolute path");
+  Check(std::filesystem::path(docs_dir).is_absolute(),
+        "GetDocumentsDirectory() returns an absolute path");
+  Check(std::filesystem::path(cache_dir).is_absolute(),
+        "GetCacheDirectory() returns an absolute path");
+  Check(std::filesystem::path(temp_dir).is_absolute(),
+        "GetTempDirectory() returns an absolute path");
 #endif
 
 #if defined(__APPLE__)
@@ -63,6 +75,10 @@ int main() {
         "macOS config directory points to Library/Application Support");
   Check(state_dir == config_dir,
         "macOS state directory matches NSApplicationSupportDirectory");
+  Check(docs_dir.find("/Documents") != std::string::npos,
+        "macOS documents directory points to Documents");
+  Check(cache_dir.find("/Library/Caches") != std::string::npos,
+        "macOS cache directory points to Library/Caches");
 #endif
 
 #if defined(__linux__)
@@ -102,12 +118,24 @@ int main() {
   // Verify C ABI round-trip matches C++ getters.
   char* c_config = native_file_manager_get_user_config_directory();
   char* c_state = native_file_manager_get_user_state_directory();
+  char* c_docs = native_file_manager_get_documents_directory();
+  char* c_cache = native_file_manager_get_cache_directory();
+  char* c_temp = native_file_manager_get_temp_directory();
   Check(c_config != nullptr && std::string(c_config) == config_dir,
         "C ABI get_user_config_directory matches C++");
   Check(c_state != nullptr && std::string(c_state) == state_dir,
         "C ABI get_user_state_directory matches C++");
+  Check(c_docs != nullptr && std::string(c_docs) == docs_dir,
+        "C ABI get_documents_directory matches C++");
+  Check(c_cache != nullptr && std::string(c_cache) == cache_dir,
+        "C ABI get_cache_directory matches C++");
+  Check(c_temp != nullptr && std::string(c_temp) == temp_dir,
+        "C ABI get_temp_directory matches C++");
   free_c_str(c_config);
   free_c_str(c_state);
+  free_c_str(c_docs);
+  free_c_str(c_cache);
+  free_c_str(c_temp);
 
   if (g_failures == 0) {
     std::cout << "file_manager_directories_test: all passed" << std::endl;

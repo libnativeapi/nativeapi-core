@@ -13,6 +13,16 @@ void native_file_read_text_result_free(native_file_read_text_result_t* value) {
   value->content = nullptr;
 }
 
+void native_file_import_result_free(native_file_import_result_t* value) {
+  if (!value) return;
+  free_c_str(value->local_path);
+  value->local_path = nullptr;
+  free_c_str(value->display_name);
+  value->display_name = nullptr;
+  free_c_str(value->mime_type);
+  value->mime_type = nullptr;
+}
+
 bool native_file_manager_is_supported(void) {
   return nativeapi::capi::Call<bool>("native_file_manager_is_supported", false, [&]() -> bool { return nativeapi::FileManager::GetInstance().IsSupported(); });
 }
@@ -51,6 +61,59 @@ char* native_file_manager_get_user_config_directory(void) {
 
 char* native_file_manager_get_user_state_directory(void) {
   return nativeapi::capi::Call<char*>("native_file_manager_get_user_state_directory", nullptr, [&]() -> char* { return to_c_str(nativeapi::FileManager::GetInstance().GetUserStateDirectory()); });
+}
+
+char* native_file_manager_get_documents_directory(void) {
+  return nativeapi::capi::Call<char*>("native_file_manager_get_documents_directory", nullptr, [&]() -> char* { return to_c_str(nativeapi::FileManager::GetInstance().GetDocumentsDirectory()); });
+}
+
+char* native_file_manager_get_cache_directory(void) {
+  return nativeapi::capi::Call<char*>("native_file_manager_get_cache_directory", nullptr, [&]() -> char* { return to_c_str(nativeapi::FileManager::GetInstance().GetCacheDirectory()); });
+}
+
+char* native_file_manager_get_temp_directory(void) {
+  return nativeapi::capi::Call<char*>("native_file_manager_get_temp_directory", nullptr, [&]() -> char* { return to_c_str(nativeapi::FileManager::GetInstance().GetTempDirectory()); });
+}
+
+void native_file_manager_import_uri_to_cache_async(const char* uri, native_file_manager_import_uri_to_cache_async_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
+  auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
+  nativeapi::capi::CallVoid("native_file_manager_import_uri_to_cache_async", [&]() {
+    std::function<void(nativeapi::FileImportResult)> callback_cpp;
+    if (callback) {
+      callback_cpp = [callback, holder = callback_holder](nativeapi::FileImportResult arg0) {
+        if (holder->revoked()) return;
+        native_event_delivery_t delivery = 0;
+        try {
+          struct Payload {
+            native_file_import_result_t arg0{};
+          };
+          auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
+            native_file_import_result_free(&value->arg0);
+            delete value;
+          });
+          payload->arg0 = to_c_file_import_result(arg0);
+          auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
+          auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
+          delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
+          callback(&payload->arg0, delivery, holder->get());
+        } catch (...) {
+          if (delivery) native_event_delivery_complete(delivery, false);
+        }
+      };
+    }
+    nativeapi::FileManager::GetInstance().ImportUriToCacheAsync(std::string(uri ? uri : ""), callback_cpp);
+  });
+}
+
+void native_file_manager_export_file_to_uri_async(const char* source_path, const char* destination_uri, native_file_manager_export_file_to_uri_async_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
+  auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
+  nativeapi::capi::CallVoid("native_file_manager_export_file_to_uri_async", [&]() {
+    std::function<void(bool)> callback_cpp;
+    if (callback) {
+      callback_cpp = [callback, callback_holder](bool arg0) { if (!callback_holder->revoked()) callback(arg0, callback_holder->get()); };
+    }
+    nativeapi::FileManager::GetInstance().ExportFileToUriAsync(std::string(source_path ? source_path : ""), std::string(destination_uri ? destination_uri : ""), callback_cpp);
+  });
 }
 
 native_listener_id_t native_file_manager_add_listener(native_file_watch_event_callback_t callback, void* user_data, native_release_user_data_t release_user_data) {

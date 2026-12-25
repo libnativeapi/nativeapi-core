@@ -31,6 +31,8 @@ typedef enum {
   NATIVE_MESSAGE_DIALOG_RESULT_CLOSE = 3,
 } native_message_dialog_result_t;
 
+typedef void (*native_message_dialog_open_async_callback_t)(bool arg0, void* user_data);
+
 /// Opaque MessageDialog handle.
 ///
 /// A generational index into the library's handle table, NOT a pointer:
@@ -105,6 +107,9 @@ void native_message_dialog_set_modality(native_message_dialog_t message_dialog, 
 
 FFI_PLUGIN_EXPORT
 bool native_message_dialog_open(native_message_dialog_t message_dialog);
+
+FFI_PLUGIN_EXPORT
+void native_message_dialog_open_async(native_message_dialog_t message_dialog, native_message_dialog_open_async_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data);
 
 FFI_PLUGIN_EXPORT
 bool native_message_dialog_close(native_message_dialog_t message_dialog);
