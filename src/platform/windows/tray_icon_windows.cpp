@@ -27,6 +27,7 @@
 #include "dpi_utils_windows.h"
 #include "image_windows.h"
 #include "string_utils_windows.h"
+#include "window_identity_windows.h"
 #include "window_message_dispatcher.h"
 
 namespace nativeapi {
@@ -167,6 +168,7 @@ class TaskbarRestartWatcher {
       NATIVEAPI_LOG_ERROR("TrayIcon", "CreateWindowExW for taskbar watcher failed, error="
                                           << GetLastError());
     } else {
+      detail::MarkInternalWindow(hwnd);
       if (taskbar_msg != 0) {
         // An elevated process does not get broadcasts from the (unelevated) shell
         // unless it opts in.
