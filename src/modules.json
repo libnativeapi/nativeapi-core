@@ -5,7 +5,7 @@
   "winui3_replaced_sources": ["platform/windows/message_dialog_windows.cpp"],
   "platform_links": {
     "android": {"libs": ["log", "android"]},
-    "ios": {"frameworks": ["UIKit", "Foundation", "CoreGraphics"]},
+    "ios": {"frameworks": ["UIKit", "Foundation", "CoreGraphics", "Security", "UserNotifications", "UniformTypeIdentifiers"]},
     "linux": {"libs": ["pthread", "dl", "m"]},
     "macos": {
       "frameworks": ["Cocoa", "CoreServices", "QuartzCore", "Carbon", "IOKit", "CoreGraphics", "ApplicationServices", "AVFoundation", "CoreMedia", "CoreVideo", "VideoToolbox"],

@@ -22,7 +22,9 @@
 #include "dpi_utils_windows.h"
 #include "single_instance_windows.h"
 #include "string_utils_windows.h"
+#ifndef NATIVEAPI_EXCLUDE_WINDOW_TASKBAR
 #include "window_taskbar_windows.h"
+#endif
 
 #pragma comment(lib, "dwmapi.lib")
 
@@ -388,14 +390,23 @@ class Application::Impl {
   }
 
   bool SetProgressBar(double progress) {
+#ifdef NATIVEAPI_EXCLUDE_WINDOW_TASKBAR
+    (void)progress;
+    return false;
+#else
     HWND hwnd = TaskbarTargetWindow();
     if (!hwnd) {
       return false;
     }
     return detail::ApplyApplicationProgressToWindow(hwnd, progress);
+#endif
   }
 
   bool SetBadgeLabel(const std::string& label) {
+#ifdef NATIVEAPI_EXCLUDE_WINDOW_TASKBAR
+    (void)label;
+    return false;
+#else
     HWND hwnd = TaskbarTargetWindow();
     if (!hwnd) {
       return false;
@@ -412,6 +423,7 @@ class Application::Impl {
     }
 
     return detail::ApplyApplicationOverlayIconToWindow(hwnd, icon, description);
+#endif
   }
 
   bool SetBrightness(Brightness brightness) {
