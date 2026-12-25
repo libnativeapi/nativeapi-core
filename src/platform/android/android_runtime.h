@@ -1,23 +1,117 @@
 #pragma once
 
-// NativeActivity host seam; no managed companion or Flutter plugin.
-#include <android/native_activity.h>
+// Private Android runtime seam (V2). Not part of API_HEADERS or the public C ABI.
+//
+// Supports both standard Java/Kotlin hosts (ComponentActivity / Jetpack Compose /
+// FlutterActivity / SwiftMainActivity via Application.onCreate or NativeApiHost)
+// and legacy pure-C++ ANativeActivity hosts.
+
 #include <jni.h>
+
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
 
+#include "android_runtime_router.h"
+
+struct ANativeActivity;
+
 namespace nativeapi::android {
-// Call from ANativeActivity_onCreate on the activity/UI thread. The host owns
-// its Looper. Existing focus/destroy callbacks are forwarded; install them first.
+
+// Process-level early initialization: call on the Android UI main thread (e.g.
+// from Application.onCreate or NativeApiHost.initialize) to bind JavaVM*, a
+// GlobalRef to the ApplicationContext, and the main-thread ALooper + eventfd
+// before any Activity or first frame is created. Idempotent once initialized.
+bool Initialize(JNIEnv* env, jobject application_context);
+
+// Backward-compatible wrapper for pure-C++ ANativeActivity hosts. Call from
+// ANativeActivity_onCreate on the activity/UI thread. Existing focus/destroy
+// callbacks are forwarded; install them first.
 bool Initialize(ANativeActivity* activity);
+
+// Optional early JavaVM* capture (called automatically by the weak JNI_OnLoad
+// hook when not overridden by the host). Allows Environment to attach worker
+// threads even before Initialize() completes, without marking the runtime
+// initialized.
+void SetJavaVM(JavaVM* vm);
+JavaVM* GetJavaVM();
+
 bool IsInitialized();
 bool IsActive();
+bool IsMainLooperThread();
+
+// Activity top-of-stack tracking. Internally retains only jweak references so
+// destroyed Activities are never leaked across configuration changes / rotation.
+void AttachActivity(JNIEnv* env, jobject activity);
+void DetachActivity(JNIEnv* env, jobject activity);
+
+// Returns the process-wide ApplicationContext GlobalRef (nullptr if uninitialized).
+// Caller does NOT delete this reference.
+jobject ApplicationContext();
+
+// Backward-compatible alias for ApplicationContext().
+jobject Context();
+
+// Returns a new local strong reference to the top-most live Activity, or nullptr
+// if none is attached or all tracked Activities have been GC'd. Caller must
+// release the returned reference with env->DeleteLocalRef (or PopLocalFrame).
+jobject AcquireCurrentActivity(JNIEnv* env);
+
+// Main-thread ALooper task queue and foreground clipboard polling timer.
 bool Post(std::function<void()> work);
 bool RunSync(std::function<void()> work);
 bool SetClipboardPoll(std::function<void()> callback);
-jobject Context();
 
+// Lifecycle, NewIntent, and ConfigurationChanged chains of responsibility
+// (multi-module subscription).
+using ActivityLifecycleHandler =
+    std::function<void(JNIEnv* env, jobject activity, ActivityLifecycle event)>;
+using NewIntentHandler = std::function<bool(JNIEnv* env, jobject intent, bool is_launch)>;
+using ConfigurationChangedHandler = std::function<void(JNIEnv* env, jobject new_config)>;
+
+void AddNewIntentHandler(NewIntentHandler handler);
+uint64_t RegisterNewIntentHandler(NewIntentHandler handler);
+void RemoveNewIntentHandler(uint64_t token);
+
+uint64_t AddActivityLifecycleHandler(ActivityLifecycleHandler handler);
+void RemoveActivityLifecycleHandler(uint64_t token);
+
+uint64_t AddConfigurationChangedHandler(ConfigurationChangedHandler handler);
+void RemoveConfigurationChangedHandler(uint64_t token);
+
+void DispatchActivityLifecycle(JNIEnv* env, jobject activity, ActivityLifecycle event);
+bool DispatchNewIntent(JNIEnv* env, jobject intent, bool is_launch);
+void DispatchConfigurationChanged(JNIEnv* env, jobject new_config);
+
+// Dynamic requestCode allocation & single-shot callback consumption routing tables.
+// Allocated codes are 16-bit safe (0x7000..0x77FF for ActivityResult and
+// 0x7800..0x7FFF for Permissions). Returns -1 on empty callback or exhaustion.
+using ActivityResultCallback = std::function<void(JNIEnv* env, int result_code, jobject data)>;
+using PermissionsResultCallback =
+    std::function<void(JNIEnv* env,
+                       const std::vector<std::string>& permissions,
+                       const std::vector<int>& grant_results)>;
+
+int AllocateActivityResultRequest(ActivityResultCallback callback);
+bool CancelActivityResultRequest(int request_code);
+bool DispatchActivityResult(JNIEnv* env, int request_code, int result_code, jobject data);
+
+int AllocatePermissionsRequest(PermissionsResultCallback callback);
+bool CancelPermissionsRequest(int request_code);
+bool DispatchRequestPermissionsResult(JNIEnv* env,
+                                      int request_code,
+                                      jobjectArray permissions,
+                                      jintArray grant_results);
+
+// Launches an Intent / runtime permission request through dev.nativeapi.NativeApiHost's
+// headless proxy Fragment when available, falling back to the current Activity.
+bool StartActivityForResult(JNIEnv* env, jobject intent, int request_code);
+bool RequestPermissions(JNIEnv* env,
+                        const std::vector<std::string>& permissions,
+                        int request_code);
+
+// Scoped JNIEnv attachment with a 64-slot local reference frame.
 class Environment {
  public:
   Environment();
@@ -28,13 +122,16 @@ class Environment {
   explicit operator bool() const { return env_ != nullptr; }
 
  private:
+  JavaVM* vm_ = nullptr;
   JNIEnv* env_ = nullptr;
   bool attached_ = false;
   bool frame_ = false;
 };
+
 bool ClearException(JNIEnv* env);
 jstring ToJavaString(JNIEnv* env, const std::string& value);
 std::string FromJavaString(JNIEnv* env, jstring value);
 jbyteArray ToJavaBytes(JNIEnv* env, const std::vector<unsigned char>& value);
 std::vector<unsigned char> FromJavaBytes(JNIEnv* env, jbyteArray value);
+
 }  // namespace nativeapi::android

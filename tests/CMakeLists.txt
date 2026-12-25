@@ -800,7 +800,17 @@ if(ANDROID)
   add_library(clipboard_android_writer SHARED clipboard_android_test.cpp)
   target_compile_definitions(clipboard_android_writer PRIVATE NATIVEAPI_CLIPBOARD_WRITER=1)
   target_link_libraries(clipboard_android_writer PRIVATE nativeapi)
+  add_library(android_runtime_v2_test SHARED android_runtime_v2_test.cpp)
+  target_link_libraries(android_runtime_v2_test PRIVATE nativeapi)
 endif()
+
+# Portable Android Runtime V2 requestCode router, handler-chain, and weak
+# Activity stack lifecycle logic (runs on all desktop hosts without JNI/NDK).
+add_executable(android_runtime_router_test android_runtime_router_test.cpp)
+target_compile_features(android_runtime_router_test PRIVATE cxx_std_17)
+target_link_libraries(android_runtime_router_test PRIVATE Threads::Threads)
+add_test(NAME android_runtime_router_test COMMAND android_runtime_router_test)
+set_tests_properties(android_runtime_router_test PROPERTIES TIMEOUT 20)
 
 # Controlled platform seam: distinguish an enumeration error from an empty topology.
 add_executable(display_enumeration_failure_test
