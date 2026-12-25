@@ -426,6 +426,15 @@ add_executable(id_allocator_test id_allocator_test.cpp)
 target_link_libraries(id_allocator_test PRIVATE nativeapi Threads::Threads)
 add_test(NAME id_allocator_test COMMAND id_allocator_test)
 
+# Portable state-machine tests for the OHOS & iOS private runtime seams.
+add_executable(ohos_runtime_test ohos_runtime_test.cpp)
+target_link_libraries(ohos_runtime_test PRIVATE nativeapi Threads::Threads)
+add_test(NAME ohos_runtime_test COMMAND ohos_runtime_test)
+
+add_executable(ios_runtime_test ios_runtime_test.cpp)
+target_link_libraries(ios_runtime_test PRIVATE nativeapi Threads::Threads)
+add_test(NAME ios_runtime_test COMMAND ios_runtime_test)
+
 add_executable(log_test log_test.cpp)
 target_link_libraries(log_test PRIVATE nativeapi)
 add_test(NAME log_test COMMAND log_test)
