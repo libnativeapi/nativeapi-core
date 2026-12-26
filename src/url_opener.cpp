@@ -37,12 +37,20 @@ UrlOpenResult ValidateUrl(const std::string& raw_url) {
     return result;
   }
 
+  if (url.find('\0') != std::string::npos) {
+    UrlOpenResult result;
+    result.success = false;
+    result.error_code = UrlOpenErrorCode::kInvalidUrlUnsupportedScheme;
+    result.error_message = "URL contains an embedded NUL byte.";
+    return result;
+  }
+
   const size_t scheme_separator = url.find(':');
   if (scheme_separator == std::string::npos || scheme_separator == 0) {
     UrlOpenResult result;
     result.success = false;
     result.error_code = UrlOpenErrorCode::kInvalidUrlMissingScheme;
-    result.error_message = "URL must include an explicit scheme (http or https).";
+    result.error_message = "URL must include an explicit scheme.";
     return result;
   }
 
@@ -94,18 +102,20 @@ UrlOpener& UrlOpener::GetInstance() {
 }
 
 bool UrlOpener::CanOpen(const std::string& url) const {
-  if (!ValidateUrl(url).success) {
+  const std::string trimmed = Trim(url);
+  if (!ValidateUrl(trimmed).success) {
     return false;
   }
-  return pimpl_->CanOpen(url);
+  return pimpl_->CanOpen(trimmed);
 }
 
 UrlOpenResult UrlOpener::Open(const std::string& url) const {
-  UrlOpenResult result = ValidateUrl(url);
+  const std::string trimmed = Trim(url);
+  UrlOpenResult result = ValidateUrl(trimmed);
   if (!result.success) {
     return result;
   }
-  return pimpl_->Open(url);
+  return pimpl_->Open(trimmed);
 }
 
 bool UrlOpener::IsSupported() const {

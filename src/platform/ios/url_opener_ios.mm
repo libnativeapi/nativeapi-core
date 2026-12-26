@@ -9,6 +9,30 @@
 namespace nativeapi {
 namespace {
 
+NSURL* ParseIosUrl(const std::string& url) {
+  NSString* ns_url = [NSString stringWithUTF8String:url.c_str()];
+  if (!ns_url) {
+    return nil;
+  }
+
+  NSURL* target = [NSURL URLWithString:ns_url];
+  if (target) {
+    return target;
+  }
+
+  NSMutableCharacterSet* allowed =
+      [[NSCharacterSet URLFragmentAllowedCharacterSet] mutableCopy];
+  [allowed addCharactersInString:@"%#[]"];
+  NSString* encoded = [ns_url stringByAddingPercentEncodingWithAllowedCharacters:allowed];
+#if !__has_feature(objc_arc)
+  [allowed release];
+#endif
+  if (!encoded) {
+    return nil;
+  }
+  return [NSURL URLWithString:encoded];
+}
+
 UrlOpenResult LaunchUrlOnMainThread(const std::string& url) {
   @autoreleasepool {
     UIApplication* app = [UIApplication sharedApplication];
@@ -20,16 +44,7 @@ UrlOpenResult LaunchUrlOnMainThread(const std::string& url) {
       return result;
     }
 
-    NSString* ns_url = [NSString stringWithUTF8String:url.c_str()];
-    if (!ns_url) {
-      UrlOpenResult result;
-      result.success = false;
-      result.error_code = UrlOpenErrorCode::kInvocationFailed;
-      result.error_message = "Failed to build NSURL from UTF-8 input.";
-      return result;
-    }
-
-    NSURL* target = [NSURL URLWithString:ns_url];
+    NSURL* target = ParseIosUrl(url);
     if (!target) {
       UrlOpenResult result;
       result.success = false;
@@ -117,10 +132,7 @@ class IosUrlOpenerImpl final : public UrlOpener::Impl {
 
   bool CanOpen(const std::string& url) const override {
     @autoreleasepool {
-      NSString* ns_url = [NSString stringWithUTF8String:url.c_str()];
-      if (!ns_url) return false;
-
-      NSURL* target = [NSURL URLWithString:ns_url];
+      NSURL* target = ParseIosUrl(url);
       if (!target) return false;
 
       UIApplication* app = [UIApplication sharedApplication];
