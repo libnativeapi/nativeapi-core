@@ -14,9 +14,11 @@ namespace nativeapi {
  *
  * Platform sources:
  * - macOS / iOS: the main bundle's Info.plist
- * - Windows: the executable's version resource; the MSIX package identity
- *   when the app is packaged
- * - Linux: the executable path (there is no standard metadata source)
+ * - Windows: the executable's version resource (splitting `version+build` and
+ *   `a.b.c.d` forms) with MSIX package identity and optional
+ *   `data/flutter_assets/version.json` fallback
+ * - Linux: `data/flutter_assets/version.json` next to the executable when
+ *   present, falling back to the application/executable name
  * - Android: not available from this native layer
  * - OpenHarmony: current bundle through the initialized ArkTS UI environment;
  *   the localized name uses the attached UIAbilityContext resource manager.

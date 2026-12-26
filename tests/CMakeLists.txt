@@ -67,6 +67,10 @@ set_tests_properties(screen_capture_test PROPERTIES TIMEOUT 40)
 target_link_libraries(url_opener_test PRIVATE nativeapi)
 add_test(NAME url_opener_test COMMAND url_opener_test)
 
+add_executable(app_info_version_test app_info_version_test.cpp)
+target_link_libraries(app_info_version_test PRIVATE nativeapi)
+add_test(NAME app_info_version_test COMMAND app_info_version_test)
+
 add_executable(protocol_handler_test protocol_handler_test.cpp)
 target_link_libraries(protocol_handler_test PRIVATE nativeapi)
 add_test(NAME protocol_handler_test COMMAND protocol_handler_test)
