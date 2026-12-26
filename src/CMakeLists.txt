@@ -128,14 +128,15 @@ if(ANDROID)
     # position independent, which the NDK does not default to on x86_64.
     set_target_properties(nativeapi PROPERTIES POSITION_INDEPENDENT_CODE ON)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics")
+    target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework MediaPlayer")
     target_compile_options(nativeapi PRIVATE "-x" "objective-c++")
 elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(nativeapi PUBLIC PkgConfig::GTK PkgConfig::X11 PkgConfig::XI pthread)
 elseif(APPLE)
     target_link_libraries(nativeapi PUBLIC "-framework Cocoa" "-framework CoreServices")
     target_link_libraries(nativeapi PUBLIC "-weak_framework ScreenCaptureKit" "-framework AVFoundation"
-      "-framework CoreMedia" "-framework CoreVideo" "-framework VideoToolbox")
+      "-framework CoreMedia" "-framework CoreVideo" "-framework VideoToolbox"
+      "-framework MediaPlayer")
     target_link_libraries(nativeapi PUBLIC "-framework QuartzCore")
     target_link_libraries(nativeapi PUBLIC "-framework Carbon")
     target_link_libraries(nativeapi PUBLIC "-framework IOKit")

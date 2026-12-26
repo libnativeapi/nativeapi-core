@@ -24,8 +24,13 @@ int main() {
               "No synthetic windows or displays should be reported");
   ok &= check(!View::IsSupported() && !FileDialog::IsSupported() && !SecureStorage::IsAvailable() &&
                   !LaunchAtLogin::IsSupported() && !NotificationManager::IsSupported() &&
-                  !TrayManager::GetInstance().IsSupported(),
+                  !MediaSession::IsSupported() && !TrayManager::GetInstance().IsSupported(),
               "Desktop services must report unavailable");
+  ok &= check(MediaSession::GetInstance().GetPlaybackState() == MediaPlaybackState::None &&
+                  !MediaSession::GetInstance().IsCommandEnabled(MediaRemoteCommand::Play) &&
+                  !MediaSession::GetInstance().SetActive(true) &&
+                  !MediaSession::GetInstance().IsActive(),
+              "WASI MediaSession must remain unsupported");
   {
     FileDialog dialog(FileDialogMode::OpenFile);
     bool picker_called = false;
