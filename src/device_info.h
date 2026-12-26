@@ -6,6 +6,26 @@
 namespace nativeapi {
 
 /**
+ * @brief Coarse physical form factor of the device.
+ */
+enum class DeviceFormFactor {
+  /** Form factor cannot be determined. */
+  Unknown,
+  /** Desktop, laptop, or 2-in-1 workstation computer. */
+  Desktop,
+  /** Handheld smartphone. */
+  Phone,
+  /** Tablet computer. */
+  Tablet,
+  /** Foldable mobile device with a hinge or folding display. */
+  Foldable,
+  /** Wearable device such as a smartwatch. */
+  Wearable,
+  /** Television or set-top box. */
+  Tv
+};
+
+/**
  * @brief Read-only description of the machine the process runs on.
  *
  * DeviceInfo answers "what is this machine": its user-visible name, hardware
@@ -36,7 +56,7 @@ class DeviceInfo {
    * - macOS: the computer name, e.g. "Jerry's MacBook Pro"
    * - Windows: the computer's DNS host name
    * - Linux: the host name
-   * - Android: unavailable from this native layer (returns an empty string)
+   * - Android: Settings.Global.DEVICE_NAME when initialized, falling back to Build.MODEL
    * - iOS: the device name from UIDevice
    * - OHOS: the current user-assigned Settings device name when an initialized
    *   UI host/context is attached and the public SDK read succeeds. Before host
@@ -89,6 +109,36 @@ class DeviceInfo {
   std::string GetOsVersion() const;
 
   /**
+   * @brief Get the operating system API level or major version number.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Major OS version (e.g. 14, 15) from NSProcessInfo.operatingSystemVersion
+   * - Windows: ✅ Major OS version (e.g. 10) from RtlGetVersion
+   * - Linux: ⚠️ Parsed major number from /etc/os-release VERSION_ID (falling back to kernel major)
+   * - Android: ✅ Android SDK_INT (e.g. 34, 35)
+   * - iOS: ✅ Major iOS version (e.g. 17, 18) from NSProcessInfo.operatingSystemVersion
+   * - OpenHarmony: ✅ SDK API version from OH_GetSdkApiVersion()
+   *
+   * @return The API level or major version number, or 0 if unavailable.
+   */
+  int GetOsApiLevel() const;
+
+  /**
+   * @brief Get the coarse physical form factor of this device.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Always DeviceFormFactor::Desktop
+   * - Windows: ✅ Always DeviceFormFactor::Desktop
+   * - Linux: ✅ Always DeviceFormFactor::Desktop
+   * - Android: ✅ Detects Wearable, Tv, Foldable (hinge sensor), Desktop, Tablet (sw>=600dp), Phone
+   * - iOS: ✅ Maps UIDevice.userInterfaceIdiom to Phone, Tablet, Tv, or Desktop
+   * - OpenHarmony: ✅ Maps OH_GetDeviceType() and foldable display state
+   *
+   * @return The detected DeviceFormFactor, or DeviceFormFactor::Unknown if unavailable.
+   */
+  DeviceFormFactor GetFormFactor() const;
+
+  /**
    * @brief Get the kernel version.
    *
    * - macOS / iOS / Linux / Android / OHOS: the uname release, e.g. "23.5.0"
@@ -133,6 +183,8 @@ class DeviceInfo {
     virtual std::string GetManufacturer() const = 0;
     virtual std::string GetOsName() const = 0;
     virtual std::string GetOsVersion() const = 0;
+    virtual int GetOsApiLevel() const = 0;
+    virtual DeviceFormFactor GetFormFactor() const = 0;
     virtual std::string GetKernelVersion() const = 0;
     virtual std::string GetArchitecture() const = 0;
   };

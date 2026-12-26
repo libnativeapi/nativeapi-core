@@ -5,7 +5,7 @@
   "winui3_replaced_sources": ["platform/windows/message_dialog_windows.cpp"],
   "platform_links": {
     "android": {"libs": ["log", "android"]},
-    "ios": {"frameworks": ["UIKit", "Foundation", "CoreGraphics"]},
+    "ios": {"frameworks": ["UIKit", "Foundation", "CoreGraphics", "UserNotifications"]},
     "linux": {"libs": ["pthread", "dl", "m"]},
     "macos": {
       "frameworks": ["Cocoa", "CoreServices", "QuartzCore", "Carbon", "IOKit", "CoreGraphics", "ApplicationServices", "AVFoundation", "CoreMedia", "CoreVideo", "VideoToolbox"],
@@ -64,7 +64,7 @@
       "window_taskbar": ["clipboard", "geometry", "image", "window", "window_close", "window_close_dispatch", "window_manager", "window_property_dispatch", "window_registry"]
     },
     "ios": {
-      "application": ["color", "event_request", "geometry", "image", "keyboard", "menu", "placement", "positioning_strategy", "view", "view_controls", "view_controls_ext", "view_layout", "window", "window_close", "window_close_dispatch", "window_manager", "window_property_dispatch", "window_registry", "window_shadow", "window_shape", "window_taskbar"],
+      "application": ["color", "event_request", "geometry", "image", "ios_runtime", "keyboard", "menu", "placement", "positioning_strategy", "protocol_handler", "view", "view_controls", "view_controls_ext", "view_layout", "window", "window_close", "window_close_dispatch", "window_manager", "window_property_dispatch", "window_registry", "window_shadow", "window_shape", "window_taskbar"],
       "audio_capturer": ["geometry", "image"],
       "canvas_view": ["color", "event_request", "geometry", "image", "view", "view_controls", "view_controls_ext", "view_layout", "window", "window_close", "window_close_dispatch", "window_manager", "window_property_dispatch", "window_registry", "window_shadow", "window_shape", "window_taskbar"],
       "capture_source": ["color", "display", "event_request", "geometry", "image", "screen_capture", "screen_capture_common", "screen_capturer", "screen_recorder", "view", "view_controls", "view_controls_ext", "view_layout", "window", "window_close", "window_close_dispatch", "window_manager", "window_property_dispatch", "window_registry", "window_shadow", "window_shape", "window_taskbar"],

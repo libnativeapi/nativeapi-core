@@ -27,6 +27,14 @@ std::string DeviceInfo::GetOsVersion() const {
   return pimpl_->GetOsVersion();
 }
 
+int DeviceInfo::GetOsApiLevel() const {
+  return pimpl_->GetOsApiLevel();
+}
+
+DeviceFormFactor DeviceInfo::GetFormFactor() const {
+  return pimpl_->GetFormFactor();
+}
+
 std::string DeviceInfo::GetKernelVersion() const {
   return pimpl_->GetKernelVersion();
 }

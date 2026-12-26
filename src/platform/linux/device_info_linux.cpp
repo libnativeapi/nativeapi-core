@@ -1,4 +1,5 @@
 #include "../../device_info.h"
+#include "../shared/device_info_utils.h"
 
 #include <sys/utsname.h>
 #include <unistd.h>
@@ -82,6 +83,13 @@ class LinuxDeviceInfoImpl final : public DeviceInfo::Impl {
   }
 
   std::string GetOsVersion() const override { return OsReleaseField("VERSION_ID"); }
+
+  int GetOsApiLevel() const override {
+    const int os_major = detail::ParseMajorVersionNumber(OsReleaseField("VERSION_ID"));
+    return os_major > 0 ? os_major : detail::ParseMajorVersionNumber(UnameRelease());
+  }
+
+  DeviceFormFactor GetFormFactor() const override { return DeviceFormFactor::Desktop; }
 
   std::string GetKernelVersion() const override { return UnameRelease(); }
 

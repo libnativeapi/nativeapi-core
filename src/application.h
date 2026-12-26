@@ -307,6 +307,116 @@ class ApplicationSystemSessionChangedEvent : public ApplicationEvent {
 };
 
 /**
+ * @brief Coarse three-state lifecycle phase of the application.
+ *
+ * Mirrors mobile scene lifecycle transitions (`Active` -> `Inactive` ->
+ * `Background` -> `Active`) while remaining meaningful on desktop platforms.
+ */
+enum class ApplicationLifecyclePhase {
+  /** Application is in the foreground and actively receiving input. */
+  Active,
+  /** Application is in the foreground or transitioning, not actively receiving input. */
+  Inactive,
+  /** Application is in the background or hidden from the screen. */
+  Background
+};
+
+/**
+ * @brief Severity level of an operating system memory pressure warning.
+ */
+enum class MemoryPressureLevel {
+  /** Moderate memory pressure; release expendable caches. */
+  Moderate,
+  /** Low available memory; release non-essential resources aggressively. */
+  Low,
+  /** Critical memory pressure; imminent termination unless memory is freed. */
+  Critical
+};
+
+/**
+ * @brief Event emitted when the application transitions between lifecycle phases.
+ *
+ * On mobile platforms (Android, iOS, OpenHarmony), moving the application to
+ * the background and returning to the foreground dispatches transitions in
+ * `Active -> Inactive -> Background -> Active` order on the main thread.
+ *
+ * @note Platform availability:
+ * - macOS: ✅ Supported - Tracks NSApplication activation and hide/unhide notifications
+ * - Windows: ⚠️ Partial - Tracks foreground activation (`Active` / `Inactive`)
+ * - Linux: ⚠️ Partial - Tracks GTK activation (`Active` / `Inactive`)
+ * - Android: ✅ Fully supported - Driven by Activity lifecycle callbacks via NativeApiHost
+ * - iOS: ✅ Fully supported - Driven by UIApplication lifecycle notifications
+ * - OpenHarmony: ✅ Fully supported - Driven by UIAbility lifecycle callbacks
+ */
+class ApplicationLifecyclePhaseChangedEvent : public ApplicationEvent {
+ public:
+  explicit ApplicationLifecyclePhaseChangedEvent(ApplicationLifecyclePhase phase)
+      : phase_(phase) {}
+
+  /**
+   * @brief Gets the new application lifecycle phase.
+   * @return The current ApplicationLifecyclePhase.
+   */
+  ApplicationLifecyclePhase GetPhase() const { return phase_; }
+  std::string GetTypeName() const override { return "ApplicationLifecyclePhaseChangedEvent"; }
+
+ private:
+  ApplicationLifecyclePhase phase_;
+};
+
+/**
+ * @brief Event emitted when the operating system warns of low available memory.
+ *
+ * @note Platform availability:
+ * - macOS: ❌ Not implemented - Never emitted
+ * - Windows: ❌ Not implemented - Never emitted
+ * - Linux: ❌ Not implemented - Never emitted
+ * - Android: ✅ Fully supported - Driven by ComponentCallbacks2.onTrimMemory / onLowMemory
+ * - iOS: ✅ Fully supported - Emits Critical on UIApplicationDidReceiveMemoryWarningNotification
+ * - OpenHarmony: ✅ Fully supported - Driven by UIAbility.onMemoryLevel
+ */
+class ApplicationMemoryWarningEvent : public ApplicationEvent {
+ public:
+  explicit ApplicationMemoryWarningEvent(MemoryPressureLevel level) : level_(level) {}
+
+  /**
+   * @brief Gets the reported memory pressure severity.
+   * @return MemoryPressureLevel::Moderate, Low, or Critical.
+   */
+  MemoryPressureLevel GetLevel() const { return level_; }
+  std::string GetTypeName() const override { return "ApplicationMemoryWarningEvent"; }
+
+ private:
+  MemoryPressureLevel level_;
+};
+
+/**
+ * @brief Event emitted when the operating system's active locale changes.
+ *
+ * @note Platform availability:
+ * - macOS: ✅ Fully supported - Observed via NSCurrentLocaleDidChangeNotification
+ * - Windows: ✅ Fully supported - Observed via WM_SETTINGCHANGE ("intl")
+ * - Linux: ❌ Not implemented - Never emitted
+ * - Android: ✅ Fully supported - Observed via Configuration changes
+ * - iOS: ✅ Fully supported - Observed via NSCurrentLocaleDidChangeNotification
+ * - OpenHarmony: ✅ Fully supported - Observed via UIAbility.onConfigurationUpdate
+ */
+class ApplicationLocaleChangedEvent : public ApplicationEvent {
+ public:
+  explicit ApplicationLocaleChangedEvent(std::string locale) : locale_(std::move(locale)) {}
+
+  /**
+   * @brief Gets the updated normalized BCP-47 system locale tag (e.g. "zh-Hans-CN", "en-US").
+   * @return Normalized BCP-47 locale tag string.
+   */
+  std::string GetLocale() const { return locale_; }
+  std::string GetTypeName() const override { return "ApplicationLocaleChangedEvent"; }
+
+ private:
+  std::string locale_;
+};
+
+/**
  * @brief Snapshot of the operating system's currently active (frontmost) application.
  *
  * Returned by Application::GetFrontmostApplication(). When the foreground
@@ -678,11 +788,26 @@ class Application : public EventEmitter<ApplicationEvent> {
    * - macOS: ✅ AppKit activation state.
    * - Windows: ✅ Foreground window belongs to this process.
    * - Linux: ✅ At least one active GTK top-level window.
-   * - Android: ❌ Returns false.
-   * - iOS: ❌ Returns false.
-   * - OpenHarmony: ❌ Returns false.
+   * - Android: ✅ Active when the top Activity is resumed.
+   * - iOS: ✅ Active when UIApplicationState is UIApplicationStateActive.
+   * - OpenHarmony: ✅ Active when the owning UIAbility is visible in the foreground.
    */
   bool IsActive() const;
+
+  /**
+   * @brief Gets the application's current three-state lifecycle phase.
+   *
+   * @return Current ApplicationLifecyclePhase (`Active`, `Inactive`, or `Background`).
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Active, Inactive, or Background (when hidden)
+   * - Windows: ⚠️ Partial - Active when foreground, Inactive otherwise
+   * - Linux: ⚠️ Partial - Active when a GTK window is active, Inactive otherwise
+   * - Android: ✅ Fully supported - Tracked via Activity lifecycle callbacks
+   * - iOS: ✅ Fully supported - Mirrors UIApplication.applicationState
+   * - OpenHarmony: ✅ Fully supported - Tracked via owning UIAbility lifecycle
+   */
+  ApplicationLifecyclePhase GetLifecyclePhase() const;
 
   /**
    * @brief Relinquishes application activation without hiding windows on the UI thread.
@@ -750,7 +875,9 @@ class Application : public EventEmitter<ApplicationEvent> {
    *   an integer; other text returns false. See SetProgressBar() for which
    *   desktops honor it.
    * - Android: ❌ Not applicable - Always returns false
-   * - iOS: ❌ Not applicable - Always returns false
+   * - iOS: ⚠️ Numeric count - Uses UNUserNotificationCenter.setBadgeCount on iOS 16+
+   *   (or applicationIconBadgeNumber on older iOS). Accepts empty string or
+   *   nonnegative integer text; other text returns false.
    * - OpenHarmony: ⚠️ Public notificationManager.setBadgeNumber updates this
    *   application's numeric launcher badge. Accepts nonnegative ASCII decimal
    *   counts through INT32_MAX and the label "99+" (count 100). Empty or "0"
@@ -760,6 +887,15 @@ class Application : public EventEmitter<ApplicationEvent> {
    *   notification authorization is not requested automatically.
    */
   bool SetBadgeLabel(const std::string& label);
+
+  /**
+   * @brief Gets the current application badge label text.
+   *
+   * @return The current badge text, or an empty string when no badge is set
+   *         or the platform does not support badges.
+   * @see SetBadgeLabel() for platform availability.
+   */
+  std::string GetBadgeLabel() const;
 
   /**
    * @brief Force the light or dark appearance for the whole application.
@@ -777,8 +913,9 @@ class Application : public EventEmitter<ApplicationEvent> {
    * - Linux: ✅ Fully supported - Sets the GTK prefer-dark-theme setting; when
    *   switching to light while a "-dark" theme variant is active, the light
    *   variant of that theme is selected. Brightness::System restores both.
-   * - Android: ❌ Not applicable - Always returns false
-   * - iOS: ❌ Not applicable - Always returns false
+   * - Android: ✅ Supported - Uses UiModeManager.setApplicationNightMode (API 31+)
+   *   or AppCompatDelegate.setDefaultNightMode when available.
+   * - iOS: ✅ Supported - Sets overrideUserInterfaceStyle on connected UIWindows (iOS 13+).
    * - OpenHarmony: ✅ ApplicationContext.setColorMode() updates application
    *   resources. System restores the system mode. Requires the owning Ability's
    *   window/content to be loaded; a UIAbility-specific override takes precedence.
@@ -803,11 +940,31 @@ class Application : public EventEmitter<ApplicationEvent> {
    *   WM_SETTINGCHANGE (ImmersiveColorSet).
    * - Linux: ✅ Supported - Reads XDG Desktop Portal org.freedesktop.appearance
    *   color-scheme with GtkSettings fallback, and observes portal changes.
-   * - Android: ❌ Not implemented - Always returns Brightness::System.
-   * - iOS: ⚠️ Query only - Reads UIScreen.mainScreen.traitCollection on iOS 13+.
-   * - OpenHarmony: ⚠️ Query only - Reads owning Ability context.config.colorMode.
+   * - Android: ✅ Fully supported - Reads Configuration.uiMode / UiModeManager and
+   *   observes Configuration changes.
+   * - iOS: ✅ Fully supported - Reads UIScreen.mainScreen.traitCollection and observes
+   *   root-window trait collection changes on iOS 13+.
+   * - OpenHarmony: ✅ Fully supported - Reads owning Ability context.config.colorMode
+   *   and observes onConfigurationUpdate.
    */
   Brightness GetSystemBrightness() const;
+
+  /**
+   * @brief Returns normalized BCP-47 system locale tag (e.g. "zh-Hans-CN", "en-US").
+   *
+   * Subscribe to ApplicationLocaleChangedEvent to observe runtime changes.
+   *
+   * @return Normalized BCP-47 locale tag, or an empty string if unavailable.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Reads NSLocale preferred languages / current locale
+   * - Windows: ✅ Fully supported - Reads GetUserDefaultLocaleName
+   * - Linux: ✅ Supported - Reads GLib language names / POSIX locale environment variables
+   * - Android: ✅ Fully supported - Reads Configuration locales / Locale.getDefault()
+   * - iOS: ✅ Fully supported - Reads NSLocale preferred languages / current locale
+   * - OpenHarmony: ✅ Fully supported - Reads context.config.language / @ohos.i18n
+   */
+  std::string GetSystemLocale() const;
 
   /**
    * @brief Set the application menu bar
