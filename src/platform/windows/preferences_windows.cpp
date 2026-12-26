@@ -38,28 +38,48 @@ class Preferences::Impl {
     return true;
   }
 
-  std::string Get(const std::string& key, const std::string& default_value) const {
+  std::optional<std::string> GetOptional(const std::string& key) const {
     HKEY hkey;
     LONG result = RegOpenKeyExA(HKEY_CURRENT_USER, registry_path_.c_str(), 0, KEY_READ, &hkey);
 
     if (result != ERROR_SUCCESS) {
-      return default_value;
+      return std::nullopt;
     }
 
-    char buffer[4096];
-    DWORD buffer_size = sizeof(buffer);
-    DWORD type;
+    DWORD type = 0;
+    DWORD buffer_size = 0;
+    result = RegQueryValueExA(hkey, key.c_str(), NULL, &type, NULL, &buffer_size);
+    if (result != ERROR_SUCCESS || type != REG_SZ) {
+      RegCloseKey(hkey);
+      return std::nullopt;
+    }
 
-    result = RegQueryValueExA(hkey, key.c_str(), NULL, &type, reinterpret_cast<BYTE*>(buffer),
-                              &buffer_size);
+    if (buffer_size == 0) {
+      RegCloseKey(hkey);
+      return std::string();
+    }
 
+    std::string buffer(buffer_size, '\0');
+    result = RegQueryValueExA(hkey, key.c_str(), NULL, &type,
+                              reinterpret_cast<BYTE*>(buffer.data()), &buffer_size);
     RegCloseKey(hkey);
 
-    if (result == ERROR_SUCCESS && type == REG_SZ) {
-      return std::string(buffer);
+    if (result != ERROR_SUCCESS || type != REG_SZ) {
+      return std::nullopt;
     }
 
-    return default_value;
+    if (buffer_size < buffer.size()) {
+      buffer.resize(buffer_size);
+    }
+    if (!buffer.empty() && buffer.back() == '\0') {
+      buffer.pop_back();
+    }
+    return buffer;
+  }
+
+  std::string Get(const std::string& key, const std::string& default_value) const {
+    auto value = GetOptional(key);
+    return value.has_value() ? *value : default_value;
   }
 
   bool Remove(const std::string& key) {
@@ -166,6 +186,10 @@ class Preferences::Impl {
   std::string registry_path_;
 };
 
+bool Preferences::IsSupported() {
+  return true;
+}
+
 // Constructor implementations
 Preferences::Preferences() : Preferences("default") {}
 
@@ -180,6 +204,10 @@ bool Preferences::Set(const std::string& key, const std::string& value) {
 
 std::string Preferences::Get(const std::string& key, const std::string& default_value) const {
   return pimpl_->Get(key, default_value);
+}
+
+std::optional<std::string> Preferences::GetOptional(const std::string& key) const {
+  return pimpl_->GetOptional(key);
 }
 
 bool Preferences::Remove(const std::string& key) {

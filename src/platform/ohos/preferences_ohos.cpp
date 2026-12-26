@@ -104,16 +104,21 @@ class Preferences::Impl {
     return true;
   }
 
-  std::string Get(const std::string& key, const std::string& default_value) const {
+  std::optional<std::string> GetOptional(const std::string& key) const {
     std::lock_guard<std::mutex> lock(store_->mutex);
     char* value = nullptr;
     uint32_t length = 0;
     if (!store_->preferences || !Valid(key) ||
         OH_Preferences_GetString(store_->preferences, key.c_str(), &value, &length) != PREFERENCES_OK)
-      return default_value;
+      return std::nullopt;
     std::unique_ptr<char, decltype(&OH_Preferences_FreeString)> owned(value,
                                                                       OH_Preferences_FreeString);
-    return value ? std::string(value) : default_value;
+    return std::string(value ? value : "");
+  }
+
+  std::string Get(const std::string& key, const std::string& default_value) const {
+    auto value = GetOptional(key);
+    return value.has_value() ? *value : default_value;
   }
 
   bool Remove(const std::string& key) {
@@ -203,6 +208,10 @@ class Preferences::Impl {
   std::shared_ptr<PreferenceStore> store_;
 };
 
+bool Preferences::IsSupported() {
+  return true;
+}
+
 // Constructor implementations
 Preferences::Preferences() : Preferences("default") {}
 
@@ -217,6 +226,10 @@ bool Preferences::Set(const std::string& key, const std::string& value) {
 
 std::string Preferences::Get(const std::string& key, const std::string& default_value) const {
   return pimpl_->Get(key, default_value);
+}
+
+std::optional<std::string> Preferences::GetOptional(const std::string& key) const {
+  return pimpl_->GetOptional(key);
 }
 
 bool Preferences::Remove(const std::string& key) {
