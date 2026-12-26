@@ -997,10 +997,12 @@ static void UpdateFrameRendering(HWND hwnd, bool keep_content) {
   DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, &policy, sizeof(policy));
   constexpr DWORD kDwmwaWindowCornerPreference = 33;
   constexpr DWORD kDwmwaBorderColor = 34;
-  const COLORREF border_color =
-      (hidden && (!compositor || GetPropW(hwnd, kTranslucentBackgroundProperty) != nullptr))
-          ? 0xFFFFFFFEu
-          : 0xFFFFFFFFu;
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  const bool suppress_border = hidden && (!compositor || (translucent && no_redirection));
+#else
+  const bool suppress_border = hidden && !compositor;
+#endif
+  const COLORREF border_color = suppress_border ? 0xFFFFFFFEu : 0xFFFFFFFFu;
   DwmSetWindowAttribute(hwnd, kDwmwaBorderColor, &border_color, sizeof(border_color));
 #ifdef NATIVEAPI_ENABLE_WINUI3
   if (hidden && !shadow && !GetPropW(hwnd, kCornerPreferenceProperty)) {
@@ -3284,6 +3286,7 @@ void Window::SetBackgroundColor(const Color& color) {
     RemovePropW(pimpl_->hwnd_, kTranslucentBackgroundProperty);
     if (!GetPropW(pimpl_->hwnd_, kVisualEffectProperty))
       ApplyBackgroundAccent(pimpl_->hwnd_);
+    UpdateFrameRendering(pimpl_->hwnd_, true);
     UpdateFrameExtent(pimpl_->hwnd_);
   }
 #if defined(NATIVEAPI_ENABLE_WINUI3) && !defined(NATIVEAPI_EXCLUDE_VIEW)
