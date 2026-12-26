@@ -1,25 +1,33 @@
 #include <jni.h>
 
+#include <cstdint>
 #include <mutex>
+#include <string>
 
 #include "../../foundation/log.h"
 #include "../../protocol_handler_dispatch.h"
+#include "../shared/protocol_link_utils.h"
 #include "android_runtime.h"
 
-// Android delivers deep links as ACTION_VIEW intents to an activity the host
-// owns. The host forwards them through the Java class
-// dev.libnativeapi.nativeapi.ProtocolHandlerBridge, which declares
+// Android delivers deep links and App Links as ACTION_VIEW intents to an
+// activity the host owns. Two inbound paths are supported and idempotently
+// deduplicated:
 //
-//   static native void nativeAttach(Context context);
-//   static native void nativeDeliver(String url, boolean isLaunch);
-//
-// and is shipped by the Flutter plugin protocol_handler (leanflutter). Any other host
-// can define the same class. Registration needs a Context, taken from the bridge
-// or from a NativeActivity host initialized through android::Initialize.
+// 1. android_runtime V2 (NativeApiHost / nativeapi_android_dispatch_new_intent),
+//    registered via android::AddNewIntentHandler(). Captures both custom
+//    schemes (myapp://...) and HTTPS App Links (https://...) automatically on
+//    cold launch and onNewIntent.
+// 2. Legacy host bridge Java class dev.libnativeapi.nativeapi.ProtocolHandlerBridge
+//    (shipped by the Flutter protocol_handler plugin):
+//      static native void nativeAttach(Context context);
+//      static native void nativeDeliver(String url, boolean isLaunch);
 
 namespace nativeapi::detail::protocol_platform {
 
 namespace {
+
+constexpr jint kFlagActivityLaunchedFromHistory = 0x00100000;
+constexpr const char* kActionView = "android.intent.action.VIEW";
 
 std::mutex g_mutex;
 JavaVM* g_vm = nullptr;
@@ -74,6 +82,81 @@ class BridgeEnvironment {
   bool frame_ = false;
 };
 
+bool HandleInboundIntent(JNIEnv* env, jobject intent, bool is_launch) {
+  if (!env || !intent)
+    return false;
+  if (env->PushLocalFrame(16) != JNI_OK) {
+    android::ClearException(env);
+    return false;
+  }
+
+  std::string delivered_url;
+  bool matched = false;
+  jclass intent_class = env->GetObjectClass(intent);
+  if (!android::ClearException(env) && intent_class) {
+    jmethodID get_flags = env->GetMethodID(intent_class, "getFlags", "()I");
+    jmethodID get_action = env->GetMethodID(intent_class, "getAction", "()Ljava/lang/String;");
+    jmethodID get_data_string =
+        env->GetMethodID(intent_class, "getDataString", "()Ljava/lang/String;");
+
+    if (!android::ClearException(env) && get_flags && get_action && get_data_string) {
+      const jint flags = env->CallIntMethod(intent, get_flags);
+      const bool launched_from_history =
+          is_launch && ((flags & kFlagActivityLaunchedFromHistory) != 0);
+      if (!android::ClearException(env) && !launched_from_history) {
+        auto action_obj = static_cast<jstring>(env->CallObjectMethod(intent, get_action));
+        if (!android::ClearException(env) && action_obj) {
+          std::string action;
+          try {
+            action = android::FromJavaString(env, action_obj);
+          } catch (...) {
+            action.clear();
+          }
+          if (action == kActionView) {
+            auto data_obj = static_cast<jstring>(env->CallObjectMethod(intent, get_data_string));
+            if (!android::ClearException(env) && data_obj) {
+              try {
+                const std::string trimmed = TrimUri(android::FromJavaString(env, data_obj));
+                if (IsValidInboundUri(trimmed)) {
+                  delivered_url = trimmed;
+                  matched = true;
+                }
+              } catch (...) {
+                NATIVEAPI_LOG_WARN("ProtocolHandler",
+                                   "Failed to decode Intent.getDataString() UTF-16 string");
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  android::ClearException(env);
+  env->PopLocalFrame(nullptr);
+
+  if (!matched)
+    return false;
+
+  ProtocolHandlerDispatch::MarkHostAttached();
+  ProtocolHandlerDispatch::DeliverFromRuntime(delivered_url, is_launch);
+  return true;
+}
+
+void RegisterNewIntentHandlerOnce() {
+  static std::once_flag once;
+  std::call_once(once, [] {
+    android::AddNewIntentHandler([](JNIEnv* env, jobject intent, bool is_launch) {
+      return HandleInboundIntent(env, intent, is_launch);
+    });
+  });
+}
+
+const bool kAndroidProtocolNewIntentRegistered = [] {
+  RegisterNewIntentHandlerOnce();
+  return true;
+}();
+
 bool HasViewActivity(JNIEnv* env, jobject context, const std::string& scheme) {
   jclass context_class = env->GetObjectClass(context);
   jmethodID get_package_manager = env->GetMethodID(context_class, "getPackageManager",
@@ -110,7 +193,7 @@ bool HasViewActivity(JNIEnv* env, jobject context, const std::string& scheme) {
   jobject package_name = env->CallObjectMethod(context, get_package_name);
   jstring uri_text = android::ToJavaString(env, scheme + "://");
   jobject uri = uri_text ? env->CallStaticObjectMethod(uri_class, uri_parse, uri_text) : nullptr;
-  jstring action = android::ToJavaString(env, "android.intent.action.VIEW");
+  jstring action = android::ToJavaString(env, kActionView);
   if (android::ClearException(env) || !manager || !package_name || !uri || !action) {
     NATIVEAPI_LOG_WARN("ProtocolHandler",
                        "JNI call failed preparing VIEW intent for scheme: " << scheme);
@@ -141,10 +224,13 @@ bool HasViewActivity(JNIEnv* env, jobject context, const std::string& scheme) {
 }  // namespace
 
 bool IsSupported() {
-  return ProtocolHandlerDispatch::IsHostAttached();
+  (void)kAndroidProtocolNewIntentRegistered;
+  return ProtocolHandlerDispatch::IsHostAttached() || android::IsInitialized();
 }
 
-void StartCapture() {}
+void StartCapture() {
+  RegisterNewIntentHandlerOnce();
+}
 
 bool Register(const std::string& scheme) {
   JavaVM* vm = nullptr;
@@ -159,7 +245,7 @@ bool Register(const std::string& scheme) {
     return env.get() && HasViewActivity(env.get(), context, scheme);
   }
   android::Environment env;
-  jobject runtime_context = android::Context();
+  jobject runtime_context = android::ApplicationContext();
   return env && runtime_context && HasViewActivity(env.get(), runtime_context, scheme);
 }
 
@@ -193,6 +279,11 @@ Java_dev_libnativeapi_nativeapi_ProtocolHandlerBridge_nativeDeliver(JNIEnv* env,
                                                                     jboolean is_launch) {
   if (!url)
     return;
-  const std::string value = nativeapi::android::FromJavaString(env, url);
+  std::string value;
+  try {
+    value = nativeapi::android::FromJavaString(env, url);
+  } catch (...) {
+    return;
+  }
   nativeapi_protocol_handler_host_deliver(value.c_str(), is_launch ? 1 : 0);
 }
