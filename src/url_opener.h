@@ -20,14 +20,20 @@ struct UrlOpenResult {
   std::string error_message;
 };
 
-/** Opens HTTP/HTTPS links with the system's registered handler.
+/** Opens URLs with the system's registered handler.
+ *
+ * Supports any syntactically valid RFC 3986 scheme that has a registered OS
+ * handler — including http:, https:, mailto:, tel:, sms:, file:, system
+ * settings URIs (such as ms-settings: and x-apple.systempreferences:), and
+ * custom application URL schemes.
  *
  * @note Platform availability:
- * - macOS: ✅ NSWorkspace URL dispatch.
- * - Windows: ✅ ShellExecute URL dispatch.
- * - Linux: ✅ GIO desktop URI dispatch.
+ * - macOS: ✅ NSWorkspace URL dispatch and handler probing (including file:).
+ * - Windows: ✅ ShellExecuteW URL dispatch with COM initialization and
+ *   AssocQueryStringW / file: handler probing.
+ * - Linux: ✅ GIO desktop URI dispatch and scheme / file: handler probing.
  * - Android: ❌ Not implemented in this native layer.
- * - iOS: ✅ UIApplication URL dispatch.
+ * - iOS: ✅ UIApplication URL dispatch and canOpenURL probing.
  * - OpenHarmony: ✅ Public UIAbilityContext dispatch after host/context attachment.
  */
 class UrlOpener {
@@ -35,9 +41,11 @@ class UrlOpener {
   static UrlOpener& GetInstance();
 
   bool IsSupported() const;
-  /** Checks the link's scheme and platform handler. OpenHarmony queries the
-   * public bundle manager; declare http/https in the host module's querySchemes.
-   * A missing declaration, invalid link or unavailable handler returns false.
+  /** Checks the URL's RFC 3986 scheme syntax and whether the OS reports a
+   * handler for the URL (for file: URLs, verifies the target path exists).
+   * OpenHarmony queries the public bundle manager; declare target schemes in
+   * the host module's querySchemes. A missing declaration, invalid link, or
+   * unavailable handler returns false.
    */
   bool CanOpen(const std::string& url) const;
   /** Requests system URL dispatch. OpenHarmony requires a worker while the
