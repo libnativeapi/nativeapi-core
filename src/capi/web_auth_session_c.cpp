@@ -53,8 +53,8 @@ void native_web_auth_session_set_prefers_ephemeral(native_web_auth_session_t web
   nativeapi::capi::WithHandleVoid<nativeapi::WebAuthSession>(web_auth_session, "native_web_auth_session_set_prefers_ephemeral", [&](const auto& self) { self->SetPrefersEphemeral(is_ephemeral); });
 }
 
-bool native_web_auth_session_is_prefers_ephemeral(native_web_auth_session_t web_auth_session) {
-  return nativeapi::capi::WithHandle<nativeapi::WebAuthSession, bool>(web_auth_session, "native_web_auth_session_is_prefers_ephemeral", false, [&](const auto& self) -> bool { return self->IsPrefersEphemeral(); });
+bool native_web_auth_session_prefers_ephemeral(native_web_auth_session_t web_auth_session) {
+  return nativeapi::capi::WithHandle<nativeapi::WebAuthSession, bool>(web_auth_session, "native_web_auth_session_prefers_ephemeral", false, [&](const auto& self) -> bool { return self->PrefersEphemeral(); });
 }
 
 void native_web_auth_session_set_parent_window(native_web_auth_session_t web_auth_session, native_window_t window) {

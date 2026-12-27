@@ -91,7 +91,7 @@ FFI_PLUGIN_EXPORT
 void native_web_auth_session_set_prefers_ephemeral(native_web_auth_session_t web_auth_session, bool is_ephemeral);
 
 FFI_PLUGIN_EXPORT
-bool native_web_auth_session_is_prefers_ephemeral(native_web_auth_session_t web_auth_session);
+bool native_web_auth_session_prefers_ephemeral(native_web_auth_session_t web_auth_session);
 
 FFI_PLUGIN_EXPORT
 void native_web_auth_session_set_parent_window(native_web_auth_session_t web_auth_session, native_window_t window);

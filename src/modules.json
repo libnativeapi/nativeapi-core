@@ -8,8 +8,8 @@
     "ios": {"frameworks": ["UIKit", "Foundation", "CoreGraphics", "AuthenticationServices"]},
     "linux": {"libs": ["pthread", "dl", "m"]},
     "macos": {
-      "frameworks": ["Cocoa", "CoreServices", "AuthenticationServices", "QuartzCore", "Carbon", "IOKit", "CoreGraphics", "ApplicationServices", "AVFoundation", "CoreMedia", "CoreVideo", "VideoToolbox"],
-      "weak_frameworks": ["ServiceManagement", "ScreenCaptureKit", "UniformTypeIdentifiers"]
+      "frameworks": ["Cocoa", "CoreServices", "QuartzCore", "Carbon", "IOKit", "CoreGraphics", "ApplicationServices", "AVFoundation", "CoreMedia", "CoreVideo", "VideoToolbox"],
+      "weak_frameworks": ["ServiceManagement", "ScreenCaptureKit", "UniformTypeIdentifiers", "AuthenticationServices"]
     },
     "windows": {"libs": ["user32", "shell32", "ole32", "oleaut32", "uuid", "comctl32", "dwmapi", "gdi32", "gdiplus", "crypt32", "advapi32", "version", "psapi", "shlwapi", "ws2_32", "d3d11", "dxgi", "windowsapp", "runtimeobject", "mfplat", "mfreadwrite", "mfuuid", "windowscodecs"]}
   },

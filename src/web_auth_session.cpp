@@ -228,7 +228,7 @@ class WebAuthSession::Impl {
       prefers_ephemeral_ = is_ephemeral;
     }
 
-    bool IsPrefersEphemeral() const {
+    bool PrefersEphemeral() const {
       std::lock_guard<std::mutex> lock(mutex_);
       return prefers_ephemeral_;
     }
@@ -429,8 +429,8 @@ void WebAuthSession::SetPrefersEphemeral(bool is_ephemeral) {
   pimpl_->state_->SetPrefersEphemeral(is_ephemeral);
 }
 
-bool WebAuthSession::IsPrefersEphemeral() const {
-  return pimpl_->state_->IsPrefersEphemeral();
+bool WebAuthSession::PrefersEphemeral() const {
+  return pimpl_->state_->PrefersEphemeral();
 }
 
 void WebAuthSession::SetParentWindow(std::shared_ptr<Window> window) {

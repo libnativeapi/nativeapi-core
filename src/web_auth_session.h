@@ -208,7 +208,7 @@ class WebAuthSession {
    * @return true if ephemeral browsing is preferred; false otherwise.
    * @see SetPrefersEphemeral() for platform availability.
    */
-  bool IsPrefersEphemeral() const;
+  bool PrefersEphemeral() const;
 
   /**
    * @brief Sets the parent window used as the presentation anchor for the authentication UI.

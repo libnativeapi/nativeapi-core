@@ -259,9 +259,9 @@ void TestSessionMutexCancelAndDestructorSafety() {
   WebAuthSession session1("https://idp.example.com/auth?client_id=1", "myapp");
   Check(session1.GetAuthUrl() == "https://idp.example.com/auth?client_id=1", "GetAuthUrl");
   Check(session1.GetCallbackScheme() == "myapp", "GetCallbackScheme");
-  Check(!session1.IsPrefersEphemeral(), "IsPrefersEphemeral defaults to false");
+  Check(!session1.PrefersEphemeral(), "PrefersEphemeral defaults to false");
   session1.SetPrefersEphemeral(true);
-  Check(session1.IsPrefersEphemeral(), "SetPrefersEphemeral(true)");
+  Check(session1.PrefersEphemeral(), "SetPrefersEphemeral(true)");
   session1.SetCallbackHttpsTarget("app.example.com", "/oauth/cb");
   Check(session1.GetCallbackHttpsHost() == "app.example.com", "GetCallbackHttpsHost");
   Check(session1.GetCallbackHttpsPath() == "/oauth/cb", "GetCallbackHttpsPath");
@@ -283,7 +283,7 @@ void TestSessionMutexCancelAndDestructorSafety() {
   // Mutating settings while active is ignored.
   session1.SetPrefersEphemeral(false);
   session1.SetCallbackHttpsTarget("other.example.com", "/other");
-  Check(session1.IsPrefersEphemeral(), "SetPrefersEphemeral ignored while active");
+  Check(session1.PrefersEphemeral(), "SetPrefersEphemeral ignored while active");
   Check(session1.GetCallbackHttpsHost() == "app.example.com",
         "SetCallbackHttpsTarget ignored while active");
 
