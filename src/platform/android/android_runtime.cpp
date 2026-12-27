@@ -467,6 +467,10 @@ uint64_t RegisterNewIntentHandler(NewIntentHandler handler) {
   return GetNewIntentHandlers().Add(std::move(handler));
 }
 
+uint64_t PrependNewIntentHandler(NewIntentHandler handler) {
+  return GetNewIntentHandlers().Prepend(std::move(handler));
+}
+
 void RemoveNewIntentHandler(uint64_t token) {
   (void)GetNewIntentHandlers().Remove(token);
 }

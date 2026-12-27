@@ -33,6 +33,15 @@ class ResponsibilityChain {
     return token;
   }
 
+  uint64_t Prepend(Handler handler) {
+    if (!handler)
+      return 0;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const uint64_t token = ++next_token_;
+    entries_.insert(entries_.begin(), Entry{token, std::make_shared<Handler>(std::move(handler))});
+    return token;
+  }
+
   bool Remove(uint64_t token) {
     if (token == 0)
       return false;
@@ -109,6 +118,15 @@ class BroadcastChain {
     std::lock_guard<std::mutex> lock(mutex_);
     const uint64_t token = ++next_token_;
     entries_.push_back(Entry{token, std::make_shared<Handler>(std::move(handler))});
+    return token;
+  }
+
+  uint64_t Prepend(Handler handler) {
+    if (!handler)
+      return 0;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const uint64_t token = ++next_token_;
+    entries_.insert(entries_.begin(), Entry{token, std::make_shared<Handler>(std::move(handler))});
     return token;
   }
 

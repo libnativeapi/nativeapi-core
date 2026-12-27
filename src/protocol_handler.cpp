@@ -21,6 +21,49 @@ detail::InboundLinkDeduplicator& InboundDeduplicator() {
   return *dedup;
 }
 
+struct UrlInterceptorEntry {
+  uint64_t token = 0;
+  detail::ProtocolHandlerDispatch::UrlInterceptor interceptor;
+};
+
+struct UrlInterceptorRegistry {
+  std::mutex mutex;
+  uint64_t next_token = 1;
+  std::vector<UrlInterceptorEntry> entries;
+};
+
+UrlInterceptorRegistry& Interceptors() {
+  static auto* registry = new UrlInterceptorRegistry();
+  return *registry;
+}
+
+bool TryInterceptUrl(const std::string& url, bool is_launch) {
+  std::vector<detail::ProtocolHandlerDispatch::UrlInterceptor> snapshot;
+  {
+    auto& registry = Interceptors();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    if (registry.entries.empty()) {
+      return false;
+    }
+    snapshot.reserve(registry.entries.size());
+    for (const auto& entry : registry.entries) {
+      snapshot.push_back(entry.interceptor);
+    }
+  }
+  for (const auto& interceptor : snapshot) {
+    if (!interceptor) {
+      continue;
+    }
+    try {
+      if (interceptor(url, is_launch)) {
+        return true;
+      }
+    } catch (...) {
+    }
+  }
+  return false;
+}
+
 // RFC 3986: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ), lower-cased.
 std::optional<std::string> NormalizeScheme(const std::string& scheme) {
   if (scheme.empty())
@@ -155,6 +198,10 @@ void ProtocolHandler::StopEventListening() {
 namespace detail {
 
 void ProtocolHandlerDispatch::Deliver(const std::string& url, bool is_launch) {
+  if (url.empty())
+    return;
+  if (TryInterceptUrl(url, is_launch))
+    return;
   ProtocolHandler::GetInstance().pimpl_->Deliver(url, is_launch);
 }
 
@@ -184,6 +231,36 @@ void ProtocolHandlerDispatch::MarkHostAttached() {
 
 bool ProtocolHandlerDispatch::IsHostAttached() {
   return g_host_attached.load();
+}
+
+uint64_t ProtocolHandlerDispatch::AddUrlInterceptor(UrlInterceptor interceptor) {
+  if (!interceptor) {
+    return 0;
+  }
+  auto& registry = Interceptors();
+  std::lock_guard<std::mutex> lock(registry.mutex);
+  const uint64_t token = registry.next_token++;
+  registry.entries.insert(registry.entries.begin(),
+                          UrlInterceptorEntry{token, std::move(interceptor)});
+  return token;
+}
+
+void ProtocolHandlerDispatch::RemoveUrlInterceptor(uint64_t token) {
+  if (token == 0) {
+    return;
+  }
+  UrlInterceptor removed;
+  {
+    auto& registry = Interceptors();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    for (auto it = registry.entries.begin(); it != registry.entries.end(); ++it) {
+      if (it->token == token) {
+        removed = std::move(it->interceptor);
+        registry.entries.erase(it);
+        break;
+      }
+    }
+  }
 }
 
 }  // namespace detail
