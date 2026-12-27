@@ -1,0 +1,340 @@
+name: Binary Size Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      profiles:
+        description: "Optional comma-separated profile override (empty = platform defaults)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: size-check-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    name: Measure (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-gtk4
+            os: ubuntu-latest
+            gtk_pkg: libgtk-4-dev
+          - platform: linux-gtk3
+            os: ubuntu-latest
+            gtk_pkg: libgtk-3-dev
+          - platform: macos
+            os: macos-latest
+          - platform: windows
+            os: windows-latest
+          - platform: windows-winui3
+            os: windows-latest
+          - platform: android-arm64
+            os: ubuntu-latest
+          - platform: ios-device
+            os: macos-latest
+          - platform: ohos
+            os: ubuntu-latest
+          - platform: wasi
+            os: ubuntu-latest
+
+    steps:
+      - name: Checkout head
+        uses: actions/checkout@v4
+        with:
+          path: head
+
+      - name: Checkout base (PR comparison)
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # --- Platform-specific toolchains & dependencies ---
+      - name: Install Linux dependencies
+        if: matrix.platform == 'linux-gtk4' || matrix.platform == 'linux-gtk3'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build ccache ${{ matrix.gtk_pkg }} libx11-dev libxi-dev
+
+      - name: Set up ccache on macOS
+        if: matrix.os == 'macos-latest'
+        run: brew install ccache ninja
+
+      - name: Set up Android NDK
+        if: matrix.platform == 'android-arm64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build ccache
+          ANDROID_SDK_ROOT=/usr/local/lib/android/sdk
+          SDKMANAGER=${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager
+          echo "y" | $SDKMANAGER "ndk;25.2.9519653"
+          echo "ANDROID_NDK_HOME=${ANDROID_SDK_ROOT}/ndk/25.2.9519653" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=${ANDROID_SDK_ROOT}/ndk/25.2.9519653" >> "$GITHUB_ENV"
+
+      - name: Install OpenHarmony build dependencies
+        if: matrix.platform == 'ohos'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build unzip ccache
+
+      - name: Cache OpenHarmony Native SDK
+        if: matrix.platform == 'ohos'
+        id: cache-ohos-sdk
+        uses: actions/cache@v4
+        with:
+          path: ohos-sdk
+          key: ohos-sdk-v7.0-linux-x64-${{ runner.os }}
+
+      - name: Download OpenHarmony Native SDK
+        if: matrix.platform == 'ohos' && steps.cache-ohos-sdk.outputs.cache-hit != 'true'
+        run: |
+          wget -q https://github.com/openharmony-rs/ohos-sdk/releases/download/v7.0/ohos-sdk-windows_linux-public.tar.gz.aa
+          wget -q https://github.com/openharmony-rs/ohos-sdk/releases/download/v7.0/ohos-sdk-windows_linux-public.tar.gz.ab
+          cat ohos-sdk-windows_linux-public.tar.gz.aa ohos-sdk-windows_linux-public.tar.gz.ab > sdk.tar.gz
+          mkdir -p ohos-sdk
+          tar -tzf sdk.tar.gz > members.txt
+          NATIVE_ZIP=$(grep -E '^ohos-sdk/linux/native-linux-x64-.*\.zip$' members.txt | head -1)
+          TOOLCHAIN_ZIP=$(grep -E '^ohos-sdk/linux/toolchains-linux-x64-.*\.zip$' members.txt | head -1)
+          tar -xzf sdk.tar.gz "$NATIVE_ZIP" "$TOOLCHAIN_ZIP"
+          unzip -qq "$NATIVE_ZIP" -d ohos-sdk
+          unzip -qq "$TOOLCHAIN_ZIP" -d ohos-sdk
+          rm -rf ohos-sdk-windows_linux-public.tar.gz.aa ohos-sdk-windows_linux-public.tar.gz.ab members.txt ohos-sdk/ohos-sdk sdk.tar.gz
+
+      - name: Configure OpenHarmony environment
+        if: matrix.platform == 'ohos'
+        run: |
+          SDK_DIR="$PWD/ohos-sdk"
+          API_LEVEL=$(ls -1 "$SDK_DIR" | grep -E '^[0-9]+$' | head -1 || true)
+          if [ -z "$API_LEVEL" ]; then
+            OHOS_NATIVE_TOOLCHAIN="$SDK_DIR/native/build/cmake/ohos.toolchain.cmake"
+          else
+            OHOS_NATIVE_TOOLCHAIN="$SDK_DIR/$API_LEVEL/native/build/cmake/ohos.toolchain.cmake"
+          fi
+          echo "OHOS_NDK_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "OHOS_SDK_PATH=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "OHOS_NATIVE_TOOLCHAIN=$OHOS_NATIVE_TOOLCHAIN" >> "$GITHUB_ENV"
+
+      - name: Set up WASI SDK
+        if: matrix.platform == 'wasi'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build ccache
+          WASI_SDK_VERSION=25
+          WASI_SDK_FULL=25.0
+          curl -fsSL "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION}/wasi-sdk-${WASI_SDK_FULL}-x86_64-linux.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP"
+          echo "WASI_SDK_PATH=$RUNNER_TEMP/wasi-sdk-${WASI_SDK_FULL}-x86_64-linux" >> "$GITHUB_ENV"
+
+      - name: Cache WinUI 3 packages
+        if: matrix.platform == 'windows-winui3'
+        id: cache-winui3
+        uses: actions/cache@v4
+        with:
+          path: winui3-packages
+          key: winui3-pkgs-${{ hashFiles('head/cmake/RestoreWinUI3.ps1') }}
+
+      - name: Restore WinUI 3 packages
+        if: matrix.platform == 'windows-winui3' && steps.cache-winui3.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./head/cmake/RestoreWinUI3.ps1 -Destination "$PWD/winui3-packages"
+
+      - name: Cache ccache
+        if: matrix.os != 'windows-latest'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: size-ccache-${{ matrix.platform }}-${{ github.sha }}
+          restore-keys: |
+            size-ccache-${{ matrix.platform }}-
+
+      - name: Measure PR head
+        shell: bash
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+        run: |
+          PYTHON=$(command -v python3 || command -v python)
+          EXTRA_ARGS=()
+          if [ -n "${{ inputs.profiles }}" ]; then
+            EXTRA_ARGS+=(--profiles "${{ inputs.profiles }}")
+          fi
+          if [ "${{ matrix.platform }}" = "windows-winui3" ]; then
+            EXTRA_ARGS+=(--winui3-packages-dir "$PWD/winui3-packages")
+          fi
+          "$PYTHON" head/tools/size_check.py measure \
+            --core-dir "$PWD/head" \
+            --platform "${{ matrix.platform }}" \
+            --ref-label "head" \
+            --output "$PWD/results/head/${{ matrix.platform }}.json" \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Measure PR base
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+        run: |
+          PYTHON=$(command -v python3 || command -v python)
+          EXTRA_ARGS=()
+          if [ -n "${{ inputs.profiles }}" ]; then
+            EXTRA_ARGS+=(--profiles "${{ inputs.profiles }}")
+          elif [ ! -f "$PWD/base/cmake/ModuleFilter.cmake" ]; then
+            EXTRA_ARGS+=(--profiles "default")
+          fi
+          if [ "${{ matrix.platform }}" = "windows-winui3" ]; then
+            EXTRA_ARGS+=(--winui3-packages-dir "$PWD/winui3-packages")
+          fi
+          "$PYTHON" head/tools/size_check.py measure \
+            --core-dir "$PWD/base" \
+            --platform "${{ matrix.platform }}" \
+            --ref-label "base" \
+            --output "$PWD/results/base/${{ matrix.platform }}.json" \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Upload measurement artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: size-core-${{ matrix.platform }}
+          path: results/
+          retention-days: 14
+
+  report:
+    name: Report & PR Comment
+    needs: [measure]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+
+    steps:
+      - name: Checkout head
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Download all platform measurements
+        uses: actions/download-artifact@v4
+        with:
+          pattern: size-core-*
+          path: results
+          merge-multiple: true
+
+      - name: Generate size comparison report
+        id: gen
+        shell: bash
+        run: |
+          if [ ! -d "results/head" ]; then
+            echo "No head measurement artifacts were produced."
+            echo "report_exit=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          HEAD_SHA="${GITHUB_SHA::7}"
+          BASE_ARGS=()
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ -d "results/base" ]; then
+            BASE_FULL="${{ github.event.pull_request.base.sha }}"
+            BASE_ARGS=(--base results/base --base-ref "${{ github.event.pull_request.base.ref }}@${BASE_FULL::7}")
+          fi
+
+          set +e
+          python3 tools/size_check.py report \
+            --head results/head \
+            "${BASE_ARGS[@]}" \
+            --head-ref "${{ github.head_ref || github.ref_name }}@${HEAD_SHA}" \
+            --markdown-out report.md \
+            --comment-out comment.md \
+            --summary-json summary.json \
+            --fail-on-assertion-error
+          REPORT_EXIT=$?
+          set -e
+
+          if [ -f report.md ]; then
+            cat report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "report_exit=$REPORT_EXIT" >> "$GITHUB_OUTPUT"
+
+      - name: Upload size report artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-size-report
+          path: |
+            report.md
+            comment.md
+            summary.json
+          retention-days: 30
+
+      - name: Post or update sticky PR comment
+        if: github.event_name == 'pull_request' && hashFiles('comment.md') != ''
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- nativeapi-core-size-report -->';
+            const body = fs.readFileSync('comment.md', 'utf8');
+            const pr = context.payload.pull_request;
+            if (!pr) return;
+
+            // Fork PRs receive a read-only GITHUB_TOKEN on pull_request events.
+            // Fall back cleanly to the Job Summary instead of failing the workflow.
+            if (pr.head && pr.head.repo && pr.head.repo.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
+              core.notice('Fork PR detected: skipping PR comment (full report is available in the Job Summary and uploaded artifact).');
+              return;
+            }
+
+            try {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: pr.number,
+                per_page: 100,
+              });
+              const existing = comments.find((c) => c.body && c.body.includes(marker));
+              if (existing) {
+                await github.rest.issues.updateComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  comment_id: existing.id,
+                  body,
+                });
+                core.info(`Updated existing size report comment #${existing.id}`);
+              } else {
+                const created = await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: pr.number,
+                  body,
+                });
+                core.info(`Created size report comment #${created.data.id}`);
+              }
+            } catch (err) {
+              if (err && (err.status === 403 || err.status === 404)) {
+                core.notice(`Unable to post PR comment (${err.status}); see Job Summary for full report.`);
+                return;
+              }
+              throw err;
+            }
+
+      - name: Fail if exclusion assertions failed
+        if: steps.gen.outputs.report_exit != '0'
+        run: |
+          echo "One or more exclusion/filter assertions failed. See report above."
+          exit 1
