@@ -25,10 +25,12 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -52,11 +54,91 @@ using winrt::Windows::Foundation::IAsyncOperation;
 using winrt::Windows::Foundation::TimeSpan;
 using winrt::Windows::Foundation::Metadata::ApiInformation;
 
-void EnsureWinRtMtaUsage() {
-  static std::once_flag mta_once;
-  static CO_MTA_USAGE_COOKIE mta_cookie = nullptr;
-  std::call_once(mta_once, [] { (void)CoIncrementMTAUsage(&mta_cookie); });
-}
+struct ScopedWinRtApartment {
+  HRESULT result = E_FAIL;
+  explicit ScopedWinRtApartment(RO_INIT_TYPE type = RO_INIT_MULTITHREADED) {
+    // Keep the process MTA alive across RoUninitialize() calls so C++/WinRT's
+    // static activation-factory cache is never left with dangling pointers.
+    static std::once_flag mta_once;
+    static CO_MTA_USAGE_COOKIE mta_cookie = nullptr;
+    std::call_once(mta_once, [] { (void)CoIncrementMTAUsage(&mta_cookie); });
+    result = RoInitialize(type);
+  }
+  ~ScopedWinRtApartment() {
+    if (SUCCEEDED(result)) {
+      RoUninitialize();
+    }
+  }
+  ScopedWinRtApartment(const ScopedWinRtApartment&) = delete;
+  ScopedWinRtApartment& operator=(const ScopedWinRtApartment&) = delete;
+};
+
+struct InFlightGeopositionOp {
+  IAsyncOperation<Geoposition> op{nullptr};
+  std::mutex mutex;
+  std::condition_variable cv;
+  bool done = false;
+
+  void MarkDone() {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      done = true;
+      op = nullptr;
+    }
+    cv.notify_all();
+  }
+};
+
+struct InFlightOpRegistry {
+  std::mutex mutex;
+  std::vector<std::shared_ptr<InFlightGeopositionOp>> ops;
+
+  void Track(const std::shared_ptr<InFlightGeopositionOp>& state) {
+    std::lock_guard<std::mutex> lock(mutex);
+    ops.push_back(state);
+  }
+
+  void Untrack(const InFlightGeopositionOp* raw_ptr) {
+    std::lock_guard<std::mutex> lock(mutex);
+    ops.erase(std::remove_if(ops.begin(), ops.end(),
+                             [raw_ptr](const std::shared_ptr<InFlightGeopositionOp>& item) {
+                               return item.get() == raw_ptr;
+                             }),
+              ops.end());
+  }
+
+  void DrainAll() {
+    // Wait for cancelled/active WinRT GetGeopositionAsync ops to finish unwinding
+    // before ExitProcess() kills WinRT threadpool threads (which would otherwise
+    // deadlock Windows.Devices.Geolocation.dll in DLL_PROCESS_DETACH).
+    std::vector<std::shared_ptr<InFlightGeopositionOp>> snapshot;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      snapshot.swap(ops);
+    }
+    for (auto& state : snapshot) {
+      IAsyncOperation<Geoposition> op_copy{nullptr};
+      {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (!state->done) {
+          op_copy = state->op;
+        }
+      }
+      if (op_copy) {
+        try {
+          op_copy.Cancel();
+        } catch (...) {
+        }
+      }
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    for (auto& state : snapshot) {
+      std::unique_lock<std::mutex> lock(state->mutex);
+      state->cv.wait_until(lock, deadline, [&state]() { return state->done; });
+      state->op = nullptr;
+    }
+  }
+};
 
 void ConfigureGeolocatorAccuracy(const Geolocator& geolocator, LocationAccuracy accuracy) {
   switch (accuracy) {
@@ -200,11 +282,24 @@ LocationStatus MapFinderStatus(winrt::Windows::Services::Maps::MapLocationFinder
 
 class LocationManager::Impl {
  public:
-  Impl() : tracker(std::make_shared<detail::SingleLocationRequestTracker>()) {}
+  Impl()
+      : tracker(std::make_shared<detail::SingleLocationRequestTracker>()),
+        in_flight_ops(std::make_shared<InFlightOpRegistry>()) {}
 
   ~Impl() {
     tracker->CancelAll(LocationStatus::Cancelled, "LocationManager destroyed");
     StopContinuous();
+    in_flight_ops->DrainAll();
+    if (used_geolocator.load(std::memory_order_acquire)) {
+      // Windows's Geolocation.dll increments a global g_dllKeepAliveForAsyncWork
+      // guard on the default threadpool during Geolocator init and async
+      // completion, and releases it only *after* our Completed callback returns.
+      // Its DLL_PROCESS_DETACH destructor waits infinitely on that event; if
+      // ExitProcess() runs immediately and kills the threadpool thread first,
+      // the process deadlocks. Yield briefly so in-flight Geolocation.dll
+      // threadpool frames can unwind before ExitProcess().
+      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
   }
 
   void StopContinuous() {
@@ -227,6 +322,8 @@ class LocationManager::Impl {
   }
 
   std::shared_ptr<detail::SingleLocationRequestTracker> tracker;
+  std::shared_ptr<InFlightOpRegistry> in_flight_ops;
+  std::atomic<bool> used_geolocator{false};
   std::atomic<bool> updating{false};
   std::mutex continuous_mutex;
   Geolocator continuous_geolocator{nullptr};
@@ -248,7 +345,7 @@ LocationManager& LocationManager::GetInstance() {
 
 bool LocationManager::IsSupported() {
   try {
-    EnsureWinRtMtaUsage();
+    ScopedWinRtApartment apartment;
     return ApiInformation::IsTypePresent(L"Windows.Devices.Geolocation.Geolocator");
   } catch (...) {
     return false;
@@ -258,7 +355,7 @@ bool LocationManager::IsSupported() {
 bool LocationManager::IsGeocodingSupported() {
 #if NATIVEAPI_WINDOWS_HAS_MAPS
   try {
-    EnsureWinRtMtaUsage();
+    ScopedWinRtApartment apartment;
     return ApiInformation::IsTypePresent(L"Windows.Services.Maps.MapLocationFinder");
   } catch (...) {
     return false;
@@ -270,10 +367,11 @@ bool LocationManager::IsGeocodingSupported() {
 
 bool LocationManager::IsLocationServiceEnabled() const {
   try {
-    EnsureWinRtMtaUsage();
+    ScopedWinRtApartment apartment;
     if (!ApiInformation::IsTypePresent(L"Windows.Devices.Geolocation.Geolocator")) {
       return false;
     }
+    pimpl_->used_geolocator.store(true, std::memory_order_release);
     Geolocator geolocator;
     const PositionStatus st = geolocator.LocationStatus();
     return st != PositionStatus::Disabled && st != PositionStatus::NotAvailable;
@@ -290,7 +388,7 @@ LocationRequestId LocationManager::RequestSingleLocation(
   LocationRequestId req_id = tracker->Register(std::move(callback));
 
   try {
-    EnsureWinRtMtaUsage();
+    ScopedWinRtApartment apartment;
     if (!ApiInformation::IsTypePresent(L"Windows.Devices.Geolocation.Geolocator")) {
       LocationQueryResult res;
       res.status = LocationStatus::Unsupported;
@@ -299,6 +397,7 @@ LocationRequestId LocationManager::RequestSingleLocation(
       return req_id;
     }
 
+    pimpl_->used_geolocator.store(true, std::memory_order_release);
     Geolocator geolocator;
     const PositionStatus initial_status = geolocator.LocationStatus();
     if (initial_status == PositionStatus::Disabled) {
@@ -322,16 +421,31 @@ LocationRequestId LocationManager::RequestSingleLocation(
     const TimeSpan timeout = std::chrono::milliseconds(sanitized.timeout_ms);
     IAsyncOperation<Geoposition> op = geolocator.GetGeopositionAsync(max_age, timeout);
 
-    tracker->SetCancelHook(req_id, [op]() {
-      try {
-        op.Cancel();
-      } catch (...) {
+    auto op_state = std::make_shared<InFlightGeopositionOp>();
+    op_state->op = op;
+    auto registry = pimpl_->in_flight_ops;
+    registry->Track(op_state);
+
+    tracker->SetCancelHook(req_id, [op_state]() {
+      IAsyncOperation<Geoposition> op_copy{nullptr};
+      {
+        std::lock_guard<std::mutex> lock(op_state->mutex);
+        if (!op_state->done) {
+          op_copy = op_state->op;
+        }
+      }
+      if (op_copy) {
+        try {
+          op_copy.Cancel();
+        } catch (...) {
+        }
       }
     });
 
     // Non-blocking WinRT async completion handler — never blocks the calling STA thread.
-    op.Completed([req_id, tracker](const IAsyncOperation<Geoposition>& async_op,
-                                   AsyncStatus async_status) {
+    op.Completed([req_id, tracker, op_state, registry](
+                     const IAsyncOperation<Geoposition>& async_op,
+                     AsyncStatus async_status) {
       LocationQueryResult res;
       if (async_status == AsyncStatus::Completed) {
         try {
@@ -352,6 +466,12 @@ LocationRequestId LocationManager::RequestSingleLocation(
         res.status = MapWinRtHresult(hr);
         res.error_message = winrt::to_string(winrt::hresult_error(hr).message());
       }
+      try {
+        async_op.Close();
+      } catch (...) {
+      }
+      op_state->MarkDone();
+      registry->Untrack(op_state.get());
       tracker->Complete(req_id, std::move(res));
     });
   } catch (const winrt::hresult_error& e) {
@@ -379,7 +499,7 @@ bool LocationManager::IsSingleLocationPending(LocationRequestId request_id) cons
 
 bool LocationManager::StartUpdating(const LocationOptions& options) {
   try {
-    EnsureWinRtMtaUsage();
+    ScopedWinRtApartment apartment;
     if (!ApiInformation::IsTypePresent(L"Windows.Devices.Geolocation.Geolocator")) {
       EmitAsync<LocationFailedEvent>(LocationStatus::Unsupported,
                                      "WinRT Geolocator is not available on this Windows version");
@@ -389,6 +509,7 @@ bool LocationManager::StartUpdating(const LocationOptions& options) {
     pimpl_->StopContinuous();
     const LocationOptions sanitized = detail::SanitizeLocationOptions(options);
 
+    pimpl_->used_geolocator.store(true, std::memory_order_release);
     Geolocator geolocator;
     const PositionStatus initial_status = geolocator.LocationStatus();
     if (initial_status == PositionStatus::Disabled) {
@@ -479,7 +600,7 @@ void LocationManager::ReverseGeocode(
   }
 #if NATIVEAPI_WINDOWS_HAS_MAPS
   try {
-    EnsureWinRtMtaUsage();
+    ScopedWinRtApartment apartment;
     if (!ApiInformation::IsTypePresent(L"Windows.Services.Maps.MapLocationFinder")) {
       once.Complete(detail::LocationInternalAccess::CreateGeocodeSession(
           LocationStatus::Unsupported, "Windows MapLocationFinder is not available"));
@@ -545,7 +666,7 @@ void LocationManager::GeocodeAddress(
   }
 #if NATIVEAPI_WINDOWS_HAS_MAPS
   try {
-    EnsureWinRtMtaUsage();
+    ScopedWinRtApartment apartment;
     if (!ApiInformation::IsTypePresent(L"Windows.Services.Maps.MapLocationFinder")) {
       once.Complete(detail::LocationInternalAccess::CreateGeocodeSession(
           LocationStatus::Unsupported, "Windows MapLocationFinder is not available"));
