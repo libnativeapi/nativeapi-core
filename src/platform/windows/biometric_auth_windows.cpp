@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <exception>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -31,8 +32,13 @@ using VerificationOp =
 class ScopedRoInit {
  public:
   ScopedRoInit() {
+    static std::once_flag mta_once;
+    std::call_once(mta_once, [] {
+      CO_MTA_USAGE_COOKIE mta_cookie = nullptr;
+      (void)CoIncrementMTAUsage(&mta_cookie);
+    });
     const HRESULT hr = RoInitialize(RO_INIT_MULTITHREADED);
-    initialized_ = SUCCEEDED(hr);
+    initialized_ = (hr == S_OK || hr == S_FALSE);
   }
   ~ScopedRoInit() {
     if (initialized_) {
