@@ -425,6 +425,9 @@ class WindowsFileManagerImpl final : public FileManager::Impl {
   void ImportUriToCacheAsync(
       const std::string& uri,
       std::function<void(const FileImportResult&)> callback) const override {
+    // Prime the Windows main-thread dispatch window if called on the main thread
+    // so the background worker can marshal completion back to it.
+    (void)IsMainThread();
     std::string cache_dir = GetCacheDirectory();
     if (cache_dir.empty()) {
       cache_dir = GetTempDirectory();
@@ -457,6 +460,7 @@ class WindowsFileManagerImpl final : public FileManager::Impl {
   void ExportFileToUriAsync(const std::string& source_path,
                             const std::string& destination_uri,
                             std::function<void(bool)> callback) const override {
+    (void)IsMainThread();
     std::thread([source_path, destination_uri, cb = std::move(callback)]() mutable {
       const std::string local_dst = file_io::UriToLocalPathIfFileScheme(destination_uri);
       const bool ok = (win_file_io::StreamCopyWindowsFile(source_path, local_dst) ==

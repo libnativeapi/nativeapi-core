@@ -306,6 +306,7 @@ void FileDialog::Impl::CopySelectedFileToPathAsync(size_t index,
     src_path = paths[index];
   }
 
+  (void)IsMainThread();
   std::thread([src_path, dst = destination_path, cb = std::move(callback)]() mutable {
     const bool ok =
         (win_file_io::StreamCopyWindowsFile(src_path, dst) == FileReadTextStatus::Ok);
@@ -329,6 +330,7 @@ void FileDialog::Impl::WriteSavedFileFromPathAsync(const std::string& source_pat
     dst_path = paths.front();
   }
 
+  (void)IsMainThread();
   std::thread([src = source_path, dst_path, cb = std::move(callback)]() mutable {
     const bool ok =
         (win_file_io::StreamCopyWindowsFile(src, dst_path) == FileReadTextStatus::Ok);
