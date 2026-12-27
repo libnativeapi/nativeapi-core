@@ -657,14 +657,36 @@ bool StartActivityForResult(JNIEnv* env, jobject intent, int request_code) {
         }
       }
     } else {
-      jclass activity_class = env->GetObjectClass(activity);
-      jmethodID start_method =
-          activity_class ? env->GetMethodID(activity_class, "startActivityForResult",
-                                            "(Landroid/content/Intent;I)V")
-                         : nullptr;
-      if (!ClearException(env) && start_method) {
-        env->CallVoidMethod(activity, start_method, intent, static_cast<jint>(request_code));
-        ok = !ClearException(env);
+      auto invoke_fallback = [&](JNIEnv* call_env, jobject call_activity, jobject call_intent) {
+        jclass activity_class = call_env->GetObjectClass(call_activity);
+        jmethodID start_method =
+            activity_class ? call_env->GetMethodID(activity_class, "startActivityForResult",
+                                                   "(Landroid/content/Intent;I)V")
+                           : nullptr;
+        if (!ClearException(call_env) && start_method) {
+          call_env->CallVoidMethod(call_activity, start_method, call_intent,
+                                   static_cast<jint>(request_code));
+          return !ClearException(call_env);
+        }
+        return false;
+      };
+      if (IsMainThread() || !IsInitialized()) {
+        ok = invoke_fallback(env, activity, intent);
+      } else {
+        jobject intent_global = env->NewGlobalRef(intent);
+        if (intent_global) {
+          RunSync([intent_global, &ok, &invoke_fallback]() {
+            Environment main_env;
+            if (!main_env) {
+              return;
+            }
+            jobject main_activity = AcquireCurrentActivity(main_env.get());
+            if (main_activity) {
+              ok = invoke_fallback(main_env.get(), main_activity, intent_global);
+            }
+          });
+          env->DeleteGlobalRef(intent_global);
+        }
       }
     }
   }
@@ -713,14 +735,38 @@ bool RequestPermissions(JNIEnv* env,
           }
         }
       } else {
-        jclass activity_class = env->GetObjectClass(activity);
-        jmethodID req_method =
-            activity_class
-                ? env->GetMethodID(activity_class, "requestPermissions", "([Ljava/lang/String;I)V")
-                : nullptr;
-        if (!ClearException(env) && req_method) {
-          env->CallVoidMethod(activity, req_method, perm_array, static_cast<jint>(request_code));
-          ok = !ClearException(env);
+        auto invoke_fallback = [&](JNIEnv* call_env, jobject call_activity,
+                                   jobjectArray call_perms) {
+          jclass activity_class = call_env->GetObjectClass(call_activity);
+          jmethodID req_method =
+              activity_class
+                  ? call_env->GetMethodID(activity_class, "requestPermissions",
+                                          "([Ljava/lang/String;I)V")
+                  : nullptr;
+          if (!ClearException(call_env) && req_method) {
+            call_env->CallVoidMethod(call_activity, req_method, call_perms,
+                                     static_cast<jint>(request_code));
+            return !ClearException(call_env);
+          }
+          return false;
+        };
+        if (IsMainThread() || !IsInitialized()) {
+          ok = invoke_fallback(env, activity, perm_array);
+        } else {
+          auto perms_global = static_cast<jobjectArray>(env->NewGlobalRef(perm_array));
+          if (perms_global) {
+            RunSync([perms_global, &ok, &invoke_fallback]() {
+              Environment main_env;
+              if (!main_env) {
+                return;
+              }
+              jobject main_activity = AcquireCurrentActivity(main_env.get());
+              if (main_activity) {
+                ok = invoke_fallback(main_env.get(), main_activity, perms_global);
+              }
+            });
+            env->DeleteGlobalRef(perms_global);
+          }
         }
       }
     }

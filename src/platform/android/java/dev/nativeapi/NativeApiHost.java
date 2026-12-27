@@ -73,16 +73,8 @@ public final class NativeApiHost {
             : (context instanceof Application ? (Application) context : null);
     final Activity initialActivity = context instanceof Activity ? (Activity) context : null;
 
-    if (application != null && CALLBACKS_REGISTERED.compareAndSet(false, true)) {
-      registerApplicationCallbacks(application);
-    }
-
     if (Looper.myLooper() == Looper.getMainLooper()) {
-      final boolean ok = nativeInitialize(appContext);
-      if (ok && initialActivity != null) {
-        nativeAttachActivity(initialActivity);
-      }
-      return ok;
+      return initializeOnMainThread(appContext, application, initialActivity);
     }
 
     final boolean[] result = new boolean[] {false};
@@ -93,11 +85,7 @@ public final class NativeApiHost {
               @Override
               public void run() {
                 try {
-                  final boolean ok = nativeInitialize(appContext);
-                  if (ok && initialActivity != null) {
-                    nativeAttachActivity(initialActivity);
-                  }
-                  result[0] = ok;
+                  result[0] = initializeOnMainThread(appContext, application, initialActivity);
                 } finally {
                   latch.countDown();
                 }
@@ -113,6 +101,21 @@ public final class NativeApiHost {
       return false;
     }
     return result[0];
+  }
+
+  private static boolean initializeOnMainThread(
+      Context appContext, Application application, Activity initialActivity) {
+    final boolean ok = nativeInitialize(appContext);
+    if (!ok) {
+      return false;
+    }
+    if (application != null && CALLBACKS_REGISTERED.compareAndSet(false, true)) {
+      registerApplicationCallbacks(application);
+    }
+    if (initialActivity != null) {
+      nativeAttachActivity(initialActivity);
+    }
+    return true;
   }
 
   public static void attachActivity(Activity activity) {
