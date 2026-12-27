@@ -75,7 +75,12 @@ jobject BuildViewIntent(JNIEnv* env,
                         const std::string& raw_url,
                         bool add_new_task,
                         std::string& error_out) {
+  if (env->PushLocalFrame(16) != JNI_OK) {
+    error_out = ConsumeJavaExceptionMessage(env, "PushLocalFrame failed while building Intent.");
+    return nullptr;
+  }
   const std::string trimmed = detail::TrimUri(raw_url);
+  jobject intent = nullptr;
   jclass uri_class = env->FindClass("android/net/Uri");
   jmethodID uri_parse = uri_class ? env->GetStaticMethodID(uri_class, "parse",
                                                            "(Ljava/lang/String;)Landroid/net/Uri;")
@@ -91,36 +96,36 @@ jobject BuildViewIntent(JNIEnv* env,
           : nullptr;
   if (env->ExceptionCheck() || !uri_parse || !intent_init || !add_flags) {
     error_out = ConsumeJavaExceptionMessage(env, "Failed to resolve Android Intent/Uri classes.");
-    return nullptr;
+    return env->PopLocalFrame(nullptr);
   }
 
   jstring url_str = android::ToJavaString(env, trimmed);
   jstring action_str = android::ToJavaString(env, kActionView);
   if (!url_str || !action_str) {
     error_out = "Failed to encode URL string for Android Intent.";
-    return nullptr;
+    return env->PopLocalFrame(nullptr);
   }
 
   jobject uri = env->CallStaticObjectMethod(uri_class, uri_parse, url_str);
   if (env->ExceptionCheck() || !uri) {
     error_out = ConsumeJavaExceptionMessage(env, "Uri.parse failed for URL.");
-    return nullptr;
+    return env->PopLocalFrame(nullptr);
   }
 
-  jobject intent = env->NewObject(intent_class, intent_init, action_str, uri);
+  intent = env->NewObject(intent_class, intent_init, action_str, uri);
   if (env->ExceptionCheck() || !intent) {
     error_out = ConsumeJavaExceptionMessage(env, "Failed to construct ACTION_VIEW Intent.");
-    return nullptr;
+    return env->PopLocalFrame(nullptr);
   }
 
   if (add_new_task) {
     env->CallObjectMethod(intent, add_flags, kFlagActivityNewTask);
     if (env->ExceptionCheck()) {
       error_out = ConsumeJavaExceptionMessage(env, "Intent.addFlags(FLAG_ACTIVITY_NEW_TASK) failed.");
-      return nullptr;
+      return env->PopLocalFrame(nullptr);
     }
   }
-  return intent;
+  return env->PopLocalFrame(intent);
 }
 
 UrlOpenResult LaunchUrlOnCurrentThread(const std::string& url) {
@@ -250,10 +255,11 @@ class AndroidUrlOpenerImpl final : public UrlOpener::Impl {
       return;
     }
 
-    if (!RunOnMainThread([url, shared_cb] {
-          UrlOpenResult result = LaunchUrlOnCurrentThread(url);
-          InvokeCallbackSafely(*shared_cb, result);
-        })) {
+    auto dispatch = [url, shared_cb] {
+      UrlOpenResult result = LaunchUrlOnCurrentThread(url);
+      InvokeCallbackSafely(*shared_cb, result);
+    };
+    if (!RunOnMainThread(dispatch) && !android::Post(dispatch)) {
       InvokeCallbackSafely(*shared_cb, Failure("Failed to post URL dispatch to main thread."));
     }
   }
