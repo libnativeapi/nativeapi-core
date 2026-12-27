@@ -19,7 +19,7 @@ if(WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
   add_test(NAME wasi_clipboard_test COMMAND wasi_clipboard_test)
 
   # These tests exercise shared arithmetic without desktop APIs or threads.
-  foreach(test window_shape view_layout screen_layout positioning_strategy ohos_window_mask window_shadow_blur menu_backend_support)
+  foreach(test window_shape view_layout screen_layout positioning_strategy ohos_window_mask window_shadow_blur menu_backend_support in_app_review)
     add_executable(${test}_test ${test}_test.cpp)
     target_link_libraries(${test}_test PRIVATE nativeapi)
     add_test(NAME ${test}_test COMMAND ${test}_test)
@@ -40,6 +40,9 @@ target_link_libraries(drop_target_test PRIVATE nativeapi)
 add_test(NAME drop_target_test COMMAND drop_target_test)
 
 add_executable(url_opener_test url_opener_test.cpp)
+add_executable(in_app_review_test in_app_review_test.cpp)
+target_link_libraries(in_app_review_test PRIVATE nativeapi)
+add_test(NAME in_app_review_test COMMAND in_app_review_test)
 add_executable(file_manager_watch_test file_manager_watch_test.cpp)
 target_link_libraries(file_manager_watch_test PRIVATE nativeapi)
 add_test(NAME file_manager_watch_test COMMAND file_manager_watch_test)
