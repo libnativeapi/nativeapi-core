@@ -81,7 +81,7 @@ PROFILES: dict[str, ProfileSpec] = {
         category="include",
         include_modules=("display_manager",),
         expect_smaller_than=("default",),
-        forbid_modules=("canvas_view", "virtual_list", "screen_recorder", "screen_capturer"),
+        forbid_modules=("canvas_view", "virtual_list", "tray_icon", "file_dialog"),
     ),
     "include_keyboard": ProfileSpec(
         name="include_keyboard",
@@ -154,6 +154,13 @@ COMPACT_PROFILE_SET = (
     "exclude_view_and_capture",
 )
 
+WINUI3_PROFILE_SET = (
+    "default",
+    "exclude_view_ext",
+    "exclude_capture",
+    "exclude_view_and_capture",
+)
+
 
 @dataclass(frozen=True)
 class PlatformSpec:
@@ -190,7 +197,7 @@ PLATFORMS: dict[str, PlatformSpec] = {
         display_name="macOS",
         module_platform="macos",
         artifact_kind="macho_dylib",
-        default_profiles=PRIMARY_PROFILE_SET,
+        default_profiles=COMPACT_PROFILE_SET,
     ),
     "windows": PlatformSpec(
         id="windows",
@@ -206,7 +213,7 @@ PLATFORMS: dict[str, PlatformSpec] = {
         display_name="Windows (WinUI 3)",
         module_platform="windows",
         artifact_kind="pe_dll",
-        default_profiles=COMPACT_PROFILE_SET,
+        default_profiles=WINUI3_PROFILE_SET,
         variant_group="windows-ui",
         variant_label="WinUI 3",
     ),
@@ -599,9 +606,12 @@ def generate_wrapper_project(
             lines.append("target_compile_options(nativeapi PRIVATE /utf-8 /MP)")
 
     if plat.artifact_kind == "elf_so":
+        # Pass $<TARGET_OBJECTS:nativeapi> directly on the link line so GNU ld (Linux)
+        # and lld (Android/OHOS) both treat default-visibility C API functions as GC roots
+        # under -Wl,--gc-sections while still inheriting PUBLIC platform link libraries.
         lines.extend([
-            "add_library(nativeapi_probe SHARED probe_stub.c)",
-            "target_link_libraries(nativeapi_probe PRIVATE -Wl,--whole-archive nativeapi -Wl,--no-whole-archive)",
+            "add_library(nativeapi_probe SHARED probe_stub.c $<TARGET_OBJECTS:nativeapi>)",
+            "target_link_libraries(nativeapi_probe PRIVATE nativeapi)",
             f'target_link_options(nativeapi_probe PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL "-Wl,--version-script={exports_map.as_posix()}")',
         ])
     elif plat.artifact_kind == "macho_dylib":
@@ -639,7 +649,7 @@ def build_cmake_configure_args(
 
     if generator:
         cmd.extend(["-G", generator])
-    elif plat.id in ("linux-gtk4", "linux-gtk3", "android-arm64", "ohos", "wasi") and shutil.which("ninja"):
+    elif plat.id in ("linux-gtk4", "linux-gtk3", "macos", "android-arm64", "ohos", "wasi") and shutil.which("ninja"):
         cmd.extend(["-G", "Ninja"])
 
     if not os.environ.get("CMAKE_CXX_COMPILER_LAUNCHER"):
