@@ -3,6 +3,7 @@
 #endif
 // clang-format off
 #include <windows.h>
+#include <combaseapi.h>
 #include <roapi.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -26,6 +27,11 @@ namespace Connectivity = winrt::Windows::Networking::Connectivity;
 class ScopedWinRtApartment {
  public:
   ScopedWinRtApartment() {
+    // Keep the process MTA alive across RoUninitialize() calls so C++/WinRT's
+    // static activation-factory cache is never left with dangling pointers.
+    static std::once_flag mta_once;
+    static CO_MTA_USAGE_COOKIE mta_cookie = nullptr;
+    std::call_once(mta_once, [] { (void)CoIncrementMTAUsage(&mta_cookie); });
     const HRESULT hr = RoInitialize(RO_INIT_MULTITHREADED);
     initialized_ = (hr == S_OK || hr == S_FALSE);
   }
