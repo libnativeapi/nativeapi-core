@@ -110,25 +110,6 @@ std::string ReadWholeFile(const std::filesystem::path& p) {
   return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 }
 
-std::string UriToLocalPathForTest(const std::string& uri) {
-  if (uri.rfind("file://", 0) != 0) {
-    return {};
-  }
-  std::string raw = uri.substr(7);
-  std::string decoded;
-  decoded.reserve(raw.size());
-  for (size_t i = 0; i < raw.size(); ++i) {
-    if (raw[i] == '%' && i + 2 < raw.size()) {
-      const std::string hex = raw.substr(i + 1, 2);
-      decoded.push_back(static_cast<char>(std::strtol(hex.c_str(), nullptr, 16)));
-      i += 2;
-    } else {
-      decoded.push_back(raw[i]);
-    }
-  }
-  return decoded;
-}
-
 void TestAlbumAndNamingHelpers() {
   Check(detail::SanitizeAlbumName("").empty(), "empty album stays empty");
   Check(detail::SanitizeAlbumName("   ").empty(), "whitespace album becomes empty");
@@ -224,7 +205,7 @@ void TestDesktopAtomicSaveAndCollisionHandling() {
   Check(r1.asset_uri.rfind("file://", 0) == 0, "returns file:// URI");
   Check(r1.error_message.empty(), "no error message on success");
 
-  const std::filesystem::path saved1 = UriToLocalPathForTest(r1.asset_uri);
+  const std::filesystem::path saved1 = detail::DecodeFileUriPath(r1.asset_uri);
   Check(std::filesystem::exists(saved1), "first saved file exists");
   Check(saved1.parent_path().filename() == "Trip 2026", "saved under album subdirectory");
   Check(saved1.filename() == "sample clip.mp4", "preserves original filename");
@@ -235,7 +216,7 @@ void TestDesktopAtomicSaveAndCollisionHandling() {
       src_video.string(), dest_base.string(), "Trip 2026", /*is_video=*/true);
   Check(r2.status == MediaSaveStatus::Ok, "second save succeeds without clobber");
   Check(r2.asset_uri != r1.asset_uri, "second save generates unique URI");
-  const std::filesystem::path saved2 = UriToLocalPathForTest(r2.asset_uri);
+  const std::filesystem::path saved2 = detail::DecodeFileUriPath(r2.asset_uri);
   Check(std::filesystem::exists(saved2), "second saved file exists");
   Check(saved2.filename() == "sample clip (1).mp4", "collision gets (1) suffix");
   Check(ReadWholeFile(saved2) == payload, "second payload matches byte-for-byte");
@@ -246,7 +227,7 @@ void TestDesktopAtomicSaveAndCollisionHandling() {
   const MediaSaveResult r3 =
       detail::SaveMediaImageToDesktopDirectory(img, dest_base.string(), "Posters");
   Check(r3.status == MediaSaveStatus::Ok, "SaveMediaImageToDesktopDirectory succeeds");
-  const std::filesystem::path saved3 = UriToLocalPathForTest(r3.asset_uri);
+  const std::filesystem::path saved3 = detail::DecodeFileUriPath(r3.asset_uri);
   Check(std::filesystem::exists(saved3) && std::filesystem::file_size(saved3) > 0,
         "encoded PNG file exists and is non-empty");
   Check(saved3.extension() == ".png", "saved image has .png extension");

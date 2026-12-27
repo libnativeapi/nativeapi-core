@@ -62,6 +62,9 @@ void MediaLibrary::SaveImage(std::shared_ptr<Image> image,
     once.Complete(MediaSaveStatus::IoError, {}, "Image is null");
     return;
   }
+  // Prime the Windows main-thread dispatch window if called on the main thread
+  // so the worker thread can marshal completion back to it.
+  (void)IsMainThread();
   std::thread([image = std::move(image), album_name, once]() {
     const std::string base_dir = ResolveWindowsMediaDirectory(/*is_video=*/false);
     once.Complete(detail::SaveMediaImageToDesktopDirectory(image, base_dir, album_name));
@@ -72,6 +75,7 @@ void MediaLibrary::SaveImageFile(const std::string& file_path,
                                  const std::string& album_name,
                                  std::function<void(const MediaSaveResult&)> callback) {
   OnceMediaSaveCallback once(std::move(callback));
+  (void)IsMainThread();
   std::thread([file_path, album_name, once]() {
     const std::string base_dir = ResolveWindowsMediaDirectory(/*is_video=*/false);
     once.Complete(
@@ -83,6 +87,7 @@ void MediaLibrary::SaveVideoFile(const std::string& file_path,
                                  const std::string& album_name,
                                  std::function<void(const MediaSaveResult&)> callback) {
   OnceMediaSaveCallback once(std::move(callback));
+  (void)IsMainThread();
   std::thread([file_path, album_name, once]() {
     const std::string base_dir = ResolveWindowsMediaDirectory(/*is_video=*/true);
     once.Complete(
