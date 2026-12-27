@@ -3,10 +3,14 @@ package dev.nativeapi;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Application;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.ComponentCallbacks;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.os.Build;
@@ -49,6 +53,11 @@ public final class NativeApiHost {
   private static final AtomicBoolean CALLBACKS_REGISTERED = new AtomicBoolean(false);
   private static final ConcurrentHashMap<Long, ActiveMessageDialog> ACTIVE_DIALOGS =
       new ConcurrentHashMap<Long, ActiveMessageDialog>();
+  private static final ConcurrentHashMap<Long, BroadcastReceiver> ACTIVE_SHARE_RECEIVERS =
+      new ConcurrentHashMap<Long, BroadcastReceiver>();
+  private static final String SHARE_CHOSEN_ACTION_PREFIX = "dev.nativeapi.SHARE_CHOSEN.";
+  private static final int PENDING_INTENT_FLAG_MUTABLE = 0x02000000;
+  private static final int RECEIVER_NOT_EXPORTED_FLAG = 0x00000004;
 
   private static final class ActiveMessageDialog {
     AlertDialog dialog;
@@ -456,6 +465,97 @@ public final class NativeApiHost {
     return true;
   }
 
+  /**
+   * Wraps {@code sendIntent} in an {@link Intent#createChooser} backed by a one-shot
+   * {@link BroadcastReceiver} and {@link PendingIntent#getIntentSender()} (API 22+)
+   * to capture {@link Intent#EXTRA_CHOSEN_COMPONENT} and report it via
+   * {@link #nativeDispatchShareChosen(long, String)}.
+   */
+  public static Intent createShareChooserIntent(
+      Context context, final long token, Intent sendIntent, String chooserTitle) {
+    if (context == null || sendIntent == null) {
+      return null;
+    }
+    final Context appContext =
+        context.getApplicationContext() != null ? context.getApplicationContext() : context;
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP_MR1 || token == 0) {
+      return null;
+    }
+
+    final String action = SHARE_CHOSEN_ACTION_PREFIX + token;
+    final BroadcastReceiver receiver =
+        new BroadcastReceiver() {
+          @Override
+          public void onReceive(Context c, Intent intent) {
+            cancelShareChooserReceiver(appContext, token);
+            String chosenTarget = "";
+            if (intent != null) {
+              try {
+                final ComponentName component =
+                    intent.getParcelableExtra(Intent.EXTRA_CHOSEN_COMPONENT);
+                if (component != null) {
+                  chosenTarget = component.flattenToShortString();
+                }
+              } catch (RuntimeException ignored) {
+              }
+            }
+            nativeDispatchShareChosen(token, chosenTarget);
+          }
+        };
+
+    final IntentFilter filter = new IntentFilter(action);
+    boolean registered = false;
+    try {
+      if (Build.VERSION.SDK_INT >= 33) {
+        final java.lang.reflect.Method registerMethod =
+            Context.class.getMethod(
+                "registerReceiver", BroadcastReceiver.class, IntentFilter.class, int.class);
+        registerMethod.invoke(appContext, receiver, filter, RECEIVER_NOT_EXPORTED_FLAG);
+      } else {
+        appContext.registerReceiver(receiver, filter);
+      }
+      ACTIVE_SHARE_RECEIVERS.put(token, receiver);
+      registered = true;
+    } catch (Exception ignored) {
+      registered = false;
+    }
+
+    if (!registered) {
+      return null;
+    }
+
+    final Intent callbackIntent = new Intent(action);
+    callbackIntent.setPackage(appContext.getPackageName());
+    int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+    if (Build.VERSION.SDK_INT >= 31) {
+      piFlags |= PENDING_INTENT_FLAG_MUTABLE;
+    }
+    final int requestCode = (int) (token & 0x7FFFFFFFL);
+    final PendingIntent pi =
+        PendingIntent.getBroadcast(appContext, requestCode, callbackIntent, piFlags);
+    if (pi == null) {
+      cancelShareChooserReceiver(appContext, token);
+      return null;
+    }
+    return Intent.createChooser(sendIntent, chooserTitle, pi.getIntentSender());
+  }
+
+  /**
+   * Unregisters any pending one-shot share-chooser {@link BroadcastReceiver} for {@code token}.
+   */
+  public static void cancelShareChooserReceiver(Context context, long token) {
+    final BroadcastReceiver receiver = ACTIVE_SHARE_RECEIVERS.remove(token);
+    if (receiver == null || context == null) {
+      return;
+    }
+    final Context appContext =
+        context.getApplicationContext() != null ? context.getApplicationContext() : context;
+    try {
+      appContext.unregisterReceiver(receiver);
+    } catch (IllegalArgumentException ignored) {
+    }
+  }
+
   private static void applyProgress(ProgressBar bar, double progressValue) {
     if (progressValue == -2.0) {
       bar.setVisibility(View.GONE);
@@ -654,4 +754,6 @@ public final class NativeApiHost {
 
   private static native void nativeDispatchMessageDialogResult(
       long token, int result, String inputText, boolean checkboxChecked);
+
+  private static native void nativeDispatchShareChosen(long token, String chosenComponent);
 }
