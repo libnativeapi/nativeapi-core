@@ -294,6 +294,7 @@ void TestMetadataAndProbingHelpers() {
         "ExtractEmbeddedMotionPhotoVideo extracts MP4 trailer");
   std::ifstream mp4_in(std::filesystem::u8path(extracted_mp4), std::ios::binary);
   std::vector<uint8_t> mp4_bytes((std::istreambuf_iterator<char>(mp4_in)), {});
+  mp4_in.close();
   Check(mp4_bytes.size() == 28 && mp4_bytes[4] == 'f' && mp4_bytes[5] == 't' &&
             mp4_bytes[6] == 'y' && mp4_bytes[7] == 'p',
         "extracted MP4 trailer starts with ftyp box and matches exact length");

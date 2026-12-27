@@ -1,3 +1,6 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 // clang-format off
 #include <windows.h>
 #include <mfapi.h>
@@ -306,6 +309,7 @@ void MediaPicker::PickMedia(const MediaPickOptions& options,
     }
 
     const std::string cache_root = detail::ResolveMediaCacheRoot();
+    (void)IsMainThread();
     std::thread([paths = std::move(paths), options, cache_root, once]() {
       std::vector<std::shared_ptr<MediaAsset>> assets;
       assets.reserve(paths.size());

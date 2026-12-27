@@ -137,7 +137,8 @@ void MediaAsset::LoadThumbnail(
 #if defined(__wasi__)
   std::shared_ptr<Image> image =
       loader ? loader(snapshot, clamped_dim) : detail::LoadMediaThumbnailPlatform(snapshot, clamped_dim);
-  once.Complete(image != nullptr, std::move(image));
+  const bool ok = image != nullptr;
+  once.Complete(ok, std::move(image));
 #else
   std::thread([snapshot = std::move(snapshot), loader = std::move(loader), clamped_dim,
                once = std::move(once)]() mutable {
@@ -148,7 +149,8 @@ void MediaAsset::LoadThumbnail(
     } catch (...) {
       image = nullptr;
     }
-    once.Complete(image != nullptr, std::move(image));
+    const bool ok = image != nullptr;
+    once.Complete(ok, std::move(image));
   }).detach();
 #endif
 }
