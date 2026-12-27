@@ -1,5 +1,6 @@
 #pragma once
 
+#include <climits>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -181,7 +182,12 @@ class NotificationActivatedEvent : public NotificationEvent {
               valid = false;
               break;
             }
-            parsed = parsed * 10 + (c - '0');
+            const int digit = c - '0';
+            if (parsed > (INT_MAX - digit) / 10) {
+              valid = false;
+              break;
+            }
+            parsed = parsed * 10 + digit;
           }
           if (valid) {
             has_index = true;
