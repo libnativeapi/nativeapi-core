@@ -62,6 +62,9 @@ class ObjectRegistry {
     if (it != objects_.end() && it->second) {
       return it->second;
     }
+    if (!candidate) {
+      return nullptr;
+    }
     objects_[id] = candidate;
     return candidate;
   }

@@ -123,11 +123,8 @@ static bool IsOwnProcessWindow(HWND hwnd) {
 // eligible to be treated as the active/focused window (never a child,
 // message-only host such as NativeApiHostWindow, internal nativeapi helper,
 // OS/runtime helper, hidden window, no-activate window, or unmanaged tool window).
-static bool IsEligibleActiveWindow(HWND hwnd) {
+static bool IsEligibleFallbackWindow(HWND hwnd) {
   if (!IsOwnProcessWindow(hwnd) || detail::IsInternalOrHelperWindow(hwnd)) {
-    return false;
-  }
-  if (!IsWindowVisible(hwnd)) {
     return false;
   }
   const LONG_PTR ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -138,6 +135,10 @@ static bool IsEligibleActiveWindow(HWND hwnd) {
     return true;
   }
   return !(ex_style & WS_EX_TOOLWINDOW);
+}
+
+static bool IsEligibleActiveWindow(HWND hwnd) {
+  return IsEligibleFallbackWindow(hwnd) && IsWindowVisible(hwnd) != FALSE;
 }
 
 static void DispatchPending(const PendingDispatch& dispatch) {
@@ -1419,10 +1420,7 @@ std::shared_ptr<Window> WindowManager::GetCurrent() {
     EnumWindows(FindCurrentWindowCandidates, reinterpret_cast<LPARAM>(&candidates));
     if (candidates.first_visible) {
       hwnd = candidates.first_visible;
-    } else if (last_focused && IsOwnProcessWindow(last_focused) &&
-               !detail::IsInternalOrHelperWindow(last_focused) &&
-               !(GetWindowLongPtrW(last_focused, GWL_EXSTYLE) &
-                 (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))) {
+    } else if (IsEligibleFallbackWindow(last_focused)) {
       hwnd = last_focused;
     } else if (candidates.first_hidden_known) {
       hwnd = candidates.first_hidden_known;
