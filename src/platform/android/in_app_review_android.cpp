@@ -69,37 +69,36 @@ jclass LoadAppClass(JNIEnv* env, jobject context, const char* dot_class_name) {
   if (!env || !context || !dot_class_name) {
     return nullptr;
   }
+  if (env->PushLocalFrame(16) != JNI_OK) {
+    android::ClearException(env);
+    return nullptr;
+  }
+  jobject loaded = nullptr;
   jclass context_class = env->GetObjectClass(context);
-  if (!context_class || android::ClearException(env)) {
-    return nullptr;
+  if (context_class && !android::ClearException(env)) {
+    jmethodID get_loader =
+        env->GetMethodID(context_class, "getClassLoader", "()Ljava/lang/ClassLoader;");
+    if (get_loader && !android::ClearException(env)) {
+      jobject class_loader = env->CallObjectMethod(context, get_loader);
+      if (class_loader && !android::ClearException(env)) {
+        jclass loader_class = env->GetObjectClass(class_loader);
+        if (loader_class && !android::ClearException(env)) {
+          jmethodID load_class = env->GetMethodID(loader_class, "loadClass",
+                                                  "(Ljava/lang/String;)Ljava/lang/Class;");
+          if (load_class && !android::ClearException(env)) {
+            jstring name_str = android::ToJavaString(env, dot_class_name);
+            if (name_str && !android::ClearException(env)) {
+              loaded = env->CallObjectMethod(class_loader, load_class, name_str);
+              if (android::ClearException(env)) {
+                loaded = nullptr;
+              }
+            }
+          }
+        }
+      }
+    }
   }
-  jmethodID get_loader =
-      env->GetMethodID(context_class, "getClassLoader", "()Ljava/lang/ClassLoader;");
-  if (!get_loader || android::ClearException(env)) {
-    return nullptr;
-  }
-  jobject class_loader = env->CallObjectMethod(context, get_loader);
-  if (!class_loader || android::ClearException(env)) {
-    return nullptr;
-  }
-  jclass loader_class = env->GetObjectClass(class_loader);
-  if (!loader_class || android::ClearException(env)) {
-    return nullptr;
-  }
-  jmethodID load_class =
-      env->GetMethodID(loader_class, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
-  if (!load_class || android::ClearException(env)) {
-    return nullptr;
-  }
-  jstring name_str = android::ToJavaString(env, dot_class_name);
-  if (!name_str || android::ClearException(env)) {
-    return nullptr;
-  }
-  jobject loaded = env->CallObjectMethod(class_loader, load_class, name_str);
-  if (android::ClearException(env) || !loaded) {
-    return nullptr;
-  }
-  return reinterpret_cast<jclass>(loaded);
+  return reinterpret_cast<jclass>(env->PopLocalFrame(loaded));
 }
 
 std::string ReadPackageNameFromCmdline() {
@@ -144,6 +143,11 @@ bool LaunchViewIntent(JNIEnv* env, jobject starter, const std::string& url, bool
   if (!env || !starter || url.empty()) {
     return false;
   }
+  if (env->PushLocalFrame(16) != JNI_OK) {
+    android::ClearException(env);
+    return false;
+  }
+  bool ok = false;
   jclass uri_class = env->FindClass("android/net/Uri");
   jmethodID uri_parse = uri_class ? env->GetStaticMethodID(uri_class, "parse",
                                                            "(Ljava/lang/String;)Landroid/net/Uri;")
@@ -161,31 +165,27 @@ bool LaunchViewIntent(JNIEnv* env, jobject starter, const std::string& url, bool
       starter_class ? env->GetMethodID(starter_class, "startActivity",
                                        "(Landroid/content/Intent;)V")
                     : nullptr;
-  if (android::ClearException(env) || !uri_parse || !intent_init || !start_activity) {
-    return false;
-  }
-
-  jstring uri_str = android::ToJavaString(env, url);
-  jobject uri = uri_str ? env->CallStaticObjectMethod(uri_class, uri_parse, uri_str) : nullptr;
-  jstring action = android::ToJavaString(env, "android.intent.action.VIEW");
-  if (android::ClearException(env) || !uri || !action) {
-    return false;
-  }
-
-  jobject intent = env->NewObject(intent_class, intent_init, action, uri);
-  if (android::ClearException(env) || !intent) {
-    return false;
-  }
-
-  if (add_new_task && add_flags) {
-    env->CallObjectMethod(intent, add_flags, kFlagActivityNewTask);
-    if (android::ClearException(env)) {
-      return false;
+  if (!android::ClearException(env) && uri_parse && intent_init && start_activity) {
+    jstring uri_str = android::ToJavaString(env, url);
+    jobject uri = uri_str ? env->CallStaticObjectMethod(uri_class, uri_parse, uri_str) : nullptr;
+    jstring action = android::ToJavaString(env, "android.intent.action.VIEW");
+    if (!android::ClearException(env) && uri && action) {
+      jobject intent = env->NewObject(intent_class, intent_init, action, uri);
+      if (!android::ClearException(env) && intent) {
+        bool flags_ok = true;
+        if (add_new_task && add_flags) {
+          env->CallObjectMethod(intent, add_flags, kFlagActivityNewTask);
+          flags_ok = !android::ClearException(env);
+        }
+        if (flags_ok) {
+          env->CallVoidMethod(starter, start_activity, intent);
+          ok = !android::ClearException(env);
+        }
+      }
     }
   }
-
-  env->CallVoidMethod(starter, start_activity, intent);
-  return !android::ClearException(env);
+  env->PopLocalFrame(nullptr);
+  return ok;
 }
 
 // Awaits a Google Play Services or Play Core Task on a worker thread via
@@ -203,6 +203,10 @@ bool AwaitTask(JNIEnv* env,
   if (!env || !app_context || !task) {
     return false;
   }
+  if (env->PushLocalFrame(16) != JNI_OK) {
+    android::ClearException(env);
+    return false;
+  }
 
   const char* tasks_class_name = use_gms_tasks ? "com.google.android.gms.tasks.Tasks"
                                                : "com.google.android.play.core.tasks.Tasks";
@@ -210,13 +214,16 @@ bool AwaitTask(JNIEnv* env,
                                        : "Lcom/google/android/play/core/tasks/Task;";
   jclass tasks_class = LoadAppClass(env, app_context, tasks_class_name);
   if (!tasks_class) {
+    env->PopLocalFrame(nullptr);
     return false;
   }
 
+  bool ok = false;
   jobject result = nullptr;
   const std::string timed_sig =
       std::string("(") + task_sig + "JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;";
   jmethodID await_timed = env->GetStaticMethodID(tasks_class, "await", timed_sig.c_str());
+  bool attempted_timed = false;
   if (!android::ClearException(env) && await_timed) {
     jclass time_unit_class = env->FindClass("java/util/concurrent/TimeUnit");
     jfieldID seconds_field =
@@ -227,31 +234,35 @@ bool AwaitTask(JNIEnv* env,
                                ? env->GetStaticObjectField(time_unit_class, seconds_field)
                                : nullptr;
     if (!android::ClearException(env) && seconds_unit) {
+      attempted_timed = true;
       result =
           env->CallStaticObjectMethod(tasks_class, await_timed, task, timeout_seconds, seconds_unit);
       if (android::ClearException(env)) {
-        return false;
+        result = nullptr;
+      } else {
+        ok = true;
       }
-      if (out_result) {
-        *out_result = result;
-      }
-      return true;
     }
   }
 
-  const std::string untimed_sig = std::string("(") + task_sig + ")Ljava/lang/Object;";
-  jmethodID await_untimed = env->GetStaticMethodID(tasks_class, "await", untimed_sig.c_str());
-  if (android::ClearException(env) || !await_untimed) {
-    return false;
+  if (!attempted_timed) {
+    const std::string untimed_sig = std::string("(") + task_sig + ")Ljava/lang/Object;";
+    jmethodID await_untimed = env->GetStaticMethodID(tasks_class, "await", untimed_sig.c_str());
+    if (!android::ClearException(env) && await_untimed) {
+      result = env->CallStaticObjectMethod(tasks_class, await_untimed, task);
+      if (android::ClearException(env)) {
+        result = nullptr;
+      } else {
+        ok = true;
+      }
+    }
   }
-  result = env->CallStaticObjectMethod(tasks_class, await_untimed, task);
-  if (android::ClearException(env)) {
-    return false;
+
+  jobject popped = env->PopLocalFrame(ok && out_result ? result : nullptr);
+  if (ok && out_result) {
+    *out_result = popped;
   }
-  if (out_result) {
-    *out_result = result;
-  }
-  return true;
+  return ok;
 }
 
 bool IsTaskSuccessful(JNIEnv* env, jobject task) {

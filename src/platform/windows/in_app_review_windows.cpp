@@ -24,6 +24,7 @@
 // clang-format on
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 
@@ -80,29 +81,42 @@ void RunOnUiThreadOrInline(std::function<void()> work) {
   }
 }
 
+#if NATIVEAPI_HAS_WINRT_STORE
+struct ScopedWinRtApartment {
+  HRESULT hr = E_FAIL;
+
+  ScopedWinRtApartment() {
+    static std::once_flag mta_once;
+    std::call_once(mta_once, [] {
+      CO_MTA_USAGE_COOKIE cookie = nullptr;
+      (void)CoIncrementMTAUsage(&cookie);
+    });
+    hr = RoInitialize(RO_INIT_SINGLETHREADED);
+  }
+
+  ~ScopedWinRtApartment() {
+    if (hr == S_OK || hr == S_FALSE) {
+      RoUninitialize();
+    }
+  }
+
+  ScopedWinRtApartment(const ScopedWinRtApartment&) = delete;
+  ScopedWinRtApartment& operator=(const ScopedWinRtApartment&) = delete;
+};
+#endif
+
 }  // namespace
 
 class InAppReview::Impl {
  public:
-  ~Impl() {
-    if (ro_apartment_thread_ != 0 && ro_apartment_thread_ == GetCurrentThreadId()) {
-      RoUninitialize();
-      ro_apartment_thread_ = 0;
-    }
-  }
-
   void RequestReview(std::function<void(bool)> callback) {
     auto once = std::make_shared<detail::in_app_review::OnceCallback>(std::move(callback));
 #if NATIVEAPI_HAS_WINRT_STORE
-    RunOnUiThreadOrInline([this, once]() {
+    RunOnUiThreadOrInline([once]() {
       try {
-        if (ro_apartment_thread_ == 0) {
-          const HRESULT hr = RoInitialize(RO_INIT_SINGLETHREADED);
-          if (hr == S_OK || hr == S_FALSE) {
-            ro_apartment_thread_ = GetCurrentThreadId();
-          } else if (hr != RPC_E_CHANGED_MODE) {
-            winrt::check_hresult(hr);
-          }
+        ScopedWinRtApartment apartment;
+        if (FAILED(apartment.hr) && apartment.hr != RPC_E_CHANGED_MODE) {
+          winrt::check_hresult(apartment.hr);
         }
 
         namespace Store = winrt::Windows::Services::Store;
@@ -182,9 +196,6 @@ class InAppReview::Impl {
     }
     detail::in_app_review::InvokeCallback(std::move(callback), opened);
   }
-
- private:
-  DWORD ro_apartment_thread_ = 0;
 };
 
 InAppReview::InAppReview() : pimpl_(std::make_unique<Impl>()) {}
