@@ -236,7 +236,7 @@ PLATFORMS: dict[str, PlatformSpec] = {
         display_name="OpenHarmony",
         module_platform="ohos",
         artifact_kind="elf_so",
-        default_profiles=COMPACT_PROFILE_SET,
+        default_profiles=WINUI3_PROFILE_SET,
     ),
     "wasi": PlatformSpec(
         id="wasi",
