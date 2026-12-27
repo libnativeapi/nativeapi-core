@@ -91,21 +91,19 @@ void DeliverContactPickSession(
   if (!callback) {
     return;
   }
-  auto invoke = [callback = std::move(callback), session = std::move(session)]() mutable {
-    try {
-      callback(std::move(session));
-    } catch (const std::exception& e) {
-      NATIVEAPI_LOG_ERROR("ContactPicker", "Callback threw exception: " << e.what());
-    } catch (...) {
-      NATIVEAPI_LOG_ERROR("ContactPicker", "Callback threw unknown exception");
-    }
-  };
-  if (IsMainThreadDispatchSupported()) {
-    if (RunOnMainThread(std::move(invoke))) {
-      return;
-    }
-  } else {
-    invoke();
+  auto shared_invoke = std::make_shared<std::function<void()>>(
+      [callback = std::move(callback), session = std::move(session)]() mutable {
+        try {
+          callback(std::move(session));
+        } catch (const std::exception& e) {
+          NATIVEAPI_LOG_ERROR("ContactPicker", "Callback threw exception: " << e.what());
+        } catch (...) {
+          NATIVEAPI_LOG_ERROR("ContactPicker", "Callback threw unknown exception");
+        }
+      });
+  if (!IsMainThreadDispatchSupported() ||
+      !RunOnMainThread([shared_invoke]() { (*shared_invoke)(); })) {
+    (*shared_invoke)();
   }
 }
 
