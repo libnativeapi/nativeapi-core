@@ -213,8 +213,9 @@ class Haptics {
    * - iOS: ✅ Fully supported - CoreHaptics CHHapticEngine continuous event modulating
    *   CHHapticEventParameterIDHapticIntensity; falls back to
    *   AudioServicesPlaySystemSound(kSystemSoundID_Vibrate) on non-CoreHaptics devices
-   * - OpenHarmony: ✅ Fully supported - OH_Vibrator_PlayVibration with
-   *   VIBRATOR_USAGE_TOUCH; returns false when ohos.permission.VIBRATE is missing
+   * - OpenHarmony: ⚠️ Partially supported - OH_Vibrator_PlayVibration with
+   *   VIBRATOR_USAGE_TOUCH (intensity parameter is ignored by the C NDK API);
+   *   returns false when ohos.permission.VIBRATE is missing
    */
   bool Vibrate(int64_t duration_ms, double intensity = 1.0);
 

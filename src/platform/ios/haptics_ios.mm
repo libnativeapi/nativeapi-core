@@ -156,30 +156,34 @@ struct Haptics::Impl::Platform {
   }
 
   ~Platform() {
-    OnMainSync([this] {
-      @autoreleasepool {
-        StopActivePlayerOnMain();
+    // Haptics is a process-lifetime Meyer's singleton; during static teardown
+    // from a non-main thread, avoid synchronously dispatching to the main queue
+    // which could deadlock if the main run loop is no longer pumping.
+    if (![NSThread isMainThread]) {
+      return;
+    }
+    @autoreleasepool {
+      StopActivePlayerOnMain();
 #if NATIVEAPI_HAS_CORE_HAPTICS
-        if (@available(iOS 13.0, *)) {
-          if (haptic_engine) {
-            CHHapticEngine* engine = static_cast<CHHapticEngine*>(haptic_engine);
-            [engine stopWithCompletionHandler:nil];
-            Release(haptic_engine);
-            haptic_engine = nil;
-          }
+      if (@available(iOS 13.0, *)) {
+        if (haptic_engine) {
+          CHHapticEngine* engine = static_cast<CHHapticEngine*>(haptic_engine);
+          [engine stopWithCompletionHandler:nil];
+          Release(haptic_engine);
+          haptic_engine = nil;
         }
-#endif
-        for (size_t i = 0; i < 5; ++i) {
-          Release(impact_generators[i]);
-          impact_generators[i] = nil;
-        }
-        Release(notification_generator);
-        notification_generator = nil;
-        Release(selection_generator);
-        selection_generator = nil;
-        generators_initialized = false;
       }
-    });
+#endif
+      for (size_t i = 0; i < 5; ++i) {
+        Release(impact_generators[i]);
+        impact_generators[i] = nil;
+      }
+      Release(notification_generator);
+      notification_generator = nil;
+      Release(selection_generator);
+      selection_generator = nil;
+      generators_initialized = false;
+    }
   }
 };
 
