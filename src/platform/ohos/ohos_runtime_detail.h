@@ -179,7 +179,7 @@ class BroadcastChain {
 //    subsequent settlements are no-ops.
 // 2. Prompt closure release: all std::function closures (and any C++ objects
 //    they capture) are destroyed immediately on settlement, environment
-//    teardown, or owning Ability context detachment — never while holding the
+//    teardown, or owning Ability context detachment -- never while holding the
 //    internal mutex.
 // 3. Stale-settlement immunity: a Promise that settles after Ability destroy or
 //    in a different EnvironmentGeneration() never accesses freed C++ state.
