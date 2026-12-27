@@ -3,6 +3,9 @@
 #endif
 // clang-format off
 #include <windows.h>
+#ifdef GetMessage
+#undef GetMessage
+#endif
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <mfapi.h>

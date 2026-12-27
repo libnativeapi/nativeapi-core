@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -45,8 +46,8 @@ uint32_t ReadU32LE(const uint8_t* p) {
 }
 
 bool FileExists(const std::string& path) {
-  std::ifstream f(path, std::ios::binary);
-  return f.good();
+  std::error_code ec;
+  return std::filesystem::exists(std::filesystem::u8path(path), ec);
 }
 
 std::string TempPath(const char* name) {

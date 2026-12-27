@@ -19,6 +19,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#ifdef GetMessage
+#undef GetMessage
+#endif
 #endif
 
 #include "audio_recorder.h"
