@@ -73,6 +73,10 @@ add_test(NAME protocol_handler_test COMMAND protocol_handler_test)
 
 add_executable(nfc_test nfc_test.cpp)
 target_link_libraries(nfc_test PRIVATE nativeapi)
+if(MSVC)
+  # The Chinese NDEF text fixture is UTF-8 regardless of the build machine's code page.
+  target_compile_options(nfc_test PRIVATE /utf-8)
+endif()
 add_test(NAME nfc_test COMMAND nfc_test)
 
 add_executable(window_shape_test window_shape_test.cpp)
