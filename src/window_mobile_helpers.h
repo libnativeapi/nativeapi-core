@@ -197,7 +197,7 @@ inline EdgeInsets ComputeKeyboardBottomInset(Rectangle window_frame, Rectangle k
     return {0.0, 0.0, 0.0, 0.0};
   }
 
-  const double overlap_top = std::max(win_top, kb_top);
+  const double overlap_top = (std::max)(win_top, kb_top);
   const double bottom_inset = std::clamp(win_bottom - overlap_top, 0.0, window_frame.height);
   return {0.0, 0.0, bottom_inset, 0.0};
 }
@@ -219,8 +219,8 @@ inline EdgeInsets ScaleEdgeInsets(double top,
 }
 
 inline EdgeInsets MergeMaxEdgeInsets(EdgeInsets a, EdgeInsets b) {
-  return {std::max(a.top, b.top), std::max(a.right, b.right), std::max(a.bottom, b.bottom),
-          std::max(a.left, b.left)};
+  return {(std::max)(a.top, b.top), (std::max)(a.right, b.right), (std::max)(a.bottom, b.bottom),
+          (std::max)(a.left, b.left)};
 }
 
 inline bool EdgeInsetsAlmostEqual(EdgeInsets a, EdgeInsets b, double eps = 0.01) {
