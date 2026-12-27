@@ -104,6 +104,7 @@ void BarcodeScanner::DetectInImage(
     return;
   }
 
+  (void)IsMainThread();
   std::thread([gray = std::move(gray), format_mask, once]() mutable {
     auto decoded = detail::DecodeBarcodesFromGrayscale(gray, format_mask);
     std::vector<std::shared_ptr<Barcode>> barcodes;
