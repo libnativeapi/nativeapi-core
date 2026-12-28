@@ -13,6 +13,10 @@ int main() {
   };
   bool ok = check(wasi_c_smoke_test(), "C ABI smoke test failed");
   ok &= check(IsMainThread(), "Single-threaded WASI must treat caller as main thread");
+  const auto& files = FileManager::GetInstance();
+  ok &= check(!FileManager::IsDiskSpaceSupported() && files.GetDiskMountPoints().empty() &&
+                  !files.GetDiskSpaceForPath(".").success,
+              "WASI must not expose host disk space");
   Window window;
   Window wrapped(reinterpret_cast<void*>(1));
   ok &= check(!window.GetNativeObject() && !wrapped.GetNativeObject() &&
