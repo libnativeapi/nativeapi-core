@@ -1,3 +1,5 @@
+#include "window_close_android.h"
+
 #include <mutex>
 #include <unordered_map>
 

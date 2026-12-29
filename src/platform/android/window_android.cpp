@@ -15,10 +15,10 @@
 #include "../../window_mobile_helpers.h"
 #include "../../window_registry.h"
 #include "android_runtime.h"
+#include "window_close_android.h"
 
 namespace nativeapi::android {
 void EmitWindowEvent(const WindowEvent& event);
-void InvalidateWindowCloseState(WindowId id);
 std::shared_ptr<Window> GetOrCreateActivityWindow();
 }  // namespace nativeapi::android
 
