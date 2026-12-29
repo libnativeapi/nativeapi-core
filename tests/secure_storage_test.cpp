@@ -186,7 +186,9 @@ void TestWindowsAndAndroidEnvelopes() {
 
 std::string UniqueTestScope(const char* suffix) {
   const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
-#ifndef _WIN32
+#if defined(__wasi__)
+  constexpr long pid = 0;
+#elif !defined(_WIN32)
   const auto pid = static_cast<long>(getpid());
 #else
   const auto pid = static_cast<long>(GetCurrentProcessId());
@@ -282,6 +284,35 @@ void TestConcurrentFirstWrites() {
 }
 #endif
 
+void TestInteractionPolicy() {
+  const auto scope = UniqueTestScope("interaction");
+  SecureStorage first(scope);
+  SecureStorage second(scope);
+  Check(first.IsInteractionAllowed() && second.IsInteractionAllowed(), "Interactive by default");
+  first.SetInteractionAllowed(false);
+  first.SetAccessibility(SecureStorageAccessibility::WhenUnlockedThisDeviceOnly);
+  Check(!first.IsInteractionAllowed() && second.IsInteractionAllowed(), "Instance-local policy");
+#if !defined(__APPLE__) && !defined(_WIN32)
+  Check(first.Read("k").status == SecureStorageStatus::Unsupported &&
+            first.ReadBase64("k").status == SecureStorageStatus::Unsupported,
+        "Unsupported silent access cannot be mistaken for missing data");
+  Check(!first.Set("k", "v") && !first.WriteBase64("k", "AQID") &&
+            !first.Contains("k") && !first.Remove("k") && !first.Clear(),
+        "Silent access fails before invoking an unsupported service");
+  Check(first.Get("k", "fallback") == "fallback" && first.GetKeys().empty() &&
+            first.GetKeysWithPrefix("k").empty() && first.GetSize() == 0 && first.GetAll().empty(),
+        "Silent collection and convenience methods fail closed");
+#endif
+  first.SetInteractionAllowed(true);
+  Check(first.IsInteractionAllowed(), "Interaction can be re-enabled");
+
+  auto handle = native_secure_storage_create_with_scope(scope.c_str());
+  Check(native_secure_storage_is_interaction_allowed(handle), "C ABI interactive by default");
+  native_secure_storage_set_interaction_allowed(handle, false);
+  Check(!native_secure_storage_is_interaction_allowed(handle), "C ABI silent setting round-trip");
+  native_secure_storage_free(handle);
+}
+
 void TestLiveSecureStorage() {
   Check(SecureStorage::IsSupported() == SecureStorage::IsAvailable(),
         "IsSupported() and IsAvailable() agree");
@@ -310,6 +341,10 @@ void TestLiveSecureStorage() {
   const std::string scope_b = UniqueTestScope("isolated");
   SecureStorage store_a(scope_a);
   SecureStorage store_b(scope_b);
+#ifdef __APPLE__
+  store_a.SetInteractionAllowed(false);
+  store_b.SetInteractionAllowed(false);
+#endif
 
   struct CleanupGuard {
     SecureStorage& a;
@@ -483,6 +518,9 @@ void TestLiveSecureStorage() {
     Check(native_secure_storage_is_available(), "C ABI is_available is true");
     native_secure_storage_t handle = native_secure_storage_create_with_scope(capi_scope.c_str());
     Check(handle != NATIVE_INVALID_SECURE_STORAGE, "C ABI create_with_scope succeeds");
+#ifdef __APPLE__
+    native_secure_storage_set_interaction_allowed(handle, false);
+#endif
     native_secure_storage_set_accessibility(
         handle, NATIVE_SECURE_STORAGE_ACCESSIBILITY_WHEN_UNLOCKED_THIS_DEVICE_ONLY);
     Check(native_secure_storage_get_accessibility(handle) ==
@@ -525,6 +563,7 @@ int main() {
   TestBase64();
   TestOhosEnvelopeFormat();
   TestWindowsAndAndroidEnvelopes();
+  TestInteractionPolicy();
   TestLiveSecureStorage();
 
   if (g_failures > 0) {

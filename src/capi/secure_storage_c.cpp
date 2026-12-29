@@ -35,6 +35,14 @@ native_secure_storage_accessibility_t native_secure_storage_get_accessibility(na
   return nativeapi::capi::WithHandle<nativeapi::SecureStorage, native_secure_storage_accessibility_t>(secure_storage, "native_secure_storage_get_accessibility", static_cast<native_secure_storage_accessibility_t>(NATIVE_SECURE_STORAGE_ACCESSIBILITY_AFTER_FIRST_UNLOCK), [&](const auto& self) -> native_secure_storage_accessibility_t { return to_c_secure_storage_accessibility(self->GetAccessibility()); });
 }
 
+void native_secure_storage_set_interaction_allowed(native_secure_storage_t secure_storage, bool is_interaction_allowed) {
+  nativeapi::capi::WithHandleVoid<nativeapi::SecureStorage>(secure_storage, "native_secure_storage_set_interaction_allowed", [&](const auto& self) { self->SetInteractionAllowed(is_interaction_allowed); });
+}
+
+bool native_secure_storage_is_interaction_allowed(native_secure_storage_t secure_storage) {
+  return nativeapi::capi::WithHandle<nativeapi::SecureStorage, bool>(secure_storage, "native_secure_storage_is_interaction_allowed", false, [&](const auto& self) -> bool { return self->IsInteractionAllowed(); });
+}
+
 bool native_secure_storage_set(native_secure_storage_t secure_storage, const char* key, const char* value) {
   return nativeapi::capi::WithHandle<nativeapi::SecureStorage, bool>(secure_storage, "native_secure_storage_set", false, [&](const auto& self) -> bool { return self->Set(std::string(key ? key : ""), std::string(value ? value : "")); });
 }

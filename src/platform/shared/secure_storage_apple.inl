@@ -1,8 +1,13 @@
 // Shared Apple Keychain Services implementation for macOS and iOS.
-// Uses pure CoreFoundation APIs so this file compiles cleanly under both ARC and MRC.
+// The query dictionary retains the per-operation LAContext under both ARC and MRC.
 
 #include <CoreFoundation/CoreFoundation.h>
+#import <LocalAuthentication/LocalAuthentication.h>
 #include <Security/Security.h>
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#include <Security/SecTask.h>
+#endif
 
 #include <algorithm>
 #include <map>
@@ -66,8 +71,7 @@ bool CFStringToStdString(CFStringRef str, std::string& out) {
     out.clear();
     return true;
   }
-  const CFIndex max_bytes =
-      CFStringGetMaximumSizeForEncoding(len, kCFStringEncodingUTF8) + 1;
+  const CFIndex max_bytes = CFStringGetMaximumSizeForEncoding(len, kCFStringEncodingUTF8) + 1;
   std::string buffer(static_cast<size_t>(max_bytes), '\0');
   if (!CFStringGetCString(str, buffer.data(), max_bytes, kCFStringEncodingUTF8)) {
     return false;
@@ -95,14 +99,93 @@ CFTypeRef AccessibilityToKeychainAttr(SecureStorageAccessibility accessibility) 
   return kSecAttrAccessibleAfterFirstUnlock;
 }
 
-SecureStorageStatus MapOsStatus(OSStatus status) {
+struct KeychainPolicy {
+  SecureStorageAccessibility accessibility = SecureStorageAccessibility::AfterFirstUnlock;
+  bool interaction_allowed = true;
+};
+
+// Start every SecItem operation here, including writes that turn into adds.
+// Never issue an unqualified query if configuring the backend or context fails.
+SecureStorageStatus PrepareQuery(CFMutableDictionaryRef query,
+                                 const std::string& scope,
+                                 const std::string* key,
+                                 const KeychainPolicy& policy) {
+  if (!query)
+    return SecureStorageStatus::IoError;
+  if (!secure_storage_detail::IsValidScope(scope) ||
+      (key && !secure_storage_detail::IsValidKey(*key))) {
+    return SecureStorageStatus::InvalidArgument;
+  }
+  auto service = CreateCFString(scope);
+  if (!service)
+    return SecureStorageStatus::InvalidArgument;
+  CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
+  CFDictionarySetValue(query, kSecAttrService, service.get());
+  if (key) {
+    auto account = CreateCFString(*key);
+    if (!account)
+      return SecureStorageStatus::InvalidArgument;
+    CFDictionarySetValue(query, kSecAttrAccount, account.get());
+  }
+
+#if TARGET_OS_OSX
+  if (@available(macOS 10.15, *)) {
+    CFDictionarySetValue(query, kSecUseDataProtectionKeychain, kCFBooleanTrue);
+  } else {
+    return SecureStorageStatus::Unsupported;
+  }
+  // An unrestricted search spans all of the host's access groups, including shared
+  // ones. Pin reads, writes and scope-wide deletion to the signed app's private group.
+  ScopedCFRef<SecTaskRef> task(SecTaskCreateFromSelf(kCFAllocatorDefault));
+  if (!task)
+    return SecureStorageStatus::IoError;
+  ScopedCFRef<CFTypeRef> app_id(SecTaskCopyValueForEntitlement(
+      task.get(), CFSTR("com.apple.application-identifier"), nullptr));
+  if (!app_id || CFGetTypeID(app_id.get()) != CFStringGetTypeID() ||
+      CFStringGetLength(static_cast<CFStringRef>(app_id.get())) == 0) {
+    NATIVEAPI_LOG_ERROR("SecureStorage",
+                        "Data Protection Keychain requires a provisioned "
+                        "com.apple.application-identifier on the host executable");
+    return SecureStorageStatus::AccessDenied;
+  }
+  CFDictionarySetValue(query, kSecAttrAccessGroup, app_id.get());
+#endif
+
+  if (!policy.interaction_allowed) {
+    if (@available(macOS 10.13, iOS 11.0, *)) {
+      LAContext* context = [[LAContext alloc] init];
+      if (!context)
+        return SecureStorageStatus::IoError;
+      context.interactionNotAllowed = YES;
+      // Sandboxed hosts may not be able to configure the authentication service.
+      const bool configured = context.interactionNotAllowed;
+      if (configured) {
+        CFDictionarySetValue(query, kSecUseAuthenticationContext, (__bridge CFTypeRef)context);
+      }
+#if !__has_feature(objc_arc)
+      [context release];
+#endif
+      if (!configured) {
+        NATIVEAPI_LOG_ERROR("SecureStorage", "Could not disable authentication UI");
+        return SecureStorageStatus::Unsupported;
+      }
+    } else {
+      return SecureStorageStatus::Unsupported;
+    }
+  }
+  return SecureStorageStatus::Ok;
+}
+
+SecureStorageStatus MapOsStatus(OSStatus status, const KeychainPolicy& policy) {
   switch (status) {
     case errSecSuccess:
       return SecureStorageStatus::Ok;
     case errSecItemNotFound:
       return SecureStorageStatus::NotFound;
     case errSecInteractionNotAllowed:
-      return SecureStorageStatus::DeviceLocked;
+      // With UI disabled, a prompt-required item can produce the same status as a lock.
+      return policy.interaction_allowed ? SecureStorageStatus::DeviceLocked
+                                        : SecureStorageStatus::AccessDenied;
     case errSecAuthFailed:
     case errSecUserCanceled:
     case errSecDecode:
@@ -128,58 +211,52 @@ class SecureStorage::Impl {
 
   void SetAccessibility(SecureStorageAccessibility accessibility) {
     std::lock_guard<std::mutex> lock(mutex_);
-    accessibility_ = accessibility;
+    policy_.accessibility = accessibility;
   }
 
   SecureStorageAccessibility GetAccessibility() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return accessibility_;
+    return policy_.accessibility;
+  }
+
+  void SetInteractionAllowed(bool allowed) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    policy_.interaction_allowed = allowed;
+  }
+
+  KeychainPolicy Policy() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return policy_;
   }
 
   bool Set(const std::string& key, const std::string& value) {
-    if (!secure_storage_detail::IsValidScope(scope_) ||
-        !secure_storage_detail::IsValidKey(key) ||
-        !secure_storage_detail::IsValidValueSize(value.size())) {
+    if (!secure_storage_detail::IsValidValueSize(value.size()))
       return false;
-    }
-
-    auto service = CreateCFString(scope_);
-    auto account = CreateCFString(key);
-    if (!service || !account) {
+    const auto policy = Policy();
+    auto query = CreateMutableDict();
+    if (PrepareQuery(query.get(), scope_, &key, policy) != SecureStorageStatus::Ok)
       return false;
-    }
 
     ScopedCFRef<CFDataRef> data(CFDataCreate(
-        kCFAllocatorDefault,
-        value.empty() ? nullptr : reinterpret_cast<const UInt8*>(value.data()),
+        kCFAllocatorDefault, value.empty() ? nullptr : reinterpret_cast<const UInt8*>(value.data()),
         static_cast<CFIndex>(value.size())));
     if (!data) {
       return false;
     }
 
-    const CFTypeRef accessible = AccessibilityToKeychainAttr(GetAccessibility());
-
-    auto query = CreateMutableDict();
+    const CFTypeRef accessible = AccessibilityToKeychainAttr(policy.accessibility);
     auto update_attrs = CreateMutableDict();
-    if (!query || !update_attrs) {
+    if (!update_attrs)
       return false;
-    }
-    CFDictionarySetValue(query.get(), kSecClass, kSecClassGenericPassword);
-    CFDictionarySetValue(query.get(), kSecAttrService, service.get());
-    CFDictionarySetValue(query.get(), kSecAttrAccount, account.get());
-
     CFDictionarySetValue(update_attrs.get(), kSecValueData, data.get());
     CFDictionarySetValue(update_attrs.get(), kSecAttrAccessible, accessible);
 
     OSStatus status = SecItemUpdate(query.get(), update_attrs.get());
     if (status == errSecItemNotFound) {
-      auto add_attrs = CreateMutableDict();
-      if (!add_attrs) {
+      ScopedCFRef<CFMutableDictionaryRef> add_attrs(
+          CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, query.get()));
+      if (!add_attrs)
         return false;
-      }
-      CFDictionarySetValue(add_attrs.get(), kSecClass, kSecClassGenericPassword);
-      CFDictionarySetValue(add_attrs.get(), kSecAttrService, service.get());
-      CFDictionarySetValue(add_attrs.get(), kSecAttrAccount, account.get());
       CFDictionarySetValue(add_attrs.get(), kSecValueData, data.get());
       CFDictionarySetValue(add_attrs.get(), kSecAttrAccessible, accessible);
 
@@ -196,25 +273,11 @@ class SecureStorage::Impl {
     return true;
   }
 
-  SecureReadResult Read(const std::string& key) const {
-    if (!secure_storage_detail::IsValidScope(scope_) ||
-        !secure_storage_detail::IsValidKey(key)) {
-      return {SecureStorageStatus::InvalidArgument, {}};
-    }
-
-    auto service = CreateCFString(scope_);
-    auto account = CreateCFString(key);
-    if (!service || !account) {
-      return {SecureStorageStatus::InvalidArgument, {}};
-    }
-
+  SecureReadResult Read(const std::string& key, const KeychainPolicy& policy) const {
     auto query = CreateMutableDict();
-    if (!query) {
-      return {SecureStorageStatus::IoError, {}};
-    }
-    CFDictionarySetValue(query.get(), kSecClass, kSecClassGenericPassword);
-    CFDictionarySetValue(query.get(), kSecAttrService, service.get());
-    CFDictionarySetValue(query.get(), kSecAttrAccount, account.get());
+    const auto prepared = PrepareQuery(query.get(), scope_, &key, policy);
+    if (prepared != SecureStorageStatus::Ok)
+      return {prepared, {}};
     CFDictionarySetValue(query.get(), kSecMatchLimit, kSecMatchLimitOne);
     CFDictionarySetValue(query.get(), kSecReturnData, kCFBooleanTrue);
 
@@ -226,7 +289,7 @@ class SecureStorage::Impl {
       if (status != errSecItemNotFound) {
         NATIVEAPI_LOG_ERROR("SecureStorage", "Keychain read failed, OSStatus=" << status);
       }
-      return {MapOsStatus(status), {}};
+      return {MapOsStatus(status, policy), {}};
     }
     if (!raw_result || CFGetTypeID(raw_result) != CFDataGetTypeID()) {
       return {SecureStorageStatus::IoError, {}};
@@ -244,73 +307,14 @@ class SecureStorage::Impl {
             std::string(reinterpret_cast<const char*>(ptr), static_cast<size_t>(length))};
   }
 
-  bool Remove(const std::string& key) {
-    if (!secure_storage_detail::IsValidScope(scope_) ||
-        !secure_storage_detail::IsValidKey(key)) {
-      return false;
-    }
+  bool Remove(const std::string& key) { return Delete(&key); }
 
-    auto service = CreateCFString(scope_);
-    auto account = CreateCFString(key);
-    auto query = CreateMutableDict();
-    if (!service || !account || !query) {
-      return false;
-    }
-
-    CFDictionarySetValue(query.get(), kSecClass, kSecClassGenericPassword);
-    CFDictionarySetValue(query.get(), kSecAttrService, service.get());
-    CFDictionarySetValue(query.get(), kSecAttrAccount, account.get());
-
-    const OSStatus status = SecItemDelete(query.get());
-    if (status != errSecSuccess && status != errSecItemNotFound) {
-      NATIVEAPI_LOG_ERROR("SecureStorage", "Keychain delete failed, OSStatus=" << status);
-    }
-    return status == errSecSuccess;
-  }
-
-  bool Clear() {
-    if (!secure_storage_detail::IsValidScope(scope_)) {
-      return false;
-    }
-    auto service = CreateCFString(scope_);
-    auto query = CreateMutableDict();
-    if (!service || !query) {
-      return false;
-    }
-
-    CFDictionarySetValue(query.get(), kSecClass, kSecClassGenericPassword);
-    CFDictionarySetValue(query.get(), kSecAttrService, service.get());
-
-    // On iOS, SecItemDelete removes all matching entries in a single call.
-    // On macOS file-based keychains, SecItemDelete removes one matching entry
-    // per call, so loop until errSecItemNotFound.
-    OSStatus status = errSecSuccess;
-    while (true) {
-      status = SecItemDelete(query.get());
-      if (status == errSecItemNotFound) {
-        return true;
-      }
-      if (status != errSecSuccess) {
-        NATIVEAPI_LOG_ERROR("SecureStorage", "Keychain clear failed, OSStatus=" << status);
-        return false;
-      }
-    }
-  }
+  bool Clear() { return Delete(nullptr); }
 
   bool Contains(const std::string& key) const {
-    if (!secure_storage_detail::IsValidScope(scope_) ||
-        !secure_storage_detail::IsValidKey(key)) {
-      return false;
-    }
-    auto service = CreateCFString(scope_);
-    auto account = CreateCFString(key);
     auto query = CreateMutableDict();
-    if (!service || !account || !query) {
+    if (PrepareQuery(query.get(), scope_, &key, Policy()) != SecureStorageStatus::Ok)
       return false;
-    }
-    CFDictionarySetValue(query.get(), kSecClass, kSecClassGenericPassword);
-    CFDictionarySetValue(query.get(), kSecAttrService, service.get());
-    CFDictionarySetValue(query.get(), kSecAttrAccount, account.get());
     CFDictionarySetValue(query.get(), kSecMatchLimit, kSecMatchLimitOne);
     CFDictionarySetValue(query.get(), kSecReturnAttributes, kCFBooleanTrue);
 
@@ -320,19 +324,11 @@ class SecureStorage::Impl {
     return status == errSecSuccess;
   }
 
-  std::vector<std::string> GetKeys() const {
+  std::vector<std::string> GetKeys(const KeychainPolicy& policy) const {
     std::vector<std::string> keys;
-    if (!secure_storage_detail::IsValidScope(scope_)) {
-      return keys;
-    }
-    auto service = CreateCFString(scope_);
     auto query = CreateMutableDict();
-    if (!service || !query) {
+    if (PrepareQuery(query.get(), scope_, nullptr, policy) != SecureStorageStatus::Ok)
       return keys;
-    }
-
-    CFDictionarySetValue(query.get(), kSecClass, kSecClassGenericPassword);
-    CFDictionarySetValue(query.get(), kSecAttrService, service.get());
     CFDictionarySetValue(query.get(), kSecMatchLimit, kSecMatchLimitAll);
     CFDictionarySetValue(query.get(), kSecReturnAttributes, kCFBooleanTrue);
 
@@ -380,8 +376,9 @@ class SecureStorage::Impl {
 
   std::map<std::string, std::string> GetAll() const {
     std::map<std::string, std::string> values;
-    for (const auto& key : GetKeys()) {
-      SecureReadResult result = Read(key);
+    const auto policy = Policy();
+    for (const auto& key : GetKeys(policy)) {
+      SecureReadResult result = Read(key, policy);
       if (result.status == SecureStorageStatus::Ok) {
         values.emplace(key, std::move(result.value));
       }
@@ -392,13 +389,33 @@ class SecureStorage::Impl {
   std::string GetScope() const { return scope_; }
 
  private:
+  bool Delete(const std::string* key) {
+    auto query = CreateMutableDict();
+    if (PrepareQuery(query.get(), scope_, key, Policy()) != SecureStorageStatus::Ok)
+      return false;
+    // Both Apple platforms delete all matches in the Data Protection Keychain.
+    const OSStatus status = SecItemDelete(query.get());
+    if (status == errSecItemNotFound)
+      return key == nullptr;
+    if (status != errSecSuccess) {
+      NATIVEAPI_LOG_ERROR("SecureStorage", "Keychain delete failed, OSStatus=" << status);
+    }
+    return status == errSecSuccess;
+  }
+
   std::string scope_;
   mutable std::mutex mutex_;
-  SecureStorageAccessibility accessibility_ = SecureStorageAccessibility::AfterFirstUnlock;
+  KeychainPolicy policy_;
 };
 
 bool SecureStorage::IsSupported() {
+#if TARGET_OS_OSX
+  if (@available(macOS 10.15, *))
+    return true;
+  return false;
+#else
   return true;
+#endif
 }
 
 SecureStorage::SecureStorage() : SecureStorage("default") {}
@@ -415,12 +432,20 @@ SecureStorageAccessibility SecureStorage::GetAccessibility() const {
   return pimpl_->GetAccessibility();
 }
 
+void SecureStorage::SetInteractionAllowed(bool is_interaction_allowed) {
+  pimpl_->SetInteractionAllowed(is_interaction_allowed);
+}
+
+bool SecureStorage::IsInteractionAllowed() const {
+  return pimpl_->Policy().interaction_allowed;
+}
+
 bool SecureStorage::Set(const std::string& key, const std::string& value) {
   return pimpl_->Set(key, value);
 }
 
 SecureReadResult SecureStorage::Read(const std::string& key) const {
-  return pimpl_->Read(key);
+  return pimpl_->Read(key, pimpl_->Policy());
 }
 
 bool SecureStorage::Remove(const std::string& key) {
@@ -436,7 +461,7 @@ bool SecureStorage::Contains(const std::string& key) const {
 }
 
 std::vector<std::string> SecureStorage::GetKeys() const {
-  return pimpl_->GetKeys();
+  return pimpl_->GetKeys(pimpl_->Policy());
 }
 
 std::map<std::string, std::string> SecureStorage::GetAll() const {
