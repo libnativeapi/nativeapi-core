@@ -7,13 +7,14 @@
 #include <utility>
 #include <vector>
 
+#include "window_identity_windows.h"
+
 namespace nativeapi::detail {
 namespace {
 
 // Private message that drains one thread's queue window.
 constexpr UINT kTaskMessage = WM_APP + 0x52;
 constexpr wchar_t kQueueWindowClass[] = L"NativeApiUiThreadQueue";
-constexpr wchar_t kWindowIdProperty[] = L"NativeAPIWindowId";
 
 // Per-thread work queue. The window belongs to the thread the queue serves, so a
 // message posted to it runs on that thread. `tasks` is guarded by g_mutex.
@@ -141,7 +142,7 @@ struct UiThreadSearch {
 //      launcher panels or utility windows styled with WS_EX_TOOLWINDOW).
 //   3: Visible application window.
 int UiWindowRank(HWND hwnd) {
-  if (!hwnd || GetAncestor(hwnd, GA_ROOT) != hwnd || (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD)) {
+  if (IsInternalOrHelperWindow(hwnd)) {
     return 0;
   }
   const bool known = GetPropW(hwnd, kWindowIdProperty) != nullptr;
@@ -151,20 +152,6 @@ int UiWindowRank(HWND hwnd) {
   }
   if (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) {
     return 0;
-  }
-  wchar_t class_name[64] = {};
-  if (GetClassNameW(hwnd, class_name, 64) > 0) {
-    if (std::wcscmp(class_name, L"GDI+ Hook Window Class") == 0 ||
-        std::wcscmp(class_name, L"IME") == 0 ||
-        std::wcscmp(class_name, L"MSCTFIME UI") == 0 ||
-        std::wcscmp(class_name, L"CicMarshalWndClass") == 0 ||
-        std::wcscmp(class_name, L"OleMainThreadWndClass") == 0 ||
-        std::wcscmp(class_name, L"MediaContextNotificationWindow") == 0 ||
-        std::wcscmp(class_name, L"DummyDWMListenerWindow") == 0 ||
-        std::wcscmp(class_name, L"NativeAPITaskbarRestartWatcher") == 0 ||
-        std::wcscmp(class_name, L"NativeApiApplicationThemeWindow") == 0) {
-      return 0;
-    }
   }
   if (visible) {
     return 3;

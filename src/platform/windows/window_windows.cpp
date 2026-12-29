@@ -13,6 +13,7 @@
 #include <climits>
 #include <cmath>
 #include <iostream>
+#include <mutex>
 #include <optional>
 #include <unordered_map>
 #include "../../foundation/id_allocator.h"
@@ -27,6 +28,7 @@
 #include "dpi_utils_windows.h"
 #include "string_utils_windows.h"
 #include "ui_thread_windows.h"
+#include "window_identity_windows.h"
 #include "window_message_dispatcher.h"
 #include "../../window_property_dispatch.h"
 #include "window_shape_shadow_windows.h"
@@ -45,7 +47,42 @@ struct ControlButtonPolicy {
 };
 
 // Property name for storing window ID in HWND
-static const wchar_t* kWindowIdProperty = L"NativeAPIWindowId";
+static const wchar_t* kWindowIdProperty = detail::kWindowIdProperty;
+
+namespace detail {
+
+WindowId GetOrAssignWindowId(HWND hwnd, bool* newly_assigned) {
+  if (newly_assigned) {
+    *newly_assigned = false;
+  }
+  if (!hwnd || !IsWindow(hwnd)) {
+    return IdAllocator::kInvalidId;
+  }
+  static auto* mutex = new std::mutex();  // Outlives exit.
+  std::lock_guard<std::mutex> lock(*mutex);
+  if (!IsWindow(hwnd)) {
+    return IdAllocator::kInvalidId;
+  }
+  HANDLE prop_handle = GetPropW(hwnd, kWindowIdProperty);
+  WindowId id = prop_handle ? static_cast<WindowId>(reinterpret_cast<uintptr_t>(prop_handle))
+                            : IdAllocator::kInvalidId;
+  if (id != IdAllocator::kInvalidId && id != 0) {
+    return id;
+  }
+  id = IdAllocator::Allocate<Window>();
+  if (id == IdAllocator::kInvalidId) {
+    return IdAllocator::kInvalidId;
+  }
+  if (!SetPropW(hwnd, kWindowIdProperty, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(id)))) {
+    return IdAllocator::kInvalidId;
+  }
+  if (newly_assigned) {
+    *newly_assigned = true;
+  }
+  return id;
+}
+
+}  // namespace detail
 // Set while the title bar is hidden. Kept on the HWND, like the style itself, so every
 // wrapper of the window agrees and the frame handling below outlives any one wrapper.
 static const wchar_t* kTitleBarHiddenProperty = L"NativeAPITitleBarHidden";
@@ -1598,8 +1635,9 @@ Window::Window() {
     return;
   }
 
-  // Allocate window ID using IdAllocator
-  WindowId id = IdAllocator::Allocate<Window>();
+  // Allocate and attach window ID atomically so concurrent wrappers never
+  // assign a second ID to the same HWND.
+  WindowId id = detail::GetOrAssignWindowId(hwnd);
   if (id == IdAllocator::kInvalidId) {
     NATIVEAPI_LOG_ERROR("Window", "Failed to allocate window ID");
     DestroyWindow(hwnd);
@@ -1607,8 +1645,6 @@ Window::Window() {
     return;
   }
 
-  // Store window ID as a custom property in HWND for easy retrieval in WindowProc
-  SetPropW(hwnd, kWindowIdProperty, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(id)));
   detail::InvalidateUiThreadCache();
   pimpl_ = std::make_unique<Impl>(hwnd, id);
   pimpl_->AttachTracking(*this);
@@ -1621,17 +1657,18 @@ Window::Window(void* native_window) {
     return;
   }
 
-  HANDLE prop_handle = GetPropW(hwnd, kWindowIdProperty);
-  WindowId id = prop_handle ? static_cast<WindowId>(reinterpret_cast<uintptr_t>(prop_handle))
-                            : IdAllocator::kInvalidId;
-  if (id == IdAllocator::kInvalidId || id == 0) {
-    id = IdAllocator::Allocate<Window>();
-    if (id == IdAllocator::kInvalidId) {
-      NATIVEAPI_LOG_ERROR("Window", "Failed to allocate window ID");
-      pimpl_ = std::make_unique<Impl>(nullptr, IdAllocator::kInvalidId);
+  bool newly_assigned = false;
+  WindowId id = detail::GetOrAssignWindowId(hwnd, &newly_assigned);
+  if (id == IdAllocator::kInvalidId) {
+    if (!IsWindow(hwnd)) {
+      pimpl_ = std::make_unique<Impl>(hwnd, IdAllocator::Allocate<Window>());
       return;
     }
-    SetPropW(hwnd, kWindowIdProperty, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(id)));
+    NATIVEAPI_LOG_ERROR("Window", "Failed to allocate window ID");
+    pimpl_ = std::make_unique<Impl>(nullptr, IdAllocator::kInvalidId);
+    return;
+  }
+  if (newly_assigned) {
     detail::InvalidateUiThreadCache();
   }
 
