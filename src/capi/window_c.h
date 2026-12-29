@@ -113,6 +113,17 @@ typedef enum {
   NATIVE_RESIZE_EDGE_BOTTOM_RIGHT = 7,
 } native_resize_edge_t;
 
+typedef enum {
+  NATIVE_WINDOW_ORIENTATION_UNSPECIFIED = 0,
+  NATIVE_WINDOW_ORIENTATION_PORTRAIT = 1,
+  NATIVE_WINDOW_ORIENTATION_LANDSCAPE = 2,
+  NATIVE_WINDOW_ORIENTATION_PORTRAIT_INVERTED = 3,
+  NATIVE_WINDOW_ORIENTATION_LANDSCAPE_INVERTED = 4,
+  NATIVE_WINDOW_ORIENTATION_SENSOR = 5,
+  NATIVE_WINDOW_ORIENTATION_SENSOR_LANDSCAPE = 6,
+  NATIVE_WINDOW_ORIENTATION_USER_LOCKED = 7,
+} native_window_orientation_t;
+
 /// Opaque Window handle.
 ///
 /// A generational index into the library's handle table, NOT a pointer:
@@ -151,6 +162,7 @@ typedef enum {
   NATIVE_WINDOW_EVENT_TYPE_SCALE_FACTOR_CHANGED = 16,
   NATIVE_WINDOW_EVENT_TYPE_DISMISS_REQUESTED = 17,
   NATIVE_WINDOW_EVENT_TYPE_MODIFIERS_CHANGED = 18,
+  NATIVE_WINDOW_EVENT_TYPE_SAFE_AREA_INSETS_CHANGED = 19,
 } native_window_event_type_t;
 
 /// One WindowEvent, tagged by its concrete type.
@@ -185,6 +197,10 @@ typedef struct {
     struct {
       unsigned int modifiers;
     } modifiers_changed;
+    struct {
+      native_edge_insets_t safe_area_insets;
+      native_edge_insets_t keyboard_insets;
+    } safe_area_insets_changed;
   } data;
 } native_window_event_t;
 
@@ -648,6 +664,42 @@ void native_window_start_dragging(native_window_t window);
 FFI_PLUGIN_EXPORT
 void native_window_start_resizing(native_window_t window, native_resize_edge_t edge);
 
+FFI_PLUGIN_EXPORT
+native_edge_insets_t native_window_get_safe_area_insets(native_window_t window);
+
+FFI_PLUGIN_EXPORT
+native_edge_insets_t native_window_get_keyboard_insets(native_window_t window);
+
+FFI_PLUGIN_EXPORT
+bool native_window_set_edge_to_edge(native_window_t window, bool is_edge_to_edge);
+
+FFI_PLUGIN_EXPORT
+bool native_window_is_edge_to_edge(native_window_t window);
+
+FFI_PLUGIN_EXPORT
+bool native_window_set_system_bar_content_brightness(native_window_t window, native_brightness_t brightness);
+
+FFI_PLUGIN_EXPORT
+native_brightness_t native_window_get_system_bar_content_brightness(native_window_t window);
+
+FFI_PLUGIN_EXPORT
+bool native_window_set_keep_screen_on(native_window_t window, bool is_keep_screen_on);
+
+FFI_PLUGIN_EXPORT
+bool native_window_is_keep_screen_on(native_window_t window);
+
+FFI_PLUGIN_EXPORT
+bool native_window_set_preferred_orientation(native_window_t window, native_window_orientation_t orientation);
+
+FFI_PLUGIN_EXPORT
+native_window_orientation_t native_window_get_preferred_orientation(native_window_t window);
+
+FFI_PLUGIN_EXPORT
+bool native_window_set_screen_luminance(native_window_t window, double luminance);
+
+FFI_PLUGIN_EXPORT
+double native_window_get_screen_luminance(native_window_t window);
+
 /// Platform-specific native object (NSScreen*, HMONITOR, ...).
 FFI_PLUGIN_EXPORT
 void* native_window_get_native_object(native_window_t window);
@@ -722,6 +774,8 @@ inline native_visual_effect_t to_c_visual_effect(nativeapi::VisualEffect value);
 inline nativeapi::VisualEffect to_cpp_visual_effect(native_visual_effect_t value);
 inline native_resize_edge_t to_c_resize_edge(nativeapi::ResizeEdge value);
 inline nativeapi::ResizeEdge to_cpp_resize_edge(native_resize_edge_t value);
+inline native_window_orientation_t to_c_window_orientation(nativeapi::WindowOrientation value);
+inline nativeapi::WindowOrientation to_cpp_window_orientation(native_window_orientation_t value);
 
 inline native_brightness_t to_c_brightness(nativeapi::Brightness value) {
   switch (value) {
@@ -1034,6 +1088,52 @@ inline nativeapi::ResizeEdge to_cpp_resize_edge(native_resize_edge_t value) {
       return nativeapi::ResizeEdge::BottomRight;
     default:
       return static_cast<nativeapi::ResizeEdge>(value);
+  }
+}
+
+inline native_window_orientation_t to_c_window_orientation(nativeapi::WindowOrientation value) {
+  switch (value) {
+    case nativeapi::WindowOrientation::Unspecified:
+      return NATIVE_WINDOW_ORIENTATION_UNSPECIFIED;
+    case nativeapi::WindowOrientation::Portrait:
+      return NATIVE_WINDOW_ORIENTATION_PORTRAIT;
+    case nativeapi::WindowOrientation::Landscape:
+      return NATIVE_WINDOW_ORIENTATION_LANDSCAPE;
+    case nativeapi::WindowOrientation::PortraitInverted:
+      return NATIVE_WINDOW_ORIENTATION_PORTRAIT_INVERTED;
+    case nativeapi::WindowOrientation::LandscapeInverted:
+      return NATIVE_WINDOW_ORIENTATION_LANDSCAPE_INVERTED;
+    case nativeapi::WindowOrientation::Sensor:
+      return NATIVE_WINDOW_ORIENTATION_SENSOR;
+    case nativeapi::WindowOrientation::SensorLandscape:
+      return NATIVE_WINDOW_ORIENTATION_SENSOR_LANDSCAPE;
+    case nativeapi::WindowOrientation::UserLocked:
+      return NATIVE_WINDOW_ORIENTATION_USER_LOCKED;
+    default:
+      return NATIVE_WINDOW_ORIENTATION_UNSPECIFIED;
+  }
+}
+
+inline nativeapi::WindowOrientation to_cpp_window_orientation(native_window_orientation_t value) {
+  switch (value) {
+    case NATIVE_WINDOW_ORIENTATION_UNSPECIFIED:
+      return nativeapi::WindowOrientation::Unspecified;
+    case NATIVE_WINDOW_ORIENTATION_PORTRAIT:
+      return nativeapi::WindowOrientation::Portrait;
+    case NATIVE_WINDOW_ORIENTATION_LANDSCAPE:
+      return nativeapi::WindowOrientation::Landscape;
+    case NATIVE_WINDOW_ORIENTATION_PORTRAIT_INVERTED:
+      return nativeapi::WindowOrientation::PortraitInverted;
+    case NATIVE_WINDOW_ORIENTATION_LANDSCAPE_INVERTED:
+      return nativeapi::WindowOrientation::LandscapeInverted;
+    case NATIVE_WINDOW_ORIENTATION_SENSOR:
+      return nativeapi::WindowOrientation::Sensor;
+    case NATIVE_WINDOW_ORIENTATION_SENSOR_LANDSCAPE:
+      return nativeapi::WindowOrientation::SensorLandscape;
+    case NATIVE_WINDOW_ORIENTATION_USER_LOCKED:
+      return nativeapi::WindowOrientation::UserLocked;
+    default:
+      return static_cast<nativeapi::WindowOrientation>(value);
   }
 }
 

@@ -721,6 +721,54 @@ void native_window_start_resizing(native_window_t window, native_resize_edge_t e
   nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_start_resizing", [&](const auto& self) { self->StartResizing(to_cpp_resize_edge(edge)); });
 }
 
+native_edge_insets_t native_window_get_safe_area_insets(native_window_t window) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_edge_insets_t>(window, "native_window_get_safe_area_insets", native_edge_insets_t{}, [&](const auto& self) -> native_edge_insets_t { return to_c_edge_insets(self->GetSafeAreaInsets()); });
+}
+
+native_edge_insets_t native_window_get_keyboard_insets(native_window_t window) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_edge_insets_t>(window, "native_window_get_keyboard_insets", native_edge_insets_t{}, [&](const auto& self) -> native_edge_insets_t { return to_c_edge_insets(self->GetKeyboardInsets()); });
+}
+
+bool native_window_set_edge_to_edge(native_window_t window, bool is_edge_to_edge) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_edge_to_edge", false, [&](const auto& self) -> bool { return self->SetEdgeToEdge(is_edge_to_edge); });
+}
+
+bool native_window_is_edge_to_edge(native_window_t window) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_edge_to_edge", false, [&](const auto& self) -> bool { return self->IsEdgeToEdge(); });
+}
+
+bool native_window_set_system_bar_content_brightness(native_window_t window, native_brightness_t brightness) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_system_bar_content_brightness", false, [&](const auto& self) -> bool { return self->SetSystemBarContentBrightness(to_cpp_brightness(brightness)); });
+}
+
+native_brightness_t native_window_get_system_bar_content_brightness(native_window_t window) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_brightness_t>(window, "native_window_get_system_bar_content_brightness", static_cast<native_brightness_t>(NATIVE_BRIGHTNESS_SYSTEM), [&](const auto& self) -> native_brightness_t { return to_c_brightness(self->GetSystemBarContentBrightness()); });
+}
+
+bool native_window_set_keep_screen_on(native_window_t window, bool is_keep_screen_on) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_keep_screen_on", false, [&](const auto& self) -> bool { return self->SetKeepScreenOn(is_keep_screen_on); });
+}
+
+bool native_window_is_keep_screen_on(native_window_t window) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_keep_screen_on", false, [&](const auto& self) -> bool { return self->IsKeepScreenOn(); });
+}
+
+bool native_window_set_preferred_orientation(native_window_t window, native_window_orientation_t orientation) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_preferred_orientation", false, [&](const auto& self) -> bool { return self->SetPreferredOrientation(to_cpp_window_orientation(orientation)); });
+}
+
+native_window_orientation_t native_window_get_preferred_orientation(native_window_t window) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_window_orientation_t>(window, "native_window_get_preferred_orientation", static_cast<native_window_orientation_t>(NATIVE_WINDOW_ORIENTATION_UNSPECIFIED), [&](const auto& self) -> native_window_orientation_t { return to_c_window_orientation(self->GetPreferredOrientation()); });
+}
+
+bool native_window_set_screen_luminance(native_window_t window, double luminance) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_screen_luminance", false, [&](const auto& self) -> bool { return self->SetScreenLuminance(luminance); });
+}
+
+double native_window_get_screen_luminance(native_window_t window) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, double>(window, "native_window_get_screen_luminance", 0, [&](const auto& self) -> double { return self->GetScreenLuminance(); });
+}
+
 void* native_window_get_native_object(native_window_t window) { return nativeapi::capi::GetNativeObject<nativeapi::Window>(window); }
 void native_window_free(native_window_t window) { nativeapi::capi::Release(window); }
 void native_window_list_free(native_window_list_t* list) { nativeapi::capi::FreeHandleList<native_window_list_t, native_window_t, &native_window_list_t::windows>(list); }
@@ -846,6 +894,12 @@ bool to_c_window_event(const nativeapi::WindowEvent& event, native_window_event_
   if (const auto* typed = dynamic_cast<const nativeapi::WindowModifiersChangedEvent*>(&event)) {
     out->type = NATIVE_WINDOW_EVENT_TYPE_MODIFIERS_CHANGED;
     out->data.modifiers_changed.modifiers = typed->GetModifiers();
+    return true;
+  }
+  if (const auto* typed = dynamic_cast<const nativeapi::WindowSafeAreaInsetsChangedEvent*>(&event)) {
+    out->type = NATIVE_WINDOW_EVENT_TYPE_SAFE_AREA_INSETS_CHANGED;
+    out->data.safe_area_insets_changed.safe_area_insets = to_c_edge_insets(typed->GetSafeAreaInsets());
+    out->data.safe_area_insets_changed.keyboard_insets = to_c_edge_insets(typed->GetKeyboardInsets());
     return true;
   }
   return false;
