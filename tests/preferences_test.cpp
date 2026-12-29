@@ -158,6 +158,19 @@ int main() {
           "Reopened instance must return nullopt for absent key");
   }
 
+  // Both handles already exist. An update from a second handle must not
+  // overwrite the first handle's keys with an older snapshot.
+  {
+    Preferences peer(scope_a);
+    Check(peer.Set("peer", "written"), "Write through a second handle");
+    Check(prefs_a.Contains("peer") && prefs_a.GetSize() == 3 &&
+              ReadOptionalC(c_a, "peer") == "written",
+          "Live C and C++ handles see the second handle's write");
+    Check(prefs_a.Remove("peer") && !peer.Contains("peer") && peer.GetSize() == 2,
+          "Removal is visible to the second handle");
+    Check(peer.GetOptional("unicode") == unicode_val, "Peer update preserves existing values");
+  }
+
   // Scope isolation: Clear() on scope B must not affect scope A
   Check(prefs_b.Set("k", "scope_b_val"), "Set on scope B must succeed");
   Check(prefs_b.Set("only_b", "123"), "Set second key on scope B must succeed");
@@ -184,6 +197,21 @@ int main() {
     Check(prefs_b.Clear() && child.Get("key") == "inner",
           "Parent clear must preserve child value");
     Check(child.Clear(), "Clean up child scope");
+  }
+
+  // Drop every handle before opening the same scope again.
+  {
+    const auto scope = UniqueScope("reload");
+    {
+      Preferences first(scope);
+      Preferences second(scope);
+      Check(first.Set("first", "") && second.Set("second", unicode_val),
+            "Write different keys through two live handles");
+    }
+    Preferences reopened(scope);
+    Check(reopened.GetOptional("first") == "" && reopened.GetOptional("second") == unicode_val,
+          "Both writes survive the last handle closing");
+    Check(reopened.Clear(), "Clean up reloaded scope");
   }
 
   // Remove semantics
