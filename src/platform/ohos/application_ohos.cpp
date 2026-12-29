@@ -2,6 +2,7 @@
 #include <multimedia/image_framework/image/pixelmap_native.h>
 #include <exception>
 #include <limits>
+#include <optional>
 #include "../../application.h"
 #include "../../application_quit_dispatch.h"
 #include "../../foundation/dispatcher.h"
@@ -23,6 +24,9 @@ struct AppState {
   bool terminating = false, sdk_hidden = false;
   int visibility_pending = -1;
   std::function<void(bool)> visibility_notify;
+  std::function<void(Brightness)> brightness_notify;
+  std::optional<Brightness> observed_brightness;
+  uint64_t config_handler_token = 0;
   uint64_t generation = 0;
   std::shared_ptr<EventRequest> quit;
   std::function<void(ohos::AbilityLifecycle)> notify;
@@ -41,6 +45,7 @@ void Cleanup(void* data) {
   state->env = nullptr;
   state->alive = state->foreground = state->terminating = state->sdk_hidden = false;
   state->visibility_pending = -1;
+  state->observed_brightness.reset();
   ++state->generation;
   if (state->cleanup)
     state->cleanup();
@@ -194,12 +199,41 @@ Application::Application()
         else
           Emit<ApplicationDeactivatedEvent>();
       }));
+  pimpl_->state->brightness_notify =
+      CreateGuardedCallback<Brightness>(std::function<void(Brightness)>([this](Brightness mode) {
+        Emit<ApplicationSystemBrightnessChangedEvent>(mode);
+      }));
   pimpl_->state->cleanup = CreateGuardedCallback<>(std::function<void()>([this] {
     initialized_ = running_ = false;
     InvalidateQuitRequest();
   }));
+  pimpl_->state->config_handler_token = ohos::AddConfigurationUpdateHandler(
+      [weak = std::weak_ptr<AppState>(pimpl_->state)](napi_env env, napi_value new_config) {
+        auto state = weak.lock();
+        if (!state || !new_config || (state->env && state->env != env))
+          return;
+        int32_t mode = -1;
+        if (!ohos::js::Int32Property(env, new_config, "colorMode", mode))
+          return;
+        Brightness brightness = Brightness::System;
+        if (mode == 0)
+          brightness = Brightness::Dark;
+        else if (mode == 1)
+          brightness = Brightness::Light;
+        else
+          return;
+        if (state->observed_brightness && *state->observed_brightness == brightness)
+          return;
+        state->observed_brightness = brightness;
+        if (state->brightness_notify)
+          state->brightness_notify(brightness);
+      });
 }
 Application::~Application() {
+  if (pimpl_ && pimpl_->state && pimpl_->state->config_handler_token) {
+    ohos::RemoveConfigurationUpdateHandler(pimpl_->state->config_handler_token);
+    pimpl_->state->config_handler_token = 0;
+  }
   ShutdownEmitter();
   InvalidateQuitRequest();
 }
@@ -506,6 +540,16 @@ bool HandleApplicationLifecycle(napi_env env, napi_value context, AbilityLifecyc
     state->alive = true;
     state->foreground = state->terminating = state->primary_override = state->sdk_hidden = false;
     state->visibility_pending = -1;
+    state->observed_brightness.reset();
+    int32_t initial_mode = -1;
+    napi_value config = nullptr;
+    if (ohos::js::Property(env, context, "config", config) &&
+        ohos::js::Int32Property(env, config, "colorMode", initial_mode)) {
+      if (initial_mode == 0)
+        state->observed_brightness = Brightness::Dark;
+      else if (initial_mode == 1)
+        state->observed_brightness = Brightness::Light;
+    }
     NotifyLifecycle(state, event);
     return true;
   }
