@@ -77,6 +77,8 @@ struct native_clipboard_data_t {
   char* rtf;
   native_image_t image;
   native_string_list_t file_paths;
+  bool is_concealed;
+  bool is_local_only;
 };
 
 /// Opaque ClipboardScope handle.
@@ -362,6 +364,8 @@ inline native_clipboard_data_t to_c_clipboard_data(const nativeapi::ClipboardDat
   result.rtf = value.rtf ? (value.rtf->empty() ? new char[1]{0} : to_c_str(*value.rtf)) : nullptr;
   result.image = nativeapi::HandleTable::GetInstance().Insert(value.image);
   result.file_paths = to_c_string_list(value.file_paths);
+  result.is_concealed = value.is_concealed;
+  result.is_local_only = value.is_local_only;
   return result;
 }
 
@@ -377,6 +381,8 @@ inline bool try_to_cpp_clipboard_data(const native_clipboard_data_t& value, nati
     if (!value.file_paths.items[i]) return false;
     result.file_paths.emplace_back(value.file_paths.items[i]);
   }
+  result.is_concealed = value.is_concealed;
+  result.is_local_only = value.is_local_only;
   return true;
 }
 

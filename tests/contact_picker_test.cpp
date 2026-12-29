@@ -210,7 +210,8 @@ void TestSingletonAndHeadlessPickFlow() {
 
 #if defined(__APPLE__)
   Check(ContactPicker::IsSupported(), "IsSupported() is true on Apple platforms");
-#elif defined(_WIN32) || defined(__linux__) || defined(__wasi__)
+#elif defined(_WIN32) || defined(__wasi__) || \
+    (defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__))
   Check(!ContactPicker::IsSupported(), "IsSupported() is false on stub platforms");
 #endif
 
@@ -232,16 +233,19 @@ void TestSingletonAndHeadlessPickFlow() {
   a.PickContacts(true, [&](std::shared_ptr<ContactPickSession> session) {
     overlap_result = std::move(session);
   });
+#endif
   fake_main.DrainAll();
 
-  Check(first_result != nullptr, "first headless macOS request completed");
+#if defined(__APPLE__) || defined(__ANDROID__) || defined(__OHOS__)
+  Check(first_result != nullptr, "first headless request completed");
   Check(first_result && first_result->GetStatus() == ContactPickStatus::Failed,
-        "headless macOS request without visible window returns Failed");
+        "headless request without a presentation host returns Failed");
   Check(first_result && !first_result->GetErrorMessage().empty(),
-        "headless macOS Failed session provides diagnostic error message");
+        "headless Failed session provides diagnostic error message");
   Check(first_result && first_result->GetContacts().empty(),
-        "headless macOS Failed session returns no contacts");
+        "headless Failed session returns no contacts");
 
+#if defined(__APPLE__)
   Check(overlap_result != nullptr && overlap_result->GetStatus() == ContactPickStatus::Failed,
         "overlapping request while session in flight returns Failed");
   Check(overlap_result && !overlap_result->GetErrorMessage().empty(),
@@ -255,8 +259,8 @@ void TestSingletonAndHeadlessPickFlow() {
   fake_main.DrainAll();
   Check(third_result != nullptr && third_result->GetStatus() == ContactPickStatus::Failed,
         "subsequent request after completion runs cleanly");
+#endif
 #else
-  fake_main.DrainAll();
   Check(first_result != nullptr, "stub platform request completed");
   Check(first_result && first_result->GetStatus() == ContactPickStatus::Unsupported,
         "stub platform returns Unsupported");
@@ -313,9 +317,9 @@ void TestCAbiPickContactsCallbackAndRelease() {
   Check(state.releases == 1, "C ABI user_data released exactly once");
   Check(state.has_error, "C ABI headless/stub session reports error message");
   Check(state.contact_count == 0, "C ABI headless/stub session has 0 contacts");
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__) || defined(__OHOS__)
   Check(state.status == NATIVE_CONTACT_PICK_STATUS_FAILED,
-        "C ABI headless macOS status is FAILED");
+        "C ABI headless status is FAILED");
 #else
   Check(state.status == NATIVE_CONTACT_PICK_STATUS_UNSUPPORTED,
         "C ABI stub platform status is UNSUPPORTED");

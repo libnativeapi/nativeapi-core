@@ -58,6 +58,13 @@ jobject Context();
 // release the returned reference with env->DeleteLocalRef (or PopLocalFrame).
 jobject AcquireCurrentActivity(JNIEnv* env);
 
+// Returns a new local reference to dev.nativeapi.NativeApiHost using the cached
+// GlobalRef (captured at initialize) or falling back to FindClass /
+// ApplicationContext.getClassLoader().loadClass(...) so native ALooper threads
+// without a Java stack frame can still resolve app DEX classes.
+// Caller must delete the returned local ref (or rely on PopLocalFrame).
+jclass AcquireHostClass(JNIEnv* env);
+
 // Main-thread ALooper task queue and foreground clipboard polling timer.
 bool Post(std::function<void()> work);
 bool RunSync(std::function<void()> work);
@@ -69,6 +76,16 @@ using ActivityLifecycleHandler =
     std::function<void(JNIEnv* env, jobject activity, ActivityLifecycle event)>;
 using NewIntentHandler = std::function<bool(JNIEnv* env, jobject intent, bool is_launch)>;
 using ConfigurationChangedHandler = std::function<void(JNIEnv* env, jobject new_config)>;
+using WindowInsetsHandler = std::function<void(JNIEnv* env,
+                                               jobject activity,
+                                               double safe_top,
+                                               double safe_right,
+                                               double safe_bottom,
+                                               double safe_left,
+                                               double kb_top,
+                                               double kb_right,
+                                               double kb_bottom,
+                                               double kb_left)>;
 
 void AddNewIntentHandler(NewIntentHandler handler);
 uint64_t RegisterNewIntentHandler(NewIntentHandler handler);
@@ -80,9 +97,22 @@ void RemoveActivityLifecycleHandler(uint64_t token);
 uint64_t AddConfigurationChangedHandler(ConfigurationChangedHandler handler);
 void RemoveConfigurationChangedHandler(uint64_t token);
 
+uint64_t AddWindowInsetsHandler(WindowInsetsHandler handler);
+void RemoveWindowInsetsHandler(uint64_t token);
+
 void DispatchActivityLifecycle(JNIEnv* env, jobject activity, ActivityLifecycle event);
 bool DispatchNewIntent(JNIEnv* env, jobject intent, bool is_launch);
 void DispatchConfigurationChanged(JNIEnv* env, jobject new_config);
+void DispatchWindowInsets(JNIEnv* env,
+                          jobject activity,
+                          double safe_top,
+                          double safe_right,
+                          double safe_bottom,
+                          double safe_left,
+                          double kb_top,
+                          double kb_right,
+                          double kb_bottom,
+                          double kb_left);
 
 // Dynamic requestCode allocation & single-shot callback consumption routing tables.
 // Allocated codes are 16-bit safe (0x7000..0x77FF for ActivityResult and
