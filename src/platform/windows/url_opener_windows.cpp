@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <sstream>
 #include <string>
 
@@ -40,22 +41,38 @@ bool HasProtocolHandler(const std::wstring& scheme) {
   return SUCCEEDED(hr) && len > 0;
 }
 
-bool FileUrlExists(const std::wstring& wide_url) {
-  DWORD path_len = MAX_PATH;
+std::wstring FileUrlToPath(const std::string& url) {
+  // PathCreateFromUrlW decodes escapes byte by byte. Restore UTF-8 sequences
+  // before widening, leaving ASCII escapes (including %25) for the shell.
+  std::string utf8;
+  utf8.reserve(url.size());
+  for (size_t i = 0; i < url.size(); ++i) {
+    if (url[i] == '%' && i + 2 < url.size()) {
+      const char* digits = url.data() + i + 1;
+      unsigned int byte = 0;
+      if (std::from_chars(digits, digits + 2, byte, 16).ptr == digits + 2) {
+        if (byte == 0) {
+          return {};
+        }
+        if (byte >= 0x80) {
+          utf8.push_back(static_cast<char>(byte));
+          i += 2;
+          continue;
+        }
+      }
+    }
+    utf8.push_back(url[i]);
+  }
+
+  const std::wstring wide_url = StringToWString(utf8);
+  DWORD path_len = static_cast<DWORD>(wide_url.size() + 1);
   std::wstring path(path_len, L'\0');
-  HRESULT hr = PathCreateFromUrlW(wide_url.c_str(), path.data(), &path_len, 0);
-  if (hr == E_POINTER && path_len > 0) {
-    path.resize(path_len);
-    hr = PathCreateFromUrlW(wide_url.c_str(), path.data(), &path_len, 0);
+  if (FAILED(PathCreateFromUrlW(wide_url.c_str(), path.data(), &path_len, 0)) ||
+      PathIsRelativeW(path.c_str())) {
+    return {};
   }
-  if (FAILED(hr)) {
-    return false;
-  }
-  path.resize(wcsnlen(path.c_str(), path.size()));
-  if (path.empty()) {
-    return false;
-  }
-  return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+  path.resize(wcslen(path.c_str()));
+  return path;
 }
 
 class WindowsUrlOpenerImpl final : public UrlOpener::Impl {
@@ -64,27 +81,22 @@ class WindowsUrlOpenerImpl final : public UrlOpener::Impl {
 
   bool CanOpen(const std::string& url) const override {
     const std::string scheme = ExtractLowerScheme(url);
-    if (scheme.empty()) {
-      return false;
-    }
-    const std::wstring wide_url = StringToWString(url);
-    if (wide_url.empty()) {
-      return false;
-    }
     if (scheme == "file") {
-      return FileUrlExists(wide_url);
+      const std::wstring path = FileUrlToPath(url);
+      return !path.empty() && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
     }
     const std::wstring wide_scheme = StringToWString(scheme);
     return !wide_scheme.empty() && HasProtocolHandler(wide_scheme);
   }
 
   UrlOpenResult Open(const std::string& url) const override {
-    const std::wstring wide_url = StringToWString(url);
-    if (wide_url.empty()) {
+    const std::wstring target =
+        ExtractLowerScheme(url) == "file" ? FileUrlToPath(url) : StringToWString(url);
+    if (target.empty()) {
       UrlOpenResult result;
       result.success = false;
       result.error_code = UrlOpenErrorCode::kInvocationFailed;
-      result.error_message = "Failed to convert URL from UTF-8.";
+      result.error_message = "Failed to convert URL to a shell target.";
       return result;
     }
 
@@ -101,7 +113,7 @@ class WindowsUrlOpenerImpl final : public UrlOpener::Impl {
     } com_guard{com_hr};
 
     HINSTANCE launch_result =
-        ShellExecuteW(nullptr, L"open", wide_url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        ShellExecuteW(nullptr, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     const auto code = reinterpret_cast<intptr_t>(launch_result);
     if (code <= 32) {
       NATIVEAPI_LOG_WARN("UrlOpener", "ShellExecuteW failed, code=" << code);

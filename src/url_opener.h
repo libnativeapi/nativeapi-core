@@ -35,6 +35,7 @@ struct UrlOpenResult {
  * - Android: ❌ Not implemented in this native layer.
  * - iOS: ✅ UIApplication URL dispatch and canOpenURL probing.
  * - OpenHarmony: ✅ Public UIAbilityContext dispatch after host/context attachment.
+ * - WASI: ❌ No system URL handler.
  */
 class UrlOpener {
  public:
@@ -42,17 +43,21 @@ class UrlOpener {
 
   bool IsSupported() const;
   /** Checks the URL's RFC 3986 scheme syntax and whether the OS reports a
-   * handler for the URL (for file: URLs, verifies the target path exists).
+   * handler for the URL. Unsupported platforms return false. Desktop systems
+   * check the target path for file: URLs. On iOS, declare custom schemes in
+   * LSApplicationQueriesSchemes for both CanOpen and the Open preflight.
    * OpenHarmony queries the public bundle manager; declare target schemes in
    * the host module's querySchemes. A missing declaration, invalid link, or
    * unavailable handler returns false.
    */
   bool CanOpen(const std::string& url) const;
-  /** Requests system URL dispatch. OpenHarmony requires a worker while the
-   * ArkTS UI thread processes the actual SDK completion callback. UI-thread calls
-   * fail explicitly. SDK foreground/permission rules apply; launch failure is
-   * returned as kInvocationFailed with its SDK diagnostic. Success acknowledges
-   * system dispatch, not network loading of the destination page.
+  /** Requests system URL dispatch. On iOS 10+, success means the handler
+   * preflight passed and the request was submitted to UIKit. UIKit reports
+   * completion asynchronously, so a later failure is logged only.
+   * OpenHarmony requires a worker while the ArkTS UI thread processes the
+   * SDK completion callback. UI-thread calls fail explicitly. SDK foreground
+   * and permission rules apply. Launch failure returns kInvocationFailed with
+   * its SDK diagnostic. Success does not guarantee the page has loaded.
    */
   UrlOpenResult Open(const std::string& url) const;
 
