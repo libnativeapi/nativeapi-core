@@ -44,7 +44,8 @@ void DeliverResult(std::function<void(const WebAuthResult&)> callback,
   if (prefer_async_delivery && IsMainThreadDispatchSupported() && !IsMainThread()) {
     auto shared_cb =
         std::make_shared<std::function<void(const WebAuthResult&)>>(std::move(callback));
-    if (RunOnMainThread([shared_cb, result = std::move(result)]() mutable {
+    // Keep the original result intact for inline delivery if dispatch is rejected.
+    if (RunOnMainThread([shared_cb, result]() mutable {
           InvokeUserCallbackSafely(std::move(*shared_cb), std::move(result));
         })) {
       return;

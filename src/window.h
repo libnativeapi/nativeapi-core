@@ -336,6 +336,31 @@ enum class ResizeEdge {
 };
 
 /**
+ * @brief Preferred orientation policy for a top-level window or scene.
+ *
+ * Distinct from the read-only DisplayOrientation reported by Display.
+ * @see Window::SetPreferredOrientation() for platform availability.
+ */
+enum class WindowOrientation {
+  /** Follow the system or application default orientation policy. */
+  Unspecified,
+  /** Lock to upright portrait orientation. */
+  Portrait,
+  /** Lock to primary landscape orientation. */
+  Landscape,
+  /** Lock to upside-down portrait orientation. */
+  PortraitInverted,
+  /** Lock to secondary (180-degree rotated) landscape orientation. */
+  LandscapeInverted,
+  /** Allow any orientation driven by the device sensor. */
+  Sensor,
+  /** Allow either landscape orientation driven by the device sensor. */
+  SensorLandscape,
+  /** Lock to the user's current orientation. */
+  UserLocked
+};
+
+/**
  * @class Window
  * @brief Cross-platform window abstraction class.
  *
@@ -2607,6 +2632,210 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
    */
   void StartResizing(ResizeEdge edge);
 
+  // === Safe Area, Keyboard Insets, and Mobile Window Policies ===
+
+  /**
+   * @brief Gets the window's system safe-area insets in logical points.
+   *
+   * Reports the unobscured margins needed to avoid system bars, display cutouts
+   * (notches and camera holes), and bottom navigation/gesture indicators.
+   * Subscribe to WindowSafeAreaInsetsChangedEvent to observe updates.
+   *
+   * @return Safe-area insets (top, right, bottom, left) in logical points, or
+   *         all zeros when the window is invalid or has no safe-area insets.
+   *
+   * @note Platform availability:
+   * - macOS: ⚠️ Partial - Returns `NSScreen.safeAreaInsets` in full screen
+   *   (e.g. notch top inset) on macOS 12+, otherwise all zeros.
+   * - Windows: ❌ Not applicable - Always returns `{0, 0, 0, 0}`.
+   * - Linux: ❌ Not applicable - Always returns `{0, 0, 0, 0}`.
+   * - Android: ✅ Fully supported - Queries `WindowInsets` (`systemBars | displayCutout`)
+   *   converted to logical dp using display density.
+   * - iOS: ✅ Fully supported - Reads `UIWindow.safeAreaInsets` in logical points.
+   * - OpenHarmony: ✅ Fully supported - Merges `getWindowAvoidArea` (`TYPE_SYSTEM`,
+   *   `TYPE_CUTOUT`, and `TYPE_NAVIGATION_INDICATOR`) converted to logical vp.
+   */
+  EdgeInsets GetSafeAreaInsets() const;
+
+  /**
+   * @brief Gets the window's on-screen software keyboard occlusion insets in logical points.
+   *
+   * Subscribe to WindowSafeAreaInsetsChangedEvent to observe keyboard show,
+   * resize, and hide transitions in real time.
+   *
+   * @return Keyboard occlusion insets (top, right, bottom, left) in logical points,
+   *         or all zeros when the software keyboard is hidden or unsupported.
+   *
+   * @note Platform availability:
+   * - macOS: ❌ Not applicable - Always returns `{0, 0, 0, 0}`.
+   * - Windows: ❌ Not applicable - Always returns `{0, 0, 0, 0}`.
+   * - Linux: ❌ Not applicable - Always returns `{0, 0, 0, 0}`.
+   * - Android: ✅ Fully supported - Queries `WindowInsets` IME insets converted to logical dp.
+   * - iOS: ✅ Fully supported - Computes the bottom intersection of the keyboard frame
+   *   from `UIKeyboardWillChangeFrameNotification` with this window.
+   * - OpenHarmony: ✅ Fully supported - Reads `getWindowAvoidArea(TYPE_KEYBOARD)`
+   *   and `keyboardHeightChange` converted to logical vp.
+   */
+  EdgeInsets GetKeyboardInsets() const;
+
+  /**
+   * @brief Enables or disables immersive edge-to-edge layout behind system bars.
+   *
+   * When enabled, window content extends behind the status bar and bottom
+   * navigation/gesture bar; pair with GetSafeAreaInsets() to pad interactive
+   * controls appropriately.
+   *
+   * @param is_edge_to_edge true to draw edge-to-edge behind system bars, false
+   *        to restore system-managed bar fitting.
+   * @return true if the request was applied or submitted, false if unsupported
+   *         or the native window is unavailable.
+   *
+   * @note Platform availability:
+   * - macOS: ❌ Not applicable - Always returns false.
+   * - Windows: ❌ Not applicable - Always returns false.
+   * - Linux: ❌ Not applicable - Always returns false.
+   * - Android: ✅ Fully supported - Calls `Window.setDecorFitsSystemWindows`
+   *   (API 30+) or legacy layout flags with transparent system bars.
+   * - iOS: ⚠️ Partial - iOS windows are edge-to-edge by default; updates root
+   *   view controller extended layout and status bar appearance.
+   * - OpenHarmony: ✅ Fully supported - Calls `setWindowLayoutFullScreen(is_edge_to_edge)`.
+   */
+  bool SetEdgeToEdge(bool is_edge_to_edge);
+
+  /**
+   * @brief Checks if edge-to-edge layout is currently enabled for this window.
+   * @return true if edge-to-edge layout is active, false otherwise.
+   * @see SetEdgeToEdge() for platform availability.
+   */
+  bool IsEdgeToEdge() const;
+
+  /**
+   * @brief Sets the preferred foreground content brightness of system bars over this window.
+   *
+   * `Brightness::Light` requests light status/navigation bar text and icons
+   * (for dark window backgrounds); `Brightness::Dark` requests dark text and
+   * icons (for light backgrounds); `Brightness::System` follows the system theme.
+   *
+   * @param brightness Desired system bar content brightness.
+   * @return true if applied or submitted, false if unsupported, invalid, or the
+   *         native window is unavailable.
+   *
+   * @note Platform availability:
+   * - macOS: ❌ Not applicable - Always returns false.
+   * - Windows: ❌ Not applicable - Always returns false.
+   * - Linux: ❌ Not applicable - Always returns false.
+   * - Android: ✅ Fully supported - Uses `WindowInsetsController.setSystemBarsAppearance`
+   *   (API 30+) or legacy `SYSTEM_UI_FLAG_LIGHT_STATUS_BAR` / `LIGHT_NAVIGATION_BAR`.
+   * - iOS: ⚠️ Partial - Records preferred `UIStatusBarStyle` and calls
+   *   `setNeedsStatusBarAppearanceUpdate` on the root view controller.
+   * - OpenHarmony: ✅ Fully supported - Calls `setWindowSystemBarProperties`
+   *   with matching `statusBarContentColor` and `navigationBarContentColor`.
+   */
+  bool SetSystemBarContentBrightness(Brightness brightness);
+
+  /**
+   * @brief Gets the preferred system bar content brightness for this window.
+   * @return The active system bar content brightness, or `Brightness::System`
+   *         when unset or unsupported.
+   * @see SetSystemBarContentBrightness() for platform availability.
+   */
+  Brightness GetSystemBarContentBrightness() const;
+
+  /**
+   * @brief Sets whether this window prevents the display from idling to sleep while visible.
+   *
+   * Uses permission-free window-scoped keep-awake mechanisms. Hiding, closing,
+   * or destroying the window automatically releases its keep-awake hold so the
+   * system resumes normal display sleep timing with no leaked wake locks.
+   *
+   * @param is_keep_screen_on true to keep the display awake while this window is
+   *        visible, false to release this window's hold.
+   * @return true if applied or submitted, false if unsupported, unavailable, or
+   *         rejected by the platform.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Reference-counted `IOPMAssertionCreateWithName`
+   *   (`kIOPMAssertionTypePreventUserIdleDisplaySleep`) across visible windows.
+   * - Windows: ✅ Fully supported - Reference-counted `SetThreadExecutionState`
+   *   (`ES_CONTINUOUS | ES_DISPLAY_REQUIRED`) across visible windows.
+   * - Linux: ✅ Fully supported - Uses `gtk_application_inhibit(GTK_APPLICATION_INHIBIT_IDLE)`
+   *   and releases the inhibit cookie on hide or window destruction.
+   * - Android: ✅ Fully supported - Sets or clears `WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON`
+   *   (zero permissions).
+   * - iOS: ✅ Fully supported - Reference-counted `UIApplication.sharedApplication.idleTimerDisabled`
+   *   across visible windows.
+   * - OpenHarmony: ✅ Fully supported - Calls `setWindowKeepScreenOn` (zero permissions).
+   */
+  bool SetKeepScreenOn(bool is_keep_screen_on);
+
+  /**
+   * @brief Checks if this window currently requests keeping the display awake.
+   * @return true if keep-screen-on is enabled for this window, false otherwise.
+   * @see SetKeepScreenOn() for platform availability.
+   */
+  bool IsKeepScreenOn() const;
+
+  /**
+   * @brief Sets the preferred orientation policy for this window.
+   *
+   * @param orientation Desired orientation policy.
+   * @return true if applied or submitted, false if unsupported, invalid, or the
+   *         native window is unavailable.
+   *
+   * @note Platform availability:
+   * - macOS: ❌ Not applicable - Always returns false.
+   * - Windows: ❌ Not applicable - Always returns false.
+   * - Linux: ❌ Not applicable - Always returns false.
+   * - Android: ✅ Fully supported - Maps to `Activity.setRequestedOrientation`
+   *   (`ActivityInfo.SCREEN_ORIENTATION_*`).
+   * - iOS: ✅ Fully supported - Uses `UIWindowScene.requestGeometryUpdateWithPreferences:`
+   *   (iOS 16+) and updates supported interface orientations.
+   * - OpenHarmony: ✅ Fully supported - Calls `setPreferredOrientation`.
+   */
+  bool SetPreferredOrientation(WindowOrientation orientation);
+
+  /**
+   * @brief Gets the preferred orientation policy for this window.
+   * @return The active orientation policy, or `WindowOrientation::Unspecified`
+   *         when unset or unsupported.
+   * @see SetPreferredOrientation() for platform availability.
+   */
+  WindowOrientation GetPreferredOrientation() const;
+
+  /**
+   * @brief Overrides window screen backlight luminance in `[0.0, 1.0]`.
+   *
+   * Values less than `0.0` restore system automatic brightness. Non-finite
+   * values (`NaN` / `Inf`) are rejected and return `false`. Values greater than
+   * `1.0` are clamped to `1.0`.
+   *
+   * @param luminance Desired backlight luminance in `[0.0, 1.0]`, or a negative
+   *        value (such as `-1.0`) to restore system auto-brightness.
+   * @return true if applied or submitted, false if unsupported, non-finite, or
+   *         the native window is unavailable.
+   *
+   * @note Platform availability:
+   * - macOS: ❌ Not applicable - Always returns false.
+   * - Windows: ❌ Not applicable - Always returns false.
+   * - Linux: ❌ Not applicable - Always returns false.
+   * - Android: ✅ Fully supported - Sets `WindowManager.LayoutParams.screenBrightness`
+   *   (`-1.0f` restores system auto-brightness).
+   * - iOS: ✅ Fully supported - Sets `UIScreen.brightness` and restores saved
+   *   system luminance when given a negative value.
+   * - OpenHarmony: ✅ Fully supported - Calls `setWindowBrightness` (`-1` restores
+   *   system brightness).
+   */
+  bool SetScreenLuminance(double luminance);
+
+  /**
+   * @brief Returns active window luminance override in `[0.0, 1.0]`, or current
+   *        system luminance / `-1.0` if unavailable.
+   *
+   * @return Luminance in `[0.0, 1.0]`, or `-1.0` when unavailable or unsupported.
+   * @see SetScreenLuminance() for platform availability.
+   */
+  double GetScreenLuminance() const;
+
  protected:
   using EventEmitter<WindowEvent>::Emit;
   using EventEmitter<WindowEvent>::EmitAsync;
@@ -3154,6 +3383,45 @@ class WindowModifiersChangedEvent : public WindowEvent {
 
  private:
   uint32_t modifiers_;
+};
+
+/**
+ * @brief Emitted when a window's system safe-area insets or on-screen software
+ *        keyboard insets change.
+ *
+ * Subscribe on the Window instance via
+ * Window::AddListener<WindowSafeAreaInsetsChangedEvent>() or on WindowManager
+ * to observe safe-area and software keyboard geometry changes.
+ *
+ * @see Window::GetSafeAreaInsets() and Window::GetKeyboardInsets() for platform
+ *      availability and logical pixel units.
+ */
+class WindowSafeAreaInsetsChangedEvent : public WindowEvent {
+ public:
+  WindowSafeAreaInsetsChangedEvent(WindowId window_id,
+                                   EdgeInsets safe_area_insets,
+                                   EdgeInsets keyboard_insets)
+      : WindowEvent(window_id),
+        safe_area_insets_(safe_area_insets),
+        keyboard_insets_(keyboard_insets) {}
+
+  /**
+   * @brief Gets the window's updated system safe-area insets in logical points.
+   * @return Safe-area insets (top, right, bottom, left).
+   */
+  EdgeInsets GetSafeAreaInsets() const { return safe_area_insets_; }
+
+  /**
+   * @brief Gets the window's updated software keyboard occlusion insets in logical points.
+   * @return Keyboard occlusion insets (top, right, bottom, left).
+   */
+  EdgeInsets GetKeyboardInsets() const { return keyboard_insets_; }
+
+  std::string GetTypeName() const override { return "WindowSafeAreaInsetsChangedEvent"; }
+
+ private:
+  EdgeInsets safe_area_insets_;
+  EdgeInsets keyboard_insets_;
 };
 
 }  // namespace nativeapi

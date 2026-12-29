@@ -24,8 +24,17 @@ int main() {
               "No synthetic windows or displays should be reported");
   ok &= check(!View::IsSupported() && !FileDialog::IsSupported() && !SecureStorage::IsAvailable() &&
                   !LaunchAtLogin::IsSupported() && !NotificationManager::IsSupported() &&
-                  !TrayManager::GetInstance().IsSupported(),
+                  !InAppReview::IsSupported() && !TrayManager::GetInstance().IsSupported(),
               "Desktop services must report unavailable");
+  {
+    bool review_called = false;
+    bool listing_called = false;
+    InAppReview::GetInstance().RequestReview([&](bool ok_val) { review_called = !ok_val; });
+    InAppReview::GetInstance().OpenStoreListing("123456789",
+                                                [&](bool ok_val) { listing_called = !ok_val; });
+    ok &= check(review_called && listing_called,
+                "Unsupported InAppReview calls must complete with failure");
+  }
   {
     FileDialog dialog(FileDialogMode::OpenFile);
     bool picker_called = false;

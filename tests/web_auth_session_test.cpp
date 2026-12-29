@@ -368,6 +368,30 @@ void TestSessionMutexCancelAndDestructorSafety() {
   SetWebAuthPlatformOverrideForTesting(nullptr);
 }
 
+void TestCompletionWhenDispatchRejected() {
+  int attempts = 0;
+  int calls = 0;
+  WebAuthResult received;
+  SetMainThreadDispatcher(
+      [&](std::function<void()>) {
+        ++attempts;
+        return false;
+      },
+      [] { return false; });
+  WebAuthActiveRun run(1, [&](const WebAuthResult& result) {
+    ++calls;
+    received = result;
+  }, nullptr);
+  WebAuthResult completed;
+  completed.status = WebAuthStatus::Completed;
+  completed.callback_url = "myapp://cb?code=ok_42#frag=1";
+  run.Complete(completed);
+  SetMainThreadDispatcher(nullptr, nullptr);
+  Check(attempts == 1 && calls == 1, "rejected dispatch completes inline exactly once");
+  Check(received.status == completed.status && received.callback_url == completed.callback_url,
+        "rejected dispatch preserves the complete callback URL");
+}
+
 void TestProtocolHandlerIsolationAndPriorityChains() {
   // 1. ProtocolHandlerDispatch::AddUrlInterceptor isolates OAuth callbacks from ProtocolHandler.
   std::mutex q_mu;
@@ -547,6 +571,7 @@ int main() {
   TestLoopbackServerEndToEnd();
 #endif
   TestSessionMutexCancelAndDestructorSafety();
+  TestCompletionWhenDispatchRejected();
   TestProtocolHandlerIsolationAndPriorityChains();
   TestCancelableGraceTimer();
   TestNativePlatformBehavior();

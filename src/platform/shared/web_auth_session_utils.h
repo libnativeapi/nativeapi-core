@@ -8,15 +8,18 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
-#include <thread>
 #include <utility>
+
+#if !defined(__wasi__)
+#include <condition_variable>
+#include <thread>
+#endif
 
 #include "protocol_link_utils.h"
 
@@ -386,6 +389,7 @@ inline std::optional<WebAuthLoopbackTarget> ParseLoopbackRedirectUri(
   return target;
 }
 
+#if !defined(__wasi__)
 // Cancelable one-shot grace timer used for deterministic onResume / onForeground
 // user-cancellation settlement on Android and OpenHarmony. Wakes immediately
 // when canceled so shutdown or completion never sleeps through the grace period.
@@ -449,5 +453,6 @@ class WebAuthCancelableGraceTimer {
   std::shared_ptr<State> state_;
   std::thread worker_;
 };
+#endif
 
 }  // namespace nativeapi::detail

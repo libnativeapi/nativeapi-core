@@ -29,6 +29,18 @@ UINT PngFormat() {
   static UINT value = RegisterClipboardFormatW(L"PNG");
   return value;
 }
+UINT ExcludeMonitorFormat() {
+  static UINT value = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
+  return value;
+}
+UINT CanIncludeHistoryFormat() {
+  static UINT value = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
+  return value;
+}
+UINT CanUploadCloudFormat() {
+  static UINT value = RegisterClipboardFormatW(L"CanUploadClipboardDataToCloud");
+  return value;
+}
 
 std::vector<unsigned char> Bytes(UINT format) {
   HANDLE handle = GetClipboardData(format);
@@ -41,6 +53,17 @@ std::vector<unsigned char> Bytes(UINT format) {
   std::vector<unsigned char> result(source, source + size);
   GlobalUnlock(handle);
   return result;
+}
+
+bool ReadDwordEqualsZero(UINT format) {
+  if (!format || !IsClipboardFormatAvailable(format))
+    return false;
+  auto bytes = Bytes(format);
+  if (bytes.size() < sizeof(DWORD))
+    return false;
+  DWORD value = 1;
+  std::memcpy(&value, bytes.data(), sizeof(DWORD));
+  return value == 0;
 }
 
 bool Utf8(const std::wstring& value, std::string& result) {
@@ -292,6 +315,10 @@ void Clipboard::Impl::Read(unsigned mask, std::function<void(bool, ClipboardData
             data.file_paths.push_back(std::move(utf8));
           }
       }
+      data.is_concealed = (ExcludeMonitorFormat() &&
+                           IsClipboardFormatAvailable(ExcludeMonitorFormat()) != FALSE) ||
+                          ReadDwordEqualsZero(CanIncludeHistoryFormat());
+      data.is_local_only = ReadDwordEqualsZero(CanUploadCloudFormat());
       ok = ok && revision == GetClipboardSequenceNumber() && clipboard_internal::ValidData(data);
     } catch (const std::exception& e) {
       NATIVEAPI_LOG_ERROR("Clipboard", "Read threw exception: " << e.what());
@@ -374,6 +401,17 @@ bool Clipboard::Impl::Write(const ClipboardData& data) {
     const DWORD effect = DROPEFFECT_COPY;
     prepared.emplace_back(RegisterClipboardFormatW(L"Preferred DropEffect"), &effect,
                           sizeof(effect));
+  }
+  if (!prepared.empty()) {
+    if (data.is_concealed) {
+      const DWORD zero = 0;
+      prepared.emplace_back(ExcludeMonitorFormat(), &zero, sizeof(zero));
+      prepared.emplace_back(CanIncludeHistoryFormat(), &zero, sizeof(zero));
+    }
+    if (data.is_local_only || data.is_concealed) {
+      const DWORD zero = 0;
+      prepared.emplace_back(CanUploadCloudFormat(), &zero, sizeof(zero));
+    }
   }
   for (const auto& item : prepared)
     if (!item.format || !item.handle)
@@ -478,20 +516,11 @@ int64_t Clipboard::Impl::GetChangeCount() const {
 }
 
 bool Clipboard::Impl::IsConcealed() const {
-  static const UINT kExcludeMonitor =
-      RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
-  if (kExcludeMonitor && IsClipboardFormatAvailable(kExcludeMonitor))
+  if (ExcludeMonitorFormat() && IsClipboardFormatAvailable(ExcludeMonitorFormat()))
     return true;
-  static const UINT kCanIncludeHistory = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
-  if (kCanIncludeHistory && IsClipboardFormatAvailable(kCanIncludeHistory)) {
+  if (CanIncludeHistoryFormat() && IsClipboardFormatAvailable(CanIncludeHistoryFormat())) {
     if (OpenClipboard(nullptr)) {
-      bool concealed = false;
-      auto bytes = Bytes(kCanIncludeHistory);
-      if (bytes.size() >= sizeof(DWORD)) {
-        DWORD allowed = 1;
-        std::memcpy(&allowed, bytes.data(), sizeof(DWORD));
-        concealed = (allowed == 0);
-      }
+      const bool concealed = ReadDwordEqualsZero(CanIncludeHistoryFormat());
       CloseClipboard();
       if (concealed)
         return true;
@@ -600,7 +629,7 @@ int64_t ClipboardScope::Impl::GetChangeCount() const {
   return clipboard_internal::GetMemoryScopeChangeCount(platform->state.get());
 }
 bool ClipboardScope::Impl::IsConcealed() const {
-  return false;
+  return clipboard_internal::IsMemoryScopeConcealed(platform->state.get());
 }
 bool ClipboardScope::Impl::HasFormat(ClipboardReadFormat format) const {
   return clipboard_internal::HasMemoryScopeFormat(platform->state.get(), format);
