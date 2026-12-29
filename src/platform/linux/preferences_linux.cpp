@@ -1,21 +1,29 @@
 #include <pwd.h>
-#include <sys/stat.h>
 #include <unistd.h>
+#include <filesystem>
 #include <fstream>
-#include <sstream>
+#include <mutex>
 #include "../../foundation/log.h"
 #include "../../preferences.h"
 
 namespace nativeapi {
 
 class Preferences::Impl {
+  // C and C++ handles for the same file must see each other's writes. Keep the
+  // cache only while the file is open, and serialize writes per file.
+  using Values = std::map<std::string, std::string>;
+  struct Store {
+    std::mutex mutex;
+    Values data;
+  };
+
  public:
   explicit Impl(const std::string& scope) : scope_(scope) {
     // Use XDG Base Directory Specification
     const char* xdg_config_home = getenv("XDG_CONFIG_HOME");
     std::string config_dir;
 
-    if (xdg_config_home) {
+    if (xdg_config_home && *xdg_config_home) {
       config_dir = std::string(xdg_config_home);
     } else {
       const char* home = getenv("HOME");
@@ -28,30 +36,43 @@ class Preferences::Impl {
 
     config_dir += "/nativeapi";
 
-    // Create directory if it doesn't exist
-    mkdir(config_dir.c_str(), 0755);
-
+    std::error_code error;
+    std::filesystem::create_directories(config_dir, error);
+    if (error) {
+      NATIVEAPI_LOG_ERROR("Preferences", "Failed to create settings directory: " << error.message());
+    }
     config_file_ = config_dir + "/preferences_" + scope + ".conf";
 
-    // Load existing preferences
-    LoadFromFile();
-  }
-
-  ~Impl() {
-    if (dirty_) {
-      SaveToFile();
+    static std::mutex registry_mutex;
+    static std::map<std::string, std::weak_ptr<Store>> stores;
+    std::lock_guard<std::mutex> lock(registry_mutex);
+    for (auto it = stores.begin(); it != stores.end();) {
+      if (it->second.expired()) {
+        it = stores.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    auto& slot = stores[config_file_];
+    store_ = slot.lock();
+    if (!store_) {
+      store_ = std::make_shared<Store>();
+      LoadFromFile(store_->data);
+      slot = store_;
     }
   }
 
   bool Set(const std::string& key, const std::string& value) {
-    data_[key] = value;
-    dirty_ = true;
-    return SaveToFile();
+    std::lock_guard<std::mutex> lock(store_->mutex);
+    Values next = store_->data;
+    next[key] = value;
+    return SaveToFile(std::move(next));
   }
 
   std::optional<std::string> GetOptional(const std::string& key) const {
-    auto it = data_.find(key);
-    if (it != data_.end()) {
+    std::lock_guard<std::mutex> lock(store_->mutex);
+    auto it = store_->data.find(key);
+    if (it != store_->data.end()) {
       return it->second;
     }
     return std::nullopt;
@@ -63,37 +84,42 @@ class Preferences::Impl {
   }
 
   bool Remove(const std::string& key) {
-    auto it = data_.find(key);
-    if (it != data_.end()) {
-      data_.erase(it);
-      dirty_ = true;
-      return SaveToFile();
-    }
-    return false;
+    std::lock_guard<std::mutex> lock(store_->mutex);
+    Values next = store_->data;
+    return next.erase(key) != 0 && SaveToFile(std::move(next));
   }
 
   bool Clear() {
-    data_.clear();
-    dirty_ = true;
-    return SaveToFile();
+    std::lock_guard<std::mutex> lock(store_->mutex);
+    return SaveToFile({});
   }
 
-  bool Contains(const std::string& key) const { return data_.find(key) != data_.end(); }
+  bool Contains(const std::string& key) const {
+    std::lock_guard<std::mutex> lock(store_->mutex);
+    return store_->data.count(key) != 0;
+  }
 
   std::vector<std::string> GetKeys() const {
+    std::lock_guard<std::mutex> lock(store_->mutex);
     std::vector<std::string> keys;
-    keys.reserve(data_.size());
+    keys.reserve(store_->data.size());
 
-    for (const auto& pair : data_) {
+    for (const auto& pair : store_->data) {
       keys.push_back(pair.first);
     }
 
     return keys;
   }
 
-  size_t GetSize() const { return data_.size(); }
+  size_t GetSize() const {
+    std::lock_guard<std::mutex> lock(store_->mutex);
+    return store_->data.size();
+  }
 
-  std::map<std::string, std::string> GetAll() const { return data_; }
+  std::map<std::string, std::string> GetAll() const {
+    std::lock_guard<std::mutex> lock(store_->mutex);
+    return store_->data;
+  }
 
   const std::string& GetScope() const { return scope_; }
 
@@ -131,7 +157,7 @@ class Preferences::Impl {
     }
   }
 
-  bool LoadFromFile() {
+  bool LoadFromFile(Values& data) const {
     std::ifstream file(config_file_);
     if (!file.is_open()) {
       return false;
@@ -149,7 +175,7 @@ class Preferences::Impl {
       if (pos != std::string::npos) {
         std::string key = line.substr(0, pos);
         std::string value = UnescapeNewlines(line.substr(pos + 1));
-        data_[std::move(key)] = std::move(value);
+        data[std::move(key)] = std::move(value);
       }
     }
 
@@ -157,7 +183,8 @@ class Preferences::Impl {
     return true;
   }
 
-  bool SaveToFile() const {
+  // Publish the new snapshot to the other handles only after a successful write.
+  bool SaveToFile(Values next) {
     std::ofstream file(config_file_);
     if (!file.is_open()) {
       NATIVEAPI_LOG_ERROR("Preferences",
@@ -167,23 +194,23 @@ class Preferences::Impl {
 
     file << "# NativeAPI Preferences - " << scope_ << '\n';
 
-    for (const auto& pair : data_) {
+    for (const auto& pair : next) {
       file << pair.first << '=';
       WriteEscaped(file, pair.second);
       file << '\n';
     }
 
     file.close();
-    if (file.good()) {
-      dirty_ = false;
+    if (!file.good()) {
+      return false;
     }
+    store_->data.swap(next);
     return true;
   }
 
   std::string scope_;
   std::string config_file_;
-  mutable std::map<std::string, std::string> data_;
-  mutable bool dirty_ = false;
+  std::shared_ptr<Store> store_;
 };
 
 bool Preferences::IsSupported() {
