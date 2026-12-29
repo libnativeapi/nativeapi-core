@@ -70,12 +70,9 @@ void TestPublicAndCapiSurface() {
   auto& b = BiometricAuth::GetInstance();
   assert(&a == &b);
 
+  assert(native_biometric_auth_is_supported() == BiometricAuth::IsSupported());
 #if defined(__APPLE__) || defined(_WIN32)
   assert(BiometricAuth::IsSupported());
-  assert(native_biometric_auth_is_supported());
-#elif defined(__linux__) || defined(__wasi__)
-  assert(!BiometricAuth::IsSupported());
-  assert(!native_biometric_auth_is_supported());
 #endif
 
   // Query APIs must never crash or throw even in headless environments.
@@ -132,8 +129,9 @@ void TestPublicAndCapiSurface() {
   assert(round_res.error_message == res.error_message);
   native_biometric_auth_result_free(&c_res);
 
-#if defined(__linux__) || defined(__wasi__)
+#if defined(__wasi__) || (defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__))
   // On unsupported stub platforms, Authenticate must deliver NotAvailable once and return 0.
+  assert(!BiometricAuth::IsSupported());
   FakeMainThread fake_main;
   int calls = 0;
   BiometricAuthResult stub_res;
