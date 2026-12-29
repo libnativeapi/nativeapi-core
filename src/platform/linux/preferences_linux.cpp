@@ -49,9 +49,17 @@ class Preferences::Impl {
     return SaveToFile();
   }
 
-  std::string Get(const std::string& key, const std::string& default_value) const {
+  std::optional<std::string> GetOptional(const std::string& key) const {
     auto it = data_.find(key);
-    return (it != data_.end()) ? it->second : default_value;
+    if (it != data_.end()) {
+      return it->second;
+    }
+    return std::nullopt;
+  }
+
+  std::string Get(const std::string& key, const std::string& default_value) const {
+    auto value = GetOptional(key);
+    return value.has_value() ? *value : default_value;
   }
 
   bool Remove(const std::string& key) {
@@ -178,6 +186,10 @@ class Preferences::Impl {
   mutable bool dirty_ = false;
 };
 
+bool Preferences::IsSupported() {
+  return true;
+}
+
 // Constructor implementations
 Preferences::Preferences() : Preferences("default") {}
 
@@ -192,6 +204,10 @@ bool Preferences::Set(const std::string& key, const std::string& value) {
 
 std::string Preferences::Get(const std::string& key, const std::string& default_value) const {
   return pimpl_->Get(key, default_value);
+}
+
+std::optional<std::string> Preferences::GetOptional(const std::string& key) const {
+  return pimpl_->GetOptional(key);
 }
 
 bool Preferences::Remove(const std::string& key) {

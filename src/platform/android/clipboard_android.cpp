@@ -29,7 +29,7 @@ void Check(JNIEnv* env) {
     throw std::runtime_error("Android clipboard access failed");
 }
 jobject Board(JNIEnv* env) {
-  auto context = android::Context();
+  auto context = android::ApplicationContext();
   auto method = Method(env, context, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;");
   auto service = android::ToJavaString(env, "clipboard");
   auto board = env->CallObjectMethod(context, method, service);
@@ -135,8 +135,9 @@ ClipboardData Snapshot(JNIEnv* env, jobject board, unsigned mask) {
     int count = env->CallIntMethod(clip, Method(env, clip, "getItemCount", "()I"));
     Check(env);
     auto item_at = Method(env, clip, "getItemAt", "(I)Landroid/content/ClipData$Item;");
-    auto resolver = env->CallObjectMethod(android::Context(),
-                                          Method(env, android::Context(), "getContentResolver",
+    auto context = android::ApplicationContext();
+    auto resolver = env->CallObjectMethod(context,
+                                          Method(env, context, "getContentResolver",
                                                  "()Landroid/content/ContentResolver;"));
     Check(env);
     for (int i = 0; i < count; ++i) {

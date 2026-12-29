@@ -159,7 +159,7 @@ bool Register(const std::string& scheme) {
     return env.get() && HasViewActivity(env.get(), context, scheme);
   }
   android::Environment env;
-  jobject runtime_context = android::Context();
+  jobject runtime_context = android::ApplicationContext();
   return env && runtime_context && HasViewActivity(env.get(), runtime_context, scheme);
 }
 
