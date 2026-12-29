@@ -183,6 +183,9 @@ SecureStorageStatus MapDpapiError(DWORD err) {
 
 class SecureStorage::Impl {
  public:
+  static constexpr bool kSupportsSilentAccess = true;
+  std::atomic<bool> interaction_allowed{true};
+
   explicit Impl(std::string scope)
       : scope_(std::move(scope)),
         entropy_("nativeapi.secstore:" + scope_),
@@ -525,44 +528,6 @@ SecureStorage::SecureStorage(const std::string& scope) : pimpl_(std::make_unique
 
 SecureStorage::~SecureStorage() = default;
 
-void SecureStorage::SetAccessibility(SecureStorageAccessibility accessibility) {
-  pimpl_->SetAccessibility(accessibility);
-}
-
-SecureStorageAccessibility SecureStorage::GetAccessibility() const {
-  return pimpl_->GetAccessibility();
-}
-
-bool SecureStorage::Set(const std::string& key, const std::string& value) {
-  return pimpl_->Set(key, value);
-}
-
-SecureReadResult SecureStorage::Read(const std::string& key) const {
-  return pimpl_->Read(key);
-}
-
-bool SecureStorage::Remove(const std::string& key) {
-  return pimpl_->Remove(key);
-}
-
-bool SecureStorage::Clear() {
-  return pimpl_->Clear();
-}
-
-bool SecureStorage::Contains(const std::string& key) const {
-  return pimpl_->Contains(key);
-}
-
-std::vector<std::string> SecureStorage::GetKeys() const {
-  return pimpl_->GetKeys();
-}
-
-std::map<std::string, std::string> SecureStorage::GetAll() const {
-  return pimpl_->GetAll();
-}
-
-std::string SecureStorage::GetScope() const {
-  return pimpl_->GetScope();
-}
+#include "../shared/secure_storage_non_apple.inl"
 
 }  // namespace nativeapi

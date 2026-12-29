@@ -80,6 +80,12 @@ FFI_PLUGIN_EXPORT
 native_secure_storage_accessibility_t native_secure_storage_get_accessibility(native_secure_storage_t secure_storage);
 
 FFI_PLUGIN_EXPORT
+void native_secure_storage_set_interaction_allowed(native_secure_storage_t secure_storage, bool is_interaction_allowed);
+
+FFI_PLUGIN_EXPORT
+bool native_secure_storage_is_interaction_allowed(native_secure_storage_t secure_storage);
+
+FFI_PLUGIN_EXPORT
 bool native_secure_storage_set(native_secure_storage_t secure_storage, const char* key, const char* value);
 
 /// Caller owns the returned string; free it with free_c_str().
