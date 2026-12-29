@@ -7,10 +7,16 @@
 #include <string>
 #include <vector>
 
+#ifdef __ANDROID__
+#include <atomic>
+#include <thread>
+#endif
+
 #ifndef _WIN32
 #include <unistd.h>
 #else
 #include <windows.h>
+#include <wincred.h>
 #endif
 
 #include "../src/capi/secure_storage_c.h"
@@ -189,6 +195,93 @@ std::string UniqueTestScope(const char* suffix) {
          std::to_string(now) + "." + suffix;
 }
 
+#ifdef _WIN32
+void TestLegacyWindowsCredentials() {
+  const std::string scope = UniqueTestScope("legacy");
+  const std::string child = scope + ":child";
+  const std::string binary("a\0b", 3);
+
+  // Reproduce the pre-DPAPI writer, including its UserName scope marker.
+  auto seed = [](const std::string& name, const std::string& key, std::string value) {
+    std::wstring user(name.begin(), name.end());
+    std::wstring target = L"nativeapi:" + user + L":" + std::wstring(key.begin(), key.end());
+    CREDENTIALW cred{};
+    cred.Type = CRED_TYPE_GENERIC;
+    cred.Persist = CRED_PERSIST_LOCAL_MACHINE;
+    cred.TargetName = target.data();
+    cred.UserName = user.data();
+    cred.CredentialBlobSize = static_cast<DWORD>(value.size());
+    cred.CredentialBlob = value.empty() ? nullptr : reinterpret_cast<LPBYTE>(value.data());
+    return CredWriteW(&cred, 0) != FALSE;
+  };
+  if (!seed(scope, "binary", binary)) {
+    const auto error = GetLastError();
+    if (error == ERROR_NO_SUCH_LOGON_SESSION) {
+      std::cerr << "[SKIP] Credential Manager needs an interactive logon session\n";
+      return;
+    }
+    Check(false, "Seed legacy credential");
+    return;
+  }
+  Check(seed(scope, "empty", "") && seed(child, "key", "other"), "Seed legacy scopes");
+  SecureStorage store(scope);
+  Check(store.Contains("binary") && store.Read("binary").value == binary, "Read legacy bytes");
+  Check(store.Read("empty").status == SecureStorageStatus::Ok && store.Get("empty", "x").empty(),
+        "Legacy empty value is present");
+  Check(store.GetKeys() == std::vector<std::string>({"binary", "empty"}),
+        "Enumerate only this scope's legacy keys");
+  Check(!store.Contains("child:key") && !store.Remove("child:key"), "Reject ambiguous scope");
+  const auto target = L"nativeapi:" + std::wstring(scope.begin(), scope.end()) + L":binary";
+  PCREDENTIALW old = nullptr;
+  Check(!CredReadW(target.c_str(), CRED_TYPE_GENERIC, 0, &old) && GetLastError() == ERROR_NOT_FOUND,
+        "Opening the scope migrates and retires the old credential");
+  if (old)
+    CredFree(old);
+  Check(store.Set("binary", "current"), "Write current value after import");
+  Check(seed(scope, "binary", "stale") && SecureStorage(scope).Get("binary") == "current",
+        "DPAPI takes precedence when both stores have a value");
+  Check(store.GetAll() == std::map<std::string, std::string>{{"binary", "current"}, {"empty", ""}},
+        "Mixed enumeration gives one value per key");
+  Check(store.Remove("binary") && !store.Contains("binary"), "Remove cannot revive stale data");
+  Check(store.Set("new", "v") && store.Clear() && SecureStorage(scope).GetKeys().empty(),
+        "Cleared entries stay absent when reopening the scope");
+  SecureStorage nested(child);
+  Check(nested.Get("key") == "other", "Clear preserves nested scope");
+  Check(nested.Remove("key") && !SecureStorage(child).Contains("key"), "Remove imported entry");
+  std::cout << "Credential Manager migration checks completed\n";
+}
+#endif
+
+#ifdef __ANDROID__
+void TestConcurrentFirstWrites() {
+  const auto scope = UniqueTestScope("concurrent");
+  constexpr size_t count = 4;
+  std::array<bool, count> written{};
+  std::atomic<size_t> ready{0};
+  std::vector<std::thread> workers;
+  for (size_t i = 0; i < count; ++i) {
+    workers.emplace_back([&, i] {
+      SecureStorage store(scope);
+      ++ready;
+      while (ready.load() < count)
+        std::this_thread::yield();
+      written[i] = store.Set(std::to_string(i), "value" + std::to_string(i));
+    });
+  }
+  for (auto& worker : workers)
+    worker.join();
+
+  SecureStorage reopened(scope);
+  for (size_t i = 0; i < count; ++i) {
+    Check(written[i], "Concurrent first write succeeds");
+    auto result = reopened.Read(std::to_string(i));
+    Check(result.status == SecureStorageStatus::Ok && result.value == "value" + std::to_string(i),
+          "Concurrent first writes remain readable across instances");
+  }
+  Check(reopened.Clear(), "Clean up concurrent writes");
+}
+#endif
+
 void TestLiveSecureStorage() {
   Check(SecureStorage::IsSupported() == SecureStorage::IsAvailable(),
         "IsSupported() and IsAvailable() agree");
@@ -236,6 +329,12 @@ void TestLiveSecureStorage() {
     return;
   }
   Check(store_a.Clear() && store_b.Clear(), "Initial clear of fresh test scopes");
+
+#ifdef __ANDROID__
+  TestConcurrentFirstWrites();
+#elif defined(_WIN32)
+  TestLegacyWindowsCredentials();
+#endif
 
   // Default & explicit scope + accessibility round-trip.
   Check(SecureStorage().GetScope() == "default", "Default scope is 'default'");

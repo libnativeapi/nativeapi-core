@@ -1,4 +1,4 @@
-# Android Runtime Seam (V2)
+# Android Runtime Seam
 
 `core/src/platform/android/android_runtime.h` is a **private platform seam** (never added to `API_HEADERS` or the public C ABI). It decouples nativeapi from pure-C++ `ANativeActivity`, binds the main-thread `ALooper` during `Application.onCreate`, tracks the top-most live `Activity` via `jweak` without leaking across screen rotations, and routes `onActivityResult`, `onRequestPermissionsResult`, `onNewIntent`, `onConfigurationChanged`, and Activity lifecycle transitions into C++ modules.
 
@@ -69,6 +69,6 @@ Dynamic request codes stay strictly within positive 16-bit bounds (safe for `Act
 
 Every allocated callback is guaranteed to execute at most once and have its underlying `std::function` (and captures) destroyed immediately upon dispatch or cancellation.
 
-## Backward Compatibility (`ANativeActivity`)
+## NativeActivity integration
 
-Legacy pure-C++ `NativeActivity` hosts continue to call `nativeapi::android::Initialize(ANativeActivity*)` from `ANativeActivity_onCreate`, which delegates to `Initialize(JNIEnv*, jobject)`, attaches `activity->clazz`, and preserves callback chaining for `onWindowFocusChanged` and `onDestroy`.
+Pure-C++ `NativeActivity` hosts call `nativeapi::android::Initialize(ANativeActivity*)` from `ANativeActivity_onCreate`, which delegates to `Initialize(JNIEnv*, jobject)`, attaches `activity->clazz`, and preserves callback chaining for `onWindowFocusChanged` and `onDestroy`.

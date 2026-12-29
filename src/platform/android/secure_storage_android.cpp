@@ -5,6 +5,7 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -361,6 +362,38 @@ jobject LoadAndroidKeyStore(JNIEnv* env, SecureStorageStatus& out_status) {
   return frame.PopReturning(ks);
 }
 
+std::string GetNoBackupBaseDir(JNIEnv* env);
+
+// AndroidKeyStore replaces an existing key when generating the same alias.
+// Use one stable app-private lock across instances and processes, only on misses.
+class KeyCreationLock {
+ public:
+  KeyCreationLock() = default;
+  KeyCreationLock(const KeyCreationLock&) = delete;
+  KeyCreationLock& operator=(const KeyCreationLock&) = delete;
+  ~KeyCreationLock() {
+    if (fd_ >= 0)
+      close(fd_);
+  }
+
+  bool Acquire(JNIEnv* env) {
+    const auto dir = GetNoBackupBaseDir(env);
+    if (dir.empty())
+      return false;
+    fd_ = open((dir + "/nativeapi_secstore.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (fd_ < 0)
+      return false;
+    while (flock(fd_, LOCK_EX) != 0) {
+      if (errno != EINTR)
+        return false;
+    }
+    return true;
+  }
+
+ private:
+  int fd_ = -1;
+};
+
 jobject AcquireOrCreateSecretKey(JNIEnv* env,
                                  const std::string& alias,
                                  bool require_unlocked_device,
@@ -404,10 +437,24 @@ jobject AcquireOrCreateSecretKey(JNIEnv* env,
     return nullptr;
   }
 
-  const jboolean exists = env->CallBooleanMethod(ks, contains_mid, j_alias);
+  jboolean exists = env->CallBooleanMethod(ks, contains_mid, j_alias);
   if ((out_status = ConsumeExceptionStatus(env, "KeyStore.containsAlias")) !=
       SecureStorageStatus::Ok) {
     return nullptr;
+  }
+
+  KeyCreationLock creation_lock;
+  if (!exists && create_if_missing) {
+    if (!creation_lock.Acquire(env)) {
+      out_status = SecureStorageStatus::IoError;
+      return nullptr;
+    }
+    // Another caller may have completed generation while we waited.
+    exists = env->CallBooleanMethod(ks, contains_mid, j_alias);
+    if ((out_status = ConsumeExceptionStatus(env, "KeyStore.containsAlias")) !=
+        SecureStorageStatus::Ok) {
+      return nullptr;
+    }
   }
 
   if (exists == JNI_TRUE) {
@@ -908,8 +955,8 @@ class SecureStorage::Impl {
       : scope_(std::move(scope)),
         scope_hash_(HexSha256(scope_)),
         prefs_name_("nativeapi_secstore_" + scope_hash_),
-        alias_afu_("nativeapi.secstore.v1.afu." + scope_hash_),
-        alias_wu_("nativeapi.secstore.v1.wu." + scope_hash_) {}
+        alias_afu_("nativeapi.secstore.afu." + scope_hash_),
+        alias_wu_("nativeapi.secstore.wu." + scope_hash_) {}
 
   void SetAccessibility(SecureStorageAccessibility accessibility) {
     std::lock_guard<std::mutex> lock(mutex_);

@@ -173,6 +173,19 @@ int main() {
             prefs_a.GetOptional("unicode") == std::optional<std::string>(unicode_val),
         "Clearing scope B must not pollute or erase scope A");
 
+  // Delimiters in a scope and a key must not alias another scope's entries.
+  {
+    Preferences child(scope_b + ".child");
+    Check(child.Set("key", "inner"), "Write child scope");
+    Check(!prefs_b.Contains("child.key") && prefs_b.GetAll().empty(),
+          "Parent must not see a child scope's keys");
+    Check(prefs_b.Set("child.key", "outer"), "Write dotted key");
+    Check(child.Get("key") == "inner", "Dotted key must not overwrite child value");
+    Check(prefs_b.Clear() && child.Get("key") == "inner",
+          "Parent clear must preserve child value");
+    Check(child.Clear(), "Clean up child scope");
+  }
+
   // Remove semantics
   Check(!prefs_a.Remove("missing"), "Removing absent key must return false");
   Check(prefs_a.Remove("k"), "Removing existing empty-string key must return true");

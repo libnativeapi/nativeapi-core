@@ -1,4 +1,4 @@
-// Portable host-runnable unit tests for Android Runtime V2's requestCode
+// Portable host-runnable unit tests for Android Runtime's requestCode
 // routers, handler chains, and jweak-modeled Activity stack/lifecycle logic.
 
 #include "../src/platform/android/android_runtime_router.h"
@@ -406,6 +406,6 @@ int main() {
   TestRequestRouterConcurrencyAndReentrancy();
   TestActivityStackRotationAndZeroLeak();
   TestHandlerChainsAndReentrancy();
-  std::cout << "PASS " << g_checks << " Android runtime V2 router/lifecycle checks\n";
+  std::cout << "PASS " << g_checks << " Android runtime router/lifecycle checks\n";
   return 0;
 }

@@ -1,10 +1,10 @@
 #pragma once
 
-// Private Android runtime seam (V2). Not part of API_HEADERS or the public C ABI.
+// Private Android runtime seam. Not part of API_HEADERS or the public C ABI.
 //
 // Supports both standard Java/Kotlin hosts (ComponentActivity / Jetpack Compose /
 // FlutterActivity / SwiftMainActivity via Application.onCreate or NativeApiHost)
-// and legacy pure-C++ ANativeActivity hosts.
+// and pure-C++ ANativeActivity hosts.
 
 #include <jni.h>
 
@@ -25,7 +25,7 @@ namespace nativeapi::android {
 // before any Activity or first frame is created. Idempotent once initialized.
 bool Initialize(JNIEnv* env, jobject application_context);
 
-// Backward-compatible wrapper for pure-C++ ANativeActivity hosts. Call from
+// Initialize pure-C++ ANativeActivity hosts. Call from
 // ANativeActivity_onCreate on the activity/UI thread. Existing focus/destroy
 // callbacks are forwarded; install them first.
 bool Initialize(ANativeActivity* activity);
@@ -49,9 +49,6 @@ void DetachActivity(JNIEnv* env, jobject activity);
 // Returns the process-wide ApplicationContext GlobalRef (nullptr if uninitialized).
 // Caller does NOT delete this reference.
 jobject ApplicationContext();
-
-// Backward-compatible alias for ApplicationContext().
-jobject Context();
 
 // Returns a new local strong reference to the top-most live Activity, or nullptr
 // if none is attached or all tracked Activities have been GC'd. Caller must

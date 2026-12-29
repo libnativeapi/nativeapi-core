@@ -437,10 +437,6 @@ jobject ApplicationContext() {
   return IsInitialized() ? g_application_context : nullptr;
 }
 
-jobject Context() {
-  return ApplicationContext();
-}
-
 void AttachActivity(JNIEnv* env, jobject activity) {
   if (!env || !activity)
     return;

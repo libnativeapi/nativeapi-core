@@ -55,7 +55,8 @@ class Preferences::Impl {
       } else {
         is_app_group_ = false;
         user_defaults_ = Retain([NSUserDefaults standardUserDefaults]);
-        key_prefix_ = "nativeapi." + scope + ".";
+        // A dotted key in scope "a" must never address an entry in scope "a.b".
+        key_prefix_ = "nativeapi:" + std::to_string(scope.size()) + ":" + scope + ":";
         NSString* prefix = ToNSString(key_prefix_);
         if (prefix) {
           ns_prefix_ = Retain(prefix);

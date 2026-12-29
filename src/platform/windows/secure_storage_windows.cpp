@@ -3,6 +3,7 @@
 #include <dpapi.h>
 #include <knownfolders.h>
 #include <shlobj.h>
+#include <wincred.h>
 // clang-format on
 
 #include <algorithm>
@@ -90,7 +91,8 @@ bool EnsureDirectoryW(const std::wstring& path) {
   return res == ERROR_SUCCESS || res == ERROR_ALREADY_EXISTS || res == ERROR_FILE_EXISTS;
 }
 
-bool WriteFileAtomicallyW(const std::wstring& target_path, const BYTE* data, DWORD size) {
+bool WriteFileAtomicallyW(const std::wstring& target_path, const BYTE* data, DWORD size,
+                          bool overwrite) {
   static std::atomic<uint64_t> counter{0};
   const uint64_t seq = counter.fetch_add(1, std::memory_order_relaxed);
   const std::wstring tmp_path = target_path + L".tmp." + std::to_wstring(GetCurrentProcessId()) +
@@ -118,7 +120,7 @@ bool WriteFileAtomicallyW(const std::wstring& target_path, const BYTE* data, DWO
     }
   }
   if (!MoveFileExW(tmp_path.c_str(), target_path.c_str(),
-                   MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                   MOVEFILE_WRITE_THROUGH | (overwrite ? MOVEFILE_REPLACE_EXISTING : 0))) {
     DeleteFileW(tmp_path.c_str());
     return false;
   }
@@ -183,8 +185,11 @@ class SecureStorage::Impl {
  public:
   explicit Impl(std::string scope)
       : scope_(std::move(scope)),
-        entropy_("nativeapi.secstore.v2:" + scope_),
-        scope_hash_w_(StringToWString(HexSha256(scope_))) {}
+        entropy_("nativeapi.secstore:" + scope_),
+        scope_hash_w_(StringToWString(HexSha256(scope_))) {
+    if (IsValidScope(scope_))
+      import_status_ = ImportCredentials();
+  }
 
   ~Impl() = default;
 
@@ -250,7 +255,70 @@ class SecureStorage::Impl {
     return true;
   }
 
-  bool Set(const std::string& key, const std::string& value) {
+  // Import the former Credential Manager format on open. After a successful
+  // import every operation uses the same DPAPI file path, including Clear.
+  SecureStorageStatus ImportCredentials() {
+    const auto user = StringToWString(scope_);
+    const auto prefix = L"nativeapi:" + user + L":";
+    if (prefix.size() > CRED_MAX_GENERIC_TARGET_NAME_LENGTH)
+      return SecureStorageStatus::Ok;
+
+    // Serialize the enumeration through deletion across instances. Only the
+    // final character of a CredEnumerate filter can be a wildcard.
+    static std::mutex import_mutex;
+    std::lock_guard<std::mutex> lock(import_mutex);
+    const auto filter = prefix.substr(0, prefix.find(L'*')) + L"*";
+    DWORD count = 0;
+    PCREDENTIALW* raw = nullptr;
+    if (!CredEnumerateW(filter.c_str(), 0, &count, &raw)) {
+      const DWORD error = GetLastError();
+      if (error == ERROR_NOT_FOUND || error == ERROR_NO_SUCH_LOGON_SESSION)
+        return SecureStorageStatus::Ok;
+      return error == ERROR_ACCESS_DENIED ? SecureStorageStatus::AccessDenied
+                                          : SecureStorageStatus::IoError;
+    }
+    std::unique_ptr<PCREDENTIALW, decltype(&CredFree)> credentials(raw, CredFree);
+    for (DWORD i = 0; i < count; ++i) {
+      const auto& cred = *raw[i];
+      if (cred.Type != CRED_TYPE_GENERIC || !cred.TargetName)
+        continue;
+      const std::wstring target(cred.TargetName);
+      if (target.compare(0, prefix.size(), prefix) != 0)
+        continue;
+      // The old writer stored the scope in UserName when it fit. Distinguish
+      // scope "a:b" from a key starting with "b:" in scope "a".
+      const auto expected_user = user.size() <= CRED_MAX_USERNAME_LENGTH ? user : L"";
+      if (expected_user != (cred.UserName ? cred.UserName : L""))
+        continue;
+
+      const auto key = WStringToString(target.substr(prefix.size()));
+      if (prefix + StringToWString(key) != target)
+        return SecureStorageStatus::InvalidArgument;
+      // A previous import may have committed the file before exiting. Never
+      // overwrite a newer file, or delete the source if the file is unreadable.
+      auto current = Read(key);
+      if (current.status == SecureStorageStatus::NotFound) {
+        std::string value;
+        if (cred.CredentialBlobSize) {
+          if (!cred.CredentialBlob)
+            return SecureStorageStatus::IoError;
+          value.assign(reinterpret_cast<const char*>(cred.CredentialBlob), cred.CredentialBlobSize);
+        }
+        if (!Set(key, value, false))
+          return SecureStorageStatus::IoError;
+        const auto verified = Read(key);
+        if (verified.status != SecureStorageStatus::Ok || verified.value != value)
+          return SecureStorageStatus::IoError;
+      } else if (current.status != SecureStorageStatus::Ok) {
+        return current.status;
+      }
+      if (!CredDeleteW(cred.TargetName, CRED_TYPE_GENERIC, 0) && GetLastError() != ERROR_NOT_FOUND)
+        return SecureStorageStatus::IoError;
+    }
+    return SecureStorageStatus::Ok;
+  }
+
+  bool Set(const std::string& key, const std::string& value, bool overwrite = true) {
     if (!IsValidScope(scope_) || !IsValidKey(key) || !IsValidValueSize(value.size())) {
       return false;
     }
@@ -289,7 +357,7 @@ class SecureStorage::Impl {
     guard.ptr = out_blob.pbData;
     guard.size = out_blob.cbData;
 
-    if (!WriteFileAtomicallyW(file_path, out_blob.pbData, out_blob.cbData)) {
+    if (!WriteFileAtomicallyW(file_path, out_blob.pbData, out_blob.cbData, overwrite)) {
       NATIVEAPI_LOG_ERROR("SecureStorage", "Atomic DPAPI file write failed");
       return false;
     }
@@ -306,6 +374,8 @@ class SecureStorage::Impl {
     }
     std::vector<BYTE> ciphertext;
     const SecureStorageStatus read_status = ReadFileBytesW(file_path, ciphertext);
+    if (read_status == SecureStorageStatus::NotFound && import_status_ != SecureStorageStatus::Ok)
+      return {import_status_, {}};
     if (read_status != SecureStorageStatus::Ok) {
       return {read_status, {}};
     }
@@ -321,7 +391,7 @@ class SecureStorage::Impl {
   }
 
   bool Remove(const std::string& key) {
-    if (!IsValidScope(scope_) || !IsValidKey(key)) {
+    if (import_status_ != SecureStorageStatus::Ok || !IsValidScope(scope_) || !IsValidKey(key)) {
       return false;
     }
     const std::wstring file_path = KeyFilePathW(key);
@@ -339,7 +409,7 @@ class SecureStorage::Impl {
   }
 
   bool Clear() {
-    if (!IsValidScope(scope_)) {
+    if (import_status_ != SecureStorageStatus::Ok || !IsValidScope(scope_)) {
       return false;
     }
     const std::wstring dir = ScopeDirW();
@@ -440,6 +510,7 @@ class SecureStorage::Impl {
   std::string scope_;
   std::string entropy_;
   std::wstring scope_hash_w_;
+  SecureStorageStatus import_status_ = SecureStorageStatus::Ok;
   mutable std::mutex mutex_;
   SecureStorageAccessibility accessibility_ = SecureStorageAccessibility::AfterFirstUnlock;
 };
