@@ -67,9 +67,15 @@ set_tests_properties(screen_capture_test PROPERTIES TIMEOUT 40)
 target_link_libraries(url_opener_test PRIVATE nativeapi)
 add_test(NAME url_opener_test COMMAND url_opener_test)
 
-add_executable(app_info_version_test app_info_version_test.cpp)
-target_link_libraries(app_info_version_test PRIVATE nativeapi)
-add_test(NAME app_info_version_test COMMAND app_info_version_test)
+if(WIN32)
+  # AppInfo reads the running executable, so each version resource needs its own binary.
+  foreach(test app_info_version_test app_info_file_version_test)
+    add_executable(${test} app_info_version_test.cpp app_info_version.rc)
+    target_link_libraries(${test} PRIVATE nativeapi)
+    add_test(NAME ${test} COMMAND ${test})
+  endforeach()
+  target_compile_definitions(app_info_file_version_test PRIVATE FILE_VERSION_ONLY)
+endif()
 
 add_executable(protocol_handler_test protocol_handler_test.cpp)
 target_link_libraries(protocol_handler_test PRIVATE nativeapi)
