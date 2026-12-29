@@ -24,7 +24,8 @@ int main() {
               "No synthetic windows or displays should be reported");
   ok &= check(!View::IsSupported() && !FileDialog::IsSupported() && !SecureStorage::IsAvailable() &&
                   !LaunchAtLogin::IsSupported() && !NotificationManager::IsSupported() &&
-                  !AudioSession::IsSupported() && !TrayManager::GetInstance().IsSupported(),
+                  !AudioSession::IsSupported() && !MediaPicker::IsSupported() &&
+                  !MediaPicker::IsCameraSupported() && !TrayManager::GetInstance().IsSupported(),
               "Desktop services must report unavailable");
   ok &= check(!AudioSession::GetInstance().Configure(AudioSessionCategory::Playback, false) &&
                   AudioSession::GetInstance().GetCategory() == AudioSessionCategory::Ambient &&
