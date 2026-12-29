@@ -1,3 +1,7 @@
+add_executable(url_opener_test url_opener_test.cpp)
+target_link_libraries(url_opener_test PRIVATE nativeapi)
+add_test(NAME url_opener_test COMMAND url_opener_test)
+
 if(WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
   # Link every object, including the generated C ABI: building a static archive
   # alone cannot detect missing platform implementations.
@@ -39,7 +43,6 @@ add_executable(drop_target_test drop_target_test.cpp)
 target_link_libraries(drop_target_test PRIVATE nativeapi)
 add_test(NAME drop_target_test COMMAND drop_target_test)
 
-add_executable(url_opener_test url_opener_test.cpp)
 add_executable(file_manager_watch_test file_manager_watch_test.cpp)
 target_link_libraries(file_manager_watch_test PRIVATE nativeapi)
 add_test(NAME file_manager_watch_test COMMAND file_manager_watch_test)
@@ -67,8 +70,6 @@ add_executable(screen_capture_test screen_capture_test.cpp)
 target_link_libraries(screen_capture_test PRIVATE nativeapi)
 add_test(NAME screen_capture_test COMMAND screen_capture_test)
 set_tests_properties(screen_capture_test PROPERTIES TIMEOUT 40)
-target_link_libraries(url_opener_test PRIVATE nativeapi)
-add_test(NAME url_opener_test COMMAND url_opener_test)
 
 if(WIN32)
   # AppInfo reads the running executable, so each version resource needs its own binary.

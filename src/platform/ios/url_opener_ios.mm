@@ -9,6 +9,30 @@
 namespace nativeapi {
 namespace {
 
+NSURL* ParseIosUrl(const std::string& url) {
+  NSString* ns_url = [NSString stringWithUTF8String:url.c_str()];
+  if (!ns_url) {
+    return nil;
+  }
+
+  NSURL* target = [NSURL URLWithString:ns_url];
+  if (target) {
+    return target;
+  }
+
+  NSMutableCharacterSet* allowed =
+      [[NSCharacterSet URLFragmentAllowedCharacterSet] mutableCopy];
+  [allowed addCharactersInString:@"%#[]"];
+  NSString* encoded = [ns_url stringByAddingPercentEncodingWithAllowedCharacters:allowed];
+#if !__has_feature(objc_arc)
+  [allowed release];
+#endif
+  if (!encoded) {
+    return nil;
+  }
+  return [NSURL URLWithString:encoded];
+}
+
 UrlOpenResult LaunchUrlOnMainThread(const std::string& url) {
   @autoreleasepool {
     UIApplication* app = [UIApplication sharedApplication];
@@ -20,16 +44,7 @@ UrlOpenResult LaunchUrlOnMainThread(const std::string& url) {
       return result;
     }
 
-    NSString* ns_url = [NSString stringWithUTF8String:url.c_str()];
-    if (!ns_url) {
-      UrlOpenResult result;
-      result.success = false;
-      result.error_code = UrlOpenErrorCode::kInvocationFailed;
-      result.error_message = "Failed to build NSURL from UTF-8 input.";
-      return result;
-    }
-
-    NSURL* target = [NSURL URLWithString:ns_url];
+    NSURL* target = ParseIosUrl(url);
     if (!target) {
       UrlOpenResult result;
       result.success = false;
@@ -47,33 +62,15 @@ UrlOpenResult LaunchUrlOnMainThread(const std::string& url) {
     }
 
     if (@available(iOS 10.0, *)) {
-      __block BOOL open_result = NO;
-      dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
+      // UIKit delivers completion on the main queue. Waiting here would block
+      // that queue, even when Open was called from a worker via dispatch_sync.
       [app openURL:target
-          options:@{}
-completionHandler:^(BOOL success) {
-  open_result = success;
-  dispatch_semaphore_signal(semaphore);
-}];
-
-      const long wait_result =
-          dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
-      if (wait_result != 0) {
-        NATIVEAPI_LOG_WARN("UrlOpener", "Timed out waiting for UIApplication openURL completion");
-        UrlOpenResult result;
-        result.success = false;
-        result.error_code = UrlOpenErrorCode::kInvocationFailed;
-        result.error_message = "Timed out waiting for openURL completion.";
-        return result;
-      }
-      if (!open_result) {
-        NATIVEAPI_LOG_WARN("UrlOpener", "UIApplication openURL failed");
-        UrlOpenResult result;
-        result.success = false;
-        result.error_code = UrlOpenErrorCode::kInvocationFailed;
-        result.error_message = "UIApplication failed to open URL.";
-        return result;
-      }
+                    options:@{}
+          completionHandler:^(BOOL success) {
+            if (!success) {
+              NATIVEAPI_LOG_WARN("UrlOpener", "UIApplication openURL failed after submission");
+            }
+          }];
       UrlOpenResult result;
       result.success = true;
       result.error_code = UrlOpenErrorCode::kNone;
@@ -116,18 +113,20 @@ class IosUrlOpenerImpl final : public UrlOpener::Impl {
   bool IsSupported() const override { return true; }
 
   bool CanOpen(const std::string& url) const override {
-    @autoreleasepool {
-      NSString* ns_url = [NSString stringWithUTF8String:url.c_str()];
-      if (!ns_url) return false;
-
-      NSURL* target = [NSURL URLWithString:ns_url];
-      if (!target) return false;
-
-      UIApplication* app = [UIApplication sharedApplication];
-      if (!app) return false;
-
-      return [app canOpenURL:target];
+    auto probe = ^bool {
+      @autoreleasepool {
+        NSURL* target = ParseIosUrl(url);
+        return target && [[UIApplication sharedApplication] canOpenURL:target];
+      }
+    };
+    if ([NSThread isMainThread]) {
+      return probe();
     }
+    __block bool available = false;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+      available = probe();
+    });
+    return available;
   }
 
   UrlOpenResult Open(const std::string& url) const override {
