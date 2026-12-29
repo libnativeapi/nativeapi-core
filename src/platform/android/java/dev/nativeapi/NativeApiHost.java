@@ -7,6 +7,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -39,6 +43,8 @@ public final class NativeApiHost {
   private static final String PROXY_FRAGMENT_TAG = "dev.nativeapi.NativeApiHost.ProxyFragment";
   private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
   private static final AtomicBoolean CALLBACKS_REGISTERED = new AtomicBoolean(false);
+  private static final Object NETWORK_CALLBACK_LOCK = new Object();
+  private static ConnectivityManager.NetworkCallback sNetworkCallback = null;
 
   private NativeApiHost() {}
 
@@ -367,6 +373,92 @@ public final class NativeApiHost {
     }
   }
 
+  /**
+   * Registers a default {@link ConnectivityManager.NetworkCallback} that forwards
+   * network state changes to nativeapi's {@code NetworkMonitor}.
+   */
+  public static boolean registerDefaultNetworkCallback(Context context) {
+    if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+      return false;
+    }
+    synchronized (NETWORK_CALLBACK_LOCK) {
+      if (sNetworkCallback != null) {
+        return true;
+      }
+      final Object service = context.getSystemService(Context.CONNECTIVITY_SERVICE);
+      if (!(service instanceof ConnectivityManager)) {
+        return false;
+      }
+      final ConnectivityManager cm = (ConnectivityManager) service;
+      final ConnectivityManager.NetworkCallback callback =
+          new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(Network network) {
+              nativeOnNetworkChanged();
+            }
+
+            @Override
+            public void onLost(Network network) {
+              nativeOnNetworkChanged();
+            }
+
+            @Override
+            public void onCapabilitiesChanged(
+                Network network, NetworkCapabilities networkCapabilities) {
+              nativeOnNetworkChanged();
+            }
+
+            @Override
+            public void onBlockedStatusChanged(Network network, boolean blocked) {
+              nativeOnNetworkChanged();
+            }
+
+            @Override
+            public void onUnavailable() {
+              nativeOnNetworkChanged();
+            }
+          };
+      try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+          cm.registerDefaultNetworkCallback(callback);
+        } else {
+          cm.registerNetworkCallback(new NetworkRequest.Builder().build(), callback);
+        }
+        sNetworkCallback = callback;
+        return true;
+      } catch (SecurityException e) {
+        return false;
+      } catch (RuntimeException e) {
+        return false;
+      }
+    }
+  }
+
+  /**
+   * Unregisters the active {@link ConnectivityManager.NetworkCallback}, if any.
+   */
+  public static void unregisterDefaultNetworkCallback(Context context) {
+    final ConnectivityManager.NetworkCallback callback;
+    synchronized (NETWORK_CALLBACK_LOCK) {
+      callback = sNetworkCallback;
+      sNetworkCallback = null;
+    }
+    if (callback == null
+        || context == null
+        || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+      return;
+    }
+    final Object service = context.getSystemService(Context.CONNECTIVITY_SERVICE);
+    if (!(service instanceof ConnectivityManager)) {
+      return;
+    }
+    try {
+      ((ConnectivityManager) service).unregisterNetworkCallback(callback);
+    } catch (RuntimeException ignored) {
+      // Ignore already-unregistered callback errors during shutdown.
+    }
+  }
+
   private static native boolean nativeInitialize(Context applicationContext);
 
   private static native void nativeAttachActivity(Activity activity);
@@ -384,4 +476,6 @@ public final class NativeApiHost {
 
   private static native boolean nativeDispatchRequestPermissionsResult(
       int requestCode, String[] permissions, int[] grantResults);
+
+  private static native void nativeOnNetworkChanged();
 }

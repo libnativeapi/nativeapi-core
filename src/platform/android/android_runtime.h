@@ -58,6 +58,12 @@ jobject Context();
 // release the returned reference with env->DeleteLocalRef (or PopLocalFrame).
 jobject AcquireCurrentActivity(JNIEnv* env);
 
+// Returns a new local reference to dev.nativeapi.NativeApiHost if bundled by
+// the host application (safe to call from any JNI-attached thread), or nullptr
+// if the class is not present. Caller must release with DeleteLocalRef (or
+// PopLocalFrame).
+jclass AcquireHostClass(JNIEnv* env);
+
 // Main-thread ALooper task queue and foreground clipboard polling timer.
 bool Post(std::function<void()> work);
 bool RunSync(std::function<void()> work);
