@@ -414,7 +414,7 @@ bool HandleOpenUrl(NSURL* url, bool is_launch) {
     if (!utf8 || utf8[0] == '\0')
       return false;
 
-    nativeapi::detail::ProtocolHandlerDispatch::Deliver(std::string(utf8), is_launch);
+    nativeapi::detail::ProtocolHandlerDispatch::DeliverFromRuntime(std::string(utf8), is_launch);
     return true;
   }
 }

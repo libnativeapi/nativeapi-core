@@ -102,6 +102,7 @@ class AudioCapturer;
 class RunningApplication;
 class ClipboardScope;
 class Separator;
+class WebAuthSession;
 class PickedContact;
 class ContactPickSession;
 namespace capi { class EventDelivery; }
@@ -305,6 +306,10 @@ template <>
 struct IdTypeTag<Separator> {
   static constexpr uint32_t value = 44;
   using Base = View;
+};
+template <>
+struct IdTypeTag<WebAuthSession> {
+  static constexpr uint32_t value = 48;
 };
 template <>
 struct IdTypeTag<PickedContact> {

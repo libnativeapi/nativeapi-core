@@ -74,6 +74,11 @@ add_executable(protocol_handler_test protocol_handler_test.cpp)
 target_link_libraries(protocol_handler_test PRIVATE nativeapi)
 add_test(NAME protocol_handler_test COMMAND protocol_handler_test)
 
+add_executable(web_auth_session_test web_auth_session_test.cpp)
+target_link_libraries(web_auth_session_test PRIVATE nativeapi)
+add_test(NAME web_auth_session_test COMMAND web_auth_session_test)
+set_tests_properties(web_auth_session_test PROPERTIES TIMEOUT 20)
+
 add_executable(contact_picker_test contact_picker_test.cpp)
 target_link_libraries(contact_picker_test PRIVATE nativeapi)
 add_test(NAME contact_picker_test COMMAND contact_picker_test)
