@@ -1,6 +1,7 @@
 #pragma once
 #include <napi/native_api.h>
 #include <memory>
+#include "ohos_runtime.h"
 
 namespace nativeapi::ohos {
 // Forward the owning UIAbility's actual callbacks, on its initialized UI thread.

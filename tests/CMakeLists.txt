@@ -19,7 +19,7 @@ if(WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
   add_test(NAME wasi_clipboard_test COMMAND wasi_clipboard_test)
 
   # These tests exercise shared arithmetic without desktop APIs or threads.
-  foreach(test window_shape view_layout screen_layout positioning_strategy ohos_window_mask window_shadow_blur menu_backend_support)
+  foreach(test window_shape view_layout screen_layout positioning_strategy ohos_window_mask window_shadow_blur menu_backend_support secure_storage)
     add_executable(${test}_test ${test}_test.cpp)
     target_link_libraries(${test}_test PRIVATE nativeapi)
     add_test(NAME ${test}_test COMMAND ${test}_test)
@@ -47,6 +47,9 @@ set_tests_properties(file_manager_watch_test PROPERTIES TIMEOUT 20)
 add_executable(file_manager_read_utf8_test file_manager_read_utf8_test.cpp)
 target_link_libraries(file_manager_read_utf8_test PRIVATE nativeapi)
 add_test(NAME file_manager_read_utf8_test COMMAND file_manager_read_utf8_test)
+add_executable(file_manager_disk_space_test file_manager_disk_space_test.cpp)
+target_link_libraries(file_manager_disk_space_test PRIVATE nativeapi)
+add_test(NAME file_manager_disk_space_test COMMAND file_manager_disk_space_test)
 add_executable(file_manager_directories_test file_manager_directories_test.cpp)
 target_link_libraries(file_manager_directories_test PRIVATE nativeapi)
 add_test(NAME file_manager_directories_test COMMAND file_manager_directories_test)
@@ -70,6 +73,11 @@ add_test(NAME url_opener_test COMMAND url_opener_test)
 add_executable(protocol_handler_test protocol_handler_test.cpp)
 target_link_libraries(protocol_handler_test PRIVATE nativeapi)
 add_test(NAME protocol_handler_test COMMAND protocol_handler_test)
+
+add_executable(preferences_test preferences_test.cpp)
+target_link_libraries(preferences_test PRIVATE nativeapi)
+add_test(NAME preferences_test COMMAND preferences_test)
+set_tests_properties(preferences_test PROPERTIES TIMEOUT 20)
 
 add_executable(window_shape_test window_shape_test.cpp)
 target_link_libraries(window_shape_test PRIVATE nativeapi)
@@ -425,6 +433,15 @@ set_tests_properties(event_emitter_test PROPERTIES TIMEOUT 120)
 add_executable(id_allocator_test id_allocator_test.cpp)
 target_link_libraries(id_allocator_test PRIVATE nativeapi Threads::Threads)
 add_test(NAME id_allocator_test COMMAND id_allocator_test)
+
+# Portable state-machine tests for the OHOS & iOS private runtime seams.
+add_executable(ohos_runtime_test ohos_runtime_test.cpp)
+target_link_libraries(ohos_runtime_test PRIVATE nativeapi Threads::Threads)
+add_test(NAME ohos_runtime_test COMMAND ohos_runtime_test)
+
+add_executable(ios_runtime_test ios_runtime_test.cpp)
+target_link_libraries(ios_runtime_test PRIVATE nativeapi Threads::Threads)
+add_test(NAME ios_runtime_test COMMAND ios_runtime_test)
 
 add_executable(object_registry_test object_registry_test.cpp)
 target_link_libraries(object_registry_test PRIVATE nativeapi Threads::Threads)
@@ -808,7 +825,17 @@ if(ANDROID)
   add_library(clipboard_android_writer SHARED clipboard_android_test.cpp)
   target_compile_definitions(clipboard_android_writer PRIVATE NATIVEAPI_CLIPBOARD_WRITER=1)
   target_link_libraries(clipboard_android_writer PRIVATE nativeapi)
+  add_library(android_runtime_test SHARED android_runtime_test.cpp)
+  target_link_libraries(android_runtime_test PRIVATE nativeapi)
 endif()
+
+# Portable Android Runtime requestCode router, handler-chain, and weak
+# Activity stack lifecycle logic (runs on all desktop hosts without JNI/NDK).
+add_executable(android_runtime_router_test android_runtime_router_test.cpp)
+target_compile_features(android_runtime_router_test PRIVATE cxx_std_17)
+target_link_libraries(android_runtime_router_test PRIVATE Threads::Threads)
+add_test(NAME android_runtime_router_test COMMAND android_runtime_router_test)
+set_tests_properties(android_runtime_router_test PROPERTIES TIMEOUT 20)
 
 # Controlled platform seam: distinguish an enumeration error from an empty topology.
 add_executable(display_enumeration_failure_test
@@ -966,6 +993,11 @@ endif()
 add_executable(notification_manager_test notification_manager_test.cpp)
 target_link_libraries(notification_manager_test PRIVATE nativeapi)
 add_test(NAME notification_manager_test COMMAND notification_manager_test)
+
+add_executable(secure_storage_test secure_storage_test.cpp)
+target_link_libraries(secure_storage_test PRIVATE nativeapi)
+add_test(NAME secure_storage_test COMMAND secure_storage_test)
+set_tests_properties(secure_storage_test PROPERTIES TIMEOUT 20)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(application_system_events_linux_test application_system_events_linux_test.cpp)
   target_link_libraries(application_system_events_linux_test PRIVATE nativeapi)

@@ -358,6 +358,20 @@ bool HandleNotificationWant(napi_env env, napi_value want) {
   return true;
 }
 }  // namespace ohos
+namespace {
+void RegisterNotificationWantHandlerOnce() {
+  static std::once_flag once;
+  std::call_once(once, [] {
+    ohos::AddWantHandler([](napi_env env, napi_value want, bool /*is_launch*/) {
+      return ohos::HandleNotificationWant(env, want);
+    });
+  });
+}
+const bool kNotificationWantHandlerRegistered = [] {
+  RegisterNotificationWantHandlerOnce();
+  return true;
+}();
+}  // namespace
 class NotificationManager::Impl {
  public:
   std::shared_ptr<Registration> state = std::make_shared<Registration>();
@@ -371,7 +385,9 @@ class NotificationManager::Impl {
     return ok;
   }
 };
-NotificationManager::NotificationManager() : pimpl_(std::make_unique<Impl>()) {}
+NotificationManager::NotificationManager() : pimpl_(std::make_unique<Impl>()) {
+  RegisterNotificationWantHandlerOnce();
+}
 NotificationManager& NotificationManager::GetInstance() {
   static NotificationManager instance;
   return instance;
