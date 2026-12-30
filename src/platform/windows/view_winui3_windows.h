@@ -5,17 +5,37 @@
 // compiled only with NATIVEAPI_ENABLE_WINUI3 (view_windows.cpp carries inert
 // stand-ins otherwise). No WinRT type appears here.
 
+#include <atomic>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "../../image.h"
+#include "../../screen_capturer.h"
 #include "../../view_impl.h"
 
 namespace nativeapi {
 
 enum class ViewKind;
+
+/// Resolved WinUI 3 view geometry and owning HWND metadata for view capture.
+struct WinUI3ViewCaptureInfo {
+  void* owning_hwnd = nullptr;
+  Rectangle local_region = {0.0, 0.0, 0.0, 0.0};
+  Rectangle effective_content_rect = {0.0, 0.0, 0.0, 0.0};
+  Point element_origin_in_root = {0.0, 0.0};
+  Point element_center_in_root = {0.0, 0.0};
+  double scale_factor = 1.0;
+  double element_width = 0.0;
+  double element_height = 0.0;
+  double opacity = 1.0;
+  bool has_transform = false;
+  double scale_x = 1.0;
+  double scale_y = 1.0;
+  double rotation_degrees = 0.0;
+};
 
 /**
  * A view drawn by WinUI 3: its XAML element and, for a window's root view, the
@@ -75,6 +95,22 @@ class XamlView {
   static bool MeasureText(const std::string& text,
                           const TextMeasureOptions& options,
                           Size* out_size);
+
+  /// Returns true when `window` (an HWND) already hosts a live WinUI 3 root
+  /// XAML Island on this thread, without creating or mutating any view.
+  static bool HasRootForWindow(void* window);
+
+  /// Measures a native WinUI 3 Button, Checkbox, or Picker inside a private
+  /// hidden offscreen DesktopWindowXamlSource without mutating `window`,
+  /// existing controls, focus, or window visibility.
+  static bool MeasureControl(void* window,
+                             const ControlMeasureOptions& options,
+                             const std::vector<std::string>& items,
+                             ControlMeasureResult* out_result);
+
+  /// Releases the private offscreen DesktopWindowXamlSource and probe controls
+  /// retained by MeasureControl() on this thread.
+  static void ReleaseControlMeasureResources();
 
   /// A new XAML control of `kind` showing `text` (ignored for ImageView), as an
   /// IInspectable* carrying one reference for View(NativeControl) to take over.
@@ -143,6 +179,19 @@ class XamlView {
   TextRange GetSelection() const;
   bool IsComposing() const;
   void SetImage(const std::shared_ptr<Image>& image);
+
+  // Independent WinUI 3 view-capture seam (used by screen_capture_windows.cpp).
+  bool IsMountedForCapture() const;
+  ViewCaptureStatus ResolveCaptureInfo(const ViewCaptureOptions& options,
+                                       bool was_mounted,
+                                       WinUI3ViewCaptureInfo& out_info,
+                                       std::string& out_error) const;
+  void CaptureDirectSnapshot(
+      const ViewCaptureOptions& options,
+      bool was_mounted,
+      std::shared_ptr<std::atomic<bool>> cancel,
+      std::function<void(std::function<void()>)> set_cancel_hook,
+      std::function<void(ViewCaptureResult)> finish);
 
   struct State;
 

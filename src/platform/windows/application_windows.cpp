@@ -6,10 +6,12 @@
 #include <dwmapi.h>
 #include <wtsapi32.h>
 // clang-format on
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -182,10 +184,62 @@ class ApplicationMessages {
   int64_t input_started_ = 0;
 };
 
+namespace {
+
+std::mutex g_app_activation_mutex;
+Application* g_app_activation_target = nullptr;
+std::shared_ptr<std::atomic<bool>> g_app_activation_lifetime;
+bool g_app_last_active = false;
+bool g_app_has_active_state = false;
+
+
+}  // namespace
+
 class Application::Impl {
  public:
+  static void CALLBACK ApplicationActivationWinEventProc(HWINEVENTHOOK,
+                                                  DWORD event,
+                                                  HWND,
+                                                  LONG id_object,
+                                                  LONG id_child,
+                                                  DWORD,
+                                                  DWORD) {
+    if ((event != EVENT_SYSTEM_FOREGROUND && event != EVENT_OBJECT_DESTROY) ||
+        id_object != OBJID_WINDOW || id_child != CHILDID_SELF) {
+      return;
+    }
+    Application* app = nullptr;
+    std::shared_ptr<std::atomic<bool>> lifetime;
+    bool emit = false;
+    bool became_active = false;
+    {
+      std::lock_guard<std::mutex> lock(g_app_activation_mutex);
+      if (!g_app_activation_target || !g_app_activation_lifetime ||
+          !g_app_activation_lifetime->load()) {
+        return;
+      }
+      const bool now_active = g_app_activation_target->IsActive();
+      if (!g_app_has_active_state || now_active != g_app_last_active) {
+        g_app_last_active = now_active;
+        g_app_has_active_state = true;
+        app = g_app_activation_target;
+        lifetime = g_app_activation_lifetime;
+        became_active = now_active;
+        emit = true;
+      }
+    }
+    if (emit && app && lifetime && lifetime->load()) {
+      if (became_active) {
+        app->Emit<ApplicationActivatedEvent>();
+      } else {
+        app->Emit<ApplicationDeactivatedEvent>();
+      }
+    }
+  }
+
   Impl(Application* app) : app_(app), hinstance_(GetModuleHandle(nullptr)) {}
   ~Impl() {
+    StopEventMonitoring();
     if (big_icon_) {
       DestroyIcon(big_icon_);
     }
@@ -479,9 +533,10 @@ class Application::Impl {
   }
 
   void StartEventMonitoring() {
-    if (theme_hwnd_) {
+    if (monitoring_started_) {
       return;
     }
+    monitoring_started_ = true;
     last_system_brightness_ = GetSystemBrightness();
     const wchar_t* kClassName = L"NativeApiApplicationThemeWindow";
     WNDCLASSEXW wc = {};
@@ -497,13 +552,58 @@ class Application::Impl {
     if (!theme_hwnd_) {
       NATIVEAPI_LOG_WARN("Application",
                          "CreateWindowExW for theme monitor failed, error=" << GetLastError());
-      return;
+    } else {
+      detail::MarkInternalWindow(theme_hwnd_);
+      RegisterSessionNotifications();
     }
-    detail::MarkInternalWindow(theme_hwnd_);
-    RegisterSessionNotifications();
+
+    auto lifetime = std::make_shared<std::atomic<bool>>(true);
+    {
+      std::lock_guard<std::mutex> lock(g_app_activation_mutex);
+      activation_lifetime_ = lifetime;
+      g_app_activation_target = app_;
+      g_app_activation_lifetime = lifetime;
+      g_app_last_active = app_->IsActive();
+      g_app_has_active_state = true;
+    }
+    // System-wide foreground hook detects transitions both into and out of this
+    // process; process-scoped destroy hook catches the case where the last
+    // foreground window of this process is destroyed without a foreground swap.
+    foreground_hook_ =
+        SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
+                        ApplicationActivationWinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+    destroy_hook_ =
+        SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_DESTROY, nullptr,
+                        ApplicationActivationWinEventProc, GetCurrentProcessId(), 0,
+                        WINEVENT_OUTOFCONTEXT);
   }
 
   void StopEventMonitoring() {
+    if (!monitoring_started_) {
+      return;
+    }
+    monitoring_started_ = false;
+    {
+      std::lock_guard<std::mutex> lock(g_app_activation_mutex);
+      if (activation_lifetime_) {
+        activation_lifetime_->store(false);
+        activation_lifetime_.reset();
+      }
+      if (g_app_activation_target == app_) {
+        g_app_activation_target = nullptr;
+        g_app_activation_lifetime.reset();
+        g_app_last_active = false;
+        g_app_has_active_state = false;
+      }
+    }
+    if (foreground_hook_) {
+      UnhookWinEvent(foreground_hook_);
+      foreground_hook_ = nullptr;
+    }
+    if (destroy_hook_) {
+      UnhookWinEvent(destroy_hook_);
+      destroy_hook_ = nullptr;
+    }
     UnregisterSessionNotifications();
     if (theme_hwnd_) {
       DestroyWindow(theme_hwnd_);
@@ -658,9 +758,13 @@ class Application::Impl {
   Application* app_;
   HINSTANCE hinstance_;
   detail::SingleInstanceWindows single_instance_;
+  bool monitoring_started_ = false;
   HWND theme_hwnd_ = nullptr;
   HMODULE wtsapi32_ = nullptr;
   bool wts_registered_ = false;
+  HWINEVENTHOOK foreground_hook_ = nullptr;
+  HWINEVENTHOOK destroy_hook_ = nullptr;
+  std::shared_ptr<std::atomic<bool>> activation_lifetime_;
   Brightness last_system_brightness_ = Brightness::System;
   // SetIcon()'s icons, held by the windows they were set on.
   HICON big_icon_ = nullptr;

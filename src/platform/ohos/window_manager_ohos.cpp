@@ -32,6 +32,14 @@ std::shared_ptr<Window> WindowManager::GetCurrent() {
       return Get(state->id);
   return nullptr;
 }
+std::shared_ptr<Window> WindowManager::GetFocused() const {
+  for (const auto& state : ohos::WindowStates()) {
+    auto window = WindowRegistry::GetInstance().Get(state->id);
+    if (window && window->GetNativeObject() && window->IsFocused())
+      return window;
+  }
+  return nullptr;
+}
 std::shared_ptr<Window> WindowManager::GetWindowAtPoint(Point point, WindowId excluded_window_id) try {
   if (!std::isfinite(point.x) || !std::isfinite(point.y)) return nullptr;
   // The host registers only this application's windows. Never claim to hit-test other apps.

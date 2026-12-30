@@ -25,6 +25,7 @@
 
 // Key for associated objects (used by both window_macos.mm and window_manager_macos.mm)
 const void* kWindowIdKey = &kWindowIdKey;
+bool NativeApiWindowIsClosed(NSWindow* window);
 
 // Window::SetFocusable() and Window::SetNonActivating() state lives on the NSWindow itself
 // (associated objects) rather than in Window::Impl: the registry may hand out a fresh
@@ -1163,7 +1164,26 @@ void Window::Blur() {
 }
 
 bool Window::IsFocused() const {
-  return [pimpl_->ns_window_ isKeyWindow];
+  return pimpl_->ns_window_ && !pimpl_->closed_ &&
+         !NativeApiWindowIsClosed(pimpl_->ns_window_) && [pimpl_->ns_window_ isKeyWindow];
+}
+
+bool Window::IsKeyWindow() const {
+  return pimpl_->ns_window_ && !pimpl_->closed_ &&
+         !NativeApiWindowIsClosed(pimpl_->ns_window_) && [pimpl_->ns_window_ isKeyWindow];
+}
+
+bool Window::IsKeyWindowSupported() {
+  return true;
+}
+
+bool Window::IsMainWindow() const {
+  return pimpl_->ns_window_ && !pimpl_->closed_ &&
+         !NativeApiWindowIsClosed(pimpl_->ns_window_) && [pimpl_->ns_window_ isMainWindow];
+}
+
+bool Window::IsMainWindowSupported() {
+  return true;
 }
 
 uint32_t Window::GetCurrentModifiers() const {
