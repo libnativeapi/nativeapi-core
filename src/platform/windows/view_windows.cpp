@@ -24,6 +24,7 @@
 #include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
 #include "../../window.h"
+#include "gdi_text_layout_windows.h"
 #include "view_internal_windows.h"
 #include "view_update_scheduler_windows.h"
 #include "window_message_dispatcher.h"
@@ -1636,6 +1637,215 @@ void View::Impl::Platform::RemoveInputSubclass() {
 
 namespace {
 
+struct GdiPaintedRun {
+  HFONT hfont = nullptr;
+  COLORREF fg = 0;
+  int extra_px = 0;
+  int ascent_px = 0;
+};
+
+void BuildGdiLabelRuns(HWND hwnd,
+                       HDC hdc,
+                       const ViewInternal::Impl* impl,
+                       COLORREF bg,
+                       COLORREF default_fg,
+                       double scale,
+                       std::vector<GdiTextRunSpec>* out_specs,
+                       std::vector<GdiPaintedRun>* out_painted) {
+  auto* platform = impl->platform.get();
+  auto populate_metrics = [&](HFONT hfont, GdiTextRunSpec& spec) {
+    if (hfont) {
+      SelectObject(hdc, hfont);
+    }
+    TEXTMETRICW tm = {};
+    if (GetTextMetricsW(hdc, &tm)) {
+      spec.ascent_px = tm.tmAscent;
+      spec.descent_px = tm.tmDescent;
+      spec.line_height_px = (std::max)(1, static_cast<int>(tm.tmHeight + tm.tmExternalLeading));
+    } else {
+      spec.ascent_px = (std::max)(1, GdiLengthToPixels(11.0, scale));
+      spec.descent_px = (std::max)(1, GdiLengthToPixels(3.0, scale));
+      spec.line_height_px = (std::max)(1, GdiLengthToPixels(14.0, scale));
+    }
+  };
+
+  if (!impl->text_runs.empty()) {
+    auto& gdi_cache = ThreadGdiCache();
+    out_specs->reserve(impl->text_runs.size());
+    out_painted->reserve(impl->text_runs.size());
+    for (const auto& tr : impl->text_runs) {
+      GdiTextRunSpec spec;
+      spec.text = StringToWString(tr.text);
+      const std::optional<std::string> fam =
+          !tr.font_family.empty() ? std::optional<std::string>(tr.font_family) : impl->font_family;
+      const double sz = tr.font_size > 0.0 ? tr.font_size : impl->font_size;
+      const int wt = tr.font_weight > 0 ? tr.font_weight : impl->font_weight;
+      const LOGFONTW lf =
+          BuildWindowsLogFont(fam, sz, wt, tr.italic, scale, tr.underline, tr.strikethrough);
+      HFONT hfont = gdi_cache.GetOrCreateFont(lf);
+      if (!hfont) {
+        hfont = platform->font;
+      }
+      const double eff_tracking = tr.tracking != 0.0 ? tr.tracking : impl->tracking;
+      spec.extra_px = GdiSignedDeltaToPixels(eff_tracking, scale);
+      populate_metrics(hfont, spec);
+
+      GdiPaintedRun pr;
+      pr.hfont = hfont;
+      pr.fg = tr.has_foreground ? BlendColorOver(tr.foreground, bg) : default_fg;
+      pr.extra_px = spec.extra_px;
+      pr.ascent_px = spec.ascent_px;
+
+      out_specs->push_back(std::move(spec));
+      out_painted->push_back(pr);
+    }
+  } else {
+    GdiTextRunSpec spec;
+    spec.text = WindowTextWide(hwnd);
+    spec.extra_px = GdiSignedDeltaToPixels(impl->tracking, scale);
+    populate_metrics(platform->font, spec);
+
+    GdiPaintedRun pr;
+    pr.hfont = platform->font;
+    pr.fg = default_fg;
+    pr.extra_px = spec.extra_px;
+    pr.ascent_px = spec.ascent_px;
+
+    out_specs->push_back(std::move(spec));
+    out_painted->push_back(pr);
+  }
+}
+
+void PaintCustomLabel(HWND hwnd, HDC hdc, const RECT& rc, ViewInternal::Impl* impl) {
+  const int avail_w = rc.right - rc.left;
+  const int avail_h = rc.bottom - rc.top;
+  if (!hdc || avail_w <= 0 || avail_h <= 0) {
+    return;
+  }
+
+  const COLORREF parent_bg = EffectiveBackgroundBehind(hwnd);
+  const COLORREF bg =
+      impl->background_color.a != 0 ? BlendColorOver(impl->background_color, parent_bg) : parent_bg;
+  if (impl->background_color.a != 0) {
+    HBRUSH brush = CreateSolidBrush(bg);
+    if (brush) {
+      FillRect(hdc, &rc, brush);
+      DeleteObject(brush);
+    }
+  }
+  const COLORREF default_fg =
+      impl->text_color.a != 0
+          ? BlendColorOver(impl->text_color, bg)
+          : GetSysColor(IsWindowEnabled(hwnd) ? COLOR_WINDOWTEXT : COLOR_GRAYTEXT);
+  const double scale = ScaleFor(hwnd);
+  const int prev_bk = SetBkMode(hdc, TRANSPARENT);
+  const COLORREF prev_fg = SetTextColor(hdc, default_fg);
+  const int prev_extra = GetTextCharacterExtra(hdc);
+  HGDIOBJ initial_font = GetCurrentObject(hdc, OBJ_FONT);
+
+  std::vector<GdiTextRunSpec> specs;
+  std::vector<GdiPaintedRun> painted_runs;
+  BuildGdiLabelRuns(hwnd, hdc, impl, bg, default_fg, scale, &specs, &painted_runs);
+
+  auto measure_piece = [&](size_t run_idx, const std::wstring& s) -> int {
+    if (s.empty()) {
+      return 0;
+    }
+    const auto& r = painted_runs[run_idx];
+    if (r.hfont) {
+      SelectObject(hdc, r.hfont);
+    }
+    SetTextCharacterExtra(hdc, r.extra_px);
+    SIZE sz = {0, 0};
+    GetTextExtentPoint32W(hdc, s.c_str(), static_cast<int>(s.size()), &sz);
+    return static_cast<int>(sz.cx);
+  };
+
+  GdiTextLayoutOptions layout_opts;
+  layout_opts.max_width_px = avail_w;
+  layout_opts.line_limit = impl->line_limit;
+  layout_opts.line_spacing_px = GdiSignedDeltaToPixels(impl->line_spacing, scale);
+  layout_opts.append_ellipsis = true;
+
+  const GdiTextLayoutResult layout = LayoutGdiText(specs, layout_opts, measure_piece);
+  for (const auto& line : layout.lines) {
+    int x = rc.left;
+    if (impl->text_alignment == TextAlignment::Center) {
+      x = rc.left + (std::max)(0, (avail_w - line.visual_width_px) / 2);
+    } else if (impl->text_alignment == TextAlignment::End) {
+      x = rc.right - line.visual_width_px;
+    }
+    for (const auto& sp : line.spans) {
+      if (sp.text.empty()) {
+        continue;
+      }
+      const auto& r = painted_runs[sp.run_idx];
+      if (r.hfont) {
+        SelectObject(hdc, r.hfont);
+      }
+      SetTextColor(hdc, r.fg);
+      SetTextCharacterExtra(hdc, r.extra_px);
+      const int draw_y = rc.top + line.y_px + (line.max_ascent_px - r.ascent_px);
+      ExtTextOutW(hdc, x, draw_y, ETO_CLIPPED, &rc, sp.text.c_str(),
+                  static_cast<UINT>(sp.text.size()), nullptr);
+      x += sp.width_px;
+    }
+  }
+
+  if (initial_font) {
+    SelectObject(hdc, initial_font);
+  }
+  SetTextCharacterExtra(hdc, prev_extra);
+  SetTextColor(hdc, prev_fg);
+  SetBkMode(hdc, prev_bk);
+}
+
+Size MeasureCustomLabelIntrinsic(HWND hwnd, const ViewInternal::Impl* impl, double scale) {
+  auto& gdi_cache = ThreadGdiCache();
+  HDC hdc = gdi_cache.GetMemoryDc();
+  if (!hdc) {
+    return Size{0.0, 0.0};
+  }
+  const int prev_extra = GetTextCharacterExtra(hdc);
+  HGDIOBJ initial_font = GetCurrentObject(hdc, OBJ_FONT);
+
+  std::vector<GdiTextRunSpec> specs;
+  std::vector<GdiPaintedRun> painted_runs;
+  BuildGdiLabelRuns(hwnd, hdc, impl, 0, 0, scale, &specs, &painted_runs);
+
+  auto measure_piece = [&](size_t run_idx, const std::wstring& s) -> int {
+    if (s.empty()) {
+      return 0;
+    }
+    const auto& r = painted_runs[run_idx];
+    if (r.hfont) {
+      SelectObject(hdc, r.hfont);
+    }
+    SetTextCharacterExtra(hdc, r.extra_px);
+    SIZE sz = {0, 0};
+    GetTextExtentPoint32W(hdc, s.c_str(), static_cast<int>(s.size()), &sz);
+    return static_cast<int>(sz.cx);
+  };
+
+  GdiTextLayoutOptions layout_opts;
+  layout_opts.max_width_px = 0;
+  layout_opts.line_limit = impl->line_limit;
+  layout_opts.line_spacing_px = GdiSignedDeltaToPixels(impl->line_spacing, scale);
+  layout_opts.append_ellipsis = false;
+
+  const GdiTextLayoutResult layout = LayoutGdiText(specs, layout_opts, measure_piece);
+  if (initial_font) {
+    SelectObject(hdc, initial_font);
+  }
+  SetTextCharacterExtra(hdc, prev_extra);
+
+  if (layout.lines.empty()) {
+    const int empty_h = !specs.empty() ? specs.front().line_height_px : 0;
+    return Size{0.0, empty_h > 0 ? GdiPixelsToLogicalCeil(empty_h, scale) + 1.0 : 0.0};
+  }
+  return GdiPixelsToLogicalSize(layout.width_px, layout.height_px, 0.0, scale);
+}
+
 LRESULT CALLBACK LabelPaintSubclassProc(HWND hwnd,
                                         UINT msg,
                                         WPARAM wparam,
@@ -1646,7 +1856,6 @@ LRESULT CALLBACK LabelPaintSubclassProc(HWND hwnd,
   if (!impl || !impl->platform || impl->platform->kind != ViewKind::Label) {
     return DefSubclassProc(hwnd, msg, wparam, lparam);
   }
-  auto* platform = impl->platform.get();
   const bool needs_custom = !impl->text_runs.empty() || impl->tracking != 0.0 ||
                             impl->line_spacing != 0.0 || impl->line_limit > 0;
   if (!needs_custom) {
@@ -1669,6 +1878,13 @@ LRESULT CALLBACK LabelPaintSubclassProc(HWND hwnd,
     return 1;
   }
 
+  if (msg == WM_PRINTCLIENT) {
+    RECT rc = {};
+    GetClientRect(hwnd, &rc);
+    PaintCustomLabel(hwnd, reinterpret_cast<HDC>(wparam), rc, impl);
+    return 0;
+  }
+
   if (msg != WM_PAINT) {
     return DefSubclassProc(hwnd, msg, wparam, lparam);
   }
@@ -1677,314 +1893,7 @@ LRESULT CALLBACK LabelPaintSubclassProc(HWND hwnd,
   HDC hdc = BeginPaint(hwnd, &ps);
   RECT rc = {};
   GetClientRect(hwnd, &rc);
-  const int avail_w = rc.right - rc.left;
-  const int avail_h = rc.bottom - rc.top;
-  if (!hdc || avail_w <= 0 || avail_h <= 0) {
-    EndPaint(hwnd, &ps);
-    return 0;
-  }
-
-  const COLORREF parent_bg = EffectiveBackgroundBehind(hwnd);
-  const COLORREF bg =
-      impl->background_color.a != 0 ? BlendColorOver(impl->background_color, parent_bg) : parent_bg;
-  if (impl->background_color.a != 0) {
-    HBRUSH brush = CreateSolidBrush(bg);
-    if (brush) {
-      FillRect(hdc, &rc, brush);
-      DeleteObject(brush);
-    }
-  }
-  const COLORREF default_fg =
-      impl->text_color.a != 0
-          ? BlendColorOver(impl->text_color, bg)
-          : GetSysColor(IsWindowEnabled(hwnd) ? COLOR_WINDOWTEXT : COLOR_GRAYTEXT);
-  const double scale = ScaleFor(hwnd);
-  const int prev_bk = SetBkMode(hdc, TRANSPARENT);
-  const COLORREF prev_fg = SetTextColor(hdc, default_fg);
-  const int prev_extra = GetTextCharacterExtra(hdc);
-
-  // Fast path: plain single-line label with tail ellipsis (and optional tracking).
-  if (impl->text_runs.empty() && impl->line_spacing == 0.0 && impl->line_limit == 1) {
-    const std::wstring wide = WindowTextWide(hwnd);
-    HGDIOBJ prev_font = platform->font ? SelectObject(hdc, platform->font) : nullptr;
-    const int extra_px = impl->tracking != 0.0 ? ToPixels(impl->tracking, scale) : 0;
-    if (extra_px != 0) {
-      SetTextCharacterExtra(hdc, extra_px);
-    }
-    UINT flags = DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX | DT_EXPANDTABS;
-    if (impl->text_alignment == TextAlignment::Center) {
-      flags |= DT_CENTER;
-    } else if (impl->text_alignment == TextAlignment::End) {
-      flags |= DT_RIGHT;
-    } else {
-      flags |= DT_LEFT;
-    }
-    DrawTextW(hdc, wide.c_str(), static_cast<int>(wide.size()), &rc, flags);
-    SetTextCharacterExtra(hdc, prev_extra);
-    if (prev_font) {
-      SelectObject(hdc, prev_font);
-    }
-    SetTextColor(hdc, prev_fg);
-    SetBkMode(hdc, prev_bk);
-    EndPaint(hwnd, &ps);
-    return 0;
-  }
-
-  struct StyledRun {
-    std::wstring text;
-    HFONT hfont = nullptr;
-    bool owns_font = false;
-    COLORREF fg = 0;
-    int extra_px = 0;
-    int ascent = 0;
-    int height = 1;
-  };
-  std::vector<StyledRun> runs;
-  HGDIOBJ initial_font = GetCurrentObject(hdc, OBJ_FONT);
-
-  auto populate_metrics = [&](StyledRun& r) {
-    if (r.hfont) {
-      SelectObject(hdc, r.hfont);
-    }
-    TEXTMETRICW tm = {};
-    if (GetTextMetricsW(hdc, &tm)) {
-      r.ascent = tm.tmAscent;
-      r.height = (std::max)(1, static_cast<int>(tm.tmHeight + tm.tmExternalLeading));
-    } else {
-      r.ascent = (std::max)(1, ToPixels(11.0, scale));
-      r.height = (std::max)(1, ToPixels(14.0, scale));
-    }
-  };
-
-  if (!impl->text_runs.empty()) {
-    auto& gdi_cache = ThreadGdiCache();
-    runs.reserve(impl->text_runs.size());
-    for (const auto& tr : impl->text_runs) {
-      StyledRun sr;
-      sr.text = StringToWString(tr.text);
-      const std::optional<std::string> fam =
-          !tr.font_family.empty() ? std::optional<std::string>(tr.font_family) : impl->font_family;
-      const double sz = tr.font_size > 0.0 ? tr.font_size : impl->font_size;
-      const int wt = tr.font_weight > 0 ? tr.font_weight : impl->font_weight;
-      const LOGFONTW lf =
-          BuildWindowsLogFont(fam, sz, wt, tr.italic, scale, tr.underline, tr.strikethrough);
-      sr.hfont = gdi_cache.GetOrCreateFont(lf);
-      sr.owns_font = false;
-      if (!sr.hfont) {
-        sr.hfont = platform->font;
-      }
-      sr.fg = tr.has_foreground ? BlendColorOver(tr.foreground, bg) : default_fg;
-      const double eff_tracking = tr.tracking != 0.0 ? tr.tracking : impl->tracking;
-      sr.extra_px = eff_tracking != 0.0 ? ToPixels(eff_tracking, scale) : 0;
-      populate_metrics(sr);
-      runs.push_back(std::move(sr));
-    }
-  } else {
-    StyledRun sr;
-    sr.text = WindowTextWide(hwnd);
-    sr.hfont = platform->font;
-    sr.owns_font = false;
-    sr.fg = default_fg;
-    sr.extra_px = impl->tracking != 0.0 ? ToPixels(impl->tracking, scale) : 0;
-    populate_metrics(sr);
-    runs.push_back(std::move(sr));
-  }
-
-  auto measure_piece = [&](size_t run_idx, const std::wstring& s) -> int {
-    if (s.empty()) {
-      return 0;
-    }
-    const auto& r = runs[run_idx];
-    if (r.hfont) {
-      SelectObject(hdc, r.hfont);
-    }
-    SetTextCharacterExtra(hdc, r.extra_px);
-    SIZE sz = {0, 0};
-    GetTextExtentPoint32W(hdc, s.c_str(), static_cast<int>(s.size()), &sz);
-    return static_cast<int>(sz.cx);
-  };
-
-  struct Token {
-    size_t run_idx = 0;
-    std::wstring text;
-    bool is_newline = false;
-    bool is_space = false;
-  };
-  std::vector<Token> tokens;
-  for (size_t ri = 0; ri < runs.size(); ++ri) {
-    const std::wstring& txt = runs[ri].text;
-    size_t i = 0;
-    while (i < txt.size()) {
-      if (txt[i] == L'\r') {
-        ++i;
-        continue;
-      }
-      if (txt[i] == L'\n') {
-        tokens.push_back({ri, L"", true, false});
-        ++i;
-        continue;
-      }
-      const bool sp = (txt[i] == L' ' || txt[i] == L'\t');
-      size_t j = i + 1;
-      while (j < txt.size() && txt[j] != L'\r' && txt[j] != L'\n' &&
-             ((txt[j] == L' ' || txt[j] == L'\t') == sp)) {
-        ++j;
-      }
-      tokens.push_back({ri, txt.substr(i, j - i), false, sp});
-      i = j;
-    }
-  }
-
-  struct LineSpan {
-    size_t run_idx = 0;
-    std::wstring text;
-    int width = 0;
-  };
-  struct WrappedLine {
-    std::vector<LineSpan> spans;
-    int total_width = 0;
-    int max_ascent = 0;
-    int max_height = 0;
-  };
-  std::vector<WrappedLine> lines;
-  lines.emplace_back();
-
-  auto ensure_line_metrics = [&](WrappedLine& line, size_t run_idx) {
-    line.max_ascent = (std::max)(line.max_ascent, runs[run_idx].ascent);
-    line.max_height = (std::max)(line.max_height, runs[run_idx].height);
-  };
-
-  for (const auto& tok : tokens) {
-    if (tok.is_newline) {
-      ensure_line_metrics(lines.back(), tok.run_idx);
-      lines.emplace_back();
-      continue;
-    }
-    const int tok_w = measure_piece(tok.run_idx, tok.text);
-    WrappedLine& cur = lines.back();
-    if (!cur.spans.empty() && !tok.is_space && cur.total_width + tok_w > avail_w) {
-      lines.emplace_back();
-    }
-    WrappedLine& dst = lines.back();
-    if (dst.spans.empty() && tok.is_space) {
-      // Preserve explicit leading spaces on the first line only; drop after wrap.
-      if (lines.size() > 1) {
-        continue;
-      }
-    }
-    dst.spans.push_back({tok.run_idx, tok.text, tok_w});
-    dst.total_width += tok_w;
-    ensure_line_metrics(dst, tok.run_idx);
-  }
-
-  bool truncated = false;
-  if (impl->line_limit > 0 && lines.size() > static_cast<size_t>(impl->line_limit)) {
-    lines.resize(static_cast<size_t>(impl->line_limit));
-    truncated = true;
-  }
-  if (!lines.empty() && (truncated || (impl->line_limit > 0 && lines.back().total_width > avail_w))) {
-    WrappedLine& last = lines.back();
-    const size_t ell_run = last.spans.empty() ? 0 : last.spans.back().run_idx;
-    if (ell_run < runs.size()) {
-      const std::wstring ell = L"\u2026";
-      const int ell_w = measure_piece(ell_run, ell);
-      const int budget = (std::max)(0, avail_w - ell_w);
-      // Drop whole spans that exceed the available width before binary searching the boundary span.
-      while (!last.spans.empty() && last.total_width > budget) {
-        auto& sp = last.spans.back();
-        const int prefix_w = last.total_width - sp.width;
-        if (sp.text.empty() || prefix_w >= budget) {
-          last.total_width = prefix_w;
-          last.spans.pop_back();
-          continue;
-        }
-        // Binary search longest prefix of sp.text that fits in (budget - prefix_w).
-        const int span_budget = budget - prefix_w;
-        size_t lo = 0;
-        size_t hi = sp.text.size();
-        int best_w = 0;
-        while (lo < hi) {
-          const size_t mid = lo + (hi - lo + 1) / 2;
-          const int w = measure_piece(sp.run_idx, sp.text.substr(0, mid));
-          if (w <= span_budget) {
-            lo = mid;
-            best_w = w;
-          } else {
-            hi = mid - 1;
-          }
-        }
-        // Avoid splitting a UTF-16 surrogate pair.
-        if (lo > 0 && lo < sp.text.size() && sp.text[lo - 1] >= 0xD800 &&
-            sp.text[lo - 1] <= 0xDBFF) {
-          --lo;
-          best_w = lo > 0 ? measure_piece(sp.run_idx, sp.text.substr(0, lo)) : 0;
-        }
-        if (lo == 0) {
-          last.total_width = prefix_w;
-          last.spans.pop_back();
-        } else {
-          sp.text.resize(lo);
-          sp.width = best_w;
-          last.total_width = prefix_w + best_w;
-        }
-        break;
-      }
-      // Trim trailing whitespace before the ellipsis in one measurement per affected span.
-      while (!last.spans.empty() && !last.spans.back().text.empty() &&
-             last.spans.back().text.back() == L' ') {
-        auto& sp = last.spans.back();
-        last.total_width -= sp.width;
-        while (!sp.text.empty() && sp.text.back() == L' ') {
-          sp.text.pop_back();
-        }
-        if (sp.text.empty()) {
-          last.spans.pop_back();
-        } else {
-          sp.width = measure_piece(sp.run_idx, sp.text);
-          last.total_width += sp.width;
-        }
-      }
-      last.spans.push_back({ell_run, ell, ell_w});
-      last.total_width += ell_w;
-      ensure_line_metrics(last, ell_run);
-    }
-  }
-
-  int y = rc.top;
-  const int spacing_px = impl->line_spacing != 0.0 ? ToPixels(impl->line_spacing, scale) : 0;
-  for (const auto& line : lines) {
-    int x = rc.left;
-    if (impl->text_alignment == TextAlignment::Center) {
-      x = rc.left + (std::max)(0, (avail_w - line.total_width) / 2);
-    } else if (impl->text_alignment == TextAlignment::End) {
-      x = rc.right - line.total_width;
-    }
-    for (const auto& sp : line.spans) {
-      const auto& r = runs[sp.run_idx];
-      if (r.hfont) {
-        SelectObject(hdc, r.hfont);
-      }
-      SetTextColor(hdc, r.fg);
-      SetTextCharacterExtra(hdc, r.extra_px);
-      const int draw_y = y + (line.max_ascent - r.ascent);
-      ExtTextOutW(hdc, x, draw_y, ETO_CLIPPED, &rc, sp.text.c_str(),
-                  static_cast<UINT>(sp.text.size()), nullptr);
-      x += sp.width;
-    }
-    y += (line.max_height > 0 ? line.max_height : runs.front().height) + spacing_px;
-  }
-
-  if (initial_font) {
-    SelectObject(hdc, initial_font);
-  }
-  for (auto& r : runs) {
-    if (r.owns_font && r.hfont) {
-      DeleteObject(r.hfont);
-    }
-  }
-  SetTextCharacterExtra(hdc, prev_extra);
-  SetTextColor(hdc, prev_fg);
-  SetBkMode(hdc, prev_bk);
+  PaintCustomLabel(hwnd, hdc, rc, impl);
   EndPaint(hwnd, &ps);
   return 0;
 }
@@ -2812,6 +2721,7 @@ bool MeasureTextWithGdi(const std::string& text,
     *out_size = Size{0.0, 0.0};
     return true;
   }
+  EnsureProcessDpiAwareness();
   auto& gdi_cache = ThreadGdiCache();
   HDC hdc = gdi_cache.GetMemoryDc();
   if (!hdc) {
@@ -2833,61 +2743,80 @@ bool MeasureTextWithGdi(const std::string& text,
   }
   HGDIOBJ prev_font = SelectObject(hdc, hfont);
   TEXTMETRICW tm = {};
-  const int line_h_px =
-      GetTextMetricsW(hdc, &tm) ? (std::max)(1, static_cast<int>(tm.tmHeight + tm.tmExternalLeading))
-                                : (std::max)(1, ToPixels(options.font_size > 0.0 ? options.font_size : 13.0, scale));
+  int ascent_px = 0;
+  int descent_px = 0;
+  int line_h_px = 1;
+  if (GetTextMetricsW(hdc, &tm)) {
+    ascent_px = tm.tmAscent;
+    descent_px = tm.tmDescent;
+    line_h_px = (std::max)(1, static_cast<int>(tm.tmHeight + tm.tmExternalLeading));
+  } else {
+    const double fallback_pt = options.font_size > 0.0 ? options.font_size : 13.0;
+    line_h_px = (std::max)(1, GdiLengthToPixels(fallback_pt, scale));
+    ascent_px = (std::max)(1, line_h_px * 4 / 5);
+    descent_px = (std::max)(0, line_h_px - ascent_px);
+  }
 
-  // Match Win32 STATIC (SS_LEFT | SS_NOPREFIX | SS_EDITCONTROL) layout flags.
-  // DrawTextW uses Uniscribe which ignores SetTextCharacterExtra, so when
-  // tracking != 0 measure with GetTextExtentPoint32W (same source as ExtTextOutW).
-  double width = 0.0;
-  double height = 0.0;
-  if (options.tracking != 0.0) {
+  // Same-source measurement:
+  // - Whenever tracking, line spacing, or line limit is active, classic Win32
+  //   Labels paint through PaintCustomLabel + LayoutGdiText (GetTextExtentPoint32W
+  //   / ExtTextOutW with SetTextCharacterExtra), because DrawTextW uses Uniscribe
+  //   and ignores SetTextCharacterExtra. Share LayoutGdiText here so line breaks,
+  //   explicit newlines, CRLF, empty lines, and pixel rounding match exactly.
+  // - Otherwise, classic Win32 STATIC paints directly with DrawTextW flags
+  //   (SS_LEFT | SS_NOPREFIX | SS_EDITCONTROL), so measure with DrawTextW.
+  int width_px = 0;
+  int height_px = 0;
+  const bool use_custom_layout =
+      options.tracking != 0.0 || options.line_spacing != 0.0 || options.line_limit > 0;
+  if (use_custom_layout) {
     const int prev_extra = GetTextCharacterExtra(hdc);
-    const int extra_px = ToPixels(options.tracking, scale);
+    const int extra_px = GdiSignedDeltaToPixels(options.tracking, scale);
     SetTextCharacterExtra(hdc, extra_px);
-    SIZE ext = {0, 0};
-    GetTextExtentPoint32W(hdc, wide.c_str(), static_cast<int>(wide.size()), &ext);
+
+    std::vector<GdiTextRunSpec> specs(1);
+    specs[0].text = wide;
+    specs[0].ascent_px = ascent_px;
+    specs[0].descent_px = descent_px;
+    specs[0].line_height_px = line_h_px;
+    specs[0].extra_px = extra_px;
+
+    GdiTextLayoutOptions layout_opts;
+    layout_opts.max_width_px =
+        options.max_width > 0.0 ? (std::max)(1, GdiLengthToPixels(options.max_width, scale)) : 0;
+    layout_opts.line_limit = options.line_limit;
+    layout_opts.line_spacing_px = GdiSignedDeltaToPixels(options.line_spacing, scale);
+    layout_opts.append_ellipsis = false;
+
+    const GdiTextLayoutResult layout =
+        LayoutGdiText(specs, layout_opts, [&](size_t, const std::wstring& piece) -> int {
+          if (piece.empty()) {
+            return 0;
+          }
+          SIZE sz = {0, 0};
+          GetTextExtentPoint32W(hdc, piece.c_str(), static_cast<int>(piece.size()), &sz);
+          return static_cast<int>(sz.cx);
+        });
     SetTextCharacterExtra(hdc, prev_extra);
-    width = static_cast<double>(ext.cx) / scale;
-    height = static_cast<double>((std::max)(static_cast<int>(ext.cy), line_h_px)) / scale;
-    if (options.max_width > 0.0 && width > options.max_width) {
-      const int est_lines = (std::max)(1, static_cast<int>(std::ceil(width / options.max_width)));
-      width = options.max_width;
-      height = static_cast<double>(est_lines * line_h_px) / scale;
-    }
+    width_px = layout.width_px;
+    height_px = layout.height_px;
   } else {
     RECT rc = {0, 0, 0, 0};
     UINT flags = DT_CALCRECT | DT_NOPREFIX | DT_EXPANDTABS;
     if (options.max_width > 0.0) {
-      rc.right = (std::max)(1, ToPixels(options.max_width, scale));
+      rc.right = (std::max)(1, GdiLengthToPixels(options.max_width, scale));
       flags |= DT_WORDBREAK | DT_EDITCONTROL;
     }
     DrawTextW(hdc, wide.c_str(), static_cast<int>(wide.size()), &rc, flags);
-    width = static_cast<double>(rc.right - rc.left) / scale;
-    height = static_cast<double>(rc.bottom - rc.top) / scale;
+    width_px = (std::max)(0, static_cast<int>(rc.right - rc.left));
+    height_px = (std::max)(0, static_cast<int>(rc.bottom - rc.top));
   }
 
   if (prev_font) {
     SelectObject(hdc, prev_font);
   }
 
-  const double line_h_dips = static_cast<double>(line_h_px) / scale;
-  int line_count = line_h_dips > 0.0 ? (std::max)(1, static_cast<int>(std::round(height / line_h_dips))) : 1;
-  if (options.line_limit > 0 && line_count > options.line_limit) {
-    line_count = options.line_limit;
-    height = static_cast<double>(line_count) * line_h_dips;
-  }
-  if (line_count > 1 && options.line_spacing != 0.0) {
-    height += static_cast<double>(line_count - 1) * options.line_spacing;
-  }
-
-  double final_w = width > 0.0 ? std::ceil(width) + 2.0 : 0.0;
-  if (options.max_width > 0.0 && final_w > options.max_width) {
-    final_w = options.max_width;
-  }
-  const double final_h = height > 0.0 ? std::ceil(height) + 1.0 : 0.0;
-  *out_size = Size{(std::max)(0.0, final_w), (std::max)(0.0, final_h)};
+  *out_size = GdiPixelsToLogicalSize(width_px, height_px, options.max_width, scale);
   return true;
 }
 
@@ -3196,6 +3125,9 @@ Size View::Impl::GetNativeIntrinsicSize() const {
   const double scale = ScaleFor(hwnd);
   switch (platform->kind) {
     case ViewKind::Label: {
+      if (!text_runs.empty() || tracking != 0.0 || line_spacing != 0.0 || line_limit > 0) {
+        return MeasureCustomLabelIntrinsic(hwnd, this, scale);
+      }
       const SIZE text = MeasureControlText(hwnd, platform->font, WindowTextWide(hwnd));
       // A little room so glyph overhang is not clipped at the edges.
       return Size{(text.cx + 4) / scale, (text.cy + 2) / scale};

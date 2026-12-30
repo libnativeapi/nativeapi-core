@@ -744,7 +744,9 @@ class View : public EventEmitter<ViewEvent>,
    *
    * @note Platform availability:
    * - macOS: ✅ Fully supported - AppKit NSLayoutManager / CoreText
-   * - Windows: ✅ Fully supported - DirectWrite (with GDI+ fallback)
+   * - Windows: ✅ Fully supported - WinUI 3 TextBlock / DirectWrite on WinUI 3;
+   *   GDI layout matching classic Win32 Label rendering (with DirectWrite /
+   *   GDI+ fallback) on classic Win32/GDI
    * - Linux: ✅ Fully supported - Pango layout
    * - Android: ⚠️ Deterministic fallback estimation
    * - iOS: ⚠️ Deterministic fallback estimation
@@ -1544,7 +1546,8 @@ class Label : public View {
    *
    * @note Platform availability:
    * - macOS: ✅ Fully supported - NSTextField maximumNumberOfLines
-   * - Windows: ⚠️ WinUI 3 TextBlock.MaxLines; stored only on Win32 STATIC
+   * - Windows: ✅ Fully supported - WinUI 3 TextBlock.MaxLines; custom GDI layout
+   *   with tail ellipsis on classic Win32/GDI
    * - Linux: ✅ Fully supported - gtk_label_set_lines
    * - Android: ⚠️ Stored only - Views are unsupported
    * - iOS: ⚠️ Stored only - Views are unsupported
@@ -1569,7 +1572,8 @@ class Label : public View {
    *
    * @note Platform availability:
    * - macOS: ✅ Fixed minimum and maximum paragraph line heights
-   * - Windows: ⚠️ WinUI 3 baseline distance after the first line. Stored only on Win32
+   * - Windows: ⚠️ WinUI 3 baseline distance after the first line; stored only on
+   *   classic Win32/GDI (which uses native font line height)
    * - Linux: ⚠️ Requires Pango 1.50 or newer. Stored only on older versions
    * - Android: ⚠️ No-op - Views are unsupported
    * - iOS: ⚠️ No-op - Views are unsupported
@@ -1590,7 +1594,8 @@ class Label : public View {
    *
    * @note Platform availability:
    * - macOS: ✅ Fully supported - NSParagraphStyle lineSpacing
-   * - Windows: ⚠️ WinUI 3 TextBlock.LineHeight; stored only on Win32 STATIC
+   * - Windows: ✅ Fully supported - WinUI 3 TextBlock.LineHeight; custom GDI layout
+   *   on classic Win32/GDI
    * - Linux: ⚠️ Stored and applied when supported by Pango/GTK
    * - Android: ⚠️ Stored only - Views are unsupported
    * - iOS: ⚠️ Stored only - Views are unsupported
@@ -1611,7 +1616,8 @@ class Label : public View {
    *
    * @note Platform availability:
    * - macOS: ✅ Fully supported - NSKernAttributeName
-   * - Windows: ⚠️ WinUI 3 TextBlock.CharacterSpacing; stored only on Win32 STATIC
+   * - Windows: ✅ Fully supported - WinUI 3 TextBlock.CharacterSpacing; custom GDI
+   *   layout (`SetTextCharacterExtra` / `ExtTextOutW`) on classic Win32/GDI
    * - Linux: ✅ Fully supported - Pango letter-spacing attribute
    * - Android: ⚠️ Stored only - Views are unsupported
    * - iOS: ⚠️ Stored only - Views are unsupported
@@ -1636,8 +1642,8 @@ class Label : public View {
    *
    * @note Platform availability:
    * - macOS: ✅ Fully supported - NSAttributedString on NSTextField
-   * - Windows: ⚠️ WinUI 3 TextBlock.Inlines() fully supported; Win32 STATIC
-   *   displays concatenated plain text
+   * - Windows: ✅ Fully supported - WinUI 3 TextBlock.Inlines(); custom GDI
+   *   multi-run layout on classic Win32/GDI
    * - Linux: ✅ Fully supported - PangoAttrList on GtkLabel
    * - Android: ❌ Not applicable - Views are unsupported
    * - iOS: ❌ Not applicable - Views are unsupported
