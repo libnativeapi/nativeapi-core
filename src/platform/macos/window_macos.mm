@@ -6,6 +6,7 @@
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
+#include "../../pixel_rounding.h"
 #include "../../window.h"
 #include "../../window_shape.h"
 #include "../../window_manager.h"
@@ -1577,6 +1578,18 @@ EdgeInsets Window::GetFrameInsets() const {
   const double top = static_cast<double>((frame.origin.y + frame.size.height) -
                                          (content.origin.y + content.size.height));
   return {std::max(0.0, top), std::max(0.0, right), std::max(0.0, bottom), std::max(0.0, left)};
+}
+
+double Window::GetScaleFactor() const {
+  NSWindow* ns_window = pimpl_->ns_window_;
+  if (!ns_window || pimpl_->closed_) {
+    return 1.0;
+  }
+  CGFloat scale = [ns_window backingScaleFactor];
+  if (!(scale > 0.0) && ns_window.screen) {
+    scale = ns_window.screen.backingScaleFactor;
+  }
+  return pixel_rounding::SafeScaleFactor(static_cast<double>(scale));
 }
 
 void Window::SetMinimumSize(Size size) {

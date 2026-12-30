@@ -96,6 +96,18 @@ class View::Impl {
   View* Root() const;
   /// Called by the platform when the native frame of an observed view changed.
   void OnNativeResized();
+  /// Called by the platform on a root view when the owning window's backing
+  /// scale factor changed (e.g. moving across monitors or changing display
+  /// DPI). Invalidates cached intrinsic measurements across the subtree and
+  /// re-applies stored logical frames at the new scale without drift.
+  void OnNativeScaleChanged();
+  /// Clears cached intrinsic measurements and editor heights across the subtree.
+  void InvalidateTreeForScaleChange();
+  /// Re-applies stored logical frames across Absolute subtrees and relays out
+  /// stack containers after a backing scale factor change.
+  void ReapplyFramesForScaleChange();
+  /// Notifies multiline TextEditors in the subtree to re-measure their height.
+  void RefreshTextEditorHeightsRecursive();
   /// Emits ViewResizedEvent when event listening is active and size changed.
   void EmitResizedIfNeeded();
   bool PostUpdate();

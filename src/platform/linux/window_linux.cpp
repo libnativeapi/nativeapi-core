@@ -9,6 +9,7 @@
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
+#include "../../pixel_rounding.h"
 #include "../../window.h"
 #include "../../window_close_dispatch.h"
 #include "../../window_mobile_helpers.h"
@@ -3576,6 +3577,22 @@ EdgeInsets Window::GetFrameInsets() const {
   return insets;
 }
 
+double Window::GetScaleFactor() const {
+  if (!pimpl_->widget_ || !GTK_IS_WIDGET(pimpl_->widget_)) {
+    return 1.0;
+  }
+#if GTK_CHECK_VERSION(4, 12, 0)
+  if (GdkSurface* surface = pimpl_->Surface()) {
+    const double fractional = gdk_surface_get_scale(surface);
+    if (std::isfinite(fractional) && fractional > 0.0) {
+      return fractional;
+    }
+  }
+#endif
+  const int integer_scale = gtk_widget_get_scale_factor(pimpl_->widget_);
+  return integer_scale > 0 ? static_cast<double>(integer_scale) : 1.0;
+}
+
 void Window::SetMinimumSize(Size size) {
   pimpl_->minimum_size_ = size;
   if (pimpl_->widget_) {
@@ -3743,8 +3760,10 @@ void Window::SetPosition(Point point) {
   ::Window xid = 0;
   if (GetX11SurfaceHandles(pimpl_->Surface(), &xdisplay, &xid)) {
     const int scale = std::max(1, gtk_widget_get_scale_factor(pimpl_->widget_));
-    XMoveWindow(xdisplay, xid, static_cast<int>(std::lround(point.x * scale)),
-                static_cast<int>(std::lround(point.y * scale)));
+    XMoveWindow(
+        xdisplay, xid,
+        static_cast<int>(pixel_rounding::SnapCoordinateToPixel(point.x, scale)),
+        static_cast<int>(pixel_rounding::SnapCoordinateToPixel(point.y, scale)));
     XFlush(xdisplay);
     pimpl_->has_pending_position_ = false;
   }
@@ -4630,6 +4649,22 @@ EdgeInsets Window::GetFrameInsets() const {
   const Decorations decorations = GetDecorations(pimpl_->widget_, pimpl_->gdk_window_);
   return {static_cast<double>(decorations.top), static_cast<double>(decorations.right),
           static_cast<double>(decorations.bottom), static_cast<double>(decorations.left)};
+}
+
+double Window::GetScaleFactor() const {
+  if (pimpl_->widget_ && GTK_IS_WIDGET(pimpl_->widget_)) {
+    const int scale = gtk_widget_get_scale_factor(pimpl_->widget_);
+    if (scale > 0) {
+      return static_cast<double>(scale);
+    }
+  }
+  if (pimpl_->gdk_window_ && !gdk_window_is_destroyed(pimpl_->gdk_window_)) {
+    const int scale = gdk_window_get_scale_factor(pimpl_->gdk_window_);
+    if (scale > 0) {
+      return static_cast<double>(scale);
+    }
+  }
+  return 1.0;
 }
 
 void Window::SetMinimumSize(Size size) {

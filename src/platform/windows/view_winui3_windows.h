@@ -142,6 +142,9 @@ class XamlView {
 /// Flushes any WinUI 3 CanvasView repaints coalesced during a View::BeginUpdates()
 /// transaction. Called from View::Impl::EndNativeUpdates() before FlushRoots().
 void FlushPendingWinUI3Canvases();
+/// Re-rasterizes any loaded WinUI 3 CanvasView whose XamlRoot.RasterizationScale
+/// changed (e.g. after moving across monitors with different DPIs).
+void RefreshWinUI3CanvasesForScale();
 /// Releases cached WinUI 3 CanvasView brushes when the last root XAML Island
 /// closes, before COM/XAML runtime teardown.
 void ClearWinUI3CanvasBrushCache();

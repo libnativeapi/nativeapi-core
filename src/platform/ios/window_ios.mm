@@ -552,6 +552,14 @@ Point Window::ScreenToClient(Point screen_point) const {
           screen_point.y - static_cast<double>(frame.origin.y)};
 }
 
+double Window::GetScaleFactor() const {
+  if (!pimpl_->ui_window_)
+    return 1.0;
+  UIScreen* screen = pimpl_->ui_window_.screen ?: [UIScreen mainScreen];
+  const double scale = screen ? static_cast<double>(screen.scale) : 1.0;
+  return (std::isfinite(scale) && scale > 0.0) ? scale : 1.0;
+}
+
 void Window::SetPosition(Point point) {
   if (!pimpl_->ui_window_)
     return;

@@ -771,6 +771,8 @@ struct XamlView::State {
   bool layout_dirty = false;
   bool using_transparent_backdrop = false;
   int resize_handler_id = 0;
+  double last_raster_scale = 0.0;
+  X::XamlRoot::Changed_revoker xaml_root_changed;
   X::FrameworkElement::Loaded_revoker loaded;
   X::FrameworkElement::Loaded_revoker shadow_when_loaded;
   X::FrameworkElement::Loaded_revoker text_box_loaded;
@@ -1217,6 +1219,54 @@ struct XamlView::State {
     }
   }
 
+  void HookXamlRootScaleChanged() {
+    xaml_root_changed.revoke();
+    if (!canvas) return;
+    if (auto xr = canvas.XamlRoot(); xr) {
+      last_raster_scale = xr.RasterizationScale();
+      State* state = this;
+      xaml_root_changed = xr.Changed(
+          winrt::auto_revoke, [state](X::XamlRoot const& sender, auto&&) {
+            const double next_scale = sender.RasterizationScale();
+            if (state->last_raster_scale > 0.0 &&
+                std::fabs(next_scale - state->last_raster_scale) <= 1e-4) {
+              return;
+            }
+            state->last_raster_scale = next_scale;
+            state->HandleScaleChange();
+          });
+    }
+  }
+
+  void HandleScaleChange() {
+    InvalidateScreenLayoutCache();
+    detail::InvalidateViewTextMetricsCache();
+    if (g_measure_text_cache) {
+      g_measure_text_cache->Clear();
+    }
+    View::BeginUpdates();
+    Guard("HandleScaleChange", [this] {
+      FitIsland(/*defer_layout=*/true);
+      if (root_grid) {
+        InvalidateSubtree(root_grid);
+      }
+    });
+#ifndef NATIVEAPI_EXCLUDE_CANVAS_VIEW
+    RefreshWinUI3CanvasesForScale();
+#endif
+    if (impl) {
+      impl->OnNativeScaleChanged();
+    }
+    layout_dirty = true;
+    View::EndUpdates();
+    // Commit layout synchronously when loaded so frame 1 after moving to a new
+    // DPI immediately exposes updated ActualWidth/ActualHeight/TransformToVisual.
+    if (root_grid && canvas && canvas.IsLoaded()) {
+      layout_dirty = false;
+      Guard("HandleScaleChange.UpdateLayout", [this] { root_grid.UpdateLayout(); });
+    }
+  }
+
   void CloseIsland() {
     bool removed_root = false;
     if (registered_root) {
@@ -1231,6 +1281,7 @@ struct XamlView::State {
       SyncRootKeyHook();
     }
     loaded.revoke();
+    xaml_root_changed.revoke();
     if (source) {
       auto closing = std::move(source);
       source = nullptr;
@@ -1957,6 +2008,7 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
             winui3_perf::RecordSince(t0, "invalidateSubtree", visited);
           }
           state->FitIsland(/*defer_layout=*/true);
+          state->HookXamlRootScaleChanged();
         });
         root->OnNativeResized();
         state->layout_dirty = true;
@@ -3041,10 +3093,9 @@ void XamlView::ObserveResize(bool observe) {
             state->CloseIsland();
             return std::nullopt;
           }
-          if (msg == WM_SIZE || msg == WM_DPICHANGED) {
-            if (msg == WM_DPICHANGED) {
-              detail::InvalidateViewTextMetricsCache();
-            }
+          if (msg == WM_DPICHANGED) {
+            state->HandleScaleChange();
+          } else if (msg == WM_SIZE) {
             View::BeginUpdates();
             Guard("resizing the island", [state] { state->FitIsland(/*defer_layout=*/true); });
             state->impl->OnNativeResized();

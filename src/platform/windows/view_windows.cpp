@@ -2125,11 +2125,22 @@ void View::Impl::Platform::RefreshFontsRecursive() {
   if (impl->owned && IsFontControl(kind)) {
     ApplyFont();
   }
+  if (impl->owned && kind == ViewKind::Container && impl->border_width > 0.0 &&
+      impl->border_color.a > 0) {
+    impl->SetNativeBorder(impl->border_color, impl->border_width);
+  }
+  if (impl->owned && impl->corner_radius > 0.0) {
+    UpdateCornerRegion();
+  }
   if (impl->owned && kind == ViewKind::ImageView) {
     RenderImage();
   }
   if (impl->owned && kind == ViewKind::Canvas && hwnd && IsWindow(hwnd)) {
     SendMessageW(hwnd, kMsgRefreshLayered, 0, 0);
+  }
+  if (impl->owned && kind == ViewKind::Button && hwnd && IsWindow(hwnd) &&
+      GetPropW(hwnd, kViewToggleSwitchProperty) != nullptr) {
+    InvalidateRect(hwnd, nullptr, FALSE);
   }
   for (const auto& subview : impl->subviews) {
     if (subview && subview->pimpl_ && subview->pimpl_->platform) {
@@ -3092,10 +3103,13 @@ void View::Impl::SetNativeFrame(Rectangle frame) {
   }
   const double scale = ScaleFor(hwnd);
   RECT before = ParentFrame(hwnd);
-  const int width = (std::max)(0, ToPixels(frame.width, scale));
-  const int height = (std::max)(0, ToPixels(frame.height, scale));
-  const int x = ToPixels(frame.x, scale), y = ToPixels(frame.y, scale);
-  RECT after{x, y, x + width, y + height};
+  // Edge-snap [left, right) and [top, bottom) so adjacent views sharing a
+  // logical edge share the exact same physical pixel boundary at 125%/150%/175%.
+  const RECT after = ToPixelRect(frame, scale);
+  const int x = after.left;
+  const int y = after.top;
+  const int width = after.right - after.left;
+  const int height = after.bottom - after.top;
   if (EqualRect(&before, &after)) {
     CancelMove(hwnd);
     return;
@@ -3290,9 +3304,11 @@ void View::Impl::AddNativeSubview(Impl& child, size_t index) {
                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | (BatchingViews() ? SWP_NOREDRAW : 0));
   detail::NotifyWin32BackgroundTreeChanged();
   child.SetNativeVisible(child.visible);
-  // Re-apply fonts and rendered images only when the monitor DPI actually changed.
-  // For already-sized layered children at the same DPI, refresh only their surface.
+  // Re-apply fonts, borders, corner regions, and rendered images when the
+  // monitor DPI actually changed. For already-sized layered children at the
+  // same DPI, refresh only their surface.
   if (std::fabs(ScaleFor(child_hwnd) - old_scale) > 1e-4) {
+    child.InvalidateTreeForScaleChange();
     child.platform->RefreshFontsRecursive();
   } else if (child.owned) {
     RECT rc = {};
@@ -3624,13 +3640,15 @@ void View::Impl::ObserveNativeResize(bool observe) {
           if (msg == WM_SIZE) {
             self->OnNativeResized();
           } else if (msg == WM_DPICHANGED) {
+            InvalidateScreenLayoutCache();
             detail::InvalidateViewTextMetricsCache();
-            // Fonts and images are in pixels of the old monitor; a layout
-            // pass follows since every frame is in points.
+            // Fonts, borders, corner regions, images, and canvases are in pixels
+            // of the old monitor; refresh them and re-quantize the full tree from
+            // stored logical frames so frame 1 at the new DPI is exact.
             if (self->platform) {
               self->platform->RefreshFontsRecursive();
             }
-            self->OnNativeResized();
+            self->OnNativeScaleChanged();
           }
           return std::nullopt;
         });

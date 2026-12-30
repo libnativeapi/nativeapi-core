@@ -66,6 +66,8 @@ struct View::Impl::Platform {
   gulong resize_map_id = 0;
   gulong resize_unmap_id = 0;
   GdkFrameClock* resize_clock = nullptr;  // Held only while mapped.
+  GdkSurface* scale_surface = nullptr;    // Held only while observing scale on GTK 4.12+.
+  gulong surface_scale_id = 0;
 #else
   gulong button_press_id = 0;
   gulong button_release_id = 0;
@@ -78,6 +80,8 @@ struct View::Impl::Platform {
   int last_click_count = 1;
 #endif
   gulong size_allocate_id = 0;
+  gulong scale_factor_id = 0;
+  double last_scale = 0.0;
   /// Idle source of a relayout the root's size-allocate asked for; 0 if none.
   guint relayout_source_id = 0;
   gulong draw_id = 0;
@@ -140,6 +144,9 @@ struct View::Impl::Platform {
   /// Label: re-synchronizes displayed text and Pango attributes against
   /// `label_text`, `text_runs`, `line_limit`, and current frame width.
   void SyncLabelDisplay();
+  /// Refreshes scale-dependent caches (canvases, labels, images) across this
+  /// view and all descendants after a window scale factor change.
+  void RefreshForScaleChangeRecursive();
 };
 
 /// Maps cross-platform system UI font aliases (such as "Segoe UI" or "SF Pro")

@@ -222,6 +222,7 @@ struct CanvasWin32Host {
   bool painted_once = false;
   double last_w = -1.0;
   double last_h = -1.0;
+  double last_raster_scale = 0.0;
   bool last_has_fill = false;
   bool last_even_odd = false;
   std::vector<PathCommand> last_commands;
@@ -240,6 +241,32 @@ struct CanvasWin32Host {
   double last_grad_a1 = 0.0;
 #endif
 };
+
+#ifdef NATIVEAPI_ENABLE_WINUI3
+struct LiveWinUI3Canvases {
+  std::vector<CanvasWin32Host*> entries;
+  static inline thread_local LiveWinUI3Canvases* current = nullptr;
+
+  LiveWinUI3Canvases() { current = this; }
+  ~LiveWinUI3Canvases() { current = nullptr; }
+
+  static std::vector<CanvasWin32Host*>& Ensure() {
+    thread_local LiveWinUI3Canvases list;
+    return list.entries;
+  }
+  static void Add(CanvasWin32Host* host) {
+    auto& v = Ensure();
+    if (std::find(v.begin(), v.end(), host) == v.end()) {
+      v.push_back(host);
+    }
+  }
+  static void Erase(CanvasWin32Host* host) {
+    if (!current) return;
+    auto& v = current->entries;
+    v.erase(std::remove(v.begin(), v.end(), host), v.end());
+  }
+};
+#endif
 
 template <int Tag>
 struct DirtyCanvasQueue {
@@ -872,10 +899,20 @@ void CanvasView::AttachNativeCanvas() {
           InvalidateNativeCanvas();
         });
         host->loaded_token = grid.Loaded([this, host](auto const&, auto const&) {
-          if (!state_ || !host->deferred_paint) return;
+          if (!state_) return;
+          double current_scale = 0.0;
+          if (auto xr = host->xaml_root ? host->xaml_root.XamlRoot() : nullptr; xr) {
+            current_scale = (std::clamp)(xr.RasterizationScale(), 1.0, 4.0);
+          }
+          const bool scale_stale =
+              (state_->fill_kind == State::kFillRadial ||
+               state_->fill_kind == State::kFillAngular) &&
+              current_scale > 0.0 && std::fabs(current_scale - host->last_raster_scale) > 1e-4;
+          if (!host->deferred_paint && !scale_stale) return;
           host->deferred_paint = false;
           InvalidateNativeCanvas();
         });
+        LiveWinUI3Canvases::Add(host);
       }
     } catch (...) {
     }
@@ -896,6 +933,7 @@ void CanvasView::DetachNativeCanvas() {
   }
 #ifdef NATIVEAPI_ENABLE_WINUI3
   if (host) {
+    LiveWinUI3Canvases::Erase(host);
     if (host->pending_paint) {
       host->pending_paint = false;
       WinUI3CanvasQueue::Erase(host);
@@ -977,6 +1015,30 @@ void FlushPendingWinUI3Canvases() {
   WinUI3CanvasQueue::flushing = false;
 }
 
+void RefreshWinUI3CanvasesForScale() {
+  if (!LiveWinUI3Canvases::current || LiveWinUI3Canvases::current->entries.empty()) {
+    return;
+  }
+  auto snapshot = LiveWinUI3Canvases::current->entries;
+  for (CanvasWin32Host* host : snapshot) {
+    if (!host || !host->owner || !host->flush_winui3_fn || !host->xaml_root) continue;
+    if (!IsWinUI3CanvasAttached(host)) {
+      host->deferred_paint = true;
+      continue;
+    }
+    try {
+      double current_scale = 0.0;
+      if (auto xr = host->xaml_root.XamlRoot(); xr) {
+        current_scale = (std::clamp)(xr.RasterizationScale(), 1.0, 4.0);
+      }
+      if (current_scale > 0.0 && std::fabs(current_scale - host->last_raster_scale) > 1e-4) {
+        host->flush_winui3_fn(host->owner);
+      }
+    } catch (...) {
+    }
+  }
+}
+
 void ClearWinUI3CanvasBrushCache() {
   if (g_canvas_brush_cache) {
     g_canvas_brush_cache->entries.clear();
@@ -1012,6 +1074,13 @@ void CanvasView::InvalidateNativeCanvas() {
     const bool effective_stroke = s.has_stroke && s.stroke_width > 0.0 && s.stroke_color.a > 0;
 
     const bool size_changed = !host->painted_once || w != host->last_w || h != host->last_h;
+    double current_raster_scale = 1.5;
+    if (auto xr = host->xaml_root.XamlRoot(); xr) {
+      current_raster_scale = (std::clamp)(xr.RasterizationScale(), 1.0, 4.0);
+    }
+    const bool raster_scale_changed =
+        host->last_raster_scale <= 0.0 ||
+        std::fabs(current_raster_scale - host->last_raster_scale) > 1e-4;
     const bool path_changed =
         !host->painted_once || has_fill != host->last_has_fill || s.even_odd != host->last_even_odd ||
         !SameCommands(s.commands, host->last_commands) || (s.commands.empty() && size_changed);
@@ -1027,7 +1096,7 @@ void CanvasView::InvalidateNativeCanvas() {
                        s.gradient_end.y != host->last_grad_end.y ||
                        !SameStops(s.gradient_stops, host->last_gradient_stops);
       } else if (s.fill_kind == State::kFillRadial || s.fill_kind == State::kFillAngular) {
-        fill_changed = size_changed || path_changed ||
+        fill_changed = size_changed || path_changed || raster_scale_changed ||
                        s.gradient_center.x != host->last_grad_center.x ||
                        s.gradient_center.y != host->last_grad_center.y ||
                        s.gradient_start_radius != host->last_grad_r0 ||
@@ -1087,10 +1156,7 @@ void CanvasView::InvalidateNativeCanvas() {
                    !s.gradient_stops.empty() && w > 0.0 && h > 0.0) {
           host->xaml_path.Fill(nullptr);
           EnsureGdiPlus();
-          double raster_scale = 1.5;
-          if (auto xr = host->xaml_root.XamlRoot(); xr) {
-            raster_scale = (std::clamp)(xr.RasterizationScale(), 1.0, 4.0);
-          }
+          const double raster_scale = current_raster_scale;
           const int px_w =
               (std::clamp)(static_cast<int>(std::ceil(w * raster_scale)), 1, 2048);
           const int px_h =
@@ -1197,6 +1263,7 @@ void CanvasView::InvalidateNativeCanvas() {
       host->painted_once = true;
       host->last_w = w;
       host->last_h = h;
+      host->last_raster_scale = current_raster_scale;
       if (path_changed) {
         host->last_has_fill = has_fill;
         host->last_even_odd = s.even_odd;

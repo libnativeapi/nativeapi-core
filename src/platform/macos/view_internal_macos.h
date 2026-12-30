@@ -62,6 +62,7 @@ struct View::Impl::Platform {
   NSView* view;
   NativeApiViewBridge* bridge = nil;
   NSObject* frame_observer = nil;
+  NSObject* backing_observer = nil;
   ::id input_monitor = nil;
   NSTrackingArea* cursor_tracking_area = nil;
   NativeApiCursorTracker* cursor_tracker = nil;

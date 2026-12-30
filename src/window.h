@@ -1114,6 +1114,49 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
   EdgeInsets GetFrameInsets() const;
 
   /**
+   * @brief Gets the window's effective backing pixel scale factor.
+   *
+   * Returns the ratio of physical backing pixels to logical points for this
+   * window's current display (for example, `1.0` at 96 DPI / 100%, `1.25` at
+   * 125%, `1.5` at 150%, `1.75` at 175%, and `2.0` at 200% / Retina).
+   *
+   * This value is distinct from accessibility text scaling
+   * (SystemTypographySnapshot::text_scale_factor): `GetScaleFactor()` maps
+   * logical coordinates to physical backing pixels, whereas text scaling
+   * adjusts font sizes in logical points. Subscribe to
+   * WindowScaleFactorChangedEvent to observe cross-display or system DPI
+   * transitions.
+   *
+   * When nativeapi quantizes logical coordinates or rectangles to integer
+   * backing pixels, coordinates use consistent half-up rounding
+   * (`floor(logical * scale + 0.5 + 1e-8)`) across both positive and negative
+   * values, and rectangle boundaries snap each edge (`left = snap(x)`,
+   * `right = snap(x + width)`) so adjacent rectangles share exact physical
+   * boundaries without 1-pixel gaps or overlaps.
+   *
+   * @return A finite positive scale factor, or `1.0` if the native window is
+   *         unavailable or destroyed.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Queries `NSWindow.backingScaleFactor`
+   *   (falling back to the window's `NSScreen.backingScaleFactor`).
+   * - Windows: ✅ Fully supported - Queries Per-Monitor V2 DPI via
+   *   `GetDpiForWindow` / `GetDpiForMonitor` divided by 96.0 (shared by both
+   *   classic Win32 and WinUI 3 windows).
+   * - Linux: ✅ Fully supported - On GTK 4.12+ queries `gdk_surface_get_scale`
+   *   for fractional Wayland/compositor scale factors when realized, falling
+   *   back to `gtk_widget_get_scale_factor`; on GTK 3 queries
+   *   `gtk_widget_get_scale_factor` / `gdk_window_get_scale_factor`.
+   * - Android: ✅ Fully supported - Queries `DisplayMetrics.density` for the
+   *   attached activity window.
+   * - iOS: ✅ Fully supported - Queries `UIWindow.screen.scale` (falling back
+   *   to `UIScreen.mainScreen.scale`).
+   * - OpenHarmony: ✅ Fully supported - Queries the attached window's display
+   *   density scale factor.
+   */
+  double GetScaleFactor() const;
+
+  /**
    * @brief Sets the window's size with optional animation.
    *
    * @param size The new size for the window
@@ -3305,11 +3348,16 @@ class WindowUndockedEvent : public WindowEvent {
  *
  * Emitted when the window moves to a display with a different DPI or when the
  * operating system changes the display scale factor of the window's screen.
+ * By the time this event is delivered, Window::GetScaleFactor() reflects the
+ * new backing scale factor. This event tracks backing pixel scale rather than
+ * accessibility text scaling (SystemTypographySnapshot::text_scale_factor).
  *
  * @note Platform availability:
  * - macOS: ✅ Supported - NSWindowDidChangeBackingPropertiesNotification
- * - Windows: ✅ Supported - WM_DPICHANGED and per-window DPI changes
- * - Linux: ✅ Supported - GtkWidget scale-factor notifications
+ * - Windows: ✅ Supported - WM_DPICHANGED and per-window DPI changes (both
+ *   classic Win32 and WinUI 3 windows)
+ * - Linux: ✅ Supported - GTK 4.12+ `GdkSurface::notify::scale` (fractional)
+ *   and `GtkWidget::notify::scale-factor` notifications
  * - Android: ❌ Not applicable - Never emitted
  * - iOS: ❌ Not applicable - Never emitted
  * - OpenHarmony: ✅ Supported - Window density and geometry notifications

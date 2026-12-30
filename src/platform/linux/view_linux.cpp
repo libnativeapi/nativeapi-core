@@ -13,6 +13,7 @@
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
+#include "../../pixel_rounding.h"
 #include "../../window.h"
 #include "view_internal_linux.h"
 
@@ -1182,6 +1183,69 @@ gboolean RelayoutRootWhenIdle(gpointer data) {
 }
 
 #if NATIVEAPI_GTK4
+double EffectiveWidgetScale(GtkWidget* widget) {
+  if (!widget || !GTK_IS_WIDGET(widget)) {
+    return 1.0;
+  }
+#if GTK_CHECK_VERSION(4, 12, 0)
+  if (GtkRoot* root = gtk_widget_get_root(widget); root && GTK_IS_NATIVE(root)) {
+    if (GdkSurface* surface = gtk_native_get_surface(GTK_NATIVE(root))) {
+      const double fractional = gdk_surface_get_scale(surface);
+      if (std::isfinite(fractional) && fractional > 0.0) {
+        return fractional;
+      }
+    }
+  }
+#endif
+  const int integer_scale = gtk_widget_get_scale_factor(widget);
+  return integer_scale > 0 ? static_cast<double>(integer_scale) : 1.0;
+}
+
+void HandleRootScaleObserved(Impl* impl) {
+  if (!impl || !impl->platform || !impl->platform->widget) {
+    return;
+  }
+  const double next_scale = EffectiveWidgetScale(impl->platform->widget);
+  if (impl->platform->last_scale > 0.0 &&
+      std::fabs(next_scale - impl->platform->last_scale) <= 1e-4) {
+    return;
+  }
+  impl->platform->last_scale = next_scale;
+  detail::InvalidateViewTextMetricsCache();
+  impl->platform->RefreshForScaleChangeRecursive();
+  impl->OnNativeScaleChanged();
+}
+
+void OnRootScaleFactorNotify(GtkWidget*, GParamSpec*, gpointer data) {
+  HandleRootScaleObserved(static_cast<Impl*>(data));
+}
+
+#if GTK_CHECK_VERSION(4, 12, 0)
+void OnRootSurfaceScaleNotify(GdkSurface*, GParamSpec*, gpointer data) {
+  HandleRootScaleObserved(static_cast<Impl*>(data));
+}
+
+void AttachRootSurfaceScaleObserver(Impl* impl) {
+  if (!impl || !impl->platform || !impl->platform->widget) {
+    return;
+  }
+  auto& platform = *impl->platform;
+  GtkRoot* root = gtk_widget_get_root(platform.widget);
+  GdkSurface* surface = (root && GTK_IS_NATIVE(root)) ? gtk_native_get_surface(GTK_NATIVE(root))
+                                                      : nullptr;
+  if (surface == platform.scale_surface) {
+    return;
+  }
+  DisconnectSignal(platform.scale_surface, platform.surface_scale_id);
+  g_clear_object(&platform.scale_surface);
+  if (surface) {
+    platform.scale_surface = GDK_SURFACE(g_object_ref(surface));
+    platform.surface_scale_id =
+        g_signal_connect(surface, "notify::scale", G_CALLBACK(OnRootSurfaceScaleNotify), impl);
+  }
+}
+#endif
+
 void NotifyRootSizeObserved(Impl* impl, int width, int height) {
   if (!impl || !impl->platform) {
     return;
@@ -1214,24 +1278,37 @@ void OnResizeUnmap(GtkWidget*, gpointer data) {
   auto& platform = *static_cast<Impl*>(data)->platform;
   DisconnectSignal(platform.resize_clock, platform.size_allocate_id);
   g_clear_object(&platform.resize_clock);
+#if GTK_CHECK_VERSION(4, 12, 0)
+  DisconnectSignal(platform.scale_surface, platform.surface_scale_id);
+  g_clear_object(&platform.scale_surface);
+#endif
 }
 
 void OnResizeMap(GtkWidget* widget, gpointer data) {
-  auto& platform = *static_cast<Impl*>(data)->platform;
-  auto* clock = gtk_widget_get_frame_clock(widget);
-  if (clock && !platform.resize_clock) {
-    platform.resize_clock = GDK_FRAME_CLOCK(g_object_ref(clock));
-    platform.size_allocate_id =
-        g_signal_connect_after(clock, "layout", G_CALLBACK(OnResizeLayout), data);
-    OnResizeLayout(clock, data);
+  auto* impl = static_cast<Impl*>(data);
+  auto& platform = *impl->platform;
+  if (!IsNativeApiRootBox(RootSizeWidget(widget))) {
+    auto* clock = gtk_widget_get_frame_clock(widget);
+    if (clock && !platform.resize_clock) {
+      platform.resize_clock = GDK_FRAME_CLOCK(g_object_ref(clock));
+      platform.size_allocate_id =
+          g_signal_connect_after(clock, "layout", G_CALLBACK(OnResizeLayout), data);
+      OnResizeLayout(clock, data);
+    }
   }
+#if GTK_CHECK_VERSION(4, 12, 0)
+  AttachRootSurfaceScaleObserver(impl);
+#endif
 }
 
 void DisconnectResize(Impl::Platform& platform) {
   DisconnectSignal(platform.widget, platform.resize_map_id);
   DisconnectSignal(platform.widget, platform.resize_unmap_id);
+  DisconnectSignal(platform.widget, platform.scale_factor_id);
   DisconnectSignal(platform.resize_clock, platform.size_allocate_id);
   g_clear_object(&platform.resize_clock);
+  DisconnectSignal(platform.scale_surface, platform.surface_scale_id);
+  g_clear_object(&platform.scale_surface);
   GtkWidget* size_widget = RootSizeWidget(platform.widget);
   if (IsNativeApiRootBox(size_widget)) {
     auto* box = reinterpret_cast<NativeApiRootBox*>(size_widget);
@@ -1250,6 +1327,23 @@ void DisconnectResize(Impl::Platform& platform) {
 /// end up outside their parent's old allocation — undrawn and unclickable. An
 /// idle callback runs the relayout in a fresh layout cycle. The size
 /// comparison stops the allocation that relayout causes from looping.
+void OnRootScaleFactorNotifyGtk3(GtkWidget* widget, GParamSpec*, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl || !impl->platform || !widget) {
+    return;
+  }
+  const int raw = gtk_widget_get_scale_factor(widget);
+  const double next_scale = raw > 0 ? static_cast<double>(raw) : 1.0;
+  if (impl->platform->last_scale > 0.0 &&
+      std::fabs(next_scale - impl->platform->last_scale) <= 1e-4) {
+    return;
+  }
+  impl->platform->last_scale = next_scale;
+  detail::InvalidateViewTextMetricsCache();
+  impl->platform->RefreshForScaleChangeRecursive();
+  impl->OnNativeScaleChanged();
+}
+
 void OnRootSizeAllocate(GtkWidget*, GtkAllocation* allocation, gpointer data) {
   auto* impl = static_cast<Impl*>(data);
   auto& platform = *impl->platform;
@@ -1362,14 +1456,18 @@ View::Impl::Platform::~Platform() {
     DisconnectResize(*this);
 #else
     DisconnectSignal(widget, size_allocate_id);
+    DisconnectSignal(widget, scale_factor_id);
     DisconnectSignal(widget, draw_id);
 #endif
   } else {
 #if NATIVEAPI_GTK4
     DisconnectSignal(resize_clock, size_allocate_id);
     g_clear_object(&resize_clock);
+    DisconnectSignal(scale_surface, surface_scale_id);
+    g_clear_object(&scale_surface);
 #else
     size_allocate_id = 0;
+    scale_factor_id = 0;
     draw_id = 0;
 #endif
   }
@@ -2055,18 +2153,49 @@ void* View::Impl::CreateNativeContainer() {
   return fixed;
 }
 
+void View::Impl::Platform::RefreshForScaleChangeRecursive() {
+  if (widget && GTK_IS_WIDGET(widget)) {
+    if (GTK_IS_LABEL(widget)) {
+      last_label_clamp_width = -1;
+      SyncLabelDisplay();
+    } else if (GTK_IS_DRAWING_AREA(widget)) {
+      gtk_widget_queue_draw(widget);
+    }
+#if !NATIVEAPI_GTK4
+    if (GTK_IS_IMAGE(widget) && pixbuf && scaled_width > 0 && scaled_height > 0) {
+      const int w = scaled_width;
+      const int h = scaled_height;
+      scaled_width = 0;
+      scaled_height = 0;
+      ScaleImage(w, h);
+    }
+#endif
+    gtk_widget_queue_resize(widget);
+  }
+  for (const auto& subview : impl->subviews) {
+    if (subview && subview->pimpl_ && subview->pimpl_->platform) {
+      subview->pimpl_->platform->RefreshForScaleChangeRecursive();
+    }
+  }
+}
+
 void View::Impl::SetNativeFrame(Rectangle frame) {
   GtkWidget* widget = platform->widget;
   if (!widget || is_root) {
     return;
   }
-  const int x = ToPixels(frame.x);
-  const int y = ToPixels(frame.y);
+  // Edge-snap in logical space using consistent half-up rounding so adjacent
+  // rectangles share exact boundaries with zero 1-pixel gaps or overlaps.
+  const auto snapped = pixel_rounding::SnapRectToPixels(frame, 1.0);
+  const int x = static_cast<int>(snapped.left);
+  const int y = static_cast<int>(snapped.top);
   const bool is_canvas = GTK_IS_DRAWING_AREA(widget) != FALSE;
-  const int width =
-      std::max(0, is_canvas ? static_cast<int>(std::ceil(frame.width)) : ToPixels(frame.width));
-  const int height =
-      std::max(0, is_canvas ? static_cast<int>(std::ceil(frame.height)) : ToPixels(frame.height));
+  int width = static_cast<int>(snapped.Width());
+  int height = static_cast<int>(snapped.Height());
+  if (is_canvas) {
+    if (frame.width > 0.0 && width == 0) width = 1;
+    if (frame.height > 0.0 && height == 0) height = 1;
+  }
   GtkWidget* parent = gtk_widget_get_parent(widget);
   if (parent && GTK_IS_FIXED(parent)) {
     int cur_x = 0;
@@ -2654,6 +2783,12 @@ void View::Impl::ObserveNativeResize(bool observe) {
     GtkWidget* size_widget = RootSizeWidget(widget);
     platform->last_width = -1;
     platform->last_height = -1;
+    platform->last_scale = EffectiveWidgetScale(widget);
+    if (!platform->scale_factor_id) {
+      platform->scale_factor_id =
+          g_signal_connect(widget, "notify::scale-factor", G_CALLBACK(OnRootScaleFactorNotify),
+                           this);
+    }
     if (IsNativeApiRootBox(size_widget)) {
       auto* box = reinterpret_cast<NativeApiRootBox*>(size_widget);
       box->on_allocated = OnRootBoxAllocated;
@@ -2661,13 +2796,17 @@ void View::Impl::ObserveNativeResize(bool observe) {
       // The window may have been allocated before its content view was wrapped.
       NotifyRootSizeObserved(this, gtk_widget_get_width(size_widget),
                              gtk_widget_get_height(size_widget));
-    } else if (!platform->resize_map_id) {
+    }
+    if (!platform->resize_map_id) {
       platform->resize_map_id = g_signal_connect(widget, "map", G_CALLBACK(OnResizeMap), this);
       platform->resize_unmap_id = g_signal_connect(widget, "unmap", G_CALLBACK(OnResizeUnmap), this);
       if (gtk_widget_get_mapped(widget)) {
         OnResizeMap(widget, this);
       }
     }
+#if GTK_CHECK_VERSION(4, 12, 0)
+    AttachRootSurfaceScaleObserver(this);
+#endif
   } else {
     DisconnectResize(*platform);
     if (platform->relayout_source_id) {
@@ -2679,12 +2818,20 @@ void View::Impl::ObserveNativeResize(bool observe) {
   if (observe && platform->size_allocate_id == 0) {
     platform->last_width = -1;
     platform->last_height = -1;
+    const int raw_scale = gtk_widget_get_scale_factor(widget);
+    platform->last_scale = raw_scale > 0 ? static_cast<double>(raw_scale) : 1.0;
     // After GtkFixed has placed the children, so a relayout reads fresh
     // allocations.
     platform->size_allocate_id =
         g_signal_connect_after(widget, "size-allocate", G_CALLBACK(OnRootSizeAllocate), this);
+    if (platform->scale_factor_id == 0) {
+      platform->scale_factor_id =
+          g_signal_connect(widget, "notify::scale-factor", G_CALLBACK(OnRootScaleFactorNotifyGtk3),
+                           this);
+    }
   } else if (!observe) {
     DisconnectSignal(widget, platform->size_allocate_id);
+    DisconnectSignal(widget, platform->scale_factor_id);
     if (platform->relayout_source_id) {
       g_source_remove(platform->relayout_source_id);
       platform->relayout_source_id = 0;
