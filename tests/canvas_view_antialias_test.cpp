@@ -530,7 +530,7 @@ void RunWinUI3Suite(int& failures) {
   if (root) {
     root->AddSubview(canvas);
   }
-  canvas->SetFrame(Rectangle{0.0, 0.0, static_cast<double>(kLogicalW),
+  canvas->SetFrame(nativeapi::Rectangle{0.0, 0.0, static_cast<double>(kLogicalW),
                              static_cast<double>(kLogicalH)});
 
   check(CanvasView::IsAntialiasingControlSupported(), "IsAntialiasingControlSupported()");
@@ -740,7 +740,7 @@ int main(int argc, char** argv) {
     if (root) {
       root->AddSubview(canvas);
     }
-    canvas->SetFrame(Rectangle{0.0, 0.0, static_cast<double>(kLogicalW),
+    canvas->SetFrame(nativeapi::Rectangle{0.0, 0.0, static_cast<double>(kLogicalW),
                                static_cast<double>(kLogicalH)});
     RunPixelMatrixSuite("Win32-GDI+", canvas, failures);
     if (root) {
@@ -763,7 +763,7 @@ int main(int argc, char** argv) {
     if (root) {
       root->AddSubview(canvas);
     }
-    canvas->SetFrame(Rectangle{0.0, 0.0, static_cast<double>(kLogicalW),
+    canvas->SetFrame(nativeapi::Rectangle{0.0, 0.0, static_cast<double>(kLogicalW),
                                static_cast<double>(kLogicalH)});
 #if defined(__APPLE__)
     RunPixelMatrixSuite("macOS-CoreGraphics", canvas, failures);
