@@ -212,7 +212,7 @@ int64_t InvalidateSubtree(X::DependencyObject const& root, int depth = 0) {
 X::Shapes::Path FindChildShapePath(X::DependencyObject const& root,
                                    bool require_fill = false,
                                    int depth = 0) {
-  if (!root || depth > 4) return nullptr;
+  if (!root || depth > 6) return nullptr;
   if (auto path = root.try_as<X::Shapes::Path>()) {
     if (!require_fill || path.Fill() != nullptr) {
       return path;
@@ -911,10 +911,12 @@ struct XamlView::State {
   bool owned = true;
 
   X::FrameworkElement element{nullptr};
-  C::Grid container_host{nullptr};      // owned container root: [shadow_host?, container_border]
+  C::Grid container_host{nullptr};      // owned container root: [shadow_host?, container_border, clip_border]
   C::Canvas shadow_host{nullptr};       // lazily created behind container_border; hosts DropShadow
-  C::Border container_border{nullptr};  // owned container wrapper for border/cornerRadius
+  C::Border container_border{nullptr};  // owned container background/border chrome (no child)
+  C::Border clip_border{nullptr};       // XAML Border.CornerRadius child-clipper (Container & CanvasView)
   C::Border canvas_border{nullptr};     // lazily created top border overlay for ViewKind::Canvas
+  C::Panel canvas_content{nullptr};     // inner drawing host for ViewKind::Canvas inside clip_border
   C::UserControl accessible_container{nullptr};
   C::Canvas canvas{nullptr};            // container and root
 
@@ -924,6 +926,7 @@ struct XamlView::State {
   C::Grid field_host{nullptr};
   C::TextBox text_box{nullptr};
   C::PasswordBox password_box{nullptr};
+  C::Border image_border{nullptr};
   C::Image image{nullptr};
   C::ProgressBar progress_bar{nullptr};
   C::ProgressRing progress_ring{nullptr};
@@ -987,12 +990,11 @@ struct XamlView::State {
   bool has_fg_cache = false;
   uint32_t cached_fg_rgba = 0;
   double applied_corner_radius = 0.0;
+  double applied_image_border_radius = 0.0;
   double scale_x = 1.0;
   double scale_y = 1.0;
   double rotation_degrees = 0.0;
   M::RectangleGeometry clip_geometry{nullptr};
-  winrt::Microsoft::UI::Composition::CompositionRoundedRectangleGeometry clip_comp_geometry{nullptr};
-  winrt::Microsoft::UI::Composition::CompositionGeometricClip clip_comp{nullptr};
   X::UIElement clip_target_element{nullptr};
   M::CompositeTransform render_transform{nullptr};
   ViewCursor cached_cursor = ViewCursor::Inherit;
@@ -1157,13 +1159,28 @@ struct XamlView::State {
       wrapper.VerticalContentAlignment(X::VerticalAlignment::Stretch);
       wrapper.IsEnabled(false);
       auto children = container_host.Children();
-      uint32_t index = 0;
-      if (!children.IndexOf(container_border, index)) return;
-      children.SetAt(index, wrapper);
+      uint32_t border_index = 0;
+      if (!children.IndexOf(container_border, border_index)) return;
+      uint32_t clip_index = 0;
+      const bool has_clip_child = clip_border && children.IndexOf(clip_border, clip_index);
+      if (has_clip_child) {
+        children.RemoveAt(clip_index);
+        if (clip_index < border_index) --border_index;
+      }
+      C::Grid inner;
+      children.SetAt(border_index, wrapper);
       try {
-        wrapper.Content(container_border);
+        inner.Children().Append(container_border);
+        if (has_clip_child) {
+          inner.Children().Append(clip_border);
+        }
+        wrapper.Content(inner);
       } catch (...) {
-        children.SetAt(index, container_border);
+        inner.Children().Clear();
+        children.SetAt(border_index, container_border);
+        if (has_clip_child) {
+          children.InsertAt(border_index + 1, clip_border);
+        }
         throw;
       }
       accessible_container = wrapper;
@@ -1599,64 +1616,89 @@ struct XamlView::State {
     return has_frame ? 0.0 : corner_radius;
   }
 
-  void ClearCompositionClip() {
+  void SyncImageBorderCornerRadius() {
+    if (!image_border) return;
+    const Size sz = CurrentLogicalSize();
+    const double effective = EffectiveCornerRadius(sz.width, sz.height);
+    const bool apply_radius =
+        clip_to_bounds || (has_bg_cache && cached_bg_rgba != 0) ||
+        (has_border_cache && cached_border_width > 0.0);
+    const double image_r = apply_radius ? effective : 0.0;
+    if (image_r != applied_image_border_radius) {
+      applied_image_border_radius = image_r;
+      image_border.CornerRadius(X::CornerRadius{image_r, image_r, image_r, image_r});
+    }
+  }
+
+  void ClearClip() {
     if (clip_target_element) {
-      if (auto visual = H::ElementCompositionPreview::GetElementVisual(clip_target_element)) {
-        visual.Clip(nullptr);
-      }
       clip_target_element.Clip(nullptr);
       clip_target_element = nullptr;
     }
-    if (clip_comp) {
-      clip_comp.Geometry(nullptr);
-      clip_comp.Close();
-      clip_comp = nullptr;
+    if (clip_border) {
+      clip_border.CornerRadius(X::CornerRadius{0.0, 0.0, 0.0, 0.0});
     }
-    if (clip_comp_geometry) {
-      clip_comp_geometry.Close();
-      clip_comp_geometry = nullptr;
-    }
+    SyncImageBorderCornerRadius();
     clip_geometry = nullptr;
   }
 
   void UpdateClip() {
     if (!element || !clip_to_bounds) {
-      ClearCompositionClip();
+      ClearClip();
       return;
     }
     const Size sz = CurrentLogicalSize();
     const double eff_r = EffectiveCornerRadius(sz.width, sz.height);
 
-    // For containers and labels wrapped in a Border, clip the inner Canvas
-    // (inset by BorderThickness) so the outer Border stroke stays visible and
-    // is never obscured by overflowing children, while container_host's
-    // RenderTransform still runs after clipping.
+    // Clip using supported XAML mechanisms only. Attaching a Composition
+    // GeometricClip to ElementCompositionPreview::GetElementVisual(target)
+    // alongside target.Clip(RectangleGeometry) causes failfast 0xc000027b on
+    // Windows App SDK 1.6.
+    // - Container: clip_border (Border.CornerRadius, inset by BorderThickness)
+    //   clips inner canvas to the rounded inner rect while container_border
+    //   keeps the outer stroke visible and unclipped containers stay unclipped.
+    // - CanvasView: clip_border wraps canvas_content inside xaml_root so
+    //   shadow_host (before) and canvas_border (after) stay unclipped.
+    // - Label / ImageView: outer Border.CornerRadius clips its child element.
+    // - All clipped views keep a XAML RectangleGeometry on the clipped child
+    //   (or element) for rectangular bounds clipping, hit testing, and
+    //   GetDiagnostics()/ResolveCaptureInfo() ancestor clip bounds.
     X::UIElement target{nullptr};
     double clip_w = sz.width;
     double clip_h = sz.height;
     double clip_r = eff_r;
-    if (container_border && canvas) {
+    if (container_border && clip_border && canvas) {
       target = canvas;
       const double bw = cached_border_width;
       clip_w = (std::max)(0.0, sz.width - 2.0 * bw);
       clip_h = (std::max)(0.0, sz.height - 2.0 * bw);
       clip_r = (std::min)((std::max)(0.0, eff_r - bw), (std::min)(clip_w, clip_h) * 0.5);
+      clip_border.CornerRadius(X::CornerRadius{clip_r, clip_r, clip_r, clip_r});
+    } else if (kind == ViewKind::Canvas && clip_border && canvas_content) {
+      target = canvas_content;
+      clip_r = (std::min)(eff_r, (std::min)(clip_w, clip_h) * 0.5);
+      clip_border.CornerRadius(X::CornerRadius{clip_r, clip_r, clip_r, clip_r});
     } else if (label_border && label_border.Child()) {
       target = label_border.Child();
       const double bw = cached_border_width;
       clip_w = (std::max)(0.0, sz.width - 2.0 * bw);
       clip_h = (std::max)(0.0, sz.height - 2.0 * bw);
-      clip_r = (std::min)((std::max)(0.0, eff_r - bw), (std::min)(clip_w, clip_h) * 0.5);
+      label_border.CornerRadius(X::CornerRadius{eff_r, eff_r, eff_r, eff_r});
+    } else if (image_border && image) {
+      target = image;
+      const double bw = cached_border_width;
+      clip_w = (std::max)(0.0, sz.width - 2.0 * bw);
+      clip_h = (std::max)(0.0, sz.height - 2.0 * bw);
+      SyncImageBorderCornerRadius();
     } else {
       target = element;
-      clip_r = (std::min)(eff_r, (std::min)(clip_w, clip_h) * 0.5);
     }
     if (!target) {
-      ClearCompositionClip();
+      ClearClip();
       return;
     }
     if (clip_target_element && !Same(clip_target_element, target)) {
-      ClearCompositionClip();
+      clip_target_element.Clip(nullptr);
     }
     if (!clip_geometry) {
       clip_geometry = M::RectangleGeometry();
@@ -1665,53 +1707,13 @@ struct XamlView::State {
         0.0f, 0.0f, static_cast<float>(clip_w), static_cast<float>(clip_h)});
     target.Clip(clip_geometry);
     clip_target_element = target;
-
-    auto visual = H::ElementCompositionPreview::GetElementVisual(target);
-    if (clip_r > 0.0 && visual) {
-      auto compositor = visual.Compositor();
-      if ((clip_comp && clip_comp.Compositor() != compositor) ||
-          (clip_comp_geometry && clip_comp_geometry.Compositor() != compositor)) {
-        visual.Clip(nullptr);
-        if (clip_comp) {
-          clip_comp.Geometry(nullptr);
-          clip_comp.Close();
-          clip_comp = nullptr;
-        }
-        if (clip_comp_geometry) {
-          clip_comp_geometry.Close();
-          clip_comp_geometry = nullptr;
-        }
-      }
-      if (!clip_comp_geometry) {
-        clip_comp_geometry = compositor.CreateRoundedRectangleGeometry();
-      }
-      clip_comp_geometry.Offset({0.0f, 0.0f});
-      clip_comp_geometry.Size({static_cast<float>(clip_w), static_cast<float>(clip_h)});
-      clip_comp_geometry.CornerRadius({static_cast<float>(clip_r), static_cast<float>(clip_r)});
-      if (!clip_comp) {
-        clip_comp = compositor.CreateGeometricClip(clip_comp_geometry);
-      }
-      visual.Clip(clip_comp);
-    } else {
-      if (visual) {
-        visual.Clip(nullptr);
-      }
-      if (clip_comp) {
-        clip_comp.Geometry(nullptr);
-        clip_comp.Close();
-        clip_comp = nullptr;
-      }
-      if (clip_comp_geometry) {
-        clip_comp_geometry.Close();
-        clip_comp_geometry = nullptr;
-      }
-    }
   }
 
   void ApplyCornerRadius() {
     const Size sz = CurrentLogicalSize();
     const double effective = EffectiveCornerRadius(sz.width, sz.height);
     if (effective == applied_corner_radius) {
+      SyncImageBorderCornerRadius();
       return;
     }
     applied_corner_radius = effective;
@@ -1722,6 +1724,7 @@ struct XamlView::State {
     if (label_border) {
       label_border.CornerRadius(cr);
     }
+    SyncImageBorderCornerRadius();
     if (kind == ViewKind::Canvas) {
       if (auto grid = element.try_as<C::Grid>()) {
         grid.CornerRadius(cr);
@@ -2059,6 +2062,12 @@ struct XamlView::State {
     element.InvalidateArrange();
     if (container_border) {
       container_border.InvalidateArrange();
+    }
+    if (clip_border) {
+      clip_border.InvalidateArrange();
+    }
+    if (image_border) {
+      image_border.InvalidateArrange();
     }
     if (label_text) {
       if (affects_measure) {
@@ -2547,6 +2556,19 @@ ViewFeatureSupport XamlView::QueryFeatureSupport(ViewFeature feature) const {
   if (feature == ViewFeature::FixedLineHeight && s.impl && s.impl->editor != nullptr) {
     // WinUI 3 TextBox editor stores line_height without applying it to layout.
     return ViewFeatureSupport::StoredOnly;
+  }
+  if (feature == ViewFeature::RoundedCornerClipping) {
+    // True native XAML Border.CornerRadius child clipping is provided on
+    // Border-backed views (Container, CanvasView, Label, ImageView).
+    // Root views, ScrollView, and standard controls only apply rectangular
+    // UIElement.Clip (plus Control.CornerRadius chrome where applicable).
+    if (s.owned && ((s.container_border && s.clip_border && s.canvas) ||
+                    (s.kind == ViewKind::Canvas && s.clip_border && s.canvas_content) ||
+                    (s.label_border && s.label_border.Child()) ||
+                    (s.image_border && s.image))) {
+      return ViewFeatureSupport::Native;
+    }
+    return ViewFeatureSupport::Approximate;
   }
   if (feature == ViewFeature::FrameNotification) {
     // RequestNativeUpdate() only schedules root views on WinUI 3 (via HWND).
@@ -3471,8 +3493,12 @@ void* XamlView::CreateControl(ViewKind kind, const std::string& text) {
       case ViewKind::ImageView: {
         C::Image image;
         image.Stretch(M::Stretch::Uniform);
-        image.Tag(winrt::box_value(kImageViewTag));
-        element = image;
+        C::Border border;
+        border.Padding(X::Thickness{0, 0, 0, 0});
+        border.Background(nullptr);
+        border.Child(image);
+        border.Tag(winrt::box_value(kImageViewTag));
+        element = border;
         break;
       }
       case ViewKind::Container:
@@ -3575,10 +3601,16 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
       s.canvas = C::Canvas();
       s.container_border = C::Border();
       s.container_border.Background(Brush(Color{0, 0, 0, 0}));  // hit-testable, invisible
-      s.container_border.Child(s.canvas);
+      s.clip_border = C::Border();
+      s.clip_border.Padding(X::Thickness{0, 0, 0, 0});
+      s.clip_border.Background(nullptr);
+      s.clip_border.HorizontalAlignment(X::HorizontalAlignment::Stretch);
+      s.clip_border.VerticalAlignment(X::VerticalAlignment::Stretch);
+      s.clip_border.Child(s.canvas);
       s.container_host = C::Grid();
       s.container_host.Tag(winrt::box_value(kContainerTag));
       s.container_host.Children().Append(s.container_border);
+      s.container_host.Children().Append(s.clip_border);
       s.element = s.container_host;
     }
     s.kind = KindOf(s.element);
@@ -3614,7 +3646,25 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
         s.EnsureTextFieldTemplatePartsOnLoad();
         break;
       case ViewKind::ImageView:
-        s.image = s.element.as<C::Image>();
+        if (auto border = s.element.try_as<C::Border>()) {
+          s.image_border = border;
+          s.image = border.Child().try_as<C::Image>();
+        } else {
+          s.image = s.element.try_as<C::Image>();
+        }
+        break;
+      case ViewKind::Canvas:
+        if (auto grid = s.element.try_as<C::Grid>()) {
+          for (auto const& child : grid.Children()) {
+            if (auto border = child.try_as<C::Border>()) {
+              if (auto content = border.Child().try_as<C::Panel>()) {
+                s.clip_border = border;
+                s.canvas_content = content;
+                break;
+              }
+            }
+          }
+        }
         break;
       case ViewKind::Toggle:
       case ViewKind::Checkbox:
@@ -3664,9 +3714,12 @@ XamlView::~XamlView() {
     s.shadow_when_loaded.revoke();
     s.text_box_loaded.revoke();
     s.password_box_loaded.revoke();
-    s.ClearCompositionClip();
+    s.ClearClip();
     s.ClearCompositionShadow();
+    s.clip_border = nullptr;
+    s.canvas_content = nullptr;
     s.canvas_border = nullptr;
+    s.image_border = nullptr;
     // Leave the parent's children, so nothing refers to a dead element.
     if (s.owned && s.element) {
       if (auto parent = M::VisualTreeHelper::GetParent(s.element).try_as<C::Panel>()) {
@@ -4797,6 +4850,13 @@ void XamlView::SetBackgroundColor(Color color) {
       // Keep Label Border hit-testable when transparent (matching container_border)
       // so .onTapGesture on labels / checkbox text rows reliably reaches hostView.
       s.label_border.Background(Brush(none ? Color{0, 0, 0, 0} : color));
+    } else if (s.image_border) {
+      if (none) {
+        s.image_border.Background(nullptr);
+      } else {
+        s.image_border.Background(Brush(color));
+      }
+      s.SyncImageBorderCornerRadius();
     } else if (s.kind == ViewKind::Canvas) {
       if (auto grid = s.element.try_as<C::Grid>()) {
         if (none) {
@@ -4870,7 +4930,14 @@ void XamlView::SetBorder(Color color, double width) {
       }
     };
     apply_border(s.container_border);
+    if (s.container_border && s.clip_border) {
+      s.clip_border.Margin(X::Thickness{norm_w, norm_w, norm_w, norm_w});
+    }
     apply_border(s.label_border);
+    apply_border(s.image_border);
+    if (s.image_border) {
+      s.SyncImageBorderCornerRadius();
+    }
     if (s.label_text) {
       if (s.line_limit > 0) s.SyncLabelDisplay();
       s.SyncLabelTextLayout();
