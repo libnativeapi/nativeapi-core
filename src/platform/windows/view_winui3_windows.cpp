@@ -3253,7 +3253,7 @@ void XamlView::BeginFrameFence(uint64_t fence_token, ViewFrameStage requested_st
     // Classic Win32 WM_PAINT never triggers or advances this WinUI 3 path.
     st.frame_render_ticks = 0;
     bool subscribed = false;
-    Guard("FrameFence.SubscribeRendering", [&] {
+    Guard("FrameFence.SubscribeRendering", [&st, &subscribed, weak_root, fence_token, requested_stage] {
       st.frame_rendering_token = M::CompositionTarget::Rendering(
           [weak_root, fence_token, requested_stage](auto&&, auto&&) {
             auto live_root = weak_root.lock();
