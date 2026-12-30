@@ -433,15 +433,15 @@ int RunBackendSuite(ViewBackend requested_backend) {
   // 6. Repeated queries must not mutate existing controls, focus, or window visibility.
   {
     auto existing_btn = std::make_shared<Button>("Existing Button");
-    existing_btn->SetFrame(Rectangle{10.0, 10.0, 140.0, 32.0});
+    existing_btn->SetFrame(nativeapi::Rectangle{10.0, 10.0, 140.0, 32.0});
     auto existing_cb = std::make_shared<Checkbox>("Existing Check", true);
-    existing_cb->SetFrame(Rectangle{10.0, 50.0, 160.0, 24.0});
+    existing_cb->SetFrame(nativeapi::Rectangle{10.0, 50.0, 160.0, 24.0});
     auto existing_picker = std::make_shared<Picker>();
     existing_picker->SetItems({"First", "Second"});
     existing_picker->SetSelectedIndex(1);
-    existing_picker->SetFrame(Rectangle{10.0, 84.0, 140.0, 32.0});
+    existing_picker->SetFrame(nativeapi::Rectangle{10.0, 84.0, 140.0, 32.0});
     auto existing_field = std::make_shared<TextField>("Keep me");
-    existing_field->SetFrame(Rectangle{10.0, 126.0, 180.0, 28.0});
+    existing_field->SetFrame(nativeapi::Rectangle{10.0, 126.0, 180.0, 28.0});
 
     root->AddSubview(existing_btn);
     root->AddSubview(existing_cb);
@@ -452,7 +452,7 @@ int RunBackendSuite(ViewBackend requested_backend) {
     const bool win_focused_before = window->IsFocused();
     const size_t subview_count_before = root->GetSubviewCount();
     const bool field_focused_before = existing_field->IsFocused();
-    const Rectangle btn_frame_before = existing_btn->GetFrame();
+    const nativeapi::Rectangle btn_frame_before = existing_btn->GetFrame();
 
     for (int i = 0; i < 60; ++i) {
       ControlMeasureOptions opts{};
@@ -485,7 +485,7 @@ int RunBackendSuite(ViewBackend requested_backend) {
     check(existing_btn->GetText() == "Existing Button" && existing_cb->IsChecked() &&
               existing_picker->GetSelectedIndex() == 1 && existing_field->GetText() == "Keep me",
           "existing controls state unchanged after repeated queries");
-    const Rectangle btn_frame_after = existing_btn->GetFrame();
+    const nativeapi::Rectangle btn_frame_after = existing_btn->GetFrame();
     check(ApproxEqual(btn_frame_after.x, btn_frame_before.x, 0.01) &&
               ApproxEqual(btn_frame_after.y, btn_frame_before.y, 0.01) &&
               ApproxEqual(btn_frame_after.width, btn_frame_before.width, 0.01) &&
