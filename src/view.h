@@ -270,7 +270,7 @@ struct TextRun {
 enum class ViewBackend {
   /**
    * The platform's own controls: AppKit on macOS, Win32 common controls on
-   * Windows, GTK 3 on Linux.
+   * Windows, GTK 3/4 on Linux, ArkUI on OpenHarmony.
    */
   Native,
 
@@ -281,6 +281,95 @@ enum class ViewBackend {
    * GetNativeObject() of a control returns its XAML element as an IInspectable*.
    */
   WinUI3
+};
+
+/**
+ * @brief Individual rendering or host capability queried on a View or ViewBackend.
+ */
+enum class ViewFeature {
+  /**
+   * Fixed line height on text controls (Label::SetLineHeight(),
+   * TextView::SetLineHeight()).
+   */
+  FixedLineHeight,
+
+  /**
+   * Single-line and multi-line text truncation / ellipsization
+   * (Label::SetLineLimit()).
+   */
+  TextTruncation,
+
+  /**
+   * Numeric font weight resolution across 100-900 on controls and text
+   * measurement (Label::SetFontWeight(), View::MeasureFontMetrics()).
+   */
+  FontWeightResolution,
+
+  /**
+   * Clipping content and subviews to rounded corners
+   * (View::SetCornerRadius() combined with View::SetClipToBounds()).
+   */
+  RoundedCornerClipping,
+
+  /**
+   * Anti-aliased vector, shape, and rounded-border rendering
+   * (CanvasView paths/strokes and rounded container borders).
+   */
+  Antialiasing,
+
+  /**
+   * Region-cropped capture of a window or display via ScreenCapturer::Capture()
+   * with ScreenCaptureOptions::crop_enabled. Reports backend capability only;
+   * query ScreenCapturer::HasPermission() separately for capture authorization.
+   */
+  PartialCapture,
+
+  /**
+   * Coalesced asynchronous update / frame notification delivery via
+   * View::RequestUpdate() and ViewUpdatingEvent.
+   */
+  FrameNotification
+};
+
+/**
+ * @brief Degree of support for a ViewFeature on the active rendering backend
+ *        and control or host context.
+ */
+enum class ViewFeatureSupport {
+  /**
+   * Support cannot be determined in the current host or runtime context (for
+   * example, WinUI 3 before runtime startup has been attempted on this thread,
+   * Linux before GTK/GDK display initialization, OpenHarmony before ArkTS host
+   * initialization, an unbacked/destroyed native handle, or an unrecognized
+   * ViewFeature value).
+   */
+  Unknown,
+
+  /**
+   * Implemented directly by the active rendering backend with the expected
+   * native semantics.
+   */
+  Native,
+
+  /**
+   * Implemented through a partial, emulated, or platform-constrained fallback
+   * (for example, WinUI 3 baseline-only line height, Win32 custom-painted
+   * multi-line ellipsis or aliased HRGN corner regions, Linux GTK 4 in-process
+   * window snapshot capture, or coalesced non-vsync update notifications).
+   */
+  Approximate,
+
+  /**
+   * The property or drawing state is accepted and retained for getters, but
+   * has no rendering effect on this backend or control.
+   */
+  StoredOnly,
+
+  /**
+   * Not available on this platform, build configuration, runtime backend, or
+   * control/thread state (including after WinUI 3 falls back to classic Win32).
+   */
+  Unavailable
 };
 
 /**
@@ -1245,6 +1334,77 @@ class View : public EventEmitter<ViewEvent>,
   static ViewBackend GetDefaultBackend();
 
   /**
+   * @brief Queries the support level of @p feature for @p backend in the
+   *        current host and runtime context.
+   *
+   * Unlike View::IsBackendSupported(), which reports build-level availability,
+   * this query evaluates actual runtime backend capability without mutating
+   * global backend state or forcing WinUI 3 runtime initialization:
+   * - System and library versions: reflects macOS 14+ ScreenCaptureKit,
+   *   Windows 10 2004+ Graphics Capture, Linux compile/runtime Pango 1.44+
+   *   (numeric weights) and Pango 1.50+ (fixed line height), and Linux GTK 4
+   *   (including GTK 4.6+ TextView line-height) vs GTK 3.
+   * - Runtime backend fallback: on Windows builds with NATIVEAPI_ENABLE_WINUI3,
+   *   querying ViewBackend::WinUI3 returns ViewFeatureSupport::Unknown until
+   *   WinUI 3 runtime startup has been attempted on the calling thread,
+   *   returns real WinUI 3 capabilities once active, and returns
+   *   ViewFeatureSupport::Unavailable if startup failed and fell back to
+   *   classic Win32. Classic Win32 (ViewBackend::Native) is evaluated
+   *   independently of WinUI 3.
+   * - Host state: returns ViewFeatureSupport::Unknown for rendering features
+   *   when the platform UI host is not yet initialized (such as Linux with no
+   *   active GdkDisplay or OpenHarmony before ArkTS UI initialization).
+   * - Capture permission separation: ViewFeature::PartialCapture reports
+   *   backend capture capability only and never reflects whether Screen
+   *   Recording permission is granted; call ScreenCapturer::HasPermission()
+   *   separately.
+   * - Caching and invalidation: backend-level probes are cached per
+   *   (invalidation epoch, backend, live host context token, feature) and
+   *   automatically invalidated on View::SetDefaultBackend(), WinUI 3 runtime
+   *   startup or fallback transitions, DPI or GTK font-settings changes,
+   *   GdkDisplay lifecycle changes, OpenHarmony environment generation or UI
+   *   thread transitions, and main-thread dispatcher changes.
+   *
+   * @param backend Rendering backend to inspect.
+   * @param feature Capability to query.
+   * @return Support level for @p feature on @p backend; returns
+   *         ViewFeatureSupport::Unknown for an unrecognized @p feature and
+   *         ViewFeatureSupport::Unavailable for an unsupported or unrecognized
+   *         @p backend.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ AppKit/CoreText/CALayer/CoreGraphics on Native; PartialCapture
+   *   requires macOS 14.0+; FrameNotification is Approximate (main-thread
+   *   dispatch, not vsync). WinUI3 is Unavailable.
+   * - Windows (Win32): ✅ Native backend reports real Win32/GDI/GDI+ limits
+   *   (FixedLineHeight StoredOnly; TextTruncation, FontWeightResolution,
+   *   RoundedCornerClipping, Antialiasing, and FrameNotification Approximate;
+   *   PartialCapture Native on Windows 10 2004+ WGC).
+   * - Windows (WinUI 3): ⚠️ Requires NATIVEAPI_ENABLE_WINUI3 and active runtime
+   *   on the calling thread (Unknown before startup, Unavailable after fallback
+   *   to Win32). When active: TextTruncation, FontWeightResolution, and
+   *   Antialiasing Native; FixedLineHeight, RoundedCornerClipping, and
+   *   FrameNotification (root views only) Approximate; PartialCapture Native on
+   *   Windows 10 2004+ WGC.
+   * - Linux: ⚠️ Requires an initialized GdkDisplay for rendering queries
+   *   (Unknown before display init). GTK 4 supports RoundedCornerClipping
+   *   Native and PartialCapture Approximate (in-process window snapshot); GTK 3
+   *   reports RoundedCornerClipping StoredOnly and PartialCapture Unavailable.
+   *   FixedLineHeight is Native with Pango 1.50+ (StoredOnly on older Pango);
+   *   FontWeightResolution is Native with Pango 1.44+ (Approximate on older).
+   * - Android: ❌ Views are unsupported - Returns Unavailable for valid features.
+   * - iOS: ❌ Views are unsupported - Returns Unavailable for valid features.
+   * - OpenHarmony: ⚠️ Returns Unknown for rendering features before ArkTS UI
+   *   host initialization (PartialCapture and FrameNotification Unavailable).
+   *   When active on the UI thread: RoundedCornerClipping and Antialiasing
+   *   Native; TextTruncation, FontWeightResolution, and FrameNotification
+   *   Approximate; FixedLineHeight StoredOnly; PartialCapture Unavailable.
+   *
+   * @see GetFeatureSupport() for control-specific runtime queries on a live View.
+   */
+  static ViewFeatureSupport GetBackendFeatureSupport(ViewBackend backend, ViewFeature feature);
+
+  /**
    * @brief Begins a nested batch of view updates on the current UI thread.
    *
    * All views on this thread participate, including detached and borrowed views.
@@ -1599,6 +1759,41 @@ class View : public EventEmitter<ViewEvent>,
    *         diagnostic is written to stderr once).
    */
   ViewBackend GetBackend() const;
+
+  /**
+   * @brief Queries the support level of @p feature for this specific view
+   *        instance, reflecting its actual runtime backend, control kind,
+   *        native handle validity, and host/thread state.
+   *
+   * Unlike View::GetBackendFeatureSupport(), this query inspects the live
+   * control without caching stale per-instance state:
+   * - Reflects runtime fallback: if WinUI 3 was requested but this view fell
+   *   back to classic Win32 (GetBackend() == ViewBackend::Native), only classic
+   *   Win32 capabilities are reported.
+   * - Reflects control-specific differences: for example, TextView fixed line
+   *   height is StoredOnly on WinUI 3 and Linux GTK 3 (Native on macOS and
+   *   Linux GTK 4.6+), Win32 RoundedCornerClipping is Approximate on containers
+   *   and StoredOnly on standard controls, Win32 Antialiasing is Native on
+   *   CanvasView and Approximate on general containers, OpenHarmony CanvasView
+   *   Antialiasing is StoredOnly while ArkUI controls are Native, and WinUI 3
+   *   FrameNotification is Approximate on root views and Unavailable on
+   *   non-root views.
+   * - Reflects handle and thread state: returns ViewFeatureSupport::Unknown for
+   *   rendering features if the native handle is null or destroyed, and
+   *   ViewFeatureSupport::Unavailable for FrameNotification when scheduling
+   *   cannot run on this view or calling thread.
+   * - Capture permission separation: ViewFeature::PartialCapture reports
+   *   backend capability only; check ScreenCapturer::HasPermission() separately
+   *   for runtime authorization.
+   *
+   * @param feature Capability to query.
+   * @return Support level on this view; returns ViewFeatureSupport::Unknown for
+   *         an unrecognized @p feature.
+   *
+   * @see GetBackendFeatureSupport() for platform availability, version gates,
+   *      and cache invalidation rules.
+   */
+  ViewFeatureSupport GetFeatureSupport(ViewFeature feature) const;
 
   // === Tree ===
 

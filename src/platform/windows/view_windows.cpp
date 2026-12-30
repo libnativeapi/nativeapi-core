@@ -26,6 +26,9 @@
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
+#if !defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURER) && !defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURE)
+#include "../../screen_capturer.h"
+#endif
 #include "../../window.h"
 #include "font_resolution_windows.h"
 #include "gdi_text_layout_windows.h"
@@ -5030,12 +5033,115 @@ ViewBackend View::GetDefaultBackend() {
   return g_default_backend;
 }
 
+namespace {
+
+ViewFeatureSupport QueryWin32PartialCaptureSupport() {
+#if defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURER) || defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURE)
+  return ViewFeatureSupport::Unavailable;
+#else
+  // Backend support is intentionally independent of ScreenCapturer::HasPermission().
+  return ScreenCapturer::IsSupported() ? ViewFeatureSupport::Native
+                                       : ViewFeatureSupport::Unavailable;
+#endif
+}
+
+}  // namespace
+
+uint64_t View::Impl::GetNativeFeatureContextToken(ViewBackend backend) {
+  uint64_t token = static_cast<uint64_t>(GetCurrentThreadId()) << 4;
+  if (IsMainThreadDispatchSupported()) {
+    token |= 1ULL;
+  }
+  if (backend == ViewBackend::WinUI3) {
+    // Encode runtime state (-1, 0, 1) as (1, 2, 3) in bits 1..2.
+    const int rt = XamlView::GetRuntimeState();
+    const uint64_t encoded = rt < 0 ? 1ULL : (rt == 0 ? 2ULL : 3ULL);
+    token |= (encoded << 1);
+  }
+  return token;
+}
+
+ViewFeatureSupport View::Impl::QueryNativeBackendFeatureSupport(ViewBackend backend,
+                                                                ViewFeature feature) {
+  if (backend == ViewBackend::WinUI3) {
+#ifdef NATIVEAPI_ENABLE_WINUI3
+    return XamlView::QueryBackendFeatureSupport(feature);
+#else
+    return ViewFeatureSupport::Unavailable;
+#endif
+  }
+  if (backend != ViewBackend::Native) {
+    return ViewFeatureSupport::Unavailable;
+  }
+  // Classic Win32 / GDI path (strictly independent of WinUI 3).
+  switch (feature) {
+    case ViewFeature::FixedLineHeight:
+      return ViewFeatureSupport::StoredOnly;
+    case ViewFeature::TextTruncation:
+      return ViewFeatureSupport::Approximate;
+    case ViewFeature::FontWeightResolution:
+      return ViewFeatureSupport::Approximate;
+    case ViewFeature::RoundedCornerClipping:
+      return ViewFeatureSupport::Approximate;
+    case ViewFeature::Antialiasing:
+      return EnsureGdiPlusStarted() ? ViewFeatureSupport::Approximate
+                                    : ViewFeatureSupport::Unavailable;
+    case ViewFeature::PartialCapture:
+      return QueryWin32PartialCaptureSupport();
+    case ViewFeature::FrameNotification:
+      return ViewFeatureSupport::Approximate;
+  }
+  return ViewFeatureSupport::Unknown;
+}
+
+ViewFeatureSupport View::Impl::QueryNativeFeatureSupport(ViewFeature feature) const {
+  NATIVEAPI_VIEW_XAML(*this, QueryFeatureSupport(feature))
+  if (feature == ViewFeature::PartialCapture) {
+    return QueryWin32PartialCaptureSupport();
+  }
+  HWND hwnd = platform ? platform->hwnd : nullptr;
+  if (!hwnd || !IsWindow(hwnd)) {
+    return feature == ViewFeature::FrameNotification ? ViewFeatureSupport::Unavailable
+                                                     : ViewFeatureSupport::Unknown;
+  }
+  switch (feature) {
+    case ViewFeature::RoundedCornerClipping:
+      // UpdateCornerRegion() only applies CreateRoundRectRgn to NativeApiView containers.
+      return (platform->kind == ViewKind::Container && IsContainerClass(hwnd))
+                 ? ViewFeatureSupport::Approximate
+                 : ViewFeatureSupport::StoredOnly;
+    case ViewFeature::Antialiasing:
+      if (!EnsureGdiPlusStarted()) {
+        return ViewFeatureSupport::Unavailable;
+      }
+      if (is_canvas || platform->kind == ViewKind::Canvas) {
+        return ViewFeatureSupport::Native;
+      }
+      return ViewFeatureSupport::Approximate;
+    case ViewFeature::FrameNotification:
+      return GetWindowThreadProcessId(hwnd, nullptr) == GetCurrentThreadId()
+                 ? ViewFeatureSupport::Approximate
+                 : ViewFeatureSupport::Unavailable;
+    default:
+      return View::GetBackendFeatureSupport(ViewBackend::Native, feature);
+  }
+}
+
 #ifndef NATIVEAPI_ENABLE_WINUI3
 // Without the WinUI 3 backend no XamlView is ever made; these keep the
 // Platform member linkable.
 struct XamlView::State {};
 bool XamlView::IsActive() {
   return false;
+}
+int XamlView::GetRuntimeState() {
+  return -1;
+}
+ViewFeatureSupport XamlView::QueryBackendFeatureSupport(ViewFeature) {
+  return ViewFeatureSupport::Unavailable;
+}
+ViewFeatureSupport XamlView::QueryFeatureSupport(ViewFeature) const {
+  return ViewFeatureSupport::Unavailable;
 }
 void XamlView::FlushRoots() {}
 void XamlView::SyncWindowBackground(void*, Color) {}

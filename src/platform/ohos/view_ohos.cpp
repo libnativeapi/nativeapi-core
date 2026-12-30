@@ -4,6 +4,7 @@
 #include <cmath>
 #include <map>
 #include <set>
+#include "../../foundation/dispatcher.h"
 #include "../../foundation/dispatcher_common.h"
 #include "../../foundation/log.h"
 #include "../../image.h"
@@ -839,6 +840,77 @@ bool View::SetDefaultBackend(ViewBackend backend) {
 }
 ViewBackend View::GetDefaultBackend() {
   return ViewBackend::Native;
+}
+
+uint64_t View::Impl::GetNativeFeatureContextToken(ViewBackend backend) {
+  if (backend != ViewBackend::Native) {
+    return 0;
+  }
+  uint64_t token = ohos::EnvironmentGeneration() << 3;
+  if (Main()) token |= 4ULL;
+  if (NodeApi() != nullptr) token |= 2ULL;
+  if (IsMainThreadDispatchSupported()) token |= 1ULL;
+  return token;
+}
+
+ViewFeatureSupport View::Impl::QueryNativeBackendFeatureSupport(ViewBackend backend,
+                                                                ViewFeature feature) {
+  if (backend != ViewBackend::Native) {
+    return ViewFeatureSupport::Unavailable;
+  }
+  if (feature == ViewFeature::PartialCapture) {
+    return ViewFeatureSupport::Unavailable;
+  }
+  const bool host_ready = Main() && NodeApi() != nullptr;
+  if (feature == ViewFeature::FrameNotification) {
+    return (host_ready && IsMainThreadDispatchSupported()) ? ViewFeatureSupport::Approximate
+                                                           : ViewFeatureSupport::Unavailable;
+  }
+  if (!host_ready) {
+    return ViewFeatureSupport::Unknown;
+  }
+  switch (feature) {
+    case ViewFeature::FixedLineHeight:
+      return ViewFeatureSupport::StoredOnly;
+    case ViewFeature::TextTruncation:
+      return ViewFeatureSupport::Approximate;
+    case ViewFeature::FontWeightResolution:
+      return ViewFeatureSupport::Approximate;
+    case ViewFeature::RoundedCornerClipping:
+      return ViewFeatureSupport::Native;
+    case ViewFeature::Antialiasing:
+      return ViewFeatureSupport::Native;
+    case ViewFeature::PartialCapture:
+      return ViewFeatureSupport::Unavailable;
+    case ViewFeature::FrameNotification:
+      return IsMainThreadDispatchSupported() ? ViewFeatureSupport::Approximate
+                                             : ViewFeatureSupport::Unavailable;
+  }
+  return ViewFeatureSupport::Unknown;
+}
+
+ViewFeatureSupport View::Impl::QueryNativeFeatureSupport(ViewFeature feature) const {
+  if (feature == ViewFeature::PartialCapture) {
+    return ViewFeatureSupport::Unavailable;
+  }
+  const bool host_ready = Main() && NodeApi() != nullptr;
+  if (feature == ViewFeature::FrameNotification) {
+    return (host_ready && native != nullptr && IsMainThreadDispatchSupported())
+               ? ViewFeatureSupport::Approximate
+               : ViewFeatureSupport::Unavailable;
+  }
+  if (editor != nullptr) {
+    // TextView has no native ArkUI control implementation on OpenHarmony.
+    return ViewFeatureSupport::Unavailable;
+  }
+  if (!host_ready || !native) {
+    return ViewFeatureSupport::Unknown;
+  }
+  if (feature == ViewFeature::Antialiasing && is_canvas) {
+    // CanvasView records drawing state on an ArkUI container without native drawing.
+    return ViewFeatureSupport::StoredOnly;
+  }
+  return View::GetBackendFeatureSupport(backend, feature);
 }
 std::shared_ptr<View> Window::GetContentView() const {
   auto state = ohos::FindWindowState(GetNativeObject());

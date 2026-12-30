@@ -37,6 +37,17 @@ FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions&) {
   return FontMetrics{};
 }
 
+uint64_t View::Impl::GetNativeFeatureContextToken(ViewBackend) {
+  return 0;
+}
+
+ViewFeatureSupport View::Impl::QueryNativeBackendFeatureSupport(ViewBackend, ViewFeature) {
+  return ViewFeatureSupport::Unavailable;
+}
+
+ViewFeatureSupport View::Impl::QueryNativeFeatureSupport(ViewFeature) const {
+  return ViewFeatureSupport::Unavailable;
+}
 ControlMeasureResult View::Impl::MeasureNativeControl(const ControlMeasureOptions&,
                                                       const std::vector<std::string>&,
                                                       const std::shared_ptr<Window>&) {
