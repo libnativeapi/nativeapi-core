@@ -304,6 +304,47 @@ void HashCombine(size_t& seed, size_t value) noexcept {
 }
 
 std::atomic<uint64_t> g_text_metrics_cache_epoch{1};
+std::atomic<uint64_t> g_feature_support_cache_epoch{1};
+
+bool IsValidViewFeature(ViewFeature feature) {
+  switch (feature) {
+    case ViewFeature::FixedLineHeight:
+    case ViewFeature::TextTruncation:
+    case ViewFeature::FontWeightResolution:
+    case ViewFeature::RoundedCornerClipping:
+    case ViewFeature::Antialiasing:
+    case ViewFeature::PartialCapture:
+    case ViewFeature::FrameNotification:
+      return true;
+  }
+  return false;
+}
+
+bool IsValidViewBackend(ViewBackend backend) {
+  return backend == ViewBackend::Native || backend == ViewBackend::WinUI3;
+}
+
+struct FeatureSupportCacheKey {
+  uint64_t epoch = 0;
+  uint64_t context_token = 0;
+  int backend = 0;
+  int feature = 0;
+
+  bool operator==(const FeatureSupportCacheKey& o) const {
+    return epoch == o.epoch && context_token == o.context_token && backend == o.backend &&
+           feature == o.feature;
+  }
+};
+
+struct FeatureSupportCacheKeyHash {
+  size_t operator()(const FeatureSupportCacheKey& k) const noexcept {
+    size_t h = std::hash<uint64_t>{}(k.epoch);
+    HashCombine(h, std::hash<uint64_t>{}(k.context_token));
+    HashCombine(h, static_cast<size_t>(k.backend));
+    HashCombine(h, static_cast<size_t>(k.feature));
+    return h;
+  }
+};
 std::atomic<uint64_t> g_last_seen_font_cache_epoch{0};
 
 uint64_t SyncViewTextMetricsEpoch() {
@@ -431,10 +472,24 @@ BoundedLruCache<TextMeasureCacheKey, Size, TextMeasureCacheKeyHash, 1024>& TextM
   return *cache;
 }
 
+BoundedLruCache<TextMeasureCacheKey, TextMetrics, TextMeasureCacheKeyHash, 1024>&
+TextMetricsCache() {
+  static auto* cache =
+      new BoundedLruCache<TextMeasureCacheKey, TextMetrics, TextMeasureCacheKeyHash, 1024>();
+  return *cache;
+}
+
 BoundedLruCache<FontMetricsCacheKey, FontMetrics, FontMetricsCacheKeyHash, 256>&
 FontMetricsCache() {
   static auto* cache =
       new BoundedLruCache<FontMetricsCacheKey, FontMetrics, FontMetricsCacheKeyHash, 256>();
+  return *cache;
+}
+
+BoundedLruCache<FeatureSupportCacheKey, ViewFeatureSupport, FeatureSupportCacheKeyHash, 128>&
+FeatureSupportCache() {
+  static auto* cache = new BoundedLruCache<FeatureSupportCacheKey, ViewFeatureSupport,
+                                           FeatureSupportCacheKeyHash, 128>();
   return *cache;
 }
 
@@ -509,10 +564,17 @@ View* LookupLiveView(ViewId id) {
 
 namespace detail {
 
+void InvalidateViewFeatureSupportCache() {
+  g_feature_support_cache_epoch.fetch_add(1, std::memory_order_acq_rel);
+  FeatureSupportCache().Clear();
+}
+
 void InvalidateViewTextMetricsCache() {
   g_text_metrics_cache_epoch.fetch_add(1, std::memory_order_acq_rel);
   TextMeasureCache().Clear();
+  TextMetricsCache().Clear();
   FontMetricsCache().Clear();
+  InvalidateViewFeatureSupportCache();
 }
 
 }  // namespace detail
@@ -940,6 +1002,12 @@ View::View(NativeControl control) : pimpl_(std::make_unique<Impl>(this, control.
 }
 
 View::~View() {
+  if (pimpl_) {
+    pimpl_->destroying = true;
+    pimpl_->listening_events = false;
+    pimpl_->has_last_interaction_state = false;
+    pimpl_->ResetNativeTransientInteractionState();
+  }
   ShutdownEmitter();
   pimpl_->CancelOwnFrameNotifications();
   if (pimpl_->is_root && pimpl_->frame_sync) {
@@ -968,6 +1036,37 @@ ViewId View::GetId() const {
 
 ViewBackend View::GetBackend() const {
   return pimpl_->backend;
+}
+
+ViewFeatureSupport View::GetBackendFeatureSupport(ViewBackend backend, ViewFeature feature) {
+  if (!IsValidViewFeature(feature)) {
+    return ViewFeatureSupport::Unknown;
+  }
+  if (!IsValidViewBackend(backend)) {
+    return ViewFeatureSupport::Unavailable;
+  }
+  const uint64_t epoch = g_feature_support_cache_epoch.load(std::memory_order_acquire);
+  const uint64_t context_token = Impl::GetNativeFeatureContextToken(backend);
+  const FeatureSupportCacheKey key{
+      epoch,
+      context_token,
+      static_cast<int>(backend),
+      static_cast<int>(feature),
+  };
+  ViewFeatureSupport cached = ViewFeatureSupport::Unknown;
+  if (FeatureSupportCache().Get(key, &cached)) {
+    return cached;
+  }
+  const ViewFeatureSupport resolved = Impl::QueryNativeBackendFeatureSupport(backend, feature);
+  FeatureSupportCache().Put(key, resolved);
+  return resolved;
+}
+
+ViewFeatureSupport View::GetFeatureSupport(ViewFeature feature) const {
+  if (!IsValidViewFeature(feature)) {
+    return ViewFeatureSupport::Unknown;
+  }
+  return pimpl_->QueryNativeFeatureSupport(feature);
 }
 
 void View::BeginUpdates() {
@@ -1034,35 +1133,47 @@ void NormalizeFontSizeAndWeight(double& font_size, int& font_weight) {
   font_weight = font_weight <= 0 ? 400 : std::clamp(font_weight, 100, 900);
 }
 
+TextMeasureOptions NormalizeTextMeasureOptions(const TextMeasureOptions& options) {
+  TextMeasureOptions normalized = options;
+  NormalizeFontSizeAndWeight(normalized.font_size, normalized.font_weight);
+  if (!std::isfinite(normalized.max_width) || normalized.max_width <= 0.0) {
+    normalized.max_width = 0.0;
+  }
+  if (normalized.line_limit < 0) normalized.line_limit = 0;
+  if (!std::isfinite(normalized.line_spacing)) normalized.line_spacing = 0.0;
+  if (!std::isfinite(normalized.tracking)) normalized.tracking = 0.0;
+  return normalized;
+}
+
+TextMeasureCacheKey MakeTextMeasureCacheKey(const std::string& text,
+                                            const TextMeasureOptions& normalized) {
+  return TextMeasureCacheKey{
+      SyncViewTextMetricsEpoch(),
+      static_cast<int>(View::GetDefaultBackend()),
+      text,
+      normalized.font_family,
+      CanonicalDoubleBits(normalized.font_size),
+      normalized.font_weight,
+      normalized.italic,
+      CanonicalDoubleBits(normalized.max_width),
+      normalized.line_limit,
+      CanonicalDoubleBits(normalized.line_spacing),
+      CanonicalDoubleBits(normalized.tracking),
+  };
+}
+
 }  // namespace
 
 Size View::MeasureText(const std::string& text, const TextMeasureOptions& options) {
   if (text.empty()) {
     return Size{0.0, 0.0};
   }
-  TextMeasureOptions normalized = options;
-  NormalizeFontSizeAndWeight(normalized.font_size, normalized.font_weight);
-  if (!std::isfinite(normalized.max_width) || normalized.max_width <= 0.0) normalized.max_width = 0.0;
-  if (normalized.line_limit < 0) normalized.line_limit = 0;
-  if (!std::isfinite(normalized.line_spacing)) normalized.line_spacing = 0.0;
-  if (!std::isfinite(normalized.tracking)) normalized.tracking = 0.0;
+  const TextMeasureOptions normalized = NormalizeTextMeasureOptions(options);
   constexpr size_t kMaxCachedTextBytes = 4096;
   const bool cacheable = text.size() <= kMaxCachedTextBytes;
   TextMeasureCacheKey key;
   if (cacheable) {
-    key = TextMeasureCacheKey{
-        SyncViewTextMetricsEpoch(),
-        static_cast<int>(View::GetDefaultBackend()),
-        text,
-        normalized.font_family,
-        CanonicalDoubleBits(normalized.font_size),
-        normalized.font_weight,
-        normalized.italic,
-        CanonicalDoubleBits(normalized.max_width),
-        normalized.line_limit,
-        CanonicalDoubleBits(normalized.line_spacing),
-        CanonicalDoubleBits(normalized.tracking),
-    };
+    key = MakeTextMeasureCacheKey(text, normalized);
     Size cached{0.0, 0.0};
     if (TextMeasureCache().Get(key, &cached)) {
       return cached;
@@ -1073,6 +1184,87 @@ Size View::MeasureText(const std::string& text, const TextMeasureOptions& option
     TextMeasureCache().Put(key, measured);
   }
   return measured;
+}
+
+TextMetrics View::MeasureTextMetrics(const std::string& text, const TextMeasureOptions& options) {
+  const TextMeasureOptions normalized = NormalizeTextMeasureOptions(options);
+  constexpr size_t kMaxCachedTextBytes = 4096;
+  const bool cacheable = text.size() <= kMaxCachedTextBytes;
+  TextMeasureCacheKey key;
+  if (cacheable) {
+    key = MakeTextMeasureCacheKey(text, normalized);
+    TextMetrics cached{};
+    if (TextMetricsCache().Get(key, &cached)) {
+      return cached;
+    }
+  }
+  const TextMetrics measured = Impl::MeasureNativeTextMetrics(text, normalized);
+  if (cacheable && measured.valid) {
+    TextMetricsCache().Put(key, measured);
+  }
+  return measured;
+}
+
+void View::Impl::FinalizeTextMetrics(TextMetrics& metrics, EdgeInsets backend_cushion) {
+  auto clamp_non_neg = [](double value) -> double {
+    return (std::isfinite(value) && value > 0.0) ? value : 0.0;
+  };
+
+  metrics.layout_bounds.x = 0.0;
+  metrics.layout_bounds.y = 0.0;
+  metrics.layout_bounds.width = clamp_non_neg(metrics.layout_bounds.width);
+  metrics.layout_bounds.height = clamp_non_neg(metrics.layout_bounds.height);
+
+  metrics.first_baseline = clamp_non_neg(metrics.first_baseline);
+  metrics.last_baseline = clamp_non_neg(metrics.last_baseline);
+  if (metrics.line_count < 0) {
+    metrics.line_count = 0;
+  }
+
+  metrics.measured_size.width = clamp_non_neg(metrics.measured_size.width);
+  metrics.measured_size.height = clamp_non_neg(metrics.measured_size.height);
+
+  if (!metrics.valid || metrics.ink_source == TextInkMetricsSource::Unavailable ||
+      !metrics.has_ink || !std::isfinite(metrics.ink_bounds.x) ||
+      !std::isfinite(metrics.ink_bounds.y) || !std::isfinite(metrics.ink_bounds.width) ||
+      !std::isfinite(metrics.ink_bounds.height) || metrics.ink_bounds.width <= 0.0 ||
+      metrics.ink_bounds.height <= 0.0) {
+    metrics.has_ink = false;
+    metrics.ink_bounds = Rectangle{0.0, 0.0, 0.0, 0.0};
+    metrics.clipped_ink_bounds = Rectangle{0.0, 0.0, 0.0, 0.0};
+    metrics.ink_overhang = EdgeInsets{0.0, 0.0, 0.0, 0.0};
+  } else {
+    const double layout_l = metrics.layout_bounds.x;
+    const double layout_t = metrics.layout_bounds.y;
+    const double layout_r = layout_l + metrics.layout_bounds.width;
+    const double layout_b = layout_t + metrics.layout_bounds.height;
+
+    const double ink_l = metrics.ink_bounds.x;
+    const double ink_t = metrics.ink_bounds.y;
+    const double ink_r = ink_l + metrics.ink_bounds.width;
+    const double ink_b = ink_t + metrics.ink_bounds.height;
+
+    metrics.ink_overhang.left = clamp_non_neg(layout_l - ink_l);
+    metrics.ink_overhang.top = clamp_non_neg(layout_t - ink_t);
+    metrics.ink_overhang.right = clamp_non_neg(ink_r - layout_r);
+    metrics.ink_overhang.bottom = clamp_non_neg(ink_b - layout_b);
+
+    const double clip_l = std::max(layout_l, ink_l);
+    const double clip_t = std::max(layout_t, ink_t);
+    const double clip_r = std::min(layout_r, ink_r);
+    const double clip_b = std::min(layout_b, ink_b);
+    if (clip_r > clip_l && clip_b > clip_t) {
+      metrics.clipped_ink_bounds = Rectangle{clip_l, clip_t, clip_r - clip_l, clip_b - clip_t};
+    } else {
+      metrics.clipped_ink_bounds = Rectangle{0.0, 0.0, 0.0, 0.0};
+    }
+  }
+
+  metrics.safety_margin.top = metrics.ink_overhang.top + clamp_non_neg(backend_cushion.top);
+  metrics.safety_margin.right = metrics.ink_overhang.right + clamp_non_neg(backend_cushion.right);
+  metrics.safety_margin.bottom =
+      metrics.ink_overhang.bottom + clamp_non_neg(backend_cushion.bottom);
+  metrics.safety_margin.left = metrics.ink_overhang.left + clamp_non_neg(backend_cushion.left);
 }
 
 FontMetrics View::MeasureFontMetrics(const FontMetricsOptions& options) {
@@ -1622,9 +1814,11 @@ void View::InsertSubview(size_t index, std::shared_ptr<View> view) {
     old_parent->RemoveSubview(view);
   }
   index = std::min(index, pimpl_->subviews.size());
+  view->pimpl_->ResetTransientInteractionStateRecursive(false);
   view->pimpl_->parent = weak_from_this();
   pimpl_->subviews.insert(pimpl_->subviews.begin() + static_cast<std::ptrdiff_t>(index), view);
   pimpl_->AddNativeSubview(*view->pimpl_, index);
+  view->pimpl_->SyncWindowObservationRecursive(true);
   if (HasOnlyAbsoluteAncestors(pimpl_.get())) {
     LayoutPass pass;
     const Rectangle target = view->pimpl_->AbsoluteFrame();
@@ -1661,6 +1855,8 @@ bool View::RemoveSubviewAt(size_t index) {
   view->pimpl_->parent.reset();
   view->pimpl_->DetachSubtreeFrameNotifications();
   pimpl_->RemoveNativeSubview(*view->pimpl_);
+  view->pimpl_->ResetTransientInteractionStateRecursive(true);
+  view->pimpl_->SyncWindowObservationRecursive(true);
   if (!HasOnlyAbsoluteAncestors(pimpl_.get())) {
     pimpl_->RelayoutTree();
   }
@@ -1819,7 +2015,15 @@ void View::SetVisible(bool is_visible) {
   if (pimpl_->owned && pimpl_->visible == is_visible)
     return;
   pimpl_->visible = is_visible;
+  if (!is_visible) {
+    pimpl_->ResetTransientInteractionStateRecursive(false);
+  }
   pimpl_->SetNativeVisible(is_visible);
+  if (!is_visible) {
+    pimpl_->ResetTransientInteractionStateRecursive(true);
+  } else {
+    pimpl_->NotifyInteractionStateChanged();
+  }
   if (auto parent = pimpl_->parent.lock();
       parent && parent->pimpl_->layout != ViewLayout::Absolute) {
     pimpl_->RelayoutTree();
@@ -1835,7 +2039,14 @@ bool View::IsVisible() const {
 void View::SetEnabled(bool is_enabled) {
   if (pimpl_->IsNativeEnabled() == is_enabled)
     return;
+  if (!is_enabled) {
+    pimpl_->ResetNativeTransientInteractionState();
+  }
   pimpl_->SetNativeEnabled(is_enabled);
+  if (!is_enabled) {
+    pimpl_->ResetNativeTransientInteractionState();
+  }
+  pimpl_->NotifyInteractionStateChanged();
 }
 
 bool View::IsEnabled() const {
@@ -1921,7 +2132,11 @@ void View::SetHitTestVisible(bool is_hit_test_visible) {
     return;
   }
   pimpl_->hit_test_visible = is_hit_test_visible;
+  if (!is_hit_test_visible) {
+    pimpl_->ResetNativeTransientInteractionState();
+  }
   pimpl_->SetNativeHitTestVisible(is_hit_test_visible);
+  pimpl_->NotifyInteractionStateChanged();
 }
 
 bool View::IsHitTestVisible() const {
@@ -2044,14 +2259,65 @@ std::optional<std::string> View::GetAccessibilityLabel() const {
 
 void View::Focus() {
   pimpl_->NativeFocus();
+  pimpl_->NotifyInteractionStateChanged();
 }
 
 void View::Blur() {
   pimpl_->NativeBlur();
+  pimpl_->NotifyInteractionStateChanged();
 }
 
 bool View::IsFocused() const {
   return pimpl_->IsNativeFocused();
+}
+
+ViewInteractionState View::Impl::QueryInteractionState() const {
+  if (destroying || !native) {
+    return ViewInteractionState{};
+  }
+  return GetNativeInteractionState();
+}
+
+void View::Impl::NotifyInteractionStateChanged() {
+  if (destroying || !listening_events || !owner) {
+    return;
+  }
+  auto lifetime = owner->weak_from_this().lock();
+  const ViewInteractionState current = QueryInteractionState();
+  if (has_last_interaction_state && SameInteractionState(last_interaction_state, current)) {
+    return;
+  }
+  has_last_interaction_state = true;
+  last_interaction_state = current;
+  Emit(ViewInteractionStateChangedEvent(id, current));
+}
+
+void View::Impl::ResetTransientInteractionStateRecursive(bool notify) {
+  ResetNativeTransientInteractionState();
+  if (notify && !destroying && listening_events) {
+    NotifyInteractionStateChanged();
+  }
+  for (const auto& subview : subviews) {
+    if (subview && subview->pimpl_) {
+      subview->pimpl_->ResetTransientInteractionStateRecursive(notify);
+    }
+  }
+}
+
+void View::Impl::SyncWindowObservationRecursive(bool notify) {
+  SyncNativeWindowObservation();
+  if (notify && !destroying && listening_events) {
+    NotifyInteractionStateChanged();
+  }
+  for (const auto& subview : subviews) {
+    if (subview && subview->pimpl_) {
+      subview->pimpl_->SyncWindowObservationRecursive(notify);
+    }
+  }
+}
+
+ViewInteractionState View::GetInteractionState() const {
+  return pimpl_->QueryInteractionState();
 }
 
 void View::StartEventListening() {
@@ -2062,12 +2328,17 @@ void View::StartEventListening() {
     pimpl_->ObserveNativeResize(true);
   }
   pimpl_->StartNativeListening();
+  pimpl_->SyncNativeWindowObservation();
+  pimpl_->last_interaction_state = pimpl_->QueryInteractionState();
+  pimpl_->has_last_interaction_state = true;
 }
 
 void View::StopEventListening() {
   pimpl_->listening_events = false;
+  pimpl_->has_last_interaction_state = false;
   pimpl_->CancelOwnFrameNotifications();
   pimpl_->StopNativeListening();
+  pimpl_->SyncNativeWindowObservation();
   if (!pimpl_->is_root) {
     pimpl_->ObserveNativeResize(false);
   }

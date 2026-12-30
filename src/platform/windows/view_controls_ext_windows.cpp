@@ -416,6 +416,25 @@ void ApplyNativeToggleChecked(ViewInternal::Impl& impl, bool is_checked) {
   }
 }
 
+bool TryReadNativeToggleChecked(const ViewInternal::Impl& impl, bool* out_checked) {
+  if (!out_checked) return false;
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  bool read = false;
+  if (WithXaml<C::ToggleSwitch>(impl, [&](C::ToggleSwitch& sw) {
+        *out_checked = sw.IsOn();
+        read = true;
+      }) &&
+      read) {
+    return true;
+  }
+#endif
+  if (HWND hwnd = LiveHwnd(impl)) {
+    *out_checked = (SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    return true;
+  }
+  return false;
+}
+
 void HookNativeToggle(ViewInternal::Impl& impl, std::function<void(bool)> on_change) {
 #ifdef NATIVEAPI_ENABLE_WINUI3
   if (WithXaml<C::ToggleSwitch>(impl, [&](C::ToggleSwitch& sw) {
@@ -481,6 +500,26 @@ void ApplyNativeCheckboxChecked(ViewInternal::Impl& impl, bool is_checked) {
   if (HWND hwnd = LiveHwnd(impl)) {
     SendMessageW(hwnd, BM_SETCHECK, is_checked ? BST_CHECKED : BST_UNCHECKED, 0);
   }
+}
+
+bool TryReadNativeCheckboxChecked(const ViewInternal::Impl& impl, bool* out_checked) {
+  if (!out_checked) return false;
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  bool read = false;
+  if (WithXaml<C::CheckBox>(impl, [&](C::CheckBox& cb) {
+        auto val = cb.IsChecked();
+        *out_checked = (val != nullptr && val.Value());
+        read = true;
+      }) &&
+      read) {
+    return true;
+  }
+#endif
+  if (HWND hwnd = LiveHwnd(impl)) {
+    *out_checked = (SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    return true;
+  }
+  return false;
 }
 
 void HookNativeCheckbox(ViewInternal::Impl& impl, std::function<void(bool)> on_change) {
@@ -661,6 +700,26 @@ void ApplyNativePickerSelectedIndex(ViewInternal::Impl& impl, int selected_index
   if (HWND hwnd = LiveHwnd(impl)) {
     SendMessageW(hwnd, CB_SETCURSEL, static_cast<WPARAM>(selected_index), 0);
   }
+}
+
+bool TryReadNativePickerSelectedIndex(const ViewInternal::Impl& impl, int* out_index) {
+  if (!out_index) return false;
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  bool read = false;
+  if (WithXaml<C::ComboBox>(impl, [&](C::ComboBox& combo) {
+        *out_index = combo.SelectedIndex();
+        read = true;
+      }) &&
+      read) {
+    return true;
+  }
+#endif
+  if (HWND hwnd = LiveHwnd(impl)) {
+    const LRESULT cur = SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
+    *out_index = (cur == CB_ERR) ? -1 : static_cast<int>(cur);
+    return true;
+  }
+  return false;
 }
 
 void HookNativePicker(ViewInternal::Impl& impl, std::function<void(int)> on_change) {

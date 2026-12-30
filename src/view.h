@@ -270,7 +270,7 @@ struct TextRun {
 enum class ViewBackend {
   /**
    * The platform's own controls: AppKit on macOS, Win32 common controls on
-   * Windows, GTK 3 on Linux.
+   * Windows, GTK 3/4 on Linux, ArkUI on OpenHarmony.
    */
   Native,
 
@@ -281,6 +281,231 @@ enum class ViewBackend {
    * GetNativeObject() of a control returns its XAML element as an IInspectable*.
    */
   WinUI3
+};
+
+/**
+ * @brief Indicates how glyph ink bounds in TextMetrics were obtained.
+ */
+enum class TextInkMetricsSource {
+  /**
+   * Glyph ink bounds are unavailable on this platform/backend or could not
+   * be resolved. Do not interpret `ink_bounds` as a valid ink measurement.
+   */
+  Unavailable,
+
+  /**
+   * Measured directly from native glyph outlines or font-engine ink extents
+   * (CoreText glyph path bounds on macOS, Pango ink extents on Linux,
+   * DirectWrite glyph metrics on Windows WinUI 3 / DirectWrite, or Win32 GDI
+   * rendered glyph extents on classic Win32).
+   */
+  NativeGlyphBounds,
+
+  /**
+   * Measured from native text-layout overhang metrics rather than per-glyph
+   * tight bounding boxes.
+   */
+  NativeOverhang
+};
+
+/**
+ * @brief Separate text layout box, glyph ink bounds, and anti-clipping safety
+ *        margin returned by View::MeasureTextMetrics().
+ *
+ * Coordinate system and logical units:
+ * - All coordinates, sizes, baselines, and insets are in unrounded logical
+ *   points (pt on macOS, DIPs at 96 DPI on Windows, logical pixels on Linux),
+ *   matching View::MeasureText() and View::MeasureFontMetrics().
+ * - The coordinate origin `(0, 0)` is the top-left corner of the laid-out text
+ *   layout box, with `+x` increasing to the right and `+y` increasing downward.
+ * - `layout_bounds` always has `x == 0.0`, `y == 0.0`, `width >= 0.0`, and
+ *   `height >= 0.0`. It represents the unrounded native typographic layout box
+ *   (including leading/trailing spaces on unwrapped lines, line height, and
+ *   inter-line `line_spacing`) without backend control protection padding.
+ *
+ * Ink bounds, negative offsets, and whitespace:
+ * - `ink_bounds` is the unrounded tight bounding box of visible glyph ink in
+ *   the same layout-box coordinate space, BEFORE control-frame clipping.
+ * - Negative offsets are preserved: `ink_bounds.x < 0.0` when glyphs overhang
+ *   to the left of the layout origin (for example italic `f` or `j`), and
+ *   `ink_bounds.y < 0.0` when glyphs rise above the top edge of the layout box.
+ * - Similarly, `ink_bounds.x + ink_bounds.width > layout_bounds.width` and
+ *   `ink_bounds.y + ink_bounds.height > layout_bounds.height` indicate right
+ *   and bottom (descender) overhang beyond the layout box.
+ * - Text that occupies layout space without drawing visible ink (such as
+ *   `"   "`, tabs, or empty strings) reports `has_ink == false` and
+ *   `ink_bounds == {0, 0, 0, 0}` while preserving the non-zero `layout_bounds`
+ *   for whitespace-only strings.
+ * - When glyph ink cannot be measured natively on the active platform/backend,
+ *   `ink_source == TextInkMetricsSource::Unavailable`, `has_ink == false`, and
+ *   `ink_bounds == {0, 0, 0, 0}`.
+ *
+ * Pre-draw vs post-draw clipping semantics:
+ * - `ink_bounds` reports pre-clip glyph ink of the laid-out lines after
+ *   applying `max_width` wrapping and `line_limit` truncation (glyphs on lines
+ *   dropped by `line_limit` are excluded).
+ * - `ink_overhang` reports the non-negative protrusion of `ink_bounds` outside
+ *   `layout_bounds` on each edge (`top`, `right`, `bottom`, `left`). If a
+ *   control clips strictly to `layout_bounds`, clipping occurs iff any edge of
+ *   `ink_overhang` is greater than zero, and `clipped_ink_bounds` is the
+ *   post-clip intersection of `ink_bounds` with `layout_bounds`.
+ * - `safety_margin` reports the recommended non-negative extra anti-clipping
+ *   insets around `layout_bounds` (`ink_overhang` plus the active backend's
+ *   control protection cushion: `{0, 2, 1, 0}` on classic Win32/GDI,
+ *   `{0, 0.5, 0, 0}` on active WinUI 3 XAML TextBlock, `{0, 0, 0, 0}` on pure
+ *   DirectWrite and macOS, `{0, 3, 0, 0}` on Linux Pango/GTK; zero for empty
+ *   text).
+ *
+ * Rounding rules and MeasureText() compatibility:
+ * - `layout_bounds`, `ink_bounds`, `clipped_ink_bounds`, `ink_overhang`,
+ *   `first_baseline`, and `last_baseline` are unrounded logical-point values.
+ * - `measured_size` holds the exact rounded/padded size returned by
+ *   View::MeasureText() for the same inputs (`ceil(w) + 3` on Linux Pango,
+ *   `ceil(w) + 2` / `ceil(h) + 1` on classic Win32/GDI, `ceil(w + 0.5)` /
+ *   `ceil(h)` on WinUI 3 XAML, unrounded `usedRect` on macOS, each clamped to
+ *   `max_width` when `max_width > 0`).
+ *
+ * Rasterization tolerances:
+ * - Independent pixel scanning of rendered glyphs may differ from analytical
+ *   outline/metric `ink_bounds` by ~0.5-1.5 device pixels (typically up to
+ *   1-2 logical points at 1x scale, smaller at 2x HiDPI) due to anti-aliasing
+ *   fringes, ClearType subpixel filtering, hinting, and synthetic oblique/bold
+ *   rasterization.
+ */
+struct TextMetrics {
+  /** Whether native text layout measurement succeeded. */
+  bool valid = false;
+  /** Actual view backend that produced these metrics (Native vs WinUI3). */
+  ViewBackend backend = ViewBackend::Native;
+  /** Provenance of `ink_bounds` (Unavailable when native ink metrics are unsupported). */
+  TextInkMetricsSource ink_source = TextInkMetricsSource::Unavailable;
+  /** True when at least one visible glyph produced non-empty ink bounds. */
+  bool has_ink = false;
+  /** True when `options.line_limit` truncated one or more laid-out lines. */
+  bool is_truncated = false;
+  /** Number of laid-out lines included in the measurement (0 for empty text). */
+  int line_count = 0;
+  /** First laid-out line baseline offset below `layout_bounds.y` in logical points (>= 0). */
+  double first_baseline = 0.0;
+  /** Last laid-out line baseline offset below `layout_bounds.y` in logical points (>= 0). */
+  double last_baseline = 0.0;
+  /** Unrounded native typographic layout box in logical points (`x == 0`, `y == 0`). */
+  Rectangle layout_bounds = {0.0, 0.0, 0.0, 0.0};
+  /**
+   * Unrounded pre-clip visible glyph ink bounds in layout-box coordinates
+   * (may carry negative `x`/`y` or extend past `layout_bounds`). Zero when `!has_ink`.
+   */
+  Rectangle ink_bounds = {0.0, 0.0, 0.0, 0.0};
+  /**
+   * Post-clip visible glyph ink bounds intersected with `layout_bounds`.
+   * Zero when `!has_ink` or when ink lies entirely outside `layout_bounds`.
+   */
+  Rectangle clipped_ink_bounds = {0.0, 0.0, 0.0, 0.0};
+  /**
+   * Non-negative protrusion of `ink_bounds` outside `layout_bounds` on each
+   * edge (`top`, `right`, `bottom`, `left`) in logical points.
+   */
+  EdgeInsets ink_overhang = {0.0, 0.0, 0.0, 0.0};
+  /**
+   * Recommended non-negative anti-clipping extra protection margin around
+   * `layout_bounds` (`ink_overhang` + active backend control protection cushion)
+   * in logical points.
+   */
+  EdgeInsets safety_margin = {0.0, 0.0, 0.0, 0.0};
+  /**
+   * Rounded/padded size matching View::MeasureText() for backward-compatibility
+   * comparison.
+   */
+  Size measured_size = {0.0, 0.0};
+};
+
+/**
+ * @brief Individual rendering or host capability queried on a View or ViewBackend.
+ */
+enum class ViewFeature {
+  /**
+   * Fixed line height on text controls (Label::SetLineHeight(),
+   * TextView::SetLineHeight()).
+   */
+  FixedLineHeight,
+
+  /**
+   * Single-line and multi-line text truncation / ellipsization
+   * (Label::SetLineLimit()).
+   */
+  TextTruncation,
+
+  /**
+   * Numeric font weight resolution across 100-900 on controls and text
+   * measurement (Label::SetFontWeight(), View::MeasureFontMetrics()).
+   */
+  FontWeightResolution,
+
+  /**
+   * Clipping content and subviews to rounded corners
+   * (View::SetCornerRadius() combined with View::SetClipToBounds()).
+   */
+  RoundedCornerClipping,
+
+  /**
+   * Anti-aliased vector, shape, and rounded-border rendering
+   * (CanvasView paths/strokes and rounded container borders).
+   */
+  Antialiasing,
+
+  /**
+   * Region-cropped capture of a window or display via ScreenCapturer::Capture()
+   * with ScreenCaptureOptions::crop_enabled. Reports backend capability only;
+   * query ScreenCapturer::HasPermission() separately for capture authorization.
+   */
+  PartialCapture,
+
+  /**
+   * Coalesced asynchronous update / frame notification delivery via
+   * View::RequestUpdate() and ViewUpdatingEvent.
+   */
+  FrameNotification
+};
+
+/**
+ * @brief Degree of support for a ViewFeature on the active rendering backend
+ *        and control or host context.
+ */
+enum class ViewFeatureSupport {
+  /**
+   * Support cannot be determined in the current host or runtime context (for
+   * example, WinUI 3 before runtime startup has been attempted on this thread,
+   * Linux before GTK/GDK display initialization, OpenHarmony before ArkTS host
+   * initialization, an unbacked/destroyed native handle, or an unrecognized
+   * ViewFeature value).
+   */
+  Unknown,
+
+  /**
+   * Implemented directly by the active rendering backend with the expected
+   * native semantics.
+   */
+  Native,
+
+  /**
+   * Implemented through a partial, emulated, or platform-constrained fallback
+   * (for example, WinUI 3 baseline-only line height, Win32 custom-painted
+   * multi-line ellipsis or aliased HRGN corner regions, Linux GTK 4 in-process
+   * window snapshot capture, or coalesced non-vsync update notifications).
+   */
+  Approximate,
+
+  /**
+   * The property or drawing state is accepted and retained for getters, but
+   * has no rendering effect on this backend or control.
+   */
+  StoredOnly,
+
+  /**
+   * Not available on this platform, build configuration, runtime backend, or
+   * control/thread state (including after WinUI 3 falls back to classic Win32).
+   */
+  Unavailable
 };
 
 /**
@@ -627,6 +852,69 @@ enum class ViewPointerEventKind {
   SecondaryDown
 };
 
+/**
+ * @brief Four-valued result of querying a native view or control state.
+ *
+ * Distinguishes a genuinely inactive (false) state from a state that does not
+ * apply to the control kind (`NotApplicable`) and from a state that the active
+ * platform or backend cannot read natively (`Unsupported`).
+ */
+enum class ViewStateValue {
+  /** The active platform or backend cannot read this state natively, or the view is invalid. */
+  Unsupported,
+  /** This state does not apply to this kind of view or control. */
+  NotApplicable,
+  /** The state is supported, applicable, and currently inactive (false). */
+  Inactive,
+  /** The state is supported, applicable, and currently active (true). */
+  Active
+};
+
+/**
+ * @brief Snapshot of a view or control's presented interaction and control states.
+ *
+ * Returned by View::GetInteractionState() and delivered by
+ * ViewInteractionStateChangedEvent without synthesizing input or mutating the
+ * underlying native control.
+ *
+ * Control focus (`focused`) and window focus (`window_focused`) are reported
+ * separately:
+ * - `focused` indicates whether this control currently holds control-level
+ *   keyboard focus within its window (first responder / focus widget). On
+ *   macOS AppKit and Linux GTK, a control can remain its window's focused
+ *   control while `window_focused` is `ViewStateValue::Inactive`. On Windows
+ *   Win32 and WinUI 3, deactivating the window clears control focus.
+ * - `window_focused` indicates whether the window hosting this view is
+ *   currently active/key (`ViewStateValue::Inactive` when detached).
+ *
+ * Applicability by control kind on supported desktop backends:
+ * - Button: `hovered`, `pressed`, `disabled`, `focused`, `window_focused`;
+ *   `checked` and `selected` are `ViewStateValue::NotApplicable`.
+ * - Checkbox: `hovered`, `pressed`, `disabled`, `focused`, `window_focused`,
+ *   `checked`; `selected` is `ViewStateValue::NotApplicable`.
+ * - Toggle: `hovered`, `pressed`, `disabled`, `focused`, `window_focused`,
+ *   `checked`; `selected` is `ViewStateValue::NotApplicable`.
+ * - Picker: `hovered`, `pressed` (`ViewStateValue::Unsupported` on classic
+ *   Win32), `disabled`, `focused`, `window_focused`, `selected`; `checked` is
+ *   `ViewStateValue::NotApplicable`.
+ */
+struct ViewInteractionState {
+  /** Whether the pointer is currently hovering over this view or control. */
+  ViewStateValue hovered = ViewStateValue::Unsupported;
+  /** Whether this control is currently pressed or armed by pointer or keyboard input. */
+  ViewStateValue pressed = ViewStateValue::Unsupported;
+  /** Whether this view or control is currently disabled (not accepting input). */
+  ViewStateValue disabled = ViewStateValue::Unsupported;
+  /** Whether this control holds control-level keyboard focus within its window. */
+  ViewStateValue focused = ViewStateValue::Unsupported;
+  /** Whether the window hosting this view is currently the active or key window. */
+  ViewStateValue window_focused = ViewStateValue::Unsupported;
+  /** Whether a checkable control (Checkbox, Toggle) is currently checked or on. */
+  ViewStateValue checked = ViewStateValue::Unsupported;
+  /** Whether a selection control (Picker) currently has a selected item (selected index >= 0). */
+  ViewStateValue selected = ViewStateValue::Unsupported;
+};
+
 // ---------------------------------------------------------------------------
 // Events
 // ---------------------------------------------------------------------------
@@ -686,6 +974,31 @@ class ViewBlurredEvent : public ViewEvent {
   explicit ViewBlurredEvent(ViewId view_id) : ViewEvent(view_id) {}
 
   std::string GetTypeName() const override { return "ViewBlurredEvent"; }
+};
+
+/**
+ * @brief A view or control's presented interaction state changed.
+ *
+ * Emitted when any field of View::GetInteractionState() changes while
+ * listeners are attached to the view, including hover enter/leave, press
+ * down/drag-out/release/cancel, enable/disable, control focus and window focus
+ * transitions, and user or programmatic changes to checked or selected state.
+ *
+ * Observing this event does not synthesize input or alter control state.
+ * Removing all listeners tears down native observation hooks cleanly.
+ */
+class ViewInteractionStateChangedEvent : public ViewEvent {
+ public:
+  ViewInteractionStateChangedEvent(ViewId view_id, ViewInteractionState state)
+      : ViewEvent(view_id), state_(state) {}
+
+  /** @brief Gets the updated interaction state snapshot. */
+  ViewInteractionState GetState() const { return state_; }
+
+  std::string GetTypeName() const override { return "ViewInteractionStateChangedEvent"; }
+
+ private:
+  ViewInteractionState state_;
 };
 
 /**
@@ -1157,6 +1470,77 @@ class View : public EventEmitter<ViewEvent>,
   static ViewBackend GetDefaultBackend();
 
   /**
+   * @brief Queries the support level of @p feature for @p backend in the
+   *        current host and runtime context.
+   *
+   * Unlike View::IsBackendSupported(), which reports build-level availability,
+   * this query evaluates actual runtime backend capability without mutating
+   * global backend state or forcing WinUI 3 runtime initialization:
+   * - System and library versions: reflects macOS 14+ ScreenCaptureKit,
+   *   Windows 10 2004+ Graphics Capture, Linux compile/runtime Pango 1.44+
+   *   (numeric weights) and Pango 1.50+ (fixed line height), and Linux GTK 4
+   *   (including GTK 4.6+ TextView line-height) vs GTK 3.
+   * - Runtime backend fallback: on Windows builds with NATIVEAPI_ENABLE_WINUI3,
+   *   querying ViewBackend::WinUI3 returns ViewFeatureSupport::Unknown until
+   *   WinUI 3 runtime startup has been attempted on the calling thread,
+   *   returns real WinUI 3 capabilities once active, and returns
+   *   ViewFeatureSupport::Unavailable if startup failed and fell back to
+   *   classic Win32. Classic Win32 (ViewBackend::Native) is evaluated
+   *   independently of WinUI 3.
+   * - Host state: returns ViewFeatureSupport::Unknown for rendering features
+   *   when the platform UI host is not yet initialized (such as Linux with no
+   *   active GdkDisplay or OpenHarmony before ArkTS UI initialization).
+   * - Capture permission separation: ViewFeature::PartialCapture reports
+   *   backend capture capability only and never reflects whether Screen
+   *   Recording permission is granted; call ScreenCapturer::HasPermission()
+   *   separately.
+   * - Caching and invalidation: backend-level probes are cached per
+   *   (invalidation epoch, backend, live host context token, feature) and
+   *   automatically invalidated on View::SetDefaultBackend(), WinUI 3 runtime
+   *   startup or fallback transitions, DPI or GTK font-settings changes,
+   *   GdkDisplay lifecycle changes, OpenHarmony environment generation or UI
+   *   thread transitions, and main-thread dispatcher changes.
+   *
+   * @param backend Rendering backend to inspect.
+   * @param feature Capability to query.
+   * @return Support level for @p feature on @p backend; returns
+   *         ViewFeatureSupport::Unknown for an unrecognized @p feature and
+   *         ViewFeatureSupport::Unavailable for an unsupported or unrecognized
+   *         @p backend.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ AppKit/CoreText/CALayer/CoreGraphics on Native; PartialCapture
+   *   requires macOS 14.0+; FrameNotification is Approximate (main-thread
+   *   dispatch, not vsync). WinUI3 is Unavailable.
+   * - Windows (Win32): ✅ Native backend reports real Win32/GDI/GDI+ limits
+   *   (FixedLineHeight StoredOnly; TextTruncation, FontWeightResolution,
+   *   RoundedCornerClipping, Antialiasing, and FrameNotification Approximate;
+   *   PartialCapture Native on Windows 10 2004+ WGC).
+   * - Windows (WinUI 3): ⚠️ Requires NATIVEAPI_ENABLE_WINUI3 and active runtime
+   *   on the calling thread (Unknown before startup, Unavailable after fallback
+   *   to Win32). When active: TextTruncation, FontWeightResolution, and
+   *   Antialiasing Native; FixedLineHeight, RoundedCornerClipping, and
+   *   FrameNotification (root views only) Approximate; PartialCapture Native on
+   *   Windows 10 2004+ WGC.
+   * - Linux: ⚠️ Requires an initialized GdkDisplay for rendering queries
+   *   (Unknown before display init). GTK 4 supports RoundedCornerClipping
+   *   Native and PartialCapture Approximate (in-process window snapshot); GTK 3
+   *   reports RoundedCornerClipping StoredOnly and PartialCapture Unavailable.
+   *   FixedLineHeight is Native with Pango 1.50+ (StoredOnly on older Pango);
+   *   FontWeightResolution is Native with Pango 1.44+ (Approximate on older).
+   * - Android: ❌ Views are unsupported - Returns Unavailable for valid features.
+   * - iOS: ❌ Views are unsupported - Returns Unavailable for valid features.
+   * - OpenHarmony: ⚠️ Returns Unknown for rendering features before ArkTS UI
+   *   host initialization (PartialCapture and FrameNotification Unavailable).
+   *   When active on the UI thread: RoundedCornerClipping and Antialiasing
+   *   Native; TextTruncation, FontWeightResolution, and FrameNotification
+   *   Approximate; FixedLineHeight StoredOnly; PartialCapture Unavailable.
+   *
+   * @see GetFeatureSupport() for control-specific runtime queries on a live View.
+   */
+  static ViewFeatureSupport GetBackendFeatureSupport(ViewBackend backend, ViewFeature feature);
+
+  /**
    * @brief Begins a nested batch of view updates on the current UI thread.
    *
    * All views on this thread participate, including detached and borrowed views.
@@ -1230,6 +1614,43 @@ class View : public EventEmitter<ViewEvent>,
    *   deterministic fallback estimation otherwise
    */
   static Size MeasureText(const std::string& text, const TextMeasureOptions& options);
+
+  /**
+   * @brief Separately measures text layout box, tight glyph ink bounds,
+   *        overhang, baseline offsets, and anti-clipping safety margin.
+   *
+   * Uses the active backend's native text engine without altering
+   * View::MeasureText() compatibility. All coordinates and dimensions are in
+   * unrounded logical points relative to the top-left `(0, 0)` of the layout
+   * box (`+x` right, `+y` down). See TextMetrics for coordinate, negative
+   * offset, pre-draw/post-draw clipping, rounding, and rasterization tolerance
+   * contracts.
+   *
+   * On Windows, classic Win32/GDI (`ViewBackend::Native`) and WinUI 3
+   * (`ViewBackend::WinUI3`) are measured independently and report their own
+   * backend, layout box, ink bounds, and protection margins without mixing
+   * Win32 GDI padding into WinUI 3.
+   *
+   * On platforms or backends where native text layout or glyph ink inspection
+   * is unavailable, this method reports `valid == false` or
+   * `ink_source == TextInkMetricsSource::Unavailable` explicitly rather than
+   * fabricating estimated ink bounds.
+   *
+   * @param text UTF-8 text to measure.
+   * @param options Font, wrapping, line limit, spacing, and tracking options.
+   * @return Structured layout, ink, baseline, overhang, and safety-margin metrics.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - AppKit NSLayoutManager layout + CoreText glyph path ink bounds
+   * - Windows: ✅ Fully supported - Independent Win32/GDI (`Native`) and WinUI 3 / DirectWrite (`WinUI3`) paths
+   * - Linux: ✅ Fully supported - Pango layout logical & ink extents (`pango_layout_iter_get_line_extents`)
+   * - Android: ❌ Not implemented - Returns invalid TextMetrics (`valid == false`, `ink_source == Unavailable`)
+   * - iOS: ❌ Not implemented - Returns invalid TextMetrics (`valid == false`, `ink_source == Unavailable`)
+   * - OpenHarmony: ⚠️ Layout box via ArkUI `measureTextSize` when UI host is active; glyph ink bounds unavailable (`ink_source == Unavailable`)
+   *
+   * @see MeasureText(), MeasureFontMetrics(), TextMetrics
+   */
+  static TextMetrics MeasureTextMetrics(const std::string& text, const TextMeasureOptions& options);
 
   /**
    * @brief Queries baseline, ascent, descent, and leading metrics for a font.
@@ -1511,6 +1932,41 @@ class View : public EventEmitter<ViewEvent>,
    *         diagnostic is written to stderr once).
    */
   ViewBackend GetBackend() const;
+
+  /**
+   * @brief Queries the support level of @p feature for this specific view
+   *        instance, reflecting its actual runtime backend, control kind,
+   *        native handle validity, and host/thread state.
+   *
+   * Unlike View::GetBackendFeatureSupport(), this query inspects the live
+   * control without caching stale per-instance state:
+   * - Reflects runtime fallback: if WinUI 3 was requested but this view fell
+   *   back to classic Win32 (GetBackend() == ViewBackend::Native), only classic
+   *   Win32 capabilities are reported.
+   * - Reflects control-specific differences: for example, TextView fixed line
+   *   height is StoredOnly on WinUI 3 and Linux GTK 3 (Native on macOS and
+   *   Linux GTK 4.6+), Win32 RoundedCornerClipping is Approximate on containers
+   *   and StoredOnly on standard controls, Win32 Antialiasing is Native on
+   *   CanvasView and Approximate on general containers, OpenHarmony CanvasView
+   *   Antialiasing is StoredOnly while ArkUI controls are Native, and WinUI 3
+   *   FrameNotification is Approximate on root views and Unavailable on
+   *   non-root views.
+   * - Reflects handle and thread state: returns ViewFeatureSupport::Unknown for
+   *   rendering features if the native handle is null or destroyed, and
+   *   ViewFeatureSupport::Unavailable for FrameNotification when scheduling
+   *   cannot run on this view or calling thread.
+   * - Capture permission separation: ViewFeature::PartialCapture reports
+   *   backend capability only; check ScreenCapturer::HasPermission() separately
+   *   for runtime authorization.
+   *
+   * @param feature Capability to query.
+   * @return Support level on this view; returns ViewFeatureSupport::Unknown for
+   *         an unrecognized @p feature.
+   *
+   * @see GetBackendFeatureSupport() for platform availability, version gates,
+   *      and cache invalidation rules.
+   */
+  ViewFeatureSupport GetFeatureSupport(ViewFeature feature) const;
 
   // === Tree ===
 
@@ -2151,6 +2607,53 @@ class View : public EventEmitter<ViewEvent>,
    * - OpenHarmony: ✅ Supported
    */
   bool IsFocused() const;
+
+  /**
+   * @brief Queries the view or control's current presented interaction state.
+   *
+   * Reads native control state without synthesizing input or mutating the
+   * control. Each field distinguishes `ViewStateValue::Inactive` (currently
+   * false) from `ViewStateValue::NotApplicable` (state does not apply to this
+   * control kind) and `ViewStateValue::Unsupported` (active platform or
+   * backend cannot read this state natively, or the view is invalid). Control
+   * focus (`focused`) and window focus (`window_focused`) are reported
+   * separately.
+   *
+   * Transient `hovered` and `pressed` states never remain stale after control
+   * reuse, hiding, disabling, detaching, window deactivation, or destruction.
+   *
+   * @return A ViewInteractionState snapshot describing the current presented
+   *         states; all fields are `ViewStateValue::Unsupported` when views
+   *         are unsupported or the native control is unavailable.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported (AppKit) - Button, Checkbox, Toggle, and Picker
+   *   report hovered, pressed, disabled, focused (NSWindow.firstResponder),
+   *   window_focused (NSWindow.isKeyWindow), and control-specific checked or
+   *   selected states.
+   * - Windows: ⚠️ Backend-specific - WinUI 3 fully supports Button, Checkbox,
+   *   Toggle, and Picker (ButtonBase IsPointerOver/IsPressed, Control visual
+   *   and pointer state, IsEnabled, FocusState, foreground window,
+   *   IsChecked/IsOn, and SelectedIndex). Classic Win32 supports Button,
+   *   Checkbox, and Toggle (WM_MOUSEMOVE/WM_MOUSELEAVE, BM_GETSTATE BST_PUSHED,
+   *   IsWindowEnabled, GetFocus, GetForegroundWindow, BM_GETCHECK); classic
+   *   Win32 Picker supports hovered, disabled, focused, window_focused, and
+   *   selected (CB_GETCURSEL), and reports ViewStateValue::Unsupported for
+   *   pressed.
+   * - Linux: ✅ Fully supported (GTK 4 / GTK 3) - Button, Checkbox, Toggle, and
+   *   Picker report hovered (PRELIGHT), pressed (GTK 4 ACTIVE / passive pointer
+   *   tracking), disabled (INSENSITIVE), focused (toplevel focus widget
+   *   independent of window activation), window_focused (gtk_window_is_active),
+   *   and checked or selected states.
+   * - Android: ❌ Not applicable - Views are unsupported; all fields return
+   *   ViewStateValue::Unsupported.
+   * - iOS: ❌ Not applicable - Views are unsupported; all fields return
+   *   ViewStateValue::Unsupported.
+   * - OpenHarmony: ⚠️ Partial - Native ArkUI nodes report hovered, disabled,
+   *   focused, and window_focused where available and Unsupported for pressed;
+   *   unbacked extended controls (Toggle, Checkbox, Picker) return Unsupported.
+   */
+  ViewInteractionState GetInteractionState() const;
 
  protected:
   /**
