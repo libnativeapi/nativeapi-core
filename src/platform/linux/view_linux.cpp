@@ -4236,6 +4236,94 @@ ViewDiagnostics View::Impl::GetNativeDiagnostics() const {
   return diag;
 }
 
+namespace {
+
+struct LinuxControlMeasureState {
+  GtkWidget* probe_window = nullptr;
+  GtkWidget* probe_fixed = nullptr;
+  GtkCssProvider* css_provider = nullptr;
+
+  std::string settings_font;
+  std::string settings_theme;
+
+  bool EnsureWindow() {
+    // A hidden GTK root need not receive another style frame. Rebuild its
+    // inherited CSS immediately when GtkSettings changes between measurements.
+    if (GtkSettings* settings = gtk_settings_get_default()) {
+      gchar* font = nullptr;
+      gchar* theme = nullptr;
+      g_object_get(settings, "gtk-font-name", &font, "gtk-theme-name", &theme, nullptr);
+      const std::string new_font = font ? font : "";
+      const std::string new_theme = theme ? theme : "";
+      g_free(font);
+      g_free(theme);
+      if (settings_font != new_font || settings_theme != new_theme) {
+        Release();
+        settings_font = new_font;
+        settings_theme = new_theme;
+      }
+    }
+    if (probe_window && probe_fixed && GTK_IS_WIDGET(probe_window) &&
+        GTK_IS_FIXED(probe_fixed)) {
+      return true;
+    }
+    Release();
+#if NATIVEAPI_GTK4
+    probe_window = gtk_window_new();
+    probe_fixed = gtk_fixed_new();
+    if (!probe_window || !probe_fixed) {
+      Release();
+      return false;
+    }
+    gtk_window_set_child(GTK_WINDOW(probe_window), probe_fixed);
+#else
+    probe_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    probe_fixed = gtk_fixed_new();
+    if (!probe_window || !probe_fixed) {
+      Release();
+      return false;
+    }
+    gtk_container_add(GTK_CONTAINER(probe_window), probe_fixed);
+    gtk_widget_show(probe_fixed);
+#endif
+    return true;
+  }
+
+  void Release() {
+    if (css_provider) {
+      g_object_unref(css_provider);
+      css_provider = nullptr;
+    }
+    probe_fixed = nullptr;
+    if (probe_window) {
+      if (GTK_IS_WIDGET(probe_window)) {
+#if NATIVEAPI_GTK4
+        gtk_window_destroy(GTK_WINDOW(probe_window));
+#else
+        gtk_widget_destroy(probe_window);
+#endif
+      }
+      probe_window = nullptr;
+    }
+  }
+};
+
+LinuxControlMeasureState& GetLinuxControlMeasureState() {
+  // Intentionally immortal so GLib/GTK objects are never touched after
+  // process-exit teardown; callers can release explicitly at any time via
+  // View::ReleaseControlMeasureResources().
+  static auto* state = new LinuxControlMeasureState();
+  return *state;
+}
+
+LinuxControlMeasureState& GetLinuxIntrinsicMeasureState() {
+  // Intrinsic queries must not inherit a prior window-specific brightness override.
+  static auto* state = new LinuxControlMeasureState();
+  return *state;
+}
+
+}  // namespace
+
 Size View::Impl::GetNativeIntrinsicSize() const {
   GtkWidget* widget = platform->widget;
   if (!widget || GTK_IS_FIXED(widget)) {
@@ -4307,21 +4395,9 @@ Size View::Impl::GetNativeIntrinsicSize() const {
   // GTK 4 and GTK 3 resolve true themed size.
   GtkWidget* temp_probe_fixed = nullptr;
   if (!gtk_widget_get_parent(widget) && !GTK_IS_WINDOW(widget)) {
-    static GtkWidget* probe_window = nullptr;
-    static GtkWidget* probe_fixed = nullptr;
-    if (!probe_window) {
-#if NATIVEAPI_GTK4
-      probe_window = gtk_window_new();
-      probe_fixed = gtk_fixed_new();
-      gtk_window_set_child(GTK_WINDOW(probe_window), probe_fixed);
-#else
-      probe_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-      probe_fixed = gtk_fixed_new();
-      gtk_container_add(GTK_CONTAINER(probe_window), probe_fixed);
-      gtk_widget_show(probe_fixed);
-#endif
-    }
-    if (probe_fixed && GTK_IS_FIXED(probe_fixed)) {
+    auto& host = GetLinuxIntrinsicMeasureState();
+    if (host.EnsureWindow()) {
+      GtkWidget* probe_fixed = host.probe_fixed;
       gtk_fixed_put(GTK_FIXED(probe_fixed), widget, 0, 0);
 #if !NATIVEAPI_GTK4
       gtk_widget_show_all(widget);
@@ -4361,65 +4437,6 @@ Size View::Impl::GetNativeIntrinsicSize() const {
 }
 
 namespace {
-
-struct LinuxControlMeasureState {
-  GtkWidget* probe_window = nullptr;
-  GtkWidget* probe_fixed = nullptr;
-  GtkCssProvider* css_provider = nullptr;
-
-  bool EnsureWindow() {
-    if (probe_window && probe_fixed && GTK_IS_WIDGET(probe_window) &&
-        GTK_IS_FIXED(probe_fixed)) {
-      return true;
-    }
-    Release();
-#if NATIVEAPI_GTK4
-    probe_window = gtk_window_new();
-    probe_fixed = gtk_fixed_new();
-    if (!probe_window || !probe_fixed) {
-      Release();
-      return false;
-    }
-    gtk_window_set_child(GTK_WINDOW(probe_window), probe_fixed);
-#else
-    probe_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    probe_fixed = gtk_fixed_new();
-    if (!probe_window || !probe_fixed) {
-      Release();
-      return false;
-    }
-    gtk_container_add(GTK_CONTAINER(probe_window), probe_fixed);
-    gtk_widget_show(probe_fixed);
-#endif
-    return true;
-  }
-
-  void Release() {
-    if (css_provider) {
-      g_object_unref(css_provider);
-      css_provider = nullptr;
-    }
-    probe_fixed = nullptr;
-    if (probe_window) {
-      if (GTK_IS_WIDGET(probe_window)) {
-#if NATIVEAPI_GTK4
-        gtk_window_destroy(GTK_WINDOW(probe_window));
-#else
-        gtk_widget_destroy(probe_window);
-#endif
-      }
-      probe_window = nullptr;
-    }
-  }
-};
-
-LinuxControlMeasureState& GetLinuxControlMeasureState() {
-  // Intentionally immortal so GLib/GTK objects are never touched after
-  // process-exit teardown; callers can release explicitly at any time via
-  // View::ReleaseControlMeasureResources().
-  static auto* state = new LinuxControlMeasureState();
-  return *state;
-}
 
 void AttachCssProviderSubtree(GtkWidget* widget, GtkCssProvider* provider, int depth = 0) {
   if (!widget || !provider || !GTK_IS_WIDGET(widget) || depth > 4) {
@@ -4774,6 +4791,7 @@ ControlMeasureResult View::Impl::MeasureNativeControl(const ControlMeasureOption
 
 void View::Impl::ReleaseNativeControlMeasureResources() {
   GetLinuxControlMeasureState().Release();
+  GetLinuxIntrinsicMeasureState().Release();
 }
 
 void View::Impl::AddNativeSubview(Impl& child, size_t index) {
