@@ -2346,6 +2346,422 @@ Size View::Impl::GetNativeIntrinsicSize() const {
               static_cast<double>(std::max({0, minimum.height, natural.height}))};
 }
 
+namespace {
+
+struct LinuxControlMeasureState {
+  GtkWidget* probe_window = nullptr;
+  GtkWidget* probe_fixed = nullptr;
+  GtkCssProvider* css_provider = nullptr;
+
+  bool EnsureWindow() {
+    if (probe_window && probe_fixed && GTK_IS_WIDGET(probe_window) &&
+        GTK_IS_FIXED(probe_fixed)) {
+      return true;
+    }
+    Release();
+#if NATIVEAPI_GTK4
+    probe_window = gtk_window_new();
+    probe_fixed = gtk_fixed_new();
+    if (!probe_window || !probe_fixed) {
+      Release();
+      return false;
+    }
+    gtk_window_set_child(GTK_WINDOW(probe_window), probe_fixed);
+#else
+    probe_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    probe_fixed = gtk_fixed_new();
+    if (!probe_window || !probe_fixed) {
+      Release();
+      return false;
+    }
+    gtk_container_add(GTK_CONTAINER(probe_window), probe_fixed);
+    gtk_widget_show(probe_fixed);
+#endif
+    return true;
+  }
+
+  void Release() {
+    if (css_provider) {
+      g_object_unref(css_provider);
+      css_provider = nullptr;
+    }
+    probe_fixed = nullptr;
+    if (probe_window) {
+      if (GTK_IS_WIDGET(probe_window)) {
+#if NATIVEAPI_GTK4
+        gtk_window_destroy(GTK_WINDOW(probe_window));
+#else
+        gtk_widget_destroy(probe_window);
+#endif
+      }
+      probe_window = nullptr;
+    }
+  }
+};
+
+LinuxControlMeasureState& GetLinuxControlMeasureState() {
+  // Intentionally immortal so GLib/GTK objects are never touched after
+  // process-exit teardown; callers can release explicitly at any time via
+  // View::ReleaseControlMeasureResources().
+  static auto* state = new LinuxControlMeasureState();
+  return *state;
+}
+
+void AttachCssProviderSubtree(GtkWidget* widget, GtkCssProvider* provider, int depth = 0) {
+  if (!widget || !provider || !GTK_IS_WIDGET(widget) || depth > 4) {
+    return;
+  }
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  gtk_style_context_add_provider(gtk_widget_get_style_context(widget),
+                                 GTK_STYLE_PROVIDER(provider),
+                                 GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+  G_GNUC_END_IGNORE_DEPRECATIONS
+#if NATIVEAPI_GTK4
+  for (GtkWidget* child = gtk_widget_get_first_child(widget); child != nullptr;
+       child = gtk_widget_get_next_sibling(child)) {
+    AttachCssProviderSubtree(child, provider, depth + 1);
+  }
+#else
+  if (GTK_IS_CONTAINER(widget)) {
+    GList* children = gtk_container_get_children(GTK_CONTAINER(widget));
+    for (GList* it = children; it != nullptr; it = it->next) {
+      AttachCssProviderSubtree(GTK_WIDGET(it->data), provider, depth + 1);
+    }
+    g_list_free(children);
+  }
+#endif
+}
+
+GtkWidget* FindInnerButtonWidget(GtkWidget* widget, int depth = 0) {
+  if (!widget || !GTK_IS_WIDGET(widget) || depth > 3) {
+    return nullptr;
+  }
+  if (depth > 0 && (GTK_IS_TOGGLE_BUTTON(widget) || GTK_IS_BUTTON(widget))) {
+    return widget;
+  }
+#if NATIVEAPI_GTK4
+  for (GtkWidget* child = gtk_widget_get_first_child(widget); child != nullptr;
+       child = gtk_widget_get_next_sibling(child)) {
+    if (GtkWidget* found = FindInnerButtonWidget(child, depth + 1)) {
+      return found;
+    }
+  }
+#else
+  if (GTK_IS_CONTAINER(widget)) {
+    GList* children = gtk_container_get_children(GTK_CONTAINER(widget));
+    GtkWidget* found = nullptr;
+    for (GList* it = children; it != nullptr && !found; it = it->next) {
+      found = FindInnerButtonWidget(GTK_WIDGET(it->data), depth + 1);
+    }
+    g_list_free(children);
+    return found;
+  }
+#endif
+  return nullptr;
+}
+
+bool QueryWidgetBoxInsets(GtkWidget* target, EdgeInsets* out) {
+  if (!target || !GTK_IS_WIDGET(target) || !out) {
+    return false;
+  }
+  GtkBorder padding{};
+  GtkBorder border{};
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  GtkStyleContext* ctx = gtk_widget_get_style_context(target);
+  if (!ctx) {
+    G_GNUC_END_IGNORE_DEPRECATIONS
+    return false;
+  }
+#if NATIVEAPI_GTK4
+  gtk_style_context_get_padding(ctx, &padding);
+  gtk_style_context_get_border(ctx, &border);
+#else
+  const GtkStateFlags state = gtk_style_context_get_state(ctx);
+  gtk_style_context_get_padding(ctx, state, &padding);
+  gtk_style_context_get_border(ctx, state, &border);
+#endif
+  G_GNUC_END_IGNORE_DEPRECATIONS
+  *out = EdgeInsets{
+      static_cast<double>(std::max(0, padding.top + border.top)),
+      static_cast<double>(std::max(0, padding.right + border.right)),
+      static_cast<double>(std::max(0, padding.bottom + border.bottom)),
+      static_cast<double>(std::max(0, padding.left + border.left)),
+  };
+  return true;
+}
+
+double QueryGtkScaleFactor(GtkWidget* win_widget) {
+  if (win_widget && GTK_IS_WIDGET(win_widget)) {
+    const int sf = gtk_widget_get_scale_factor(win_widget);
+    if (sf > 0) {
+      return static_cast<double>(sf);
+    }
+  }
+  if (GdkDisplay* display = gdk_display_get_default()) {
+#if NATIVEAPI_GTK4
+    if (GListModel* monitors = gdk_display_get_monitors(display)) {
+      if (g_list_model_get_n_items(monitors) > 0) {
+        if (auto* monitor = static_cast<GdkMonitor*>(g_list_model_get_item(monitors, 0))) {
+          const int sf = gdk_monitor_get_scale_factor(monitor);
+          g_object_unref(monitor);
+          if (sf > 0) {
+            return static_cast<double>(sf);
+          }
+        }
+      }
+    }
+#else
+    if (GdkMonitor* monitor = gdk_display_get_primary_monitor(display)) {
+      const int sf = gdk_monitor_get_scale_factor(monitor);
+      if (sf > 0) {
+        return static_cast<double>(sf);
+      }
+    }
+#endif
+  }
+  return 1.0;
+}
+
+void SyncProbeWindowBrightnessClasses(GtkWidget* probe_window, GtkWidget* ref_window) {
+  if (!probe_window || !GTK_IS_WIDGET(probe_window)) {
+    return;
+  }
+  bool has_dark = false;
+  bool has_light = false;
+  if (ref_window && GTK_IS_WIDGET(ref_window)) {
+#if NATIVEAPI_GTK4
+    has_dark = gtk_widget_has_css_class(ref_window, "nativeapi-brightness-dark") != FALSE;
+    has_light = gtk_widget_has_css_class(ref_window, "nativeapi-brightness-light") != FALSE;
+#else
+    GtkStyleContext* ctx = gtk_widget_get_style_context(ref_window);
+    if (ctx) {
+      has_dark = gtk_style_context_has_class(ctx, "nativeapi-brightness-dark") != FALSE;
+      has_light = gtk_style_context_has_class(ctx, "nativeapi-brightness-light") != FALSE;
+    }
+#endif
+  }
+#if NATIVEAPI_GTK4
+  if (has_dark) {
+    gtk_widget_add_css_class(probe_window, "nativeapi-brightness-dark");
+  } else {
+    gtk_widget_remove_css_class(probe_window, "nativeapi-brightness-dark");
+  }
+  if (has_light) {
+    gtk_widget_add_css_class(probe_window, "nativeapi-brightness-light");
+  } else {
+    gtk_widget_remove_css_class(probe_window, "nativeapi-brightness-light");
+  }
+#else
+  GtkStyleContext* probe_ctx = gtk_widget_get_style_context(probe_window);
+  if (probe_ctx) {
+    if (has_dark) {
+      gtk_style_context_add_class(probe_ctx, "nativeapi-brightness-dark");
+    } else {
+      gtk_style_context_remove_class(probe_ctx, "nativeapi-brightness-dark");
+    }
+    if (has_light) {
+      gtk_style_context_add_class(probe_ctx, "nativeapi-brightness-light");
+    } else {
+      gtk_style_context_remove_class(probe_ctx, "nativeapi-brightness-light");
+    }
+  }
+#endif
+}
+
+}  // namespace
+
+ControlMeasureResult View::Impl::MeasureNativeControl(const ControlMeasureOptions& options,
+                                                      const std::vector<std::string>& items,
+                                                      const std::shared_ptr<Window>& window) {
+  ControlMeasureResult result{};
+  result.backend = ViewBackend::Native;
+#if NATIVEAPI_GTK4
+  if (!gtk_is_initialized()) {
+    return result;
+  }
+#else
+  if (!gdk_display_get_default()) {
+    return result;
+  }
+#endif
+
+  GtkWidget* ref_window = nullptr;
+  if (window) {
+    void* native_win = window->GetNativeObject();
+    if (native_win && GTK_IS_WIDGET(native_win)) {
+      ref_window = GTK_WIDGET(native_win);
+    }
+  }
+  result.scale_factor = QueryGtkScaleFactor(ref_window);
+
+  auto& state = GetLinuxControlMeasureState();
+  if (!state.EnsureWindow()) {
+    return result;
+  }
+  SyncProbeWindowBrightnessClasses(state.probe_window, ref_window);
+
+  GtkWidget* widget = nullptr;
+  if (options.kind == ControlKind::Button) {
+    widget = gtk_button_new_with_label(options.text.c_str());
+  } else if (options.kind == ControlKind::Checkbox) {
+    widget = gtk_check_button_new_with_label(options.text.c_str());
+    if (widget) {
+#if NATIVEAPI_GTK4
+      gtk_check_button_set_active(GTK_CHECK_BUTTON(widget), options.checked ? TRUE : FALSE);
+#else
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(widget), options.checked ? TRUE : FALSE);
+#endif
+    }
+  } else if (options.kind == ControlKind::Picker) {
+#if NATIVEAPI_GTK4
+    std::vector<const char*> c_items;
+    c_items.reserve(items.size() + 1);
+    for (const auto& item : items) {
+      c_items.push_back(item.c_str());
+    }
+    c_items.push_back(nullptr);
+    GtkStringList* list = gtk_string_list_new(c_items.data());
+    widget = gtk_drop_down_new(G_LIST_MODEL(list), nullptr);
+    if (widget) {
+      gtk_drop_down_set_selected(
+          GTK_DROP_DOWN(widget),
+          options.selected_index >= 0 ? static_cast<guint>(options.selected_index)
+                                      : GTK_INVALID_LIST_POSITION);
+    }
+#else
+    widget = gtk_combo_box_text_new();
+    if (widget) {
+      for (const auto& item : items) {
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(widget), item.c_str());
+      }
+      gtk_combo_box_set_active(GTK_COMBO_BOX(widget), options.selected_index);
+    }
+#endif
+  }
+
+  if (!widget) {
+    return result;
+  }
+  g_object_ref_sink(widget);
+  gtk_widget_set_visible(widget, TRUE);
+
+  std::string font_declarations;
+  if (options.font_size > 0.0) {
+    font_declarations += "font-size: ";
+    AppendDouble(font_declarations, options.font_size);
+    font_declarations += "px; ";
+  }
+  if (!options.font_family.empty()) {
+    const std::string normalized_family = NormalizeLinuxFontFamily(options.font_family);
+    if (!normalized_family.empty()) {
+      if (normalized_family == "monospace" || normalized_family == "sans-serif" ||
+          normalized_family == "serif") {
+        font_declarations += "font-family: " + normalized_family + "; ";
+      } else {
+        font_declarations += "font-family: \"";
+        AppendEscapedCssString(font_declarations, normalized_family);
+        font_declarations += "\"; ";
+      }
+    }
+  }
+  if (options.font_weight > 0) {
+    font_declarations += "font-weight: " + std::to_string(options.font_weight) + "; ";
+  }
+  if (options.italic) {
+    font_declarations += "font-style: italic; ";
+  }
+
+  if (!font_declarations.empty()) {
+    if (!state.css_provider) {
+      state.css_provider = gtk_css_provider_new();
+    }
+    const std::string css = "* { " + font_declarations + "}";
+#if NATIVEAPI_GTK4
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    gtk_css_provider_load_from_data(state.css_provider, css.c_str(), -1);
+    G_GNUC_END_IGNORE_DEPRECATIONS
+#else
+    GError* error = nullptr;
+    if (!gtk_css_provider_load_from_data(state.css_provider, css.c_str(), -1, &error)) {
+      g_clear_error(&error);
+    }
+#endif
+    AttachCssProviderSubtree(widget, state.css_provider);
+  }
+
+  gtk_fixed_put(GTK_FIXED(state.probe_fixed), widget, 0, 0);
+#if !NATIVEAPI_GTK4
+  gtk_widget_show_all(widget);
+#endif
+
+  int min_w = 0;
+  int nat_w = 0;
+  int min_h = 0;
+  int nat_h = 0;
+  int min_baseline = -1;
+  int nat_baseline = -1;
+#if NATIVEAPI_GTK4
+  gtk_widget_measure(widget, GTK_ORIENTATION_HORIZONTAL, -1, &min_w, &nat_w, nullptr, nullptr);
+  gtk_widget_measure(widget, GTK_ORIENTATION_VERTICAL, -1, &min_h, &nat_h, &min_baseline,
+                     &nat_baseline);
+#else
+  gtk_widget_get_preferred_width(widget, &min_w, &nat_w);
+  gtk_widget_get_preferred_height_and_baseline_for_width(widget, -1, &min_h, &nat_h, &min_baseline,
+                                                         &nat_baseline);
+#endif
+
+  const double final_nat_w = static_cast<double>(std::max({0, min_w, nat_w}));
+  const double final_nat_h = static_cast<double>(std::max({0, min_h, nat_h}));
+  const double final_min_w = static_cast<double>(std::max(0, min_w));
+  const double final_min_h = static_cast<double>(std::max(0, min_h));
+
+  if (final_nat_w > 0.0 || final_nat_h > 0.0) {
+    result.valid = true;
+    result.natural_size = Size{final_nat_w, final_nat_h};
+    result.has_minimum_size = true;
+    result.minimum_size = Size{std::min(final_min_w, final_nat_w),
+                               std::min(final_min_h, final_nat_h)};
+
+    EdgeInsets insets{};
+    bool got_insets = QueryWidgetBoxInsets(widget, &insets);
+    if (options.kind == ControlKind::Picker &&
+        (!got_insets ||
+         (insets.top == 0.0 && insets.right == 0.0 && insets.bottom == 0.0 && insets.left == 0.0))) {
+      if (GtkWidget* inner_btn = FindInnerButtonWidget(widget)) {
+        EdgeInsets inner_insets{};
+        if (QueryWidgetBoxInsets(inner_btn, &inner_insets)) {
+          insets = inner_insets;
+          got_insets = true;
+        }
+      }
+    }
+    if (got_insets && insets.left + insets.right <= final_nat_w + 1e-2 &&
+        insets.top + insets.bottom <= final_nat_h + 1e-2) {
+      result.has_content_insets = true;
+      result.content_insets = insets;
+    }
+
+    const int chosen_baseline = nat_baseline >= 0 ? nat_baseline : min_baseline;
+    if (chosen_baseline >= 0 && static_cast<double>(chosen_baseline) <= final_nat_h + 0.5) {
+      result.has_baseline = true;
+      result.baseline_from_top =
+          std::min(static_cast<double>(chosen_baseline), final_nat_h);
+    }
+  }
+
+#if NATIVEAPI_GTK4
+  gtk_fixed_remove(GTK_FIXED(state.probe_fixed), widget);
+#else
+  gtk_container_remove(GTK_CONTAINER(state.probe_fixed), widget);
+#endif
+  g_object_unref(widget);
+  return result;
+}
+
+void View::Impl::ReleaseNativeControlMeasureResources() {
+  GetLinuxControlMeasureState().Release();
+}
+
 void View::Impl::AddNativeSubview(Impl& child, size_t index) {
   GtkWidget* widget = platform->widget;
   GtkWidget* child_widget = child.platform ? child.platform->widget : nullptr;

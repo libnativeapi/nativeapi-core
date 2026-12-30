@@ -283,6 +283,125 @@ enum class ViewBackend {
 };
 
 /**
+ * @brief Native control kind supported by View::MeasureControl().
+ */
+enum class ControlKind {
+  /** Standard push button (Button). Default value. */
+  Button,
+  /** Checkable button with a text label (Checkbox). */
+  Checkbox,
+  /** Single-selection dropdown picker (Picker). */
+  Picker
+};
+
+/**
+ * @brief Style and scalar content inputs for View::MeasureControl().
+ *
+ * Units:
+ * - `font_size` is in logical points (pt on macOS, DIPs at 96 DPI on Windows,
+ *   logical pixels on Linux), matching TextMeasureOptions and FontMetricsOptions.
+ * - Non-positive `font_size` or `font_weight` selects the native control's
+ *   platform default font size or weight under the active theme and settings.
+ */
+struct ControlMeasureOptions {
+  /** Which native control kind to measure (Button, Checkbox, or Picker). */
+  ControlKind kind = ControlKind::Button;
+  /**
+   * UTF-8 title for Button or label text for Checkbox. Ignored for Picker,
+   * whose selectable option titles are passed via the `items` parameter of
+   * View::MeasureControl().
+   */
+  std::string text;
+  /**
+   * Font family name; empty string, "system-ui", or "sans-serif" selects the
+   * platform default UI font; "monospace" or "ui-monospace" selects the system
+   * monospace font; "serif" or "ui-serif" selects the serif font.
+   */
+  std::string font_family;
+  /** Font size in logical points; values <= 0 use the control's platform default. */
+  double font_size = 0.0;
+  /** Numeric font weight (100-900); values <= 0 use the control's platform default. */
+  int font_weight = 0;
+  /** Whether italic or oblique slant is applied. */
+  bool italic = false;
+  /** Checked state for Checkbox (ignored for Button and Picker). */
+  bool checked = false;
+  /**
+   * Zero-based selected option index for Picker, or -1 for no selection.
+   * Out-of-range indices are normalized to -1. Ignored for Button and Checkbox.
+   */
+  int selected_index = -1;
+};
+
+/**
+ * @brief Native sizing metrics for a control, returned by View::MeasureControl().
+ *
+ * Units and coordinate space:
+ * - All dimensions (`natural_size`, `minimum_size`, `content_insets`, and
+ *   `baseline_from_top`) are in logical points (pt on macOS, DIPs at 96 DPI on
+ *   Windows, logical pixels on Linux).
+ * - Reference origin is the top-left corner `(0, 0)` of the control's outer
+ *   frame, with x growing rightward and y growing downward (matching
+ *   View::GetFrame() and View::GetIntrinsicSize()).
+ * - `content_insets` reports the distances from the control's outer frame edges
+ *   (`top`, `right`, `bottom`, `left`) to its inner content/title region as
+ *   reported by the active native control/theme.
+ * - `baseline_from_top` reports the vertical distance from the control's outer
+ *   frame top edge (`y = 0`) down to its primary text baseline.
+ *
+ * Unavailable metric semantics:
+ * - When the current platform or backend cannot natively measure the requested
+ *   control, `valid` is `false`, `natural_size` and `minimum_size` are `{0, 0}`,
+ *   `has_minimum_size`, `has_content_insets`, and `has_baseline` are `false`,
+ *   `content_insets` is `{0, 0, 0, 0}`, and `baseline_from_top` is `-1.0`.
+ * - When `valid` is `true` (`natural_size` was natively measured), individual
+ *   sub-metrics that the backend cannot natively query report their matching
+ *   `has_*` flag as `false` along with deterministic sentinel values:
+ *   `minimum_size = {0, 0}`, `content_insets = {0, 0, 0, 0}`,
+ *   `baseline_from_top = -1.0`.
+ *
+ * Backend rounding rules:
+ * - macOS (AppKit): fractional or integer logical points as returned directly
+ *   by `NSView.intrinsicContentSize` + `alignmentRectInsets` and `NSCell`.
+ * - Windows Win32 (`ViewBackend::Native`): physical device pixels returned by
+ *   `BCM_GETIDEALSIZE` / GDI / `uxtheme` divided by the window DPI scale factor
+ *   (`scale_factor`, rounded to physical pixels by Win32).
+ * - Windows WinUI 3 (`ViewBackend::WinUI3`): XAML effective pixels (DIPs)
+ *   returned by WinUI 3 Fluent layout (`DesiredSize` / `VisualTreeHelper` /
+ *   `TextBlock.BaselineOffset`), independent of Win32/GDI metrics.
+ * - Linux (GTK 4 / GTK 3): integer logical pixels returned directly by
+ *   `gtk_widget_measure` / `gtk_widget_get_preferred_*` and CSS box metrics.
+ */
+struct ControlMeasureResult {
+  /** Whether native control measurement succeeded (`natural_size` is valid). */
+  bool valid = false;
+  /** Actual view backend that produced this measurement (Native or WinUI3). */
+  ViewBackend backend = ViewBackend::Native;
+  /** Natural outer frame size in logical points, matching View::GetIntrinsicSize(). */
+  Size natural_size = {0.0, 0.0};
+  /** True when the backend natively provides `minimum_size`; false otherwise. */
+  bool has_minimum_size = false;
+  /** Minimum outer frame size in logical points, or `{0, 0}` when unavailable. */
+  Size minimum_size = {0.0, 0.0};
+  /** True when the backend natively provides `content_insets`; false otherwise. */
+  bool has_content_insets = false;
+  /**
+   * Outer-frame-to-content distances (`top`, `right`, `bottom`, `left`) in
+   * logical points, or `{0, 0, 0, 0}` when unavailable.
+   */
+  EdgeInsets content_insets = {0.0, 0.0, 0.0, 0.0};
+  /** True when the backend natively provides `baseline_from_top`; false otherwise. */
+  bool has_baseline = false;
+  /**
+   * Primary text baseline offset from the outer frame top edge (`y = 0`) in
+   * logical points, or `-1.0` when unavailable.
+   */
+  double baseline_from_top = -1.0;
+  /** Effective display/window backing scale factor (> 0) used during measurement. */
+  double scale_factor = 1.0;
+};
+
+/**
  * @brief Kind of pointer interaction reported by ViewPointerEvent.
  */
 enum class ViewPointerEventKind {
@@ -800,6 +919,83 @@ class View : public EventEmitter<ViewEvent>,
    * - OpenHarmony: ❌ Not implemented - Returns invalid FontMetrics (`valid == false`)
    */
   static FontMetrics MeasureFontMetrics(const FontMetricsOptions& options);
+
+  /**
+   * @brief Queries native layout metrics for a control without requiring the
+   * caller to create or attach a temporary control instance.
+   *
+   * Measures a `Button`, `Checkbox`, or `Picker` under the active theme,
+   * system/requested font, and display scale of @p window (or the primary
+   * display / application defaults when @p window is `nullptr`).
+   *
+   * Coordinate space, units, and unavailable metrics:
+   * - All sizes, insets, and baseline offsets are in logical points with the
+   *   origin at the top-left corner `(0, 0)` of the control's outer frame and
+   *   y growing downwards.
+   * - Inspect `ControlMeasureResult::valid` before using `natural_size`, and
+   *   inspect `has_minimum_size`, `has_content_insets`, and `has_baseline`
+   *   before using the corresponding metrics. Unavailable sub-metrics carry
+   *   `false` with `{0, 0}`, `{0, 0, 0, 0}`, or `-1.0` respectively.
+   * - Never mutates @p window, its subviews, keyboard focus, or visibility.
+   * - On Windows, WinUI 3 and Win32 measurements remain strictly independent:
+   *   the active backend of @p window (or `View::GetDefaultBackend()` when
+   *   @p window has no content root yet) is measured and reported in
+   *   `ControlMeasureResult::backend`. When WinUI 3 is active and measurement
+   *   fails, `valid` is `false` rather than substituting Win32 metrics.
+   * - Must be called on the main/UI thread. Call
+   *   `View::ReleaseControlMeasureResources()` to release internal offscreen
+   *   measurement resources when no longer needed.
+   *
+   * @param options Control kind, text/state, and font style inputs.
+   * @param items Ordered UTF-8 option labels for `ControlKind::Picker` (empty
+   *        for an empty picker; ignored for `Button` and `Checkbox`).
+   * @param window Optional reference window providing theme, backend, and
+   *        display scale context, or `nullptr` for application/primary-display
+   *        defaults.
+   * @return Native control sizing metrics in logical points.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - AppKit `NSButton` / `NSPopUpButton` metrics
+   *   (`intrinsicContentSize` + `alignmentRectInsets`, `fittingSize`,
+   *   `NSCell.titleRectForBounds:`, `firstBaselineOffsetFromTop`) under the
+   *   window's effective `NSAppearance` and `backingScaleFactor`.
+   * - Windows: ✅ Fully supported with separate WinUI 3 and Win32 backends -
+   *   WinUI 3 measures live Fluent templates in a hidden offscreen
+   *   `DesktopWindowXamlSource` (`DesiredSize`, visual-tree `ContentPresenter`
+   *   or `Padding`+`BorderThickness`, `TextBlock.BaselineOffset`); Win32
+   *   measures via `BCM_GETIDEALSIZE`, `uxtheme`, `GetComboBoxInfo`, and GDI
+   *   `TEXTMETRICW` at the window's Per-Monitor V2 DPI (`has_minimum_size` is
+   *   `false` on Win32 because common controls expose no distinct minimum size).
+   * - Linux: ✅ Fully supported - GTK 4 `gtk_widget_measure` / GTK 3
+   *   `gtk_widget_get_preferred_*_and_baseline_for_width` and `GtkStyleContext`
+   *   padding+border inside a hidden offscreen `GtkWindow`.
+   * - Android: ❌ Not implemented - Returns invalid result (`valid == false`).
+   * - iOS: ❌ Not implemented - Returns invalid result (`valid == false`).
+   * - OpenHarmony: ❌ Not implemented - Returns invalid result (`valid == false`).
+   */
+  static ControlMeasureResult MeasureControl(
+      const ControlMeasureOptions& options,
+      const std::vector<std::string>& items = {},
+      std::shared_ptr<Window> window = nullptr);
+
+  /**
+   * @brief Releases internal offscreen resources and caches retained by
+   * View::MeasureControl().
+   *
+   * Idempotent and safe to call at any time on the main/UI thread. Subsequent
+   * calls to `View::MeasureControl()` lazily recreate measurement resources as
+   * needed. Also invalidates cached text/font metrics.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Releases cached offscreen AppKit probe controls.
+   * - Windows: ✅ Destroys hidden Win32 probe HWNDs and closes any hidden
+   *   WinUI 3 offscreen `DesktopWindowXamlSource` probe island.
+   * - Linux: ✅ Destroys the hidden offscreen GTK probe `GtkWindow` and CSS provider.
+   * - Android: ⚠️ No-op (control measurement is not implemented).
+   * - iOS: ⚠️ No-op (control measurement is not implemented).
+   * - OpenHarmony: ⚠️ No-op (control measurement is not implemented).
+   */
+  static void ReleaseControlMeasureResources();
 
   /**
    * @brief Requests a coalesced asynchronous ViewUpdatingEvent.

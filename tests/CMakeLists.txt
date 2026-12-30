@@ -153,6 +153,20 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NA
   add_test(NAME font_metrics_test COMMAND font_metrics_test)
   set_tests_properties(font_metrics_test PROPERTIES TIMEOUT 20)
 
+  add_executable(control_measure_test control_measure_test.cpp)
+  target_link_libraries(control_measure_test PRIVATE nativeapi)
+  if(MSVC)
+    # The CJK measurement fixtures are UTF-8 regardless of the build machine's code page.
+    target_compile_options(control_measure_test PRIVATE /utf-8)
+  endif()
+  if(WIN32 AND NATIVEAPI_ENABLE_WINUI3)
+    target_sources(control_measure_test PRIVATE "../cmake/winui3-example.manifest")
+    target_compile_definitions(control_measure_test PRIVATE NATIVEAPI_TEST_WINUI3)
+    nativeapi_deploy_winui3(control_measure_test)
+  endif()
+  add_test(NAME control_measure_test COMMAND control_measure_test)
+  set_tests_properties(control_measure_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+
   add_executable(font_manager_test font_manager_test.cpp)
   target_link_libraries(font_manager_test PRIVATE nativeapi)
   add_test(NAME font_manager_test COMMAND font_manager_test)
