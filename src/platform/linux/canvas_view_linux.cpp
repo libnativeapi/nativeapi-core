@@ -146,6 +146,8 @@ void CanvasView::AttachNativeCanvas() {
       return;
     }
     const auto& s = *self->state_;
+    cairo_save(cr);
+    cairo_set_antialias(cr, s.antialiased ? CAIRO_ANTIALIAS_DEFAULT : CAIRO_ANTIALIAS_NONE);
     BuildCairoPath(cr, s.commands, width, height);
     cairo_set_fill_rule(cr, s.even_odd ? CAIRO_FILL_RULE_EVEN_ODD : CAIRO_FILL_RULE_WINDING);
 
@@ -243,8 +245,10 @@ void CanvasView::AttachNativeCanvas() {
     } else {
       cairo_new_path(cr);
     }
+    cairo_restore(cr);
   };
   state_->platform_data = host;
+  g_object_set_data(G_OBJECT(impl.platform->widget), "nativeapi-canvas-host", host);
 
 #if NATIVEAPI_GTK4
   gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(impl.platform->widget), OnDrawGtk4, host,
@@ -259,6 +263,7 @@ void CanvasView::DetachNativeCanvas() {
   auto& impl = ViewInternal::Of(*this);
   auto* host = static_cast<CanvasLinuxHost*>(state_ ? state_->platform_data : nullptr);
   if (impl.platform && impl.platform->widget) {
+    g_object_set_data(G_OBJECT(impl.platform->widget), "nativeapi-canvas-host", nullptr);
 #if NATIVEAPI_GTK4
     if (GTK_IS_DRAWING_AREA(impl.platform->widget)) {
       gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(impl.platform->widget), nullptr, nullptr,
@@ -286,5 +291,35 @@ void CanvasView::InvalidateNativeCanvas() {
     gtk_widget_queue_draw(impl.platform->widget);
   }
 }
+
+bool CanvasView::IsAntialiasingControlSupported() {
+  return true;
+}
+
+bool CanvasView::IsNativeAntialiasingControlSupported() const {
+  const auto& impl = ViewInternal::Of(*this);
+  return impl.platform && impl.platform->widget && GTK_IS_DRAWING_AREA(impl.platform->widget);
+}
+
+namespace detail {
+
+bool RenderLinuxCanvasViewToCairoForTest(CanvasView& canvas, cairo_t* cr, int width, int height) {
+  if (!cr || width <= 0 || height <= 0) {
+    return false;
+  }
+  auto& impl = ViewInternal::Of(canvas);
+  if (!impl.platform || !impl.platform->widget || !GTK_IS_DRAWING_AREA(impl.platform->widget)) {
+    return false;
+  }
+  auto* host = static_cast<CanvasLinuxHost*>(
+      g_object_get_data(G_OBJECT(impl.platform->widget), "nativeapi-canvas-host"));
+  if (!host || !host->owner || !host->draw_fn) {
+    return false;
+  }
+  host->draw_fn(host->owner, cr, width, height);
+  return true;
+}
+
+}  // namespace detail
 
 }  // namespace nativeapi
