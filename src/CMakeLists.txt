@@ -128,28 +128,30 @@ if(ANDROID)
     # position independent, which the NDK does not default to on x86_64.
     set_target_properties(nativeapi PROPERTIES POSITION_INDEPENDENT_CODE ON)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework Security" "-framework LocalAuthentication" "-framework UserNotifications")
+    target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework Security" "-framework LocalAuthentication" "-framework UserNotifications" "-framework StoreKit" "-framework Network" "-framework CoreTelephony" "-framework Contacts" "-framework ContactsUI" "-framework AuthenticationServices")
     target_compile_options(nativeapi PRIVATE "-x" "objective-c++")
 elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(nativeapi PUBLIC PkgConfig::GTK PkgConfig::X11 PkgConfig::XI pthread)
 elseif(APPLE)
-    target_link_libraries(nativeapi PUBLIC "-framework Cocoa" "-framework CoreServices" "-framework Security" "-framework LocalAuthentication")
+    target_link_libraries(nativeapi PUBLIC "-framework Cocoa" "-framework CoreServices" "-framework Security" "-framework StoreKit")
     target_link_libraries(nativeapi PUBLIC "-weak_framework ScreenCaptureKit" "-framework AVFoundation"
       "-framework CoreMedia" "-framework CoreVideo" "-framework VideoToolbox")
     target_link_libraries(nativeapi PUBLIC "-framework QuartzCore")
     target_link_libraries(nativeapi PUBLIC "-framework Carbon")
     target_link_libraries(nativeapi PUBLIC "-framework IOKit")
+    target_link_libraries(nativeapi PUBLIC "-framework LocalAuthentication" "-framework Contacts" "-framework ContactsUI")
     target_link_libraries(nativeapi PUBLIC "-weak_framework ServiceManagement"
-      "-weak_framework UniformTypeIdentifiers")
+      "-weak_framework UniformTypeIdentifiers" "-weak_framework Network" "-weak_framework AuthenticationServices")
     target_compile_options(nativeapi PRIVATE "-x" "objective-c++")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     # Full Preferences enumeration/flush requires API 23; display queries use
     # API 14+, and clipboard/ArkTS dispatch use the public NDK/N-API services.
     target_link_libraries(nativeapi PUBLIC hilog_ndk.z deviceinfo_ndk.z
       native_display_manager native_window_manager ohpreferences pasteboard udmf ace_napi.z uv dl
-      image_source image_packer pixelmap image_common asset_ndk.z huks_ndk.z ohfileuri ace_ndk.z ohinput)
+      image_source image_packer pixelmap image_common asset_ndk.z huks_ndk.z ohfileuri ace_ndk.z ohinput
+      net_connection)
     set_target_properties(nativeapi PROPERTIES POSITION_INDEPENDENT_CODE ON)
 elseif(WIN32)
-    target_link_libraries(nativeapi PUBLIC user32 shell32 shlwapi ole32 uuid comctl32 dwmapi gdiplus crypt32 advapi32 version)
+    target_link_libraries(nativeapi PUBLIC user32 shell32 shlwapi ole32 uuid comctl32 dwmapi gdiplus crypt32 advapi32 version ws2_32)
     target_link_libraries(nativeapi PUBLIC d3d11 dxgi windowsapp runtimeobject mfplat mfreadwrite mfuuid windowscodecs)
 endif ()

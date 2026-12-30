@@ -29,8 +29,17 @@ int main() {
   ok &= check(!View::IsSupported() && !FileDialog::IsSupported() && !SecureStorage::IsAvailable() &&
                   !Preferences::IsSupported() && !Preferences().GetOptional("k").has_value() &&
                   !LaunchAtLogin::IsSupported() && !NotificationManager::IsSupported() &&
-                  !TrayManager::GetInstance().IsSupported(),
+                  !InAppReview::IsSupported() && !TrayManager::GetInstance().IsSupported(),
               "Desktop services must report unavailable");
+  {
+    bool review_called = false;
+    bool listing_called = false;
+    InAppReview::GetInstance().RequestReview([&](bool ok_val) { review_called = !ok_val; });
+    InAppReview::GetInstance().OpenStoreListing("123456789",
+                                                [&](bool ok_val) { listing_called = !ok_val; });
+    ok &= check(review_called && listing_called,
+                "Unsupported InAppReview calls must complete with failure");
+  }
   {
     FileDialog dialog(FileDialogMode::OpenFile);
     bool picker_called = false;
@@ -55,6 +64,24 @@ int main() {
   bool write_called = false;
   Clipboard::GetInstance().WriteTextAsync("hello", [&](bool success) { write_called = !success; });
   ok &= check(write_called, "Unsupported clipboard async writes must complete with failure");
+  bool url_async_called = false;
+  UrlOpener::GetInstance().OpenAsync("https://example.com", [&](const UrlOpenResult& result) {
+    url_async_called =
+        !result.success && result.error_code == UrlOpenErrorCode::kUnsupportedPlatform;
+  });
+  ok &= check(url_async_called,
+              "Unsupported UrlOpener::OpenAsync must complete with kUnsupportedPlatform");
+  ok &= check(!WebAuthSession::IsSupported() && !WebAuthSession::IsEphemeralSupported(),
+              "WASI WebAuthSession must report unsupported");
+  {
+    WebAuthSession auth("https://example.com/oauth", "myapp");
+    bool auth_called = false;
+    const bool started = auth.Start([&](const WebAuthResult& r) {
+      auth_called = (r.status == WebAuthStatus::BrowserUnavailable);
+    });
+    ok &= check(!started && auth_called && !auth.IsActive(),
+                "Unsupported WebAuthSession::Start must report BrowserUnavailable");
+  }
   ok &= check(!IsMainThreadDispatchSupported() && !RunMainThreadLoopFor(1),
               "No native event loop should be advertised");
   bool dispatched = false;
