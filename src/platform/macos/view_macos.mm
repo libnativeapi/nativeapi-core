@@ -1,6 +1,7 @@
 #include "../../view.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -8,12 +9,14 @@
 #include <unordered_set>
 #include <vector>
 
+#include "../../foundation/dispatcher.h"
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/keyboard.h"
 #include "../../window.h"
 #include "view_internal_macos.h"
 
 #import <CoreText/CoreText.h>
+#import <CoreVideo/CoreVideo.h>
 #import <QuartzCore/QuartzCore.h>
 
 // ---------------------------------------------------------------------------
@@ -362,11 +365,301 @@ static void TrackingEventToRoot(NSWindow* win,
 
 namespace nativeapi {
 
+struct MacFrameFenceState {
+  std::weak_ptr<View> root_view;
+  uint64_t fence_token = 0;
+  CVDisplayLinkRef display_link = nullptr;
+  std::atomic<bool> active{false};
+  std::atomic<bool> fired{false};
+  std::atomic<uint64_t> commit_host_time{0};
+  std::atomic<int> post_commit_ticks{0};
+#if __has_feature(objc_arc)
+  NSObject* __strong close_observer = nil;
+  NSObject* __strong will_mini_observer = nil;
+  NSObject* __strong did_mini_observer = nil;
+  NSObject* __strong occlusion_observer = nil;
+  NSObject* __strong hide_observer = nil;
+#else
+  NSObject* close_observer = nil;
+  NSObject* will_mini_observer = nil;
+  NSObject* did_mini_observer = nil;
+  NSObject* occlusion_observer = nil;
+  NSObject* hide_observer = nil;
+#endif
+
+  void RemoveObserver(
+#if __has_feature(objc_arc)
+      NSObject* __strong& observer
+#else
+      NSObject*& observer
+#endif
+  ) {
+    if (!observer) {
+      return;
+    }
+    [[NSNotificationCenter defaultCenter] removeObserver:observer];
+#if !__has_feature(objc_arc)
+    [observer release];
+#endif
+    observer = nil;
+  }
+
+  void StopAndCleanup() {
+    active.store(false, std::memory_order_release);
+    if (display_link) {
+      // CVDisplayLinkStop blocks until any in-flight callback returns, so
+      // releasing this state afterwards cannot race with MacDisplayLinkCallback.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+      CVDisplayLinkStop(display_link);
+      CVDisplayLinkRelease(display_link);
+#pragma clang diagnostic pop
+      display_link = nullptr;
+    }
+    RemoveObserver(close_observer);
+    RemoveObserver(will_mini_observer);
+    RemoveObserver(did_mini_observer);
+    RemoveObserver(occlusion_observer);
+    RemoveObserver(hide_observer);
+  }
+
+  ~MacFrameFenceState() { StopAndCleanup(); }
+};
+
+namespace {
+
+CGDirectDisplayID ResolveMacDisplayForWindow(NSWindow* win) {
+  NSScreen* screen = win ? (win.screen ?: [NSScreen mainScreen]) : [NSScreen mainScreen];
+  if (screen) {
+    NSNumber* screen_num = screen.deviceDescription[@"NSScreenNumber"];
+    if (screen_num) {
+      const CGDirectDisplayID id = static_cast<CGDirectDisplayID>([screen_num unsignedIntValue]);
+      if (id != kCGNullDirectDisplay) {
+        return id;
+      }
+    }
+  }
+  return CGMainDisplayID();
+}
+
+bool HasActiveMacDisplaySync(NSWindow* win) {
+  const CGDirectDisplayID display_id = ResolveMacDisplayForWindow(win);
+  if (display_id == kCGNullDirectDisplay) {
+    return false;
+  }
+  return CGDisplayIsActive(display_id) && !CGDisplayIsAsleep(display_id);
+}
+
+CVReturn MacDisplayLinkCallback(CVDisplayLinkRef,
+                                const CVTimeStamp* in_now,
+                                const CVTimeStamp*,
+                                CVOptionFlags,
+                                CVOptionFlags*,
+                                void* context) {
+  auto* state = static_cast<MacFrameFenceState*>(context);
+  if (!state || !state->active.load(std::memory_order_acquire)) {
+    return kCVReturnSuccess;
+  }
+  const uint64_t commit_time = state->commit_host_time.load(std::memory_order_acquire);
+  if (in_now && (in_now->flags & kCVTimeStampHostTimeValid) != 0 && in_now->hostTime < commit_time) {
+    return kCVReturnSuccess;
+  }
+  // Tick 1 after CATransaction flush is the vsync where WindowServer latches
+  // the committed layer tree; Tick 2 confirms that frame has been composited
+  // and presented to the display surface for capture.
+  const int ticks = state->post_commit_ticks.fetch_add(1, std::memory_order_acq_rel) + 1;
+  if (ticks >= 2 && !state->fired.exchange(true, std::memory_order_acq_rel)) {
+    std::weak_ptr<View> weak_root = state->root_view;
+    const uint64_t token = state->fence_token;
+    RunOnMainThread([weak_root, token]() {
+      if (auto root = weak_root.lock()) {
+        ViewInternal::Of(*root).CompleteNativeFrameFence(
+            token, ViewFrameStage::Capturable, ViewFrameNotificationStatus::Completed);
+      }
+    });
+  }
+  return kCVReturnSuccess;
+}
+
+// Plain helper function (never a [&] C++ lambda) so the Objective-C block
+// captures weak_root and weak_state by value instead of capturing a dangling
+// pointer to a stack-allocated lambda closure.
+NSObject* InstallFrameFenceObserver(NSNotificationCenter* center,
+                                    NSWindow* win,
+                                    const std::shared_ptr<MacFrameFenceState>& state,
+                                    NSNotificationName name,
+                                    ViewFrameNotificationStatus abort_status,
+                                    bool check_visibility) {
+  std::weak_ptr<View> weak_root = state->root_view;
+  std::weak_ptr<MacFrameFenceState> weak_state = state;
+  NSObject* obs = [center addObserverForName:name
+                                      object:win
+                                       queue:[NSOperationQueue mainQueue]
+                                  usingBlock:^(NSNotification* note) {
+                                    auto fence = weak_state.lock();
+                                    if (!fence || !fence->active.load(std::memory_order_acquire)) {
+                                      return;
+                                    }
+                                    auto root = weak_root.lock();
+                                    if (!root) {
+                                      return;
+                                    }
+                                    if (check_visibility) {
+                                      NSWindow* target_win = (NSWindow*)note.object;
+                                      if (target_win && [target_win isMiniaturized]) {
+                                        ViewInternal::Of(*root).AbortNativeFrameFence(
+                                            ViewFrameNotificationStatus::WindowMinimized);
+                                        return;
+                                      }
+                                      if (target_win && [target_win isVisible]) {
+                                        return;
+                                      }
+                                    }
+                                    ViewInternal::Of(*root).AbortNativeFrameFence(abort_status);
+                                  }];
+#if !__has_feature(objc_arc)
+  [obs retain];
+#endif
+  return obs;
+}
+
+}  // namespace
+
 // Shared layout batching; this backend schedules painting itself (or is a stub).
 bool View::Impl::RequestNativeUpdate() { return PostUpdate(); }
 
 void View::Impl::BeginNativeUpdates() {}
 void View::Impl::EndNativeUpdates(bool) {}
+
+ViewFrameStage View::Impl::GetGuaranteedNativeFrameStage() const {
+  NSView* view = platform ? platform->view : nil;
+  NSWindow* win = view ? view.window : nil;
+  return HasActiveMacDisplaySync(win) ? ViewFrameStage::Capturable : ViewFrameStage::Painted;
+}
+
+ViewFrameNotificationStatus View::Impl::QueryNativeFrameWindowState() const {
+  NSView* view = platform ? platform->view : nil;
+  if (!view) {
+    return ViewFrameNotificationStatus::ViewDetached;
+  }
+  if (auto owning_window = window.lock()) {
+    if (!owning_window->GetNativeObject()) {
+      return ViewFrameNotificationStatus::WindowClosed;
+    }
+  }
+  NSWindow* win = view.window;
+  if (!win) {
+    return ViewFrameNotificationStatus::WindowClosed;
+  }
+  if ([win isMiniaturized]) {
+    return ViewFrameNotificationStatus::WindowMinimized;
+  }
+  if (![win isVisible]) {
+    return ViewFrameNotificationStatus::WindowHidden;
+  }
+  return ViewFrameNotificationStatus::Completed;
+}
+
+void View::Impl::CancelNativeFrameFence() {
+  if (platform && platform->frame_fence) {
+    platform->frame_fence->StopAndCleanup();
+    platform->frame_fence.reset();
+  }
+}
+
+void View::Impl::BeginNativeFrameFence(uint64_t fence_token, ViewFrameStage requested_stage) {
+  CancelNativeFrameFence();
+  const ViewFrameNotificationStatus initial_state = QueryNativeFrameWindowState();
+  if (initial_state != ViewFrameNotificationStatus::Completed) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::None, initial_state);
+    return;
+  }
+  NSView* view = platform->view;
+  NSWindow* win = view.window;
+
+  // Step 1: Commit AppKit layout on the main thread.
+  [win layoutIfNeeded];
+  if (requested_stage == ViewFrameStage::LayoutCommitted) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::LayoutCommitted,
+                             ViewFrameNotificationStatus::Completed);
+    return;
+  }
+
+  // Step 2: Execute AppKit draw passes and flush Core Animation to WindowServer.
+  [win displayIfNeeded];
+  [CATransaction flush];
+
+  const ViewFrameNotificationStatus post_draw_state = QueryNativeFrameWindowState();
+  if (post_draw_state != ViewFrameNotificationStatus::Completed) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::None, post_draw_state);
+    return;
+  }
+
+  if (requested_stage == ViewFrameStage::Painted) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::Painted,
+                             ViewFrameNotificationStatus::Completed);
+    return;
+  }
+
+  // Step 3: Wait for real post-commit CoreVideo display sync so WindowServer
+  // finishes compositing the flushed transaction before capture.
+  const CGDirectDisplayID display_id = ResolveMacDisplayForWindow(win);
+  if (display_id == kCGNullDirectDisplay || !CGDisplayIsActive(display_id) ||
+      CGDisplayIsAsleep(display_id)) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::Painted,
+                             ViewFrameNotificationStatus::Unavailable);
+    return;
+  }
+
+  CVDisplayLinkRef link = nullptr;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  const CVReturn create_ret = CVDisplayLinkCreateWithCGDisplay(display_id, &link);
+#pragma clang diagnostic pop
+  if (create_ret != kCVReturnSuccess || !link) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::Painted,
+                             ViewFrameNotificationStatus::Unavailable);
+    return;
+  }
+
+  auto state = std::make_shared<MacFrameFenceState>();
+  state->root_view = owner->weak_from_this();
+  state->fence_token = fence_token;
+  state->display_link = link;
+  state->commit_host_time.store(CVGetCurrentHostTime(), std::memory_order_release);
+  state->active.store(true, std::memory_order_release);
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  const CVReturn cb_ret = CVDisplayLinkSetOutputCallback(link, &MacDisplayLinkCallback, state.get());
+  const CVReturn start_ret = (cb_ret == kCVReturnSuccess) ? CVDisplayLinkStart(link) : cb_ret;
+#pragma clang diagnostic pop
+  if (start_ret != kCVReturnSuccess) {
+    state->StopAndCleanup();
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::Painted,
+                             ViewFrameNotificationStatus::Unavailable);
+    return;
+  }
+
+  NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
+  state->close_observer = InstallFrameFenceObserver(
+      center, win, state, NSWindowWillCloseNotification,
+      ViewFrameNotificationStatus::WindowClosed, false);
+  state->will_mini_observer = InstallFrameFenceObserver(
+      center, win, state, NSWindowWillMiniaturizeNotification,
+      ViewFrameNotificationStatus::WindowMinimized, false);
+  state->did_mini_observer = InstallFrameFenceObserver(
+      center, win, state, NSWindowDidMiniaturizeNotification,
+      ViewFrameNotificationStatus::WindowMinimized, false);
+  state->hide_observer = InstallFrameFenceObserver(
+      center, win, state, @"NativeApiWindowDidHideNotification",
+      ViewFrameNotificationStatus::WindowHidden, false);
+  state->occlusion_observer = InstallFrameFenceObserver(
+      center, win, state, NSWindowDidChangeOcclusionStateNotification,
+      ViewFrameNotificationStatus::WindowHidden, true);
+
+  platform->frame_fence = std::move(state);
+}
 
 namespace {
 
@@ -989,6 +1282,10 @@ void RemoveFrameObserver(NSObject*& observer) {
 }  // namespace
 
 View::Impl::Platform::~Platform() {
+  if (frame_fence) {
+    frame_fence->StopAndCleanup();
+    frame_fence.reset();
+  }
   RemoveCursorTracking();
   RemoveInputMonitor();
   UnhookControl();

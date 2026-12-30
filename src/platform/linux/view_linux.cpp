@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "../../foundation/dispatcher.h"
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
@@ -222,6 +223,310 @@ void View::Impl::EndNativeUpdates(bool) {
 
 bool View::Impl::RequestNativeUpdate() {
   return PostUpdate();
+}
+
+namespace {
+
+GtkWidget* FindGtkToplevelWindow(GtkWidget* widget) {
+  if (!widget || !GTK_IS_WIDGET(widget)) {
+    return nullptr;
+  }
+#if NATIVEAPI_GTK4
+  GtkRoot* root = gtk_widget_get_root(widget);
+  return (root && GTK_IS_WINDOW(root)) ? GTK_WIDGET(root) : nullptr;
+#else
+  GtkWidget* toplevel = gtk_widget_get_toplevel(widget);
+  return (toplevel && GTK_IS_WINDOW(toplevel)) ? toplevel : nullptr;
+#endif
+}
+
+bool IsGtkToplevelMinimized(GtkWidget* toplevel) {
+  if (!toplevel || !GTK_IS_WIDGET(toplevel)) {
+    return false;
+  }
+#if NATIVEAPI_GTK4
+  GdkSurface* surface = gtk_native_get_surface(GTK_NATIVE(toplevel));
+  if (surface && GDK_IS_TOPLEVEL(surface)) {
+    return (gdk_toplevel_get_state(GDK_TOPLEVEL(surface)) & GDK_TOPLEVEL_STATE_MINIMIZED) != 0;
+  }
+  return false;
+#else
+  GdkWindow* gdk_win = gtk_widget_get_window(toplevel);
+  if (gdk_win) {
+    return (gdk_window_get_state(gdk_win) & GDK_WINDOW_STATE_ICONIFIED) != 0;
+  }
+  return false;
+#endif
+}
+
+void DisconnectGtkFrameFence(ViewInternal::Impl::Platform& p) {
+  p.frame_fence_token = 0;
+  p.frame_fence_requested = ViewFrameStage::None;
+  if (p.frame_fence_clock) {
+    if (G_IS_OBJECT(p.frame_fence_clock)) {
+      DisconnectSignal(p.frame_fence_clock, p.frame_fence_after_paint_id);
+      g_object_unref(p.frame_fence_clock);
+    } else {
+      p.frame_fence_after_paint_id = 0;
+    }
+    p.frame_fence_clock = nullptr;
+  } else {
+    p.frame_fence_after_paint_id = 0;
+  }
+#if NATIVEAPI_GTK4
+  if (p.frame_fence_surface) {
+    if (G_IS_OBJECT(p.frame_fence_surface)) {
+      DisconnectSignal(p.frame_fence_surface, p.frame_fence_surface_state_id);
+      g_object_unref(p.frame_fence_surface);
+    } else {
+      p.frame_fence_surface_state_id = 0;
+    }
+    p.frame_fence_surface = nullptr;
+  } else {
+    p.frame_fence_surface_state_id = 0;
+  }
+#endif
+  if (p.frame_fence_toplevel) {
+    if (GTK_IS_WIDGET(p.frame_fence_toplevel)) {
+      DisconnectSignal(p.frame_fence_toplevel, p.frame_fence_map_id);
+      DisconnectSignal(p.frame_fence_toplevel, p.frame_fence_hide_id);
+      DisconnectSignal(p.frame_fence_toplevel, p.frame_fence_unmap_id);
+      DisconnectSignal(p.frame_fence_toplevel, p.frame_fence_destroy_id);
+#if !NATIVEAPI_GTK4
+      DisconnectSignal(p.frame_fence_toplevel, p.frame_fence_window_state_id);
+#endif
+    } else {
+      p.frame_fence_map_id = 0;
+      p.frame_fence_hide_id = 0;
+      p.frame_fence_unmap_id = 0;
+      p.frame_fence_destroy_id = 0;
+#if !NATIVEAPI_GTK4
+      p.frame_fence_window_state_id = 0;
+#endif
+    }
+    p.frame_fence_toplevel = nullptr;
+  }
+}
+
+void OnGtkFrameFenceAfterPaint(GdkFrameClock* clock, gpointer data) {
+  auto* impl = static_cast<ViewInternal::Impl*>(data);
+  if (!impl || !impl->platform || impl->platform->frame_fence_token == 0) {
+    return;
+  }
+  auto& p = *impl->platform;
+  const uint64_t token = p.frame_fence_token;
+  const ViewFrameStage requested = p.frame_fence_requested;
+  if (p.frame_fence_toplevel && GTK_IS_WIDGET(p.frame_fence_toplevel)) {
+    if (GdkDisplay* display = gtk_widget_get_display(p.frame_fence_toplevel)) {
+      gdk_display_flush(display);
+    }
+  }
+  ViewFrameStage reached = ViewFrameStage::Painted;
+  if (clock) {
+    if (GdkFrameTimings* timings = gdk_frame_clock_get_current_timings(clock)) {
+      if (gdk_frame_timings_get_complete(timings) &&
+          gdk_frame_timings_get_presentation_time(timings) > 0) {
+        reached = ViewFrameStage::Presented;
+      }
+    }
+  }
+  ViewFrameNotificationStatus status = ViewFrameNotificationStatus::Completed;
+  if (requested == ViewFrameStage::Capturable) {
+    status = ViewFrameNotificationStatus::Unsupported;
+  } else if (requested == ViewFrameStage::Presented && reached != ViewFrameStage::Presented) {
+    status = ViewFrameNotificationStatus::Unavailable;
+  }
+  auto weak_root = impl->owner->weak_from_this();
+  DisconnectGtkFrameFence(p);
+  RunOnMainThread([weak_root, token, reached, status]() {
+    if (auto root = weak_root.lock()) {
+      ViewInternal::Of(*root).CompleteNativeFrameFence(token, reached, status);
+    }
+  });
+}
+
+void OnGtkFrameFenceHide(GtkWidget* toplevel, gpointer data) {
+  auto* impl = static_cast<ViewInternal::Impl*>(data);
+  if (!impl || !impl->platform || impl->platform->frame_fence_token == 0) {
+    return;
+  }
+  const ViewFrameNotificationStatus reason = IsGtkToplevelMinimized(toplevel)
+                                                 ? ViewFrameNotificationStatus::WindowMinimized
+                                                 : ViewFrameNotificationStatus::WindowHidden;
+  impl->AbortNativeFrameFence(reason);
+}
+
+void OnGtkFrameFenceDestroy(GtkWidget*, gpointer data) {
+  auto* impl = static_cast<ViewInternal::Impl*>(data);
+  if (!impl || !impl->platform || impl->platform->frame_fence_token == 0) {
+    return;
+  }
+  impl->platform->frame_fence_toplevel = nullptr;
+  impl->platform->frame_fence_map_id = 0;
+  impl->platform->frame_fence_hide_id = 0;
+  impl->platform->frame_fence_unmap_id = 0;
+  impl->platform->frame_fence_destroy_id = 0;
+#if !NATIVEAPI_GTK4
+  impl->platform->frame_fence_window_state_id = 0;
+#endif
+  impl->AbortNativeFrameFence(ViewFrameNotificationStatus::WindowClosed);
+}
+
+#if NATIVEAPI_GTK4
+void OnGtkFrameFenceSurfaceState(GObject* object, GParamSpec*, gpointer data) {
+  auto* impl = static_cast<ViewInternal::Impl*>(data);
+  if (!impl || !impl->platform || impl->platform->frame_fence_token == 0) {
+    return;
+  }
+  GdkSurface* surface = GDK_SURFACE(object);
+  if (surface && GDK_IS_TOPLEVEL(surface) &&
+      (gdk_toplevel_get_state(GDK_TOPLEVEL(surface)) & GDK_TOPLEVEL_STATE_MINIMIZED) != 0) {
+    impl->AbortNativeFrameFence(ViewFrameNotificationStatus::WindowMinimized);
+  }
+}
+#else
+gboolean OnGtkFrameFenceWindowState(GtkWidget*, GdkEventWindowState* event, gpointer data) {
+  auto* impl = static_cast<ViewInternal::Impl*>(data);
+  if (!impl || !impl->platform || impl->platform->frame_fence_token == 0 || !event) {
+    return FALSE;
+  }
+  if ((event->new_window_state & GDK_WINDOW_STATE_ICONIFIED) != 0) {
+    impl->AbortNativeFrameFence(ViewFrameNotificationStatus::WindowMinimized);
+  }
+  return FALSE;
+}
+#endif
+
+bool AttachGtkFrameClockFence(ViewInternal::Impl* impl, GtkWidget* toplevel) {
+  if (!impl || !impl->platform || !toplevel) {
+    return false;
+  }
+  auto& p = *impl->platform;
+#if NATIVEAPI_GTK4
+  if (!p.frame_fence_surface) {
+    if (GdkSurface* surface = gtk_native_get_surface(GTK_NATIVE(toplevel))) {
+      p.frame_fence_surface = GDK_SURFACE(g_object_ref(surface));
+      p.frame_fence_surface_state_id = g_signal_connect(
+          surface, "notify::state", G_CALLBACK(OnGtkFrameFenceSurfaceState), impl);
+    }
+  }
+#endif
+  GdkFrameClock* clock = gtk_widget_get_frame_clock(toplevel);
+  if (!clock && p.widget) {
+    clock = gtk_widget_get_frame_clock(p.widget);
+  }
+  if (!clock) {
+    return false;
+  }
+  if (p.frame_fence_clock) {
+    return true;
+  }
+  p.frame_fence_clock = GDK_FRAME_CLOCK(g_object_ref(clock));
+  p.frame_fence_after_paint_id = g_signal_connect_after(
+      clock, "after-paint", G_CALLBACK(OnGtkFrameFenceAfterPaint), impl);
+  if (p.widget) {
+    gtk_widget_queue_draw(p.widget);
+  }
+  gdk_frame_clock_request_phase(clock, GDK_FRAME_CLOCK_PHASE_PAINT);
+  return true;
+}
+
+void OnGtkFrameFenceMap(GtkWidget* toplevel, gpointer data) {
+  auto* impl = static_cast<ViewInternal::Impl*>(data);
+  if (!impl || !impl->platform || impl->platform->frame_fence_token == 0) {
+    return;
+  }
+  auto& p = *impl->platform;
+  DisconnectSignal(toplevel, p.frame_fence_map_id);
+  const uint64_t token = p.frame_fence_token;
+  if (!AttachGtkFrameClockFence(impl, toplevel)) {
+    auto weak_root = impl->owner->weak_from_this();
+    DisconnectGtkFrameFence(p);
+    RunOnMainThread([weak_root, token]() {
+      if (auto root = weak_root.lock()) {
+        ViewInternal::Of(*root).CompleteNativeFrameFence(
+            token, ViewFrameStage::LayoutCommitted, ViewFrameNotificationStatus::Unavailable);
+      }
+    });
+  }
+}
+
+}  // namespace
+
+ViewFrameStage View::Impl::GetGuaranteedNativeFrameStage() const {
+  return ViewFrameStage::Painted;
+}
+
+ViewFrameNotificationStatus View::Impl::QueryNativeFrameWindowState() const {
+  GtkWidget* widget = platform ? platform->widget : nullptr;
+  GtkWidget* toplevel = FindGtkToplevelWindow(widget);
+  if (!toplevel) {
+    return ViewFrameNotificationStatus::WindowClosed;
+  }
+  if (IsGtkToplevelMinimized(toplevel)) {
+    return ViewFrameNotificationStatus::WindowMinimized;
+  }
+  if (!gtk_widget_get_visible(toplevel)) {
+    return ViewFrameNotificationStatus::WindowHidden;
+  }
+  return ViewFrameNotificationStatus::Completed;
+}
+
+void View::Impl::CancelNativeFrameFence() {
+  if (platform) {
+    DisconnectGtkFrameFence(*platform);
+  }
+}
+
+void View::Impl::BeginNativeFrameFence(uint64_t fence_token, ViewFrameStage requested_stage) {
+  CancelNativeFrameFence();
+  EndNativeUpdates(true);
+  const ViewFrameNotificationStatus initial = QueryNativeFrameWindowState();
+  if (initial != ViewFrameNotificationStatus::Completed) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::None, initial);
+    return;
+  }
+  if (requested_stage == ViewFrameStage::LayoutCommitted) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::LayoutCommitted,
+                             ViewFrameNotificationStatus::Completed);
+    return;
+  }
+
+  GtkWidget* widget = platform->widget;
+  GtkWidget* toplevel = FindGtkToplevelWindow(widget);
+  if (!toplevel) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::None,
+                             ViewFrameNotificationStatus::WindowClosed);
+    return;
+  }
+
+  platform->frame_fence_token = fence_token;
+  platform->frame_fence_requested = requested_stage;
+  platform->frame_fence_toplevel = toplevel;
+
+  platform->frame_fence_hide_id =
+      g_signal_connect(toplevel, "hide", G_CALLBACK(OnGtkFrameFenceHide), this);
+  platform->frame_fence_unmap_id =
+      g_signal_connect(toplevel, "unmap", G_CALLBACK(OnGtkFrameFenceHide), this);
+  platform->frame_fence_destroy_id =
+      g_signal_connect(toplevel, "destroy", G_CALLBACK(OnGtkFrameFenceDestroy), this);
+#if !NATIVEAPI_GTK4
+  platform->frame_fence_window_state_id = g_signal_connect(
+      toplevel, "window-state-event", G_CALLBACK(OnGtkFrameFenceWindowState), this);
+#endif
+
+  if (gtk_widget_get_mapped(toplevel) && AttachGtkFrameClockFence(this, toplevel)) {
+    return;
+  }
+  if (!gtk_widget_get_mapped(toplevel)) {
+    platform->frame_fence_map_id =
+        g_signal_connect(toplevel, "map", G_CALLBACK(OnGtkFrameFenceMap), this);
+    return;
+  }
+
+  DisconnectGtkFrameFence(*platform);
+  CompleteNativeFrameFence(fence_token, ViewFrameStage::LayoutCommitted,
+                           ViewFrameNotificationStatus::Unavailable);
 }
 
 Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
@@ -1350,6 +1655,7 @@ void DetachCssProviders(ViewInternal::Impl::Platform& p) {
 }  // namespace
 
 View::Impl::Platform::~Platform() {
+  DisconnectGtkFrameFence(*this);
   if (css_dirty) {
     if (g_pending_css) g_pending_css->erase(this);
     css_dirty = false;

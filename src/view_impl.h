@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "view.h"
@@ -18,6 +19,8 @@ namespace nativeapi {
 struct View::NativeControl {
   void* native;
 };
+
+struct ViewFrameSyncState;
 
 /// Lets the platform files name the protected types without being members.
 struct ViewInternal {
@@ -101,6 +104,19 @@ class View::Impl {
   void EmitResizedIfNeeded();
   bool PostUpdate();
   bool DeliverUpdate(uint64_t generation);
+  /// Called by the platform seam on the owning main/UI thread when an active
+  /// native frame fence completes or fails.
+  void CompleteNativeFrameFence(uint64_t fence_token,
+                                ViewFrameStage reached_stage,
+                                ViewFrameNotificationStatus status);
+  /// Called by platform window-lifecycle hooks (hide/minimize/close) to abort
+  /// every pending frame notification on this root asynchronously on the UI thread.
+  void AbortNativeFrameFence(ViewFrameNotificationStatus status);
+  /// Silently cancels every pending frame notification requested on this view.
+  void CancelOwnFrameNotifications();
+  /// Terminates pending frame notifications on this view and its descendants
+  /// with ViewDetached when removed from a window tree.
+  void DetachSubtreeFrameNotifications();
   /// Marks `view` as a window's root: it wraps the window's content view,
   /// follows its size and answers GetWindow(). Called by Window::GetContentView.
   static void InitializeRoot(const std::shared_ptr<View>& view, std::weak_ptr<Window> window);
@@ -173,6 +189,10 @@ class View::Impl {
   bool visible = true;
   bool update_pending = false;
   uint64_t update_generation = 0;
+  /// Per-root frame-notification coordinator (created lazily on root views).
+  std::shared_ptr<ViewFrameSyncState> frame_sync;
+  /// Pending frame notification IDs requested on this view -> owning root sync.
+  std::unordered_map<uint64_t, std::weak_ptr<ViewFrameSyncState>> pending_frame_waiters;
   /// IntrinsicSize() of the layout pass numbered `measured_pass` (view.cpp).
   mutable Size measured{0.0, 0.0};
   mutable uint64_t measured_pass = 0;
@@ -221,6 +241,18 @@ class View::Impl {
   static void BeginNativeUpdates();
   static void EndNativeUpdates(bool redraw);
   bool RequestNativeUpdate();
+  /// Highest rendering stage this view's actual backend can natively guarantee.
+  ViewFrameStage GetGuaranteedNativeFrameStage() const;
+  /// Checks whether this root view's owning native window is currently alive,
+  /// visible, and not minimized. Returns Completed when displayable, otherwise
+  /// WindowHidden, WindowMinimized, WindowClosed, ViewDetached, or Unsupported.
+  ViewFrameNotificationStatus QueryNativeFrameWindowState() const;
+  /// Starts a one-shot native paint/presentation fence on this root view.
+  /// Must eventually invoke CompleteNativeFrameFence() or AbortNativeFrameFence()
+  /// on the owning UI thread unless cancelled by CancelNativeFrameFence().
+  void BeginNativeFrameFence(uint64_t fence_token, ViewFrameStage requested_stage);
+  /// Cancels any active native frame fence and releases its native observers.
+  void CancelNativeFrameFence();
   /// Measures formatted UTF-8 text with the platform's native text engine.
   static Size MeasureNativeText(const std::string& text, const TextMeasureOptions& options);
   static FontMetrics MeasureNativeFontMetrics(const FontMetricsOptions& options);
