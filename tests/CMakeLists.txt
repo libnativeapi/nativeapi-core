@@ -23,7 +23,7 @@ if(WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
   add_test(NAME wasi_clipboard_test COMMAND wasi_clipboard_test)
 
   # These tests exercise shared arithmetic without desktop APIs or threads.
-  foreach(test window_shape view_layout pixel_rounding view_frame_notification screen_layout positioning_strategy ohos_window_mask window_shadow_blur menu_backend_support secure_storage in_app_review window_mobile biometric_auth contact_picker)
+  foreach(test window_shape view_layout pixel_rounding view_frame_notification screen_layout positioning_strategy ohos_window_mask window_shadow_blur menu_backend_support secure_storage in_app_review window_mobile biometric_auth contact_picker view_backend_feature_support)
     add_executable(${test}_test ${test}_test.cpp)
     target_link_libraries(${test}_test PRIVATE nativeapi)
     add_test(NAME ${test}_test COMMAND ${test}_test)
@@ -147,6 +147,16 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NA
   endif()
   add_test(NAME view_api_test COMMAND view_api_test)
   set_tests_properties(view_api_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
+
+  add_executable(view_backend_feature_support_test view_backend_feature_support_test.cpp)
+  target_link_libraries(view_backend_feature_support_test PRIVATE nativeapi)
+  if(WIN32 AND NATIVEAPI_ENABLE_WINUI3)
+    target_sources(view_backend_feature_support_test PRIVATE "../cmake/winui3-example.manifest")
+    target_compile_definitions(view_backend_feature_support_test PRIVATE NATIVEAPI_TEST_WINUI3)
+    nativeapi_deploy_winui3(view_backend_feature_support_test)
+  endif()
+  add_test(NAME view_backend_feature_support_test COMMAND view_backend_feature_support_test)
+  set_tests_properties(view_backend_feature_support_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
 
   add_executable(view_diagnostics_test view_diagnostics_test.cpp)
   target_link_libraries(view_diagnostics_test PRIVATE nativeapi)

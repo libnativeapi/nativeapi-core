@@ -15,6 +15,9 @@
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
+#if !defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURER) && !defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURE)
+#include "../../screen_capturer.h"
+#endif
 #include "../../pixel_rounding.h"
 #include "../../window.h"
 #include "view_internal_linux.h"
@@ -4334,6 +4337,133 @@ bool View::SetDefaultBackend(ViewBackend backend) {
 
 ViewBackend View::GetDefaultBackend() {
   return ViewBackend::Native;
+}
+
+namespace {
+
+bool HasLinuxFixedLineHeightPango() {
+#if PANGO_VERSION_CHECK(1, 50, 0)
+  return pango_version_check(1, 50, 0) == nullptr;
+#else
+  return false;
+#endif
+}
+
+bool HasLinuxNumericFontWeightPango() {
+  return pango_version_check(1, 44, 0) == nullptr;
+}
+
+bool HasLinuxTextViewFixedLineHeight() {
+#if NATIVEAPI_GTK4
+  // GTK 4.6 introduced CSS `line-height` support for GtkTextView.
+  return gtk_check_version(4, 6, 0) == nullptr;
+#else
+  return false;
+#endif
+}
+
+ViewFeatureSupport QueryLinuxPartialCaptureSupport(bool has_display) {
+#if !NATIVEAPI_GTK4 || defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURER) || \
+    defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURE)
+  (void)has_display;
+  return ViewFeatureSupport::Unavailable;
+#else
+  if (!has_display) {
+    return ViewFeatureSupport::Unknown;
+  }
+  // GTK 4 captures in-process GtkWindows via GtkWidgetPaintable + GSK Cairo
+  // renderer and crops the frame; display capture and picker are unavailable.
+  // Backend support is intentionally independent of ScreenCapturer::HasPermission().
+  return ScreenCapturer::IsSupported() ? ViewFeatureSupport::Approximate
+                                       : ViewFeatureSupport::Unavailable;
+#endif
+}
+
+}  // namespace
+
+uint64_t View::Impl::GetNativeFeatureContextToken(ViewBackend backend) {
+  if (backend != ViewBackend::Native) {
+    return 0;
+  }
+  GdkDisplay* display = gdk_display_get_default();
+  uint64_t token = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(display)) << 2;
+  if (IsMainThreadDispatchSupported()) {
+    token |= 1ULL;
+  }
+  if (display != nullptr) {
+    token |= 2ULL;
+  }
+  return token;
+}
+
+ViewFeatureSupport View::Impl::QueryNativeBackendFeatureSupport(ViewBackend backend,
+                                                                ViewFeature feature) {
+  if (backend != ViewBackend::Native) {
+    return ViewFeatureSupport::Unavailable;
+  }
+  const bool has_display = gdk_display_get_default() != nullptr;
+  switch (feature) {
+    case ViewFeature::FixedLineHeight:
+      if (!HasLinuxFixedLineHeightPango()) {
+        return ViewFeatureSupport::StoredOnly;
+      }
+      return has_display ? ViewFeatureSupport::Native : ViewFeatureSupport::Unknown;
+    case ViewFeature::TextTruncation:
+      return has_display ? ViewFeatureSupport::Native : ViewFeatureSupport::Unknown;
+    case ViewFeature::FontWeightResolution:
+      if (!has_display) {
+        return ViewFeatureSupport::Unknown;
+      }
+      return HasLinuxNumericFontWeightPango() ? ViewFeatureSupport::Native
+                                              : ViewFeatureSupport::Approximate;
+    case ViewFeature::RoundedCornerClipping:
+#if NATIVEAPI_GTK4
+      return has_display ? ViewFeatureSupport::Native : ViewFeatureSupport::Unknown;
+#else
+      return ViewFeatureSupport::StoredOnly;
+#endif
+    case ViewFeature::Antialiasing:
+      return has_display ? ViewFeatureSupport::Native : ViewFeatureSupport::Unknown;
+    case ViewFeature::PartialCapture:
+      return QueryLinuxPartialCaptureSupport(has_display);
+    case ViewFeature::FrameNotification:
+      return IsMainThreadDispatchSupported() ? ViewFeatureSupport::Approximate
+                                             : ViewFeatureSupport::Unavailable;
+  }
+  return ViewFeatureSupport::Unknown;
+}
+
+ViewFeatureSupport View::Impl::QueryNativeFeatureSupport(ViewFeature feature) const {
+  if (feature == ViewFeature::PartialCapture) {
+    return QueryLinuxPartialCaptureSupport(gdk_display_get_default() != nullptr);
+  }
+  if (!platform || !platform->widget || !GTK_IS_WIDGET(platform->widget)) {
+    if (feature == ViewFeature::FrameNotification) {
+      return ViewFeatureSupport::Unavailable;
+    }
+    return ViewFeatureSupport::Unknown;
+  }
+  if (feature == ViewFeature::FixedLineHeight && editor != nullptr) {
+    return HasLinuxTextViewFixedLineHeight() ? ViewFeatureSupport::Native
+                                             : ViewFeatureSupport::StoredOnly;
+  }
+  if (feature == ViewFeature::RoundedCornerClipping) {
+#if NATIVEAPI_GTK4
+    if (is_canvas || GTK_IS_DRAWING_AREA(platform->widget)) {
+      // GtkDrawingArea skips CSS border-radius; only parent NativeApiFixed
+      // rounded clip applies when oversized.
+      return ViewFeatureSupport::Approximate;
+    }
+    return ViewFeatureSupport::Native;
+#else
+    return ViewFeatureSupport::StoredOnly;
+#endif
+  }
+  if (feature == ViewFeature::FrameNotification) {
+    return IsMainThreadDispatchSupported() ? ViewFeatureSupport::Approximate
+                                           : ViewFeatureSupport::Unavailable;
+  }
+  return View::GetBackendFeatureSupport(backend, feature);
 }
 
 // ---------------------------------------------------------------------------

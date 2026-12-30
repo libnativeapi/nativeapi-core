@@ -38,6 +38,7 @@ unsigned char LerpChannel(unsigned char a, unsigned char b, double t) {
 }  // namespace
 
 CanvasView::CanvasView() : View(CreateNativeCanvas()), state_(std::make_unique<State>()) {
+  ViewInternal::Of(*this).is_canvas = true;
   AttachNativeCanvas();
 }
 
