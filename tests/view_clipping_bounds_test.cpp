@@ -70,7 +70,7 @@ int RunChecks(int argc, char** argv) {
 
   // 1. Default values and edge-value normalization (zero, negative, NaN, oversized).
   auto parent = std::make_shared<View>();
-  parent->SetFrame(Rectangle{60.0, 40.0, 120.0, 80.0});
+  parent->SetFrame(nativeapi::Rectangle{60.0, 40.0, 120.0, 80.0});
   root->AddSubview(parent);
 
   check(parent->GetCornerRadius() == 0.0 && !parent->IsClipToBounds() &&
@@ -105,12 +105,12 @@ int RunChecks(int argc, char** argv) {
 
   // 2. Rounded parent with overflowing colored child View and overflowing CanvasView.
   auto overflowing_child = std::make_shared<View>();
-  overflowing_child->SetFrame(Rectangle{-20.0, -20.0, 160.0, 120.0});
+  overflowing_child->SetFrame(nativeapi::Rectangle{-20.0, -20.0, 160.0, 120.0});
   overflowing_child->SetBackgroundColor(Color::FromRGBA(230, 40, 40, 255));
   parent->AddSubview(overflowing_child);
 
   auto overflowing_canvas = std::make_shared<CanvasView>();
-  overflowing_canvas->SetFrame(Rectangle{-16.0, -16.0, 152.0, 112.0});
+  overflowing_canvas->SetFrame(nativeapi::Rectangle{-16.0, -16.0, 152.0, 112.0});
   overflowing_canvas->SetBackgroundColor(Color::FromRGBA(30, 180, 90, 180));
   overflowing_canvas->SetBorder(Color::FromRGBA(10, 80, 40, 255), 3.0);
   overflowing_canvas->SetCornerRadius(14.0);
@@ -168,13 +168,13 @@ int RunChecks(int argc, char** argv) {
 
   // 3. Nested rounded clipping + gradients + transform + opacity + resizes.
   auto nested = std::make_shared<View>();
-  nested->SetFrame(Rectangle{10.0, 10.0, 80.0, 50.0});
+  nested->SetFrame(nativeapi::Rectangle{10.0, 10.0, 80.0, 50.0});
   nested->SetBackgroundColor(Color::FromRGBA(255, 250, 220, 255));
   nested->SetBorder(Color::FromRGBA(180, 120, 20, 255), 2.0);
   nested->SetCornerRadius(12.0);
   nested->SetClipToBounds(true);
   auto nested_leaf = std::make_shared<View>();
-  nested_leaf->SetFrame(Rectangle{-15.0, -15.0, 110.0, 80.0});
+  nested_leaf->SetFrame(nativeapi::Rectangle{-15.0, -15.0, 110.0, 80.0});
   nested_leaf->SetBackgroundColor(Color::FromRGBA(140, 40, 220, 255));
   nested->AddSubview(nested_leaf);
   parent->AddSubview(nested);
@@ -207,17 +207,17 @@ int RunChecks(int argc, char** argv) {
 
   // Resize including oversized radius and zero-sized collapse, then restore.
   parent->SetCornerRadius(200.0);
-  parent->SetFrame(Rectangle{60.0, 40.0, 200.0, 100.0});
-  parent->SetFrame(Rectangle{60.0, 40.0, 60.0, 40.0});
-  parent->SetFrame(Rectangle{60.0, 40.0, 0.0, 0.0});
-  parent->SetFrame(Rectangle{60.0, 40.0, 120.0, 80.0});
+  parent->SetFrame(nativeapi::Rectangle{60.0, 40.0, 200.0, 100.0});
+  parent->SetFrame(nativeapi::Rectangle{60.0, 40.0, 60.0, 40.0});
+  parent->SetFrame(nativeapi::Rectangle{60.0, 40.0, 0.0, 0.0});
+  parent->SetFrame(nativeapi::Rectangle{60.0, 40.0, 120.0, 80.0});
   overflowing_canvas->SetCornerRadius(100.0);
-  overflowing_canvas->SetFrame(Rectangle{-16.0, -16.0, 90.0, 40.0});
-  overflowing_canvas->SetFrame(Rectangle{-16.0, -16.0, 152.0, 112.0});
+  overflowing_canvas->SetFrame(nativeapi::Rectangle{-16.0, -16.0, 90.0, 40.0});
+  overflowing_canvas->SetFrame(nativeapi::Rectangle{-16.0, -16.0, 152.0, 112.0});
 
   // 4. Reuse across containers + full restoration to initial state.
   auto alt_host = std::make_shared<View>();
-  alt_host->SetFrame(Rectangle{200.0, 40.0, 120.0, 80.0});
+  alt_host->SetFrame(nativeapi::Rectangle{200.0, 40.0, 120.0, 80.0});
   root->AddSubview(alt_host);
 
   parent->RemoveSubview(overflowing_child);

@@ -90,14 +90,14 @@ int RunWinUI3Checks() {
 
   // 1. Container View: Border.CornerRadius clamping + Composition rounded clip on inner Canvas.
   auto parent = std::make_shared<View>();
-  parent->SetFrame(Rectangle{40.0, 30.0, 120.0, 80.0});
+  parent->SetFrame(nativeapi::Rectangle{40.0, 30.0, 120.0, 80.0});
   parent->SetBackgroundColor(Color::FromRGBA(240, 244, 250, 255));
   parent->SetBorder(Color::FromRGBA(20, 90, 220, 255), 4.0);
   parent->SetCornerRadius(20.0);
   root->AddSubview(parent);
 
   auto child = std::make_shared<View>();
-  child->SetFrame(Rectangle{-20.0, -20.0, 160.0, 120.0});
+  child->SetFrame(nativeapi::Rectangle{-20.0, -20.0, 160.0, 120.0});
   child->SetBackgroundColor(Color::FromRGBA(230, 40, 40, 255));
   parent->AddSubview(child);
 
@@ -153,7 +153,7 @@ int RunWinUI3Checks() {
     check(Near(rounded_geom.CornerRadius().x, 36.0),
           "oversized corner radius clamps inner rounded clip to min(40-4, 72/2)=36");
 
-    parent->SetFrame(Rectangle{40.0, 30.0, 60.0, 40.0});
+    parent->SetFrame(nativeapi::Rectangle{40.0, 30.0, 60.0, 40.0});
     check(Near(container_border.CornerRadius().TopLeft, 20.0) &&
               Near(rounded_geom.Size().x, 52.0) && Near(rounded_geom.Size().y, 32.0) &&
               Near(rounded_geom.CornerRadius().x, 16.0),
@@ -193,7 +193,7 @@ int RunWinUI3Checks() {
   // 2. CanvasView on WinUI 3: background, clamped cornerRadius, top border overlay, rounded clip.
   auto canvas = std::make_shared<CanvasView>();
   check(canvas->GetBackend() == ViewBackend::WinUI3, "CanvasView uses WinUI3 backend");
-  canvas->SetFrame(Rectangle{20.0, 20.0, 120.0, 60.0});
+  canvas->SetFrame(nativeapi::Rectangle{20.0, 20.0, 120.0, 60.0});
   canvas->SetBackgroundColor(Color::FromRGBA(30, 180, 90, 255));
   canvas->SetCornerRadius(100.0);  // clamps to 30 on 120x60
   canvas->SetBorder(Color::FromRGBA(240, 200, 20, 255), 3.0);

@@ -57,7 +57,7 @@ int main() {
   if (root) {
     auto parent = std::make_shared<View>();
     check(parent->GetBackend() == ViewBackend::Native, "container uses classic Win32 backend");
-    parent->SetFrame(Rectangle{40.0, 30.0, 120.0, 80.0});
+    parent->SetFrame(nativeapi::Rectangle{40.0, 30.0, 120.0, 80.0});
     parent->SetBackgroundColor(Color::FromRGBA(240, 240, 240, 255));
     parent->SetBorder(Color::FromRGBA(0, 90, 220, 255), 4.0);
     root->AddSubview(parent);
@@ -87,7 +87,7 @@ int main() {
     }
 
     // 2. Oversized corner radius on 120x40 -> stadium capsule, NOT a stretched football ellipse.
-    parent->SetFrame(Rectangle{40.0, 30.0, 120.0, 40.0});
+    parent->SetFrame(nativeapi::Rectangle{40.0, 30.0, 120.0, 40.0});
     parent->SetCornerRadius(200.0);
     {
       HRGN rgn = CreateRectRgn(0, 0, 0, 0);
@@ -104,13 +104,13 @@ int main() {
     }
 
     // 3. Resize to 0x0 clears HRGN; resizing back restores it; zero radius removes HRGN cleanly.
-    parent->SetFrame(Rectangle{40.0, 30.0, 0.0, 0.0});
+    parent->SetFrame(nativeapi::Rectangle{40.0, 30.0, 0.0, 0.0});
     {
       HRGN rgn = CreateRectRgn(0, 0, 0, 0);
       check(GetWindowRgn(parent_hwnd, rgn) == ERROR, "0x0 resize clears stale window HRGN");
       DeleteObject(rgn);
     }
-    parent->SetFrame(Rectangle{40.0, 30.0, 160.0, 90.0});
+    parent->SetFrame(nativeapi::Rectangle{40.0, 30.0, 160.0, 90.0});
     {
       HRGN rgn = CreateRectRgn(0, 0, 0, 0);
       const int type = GetWindowRgn(parent_hwnd, rgn);
@@ -125,13 +125,13 @@ int main() {
 
     // 4. Overflowing child View and overflowing CanvasView inside Win32 container + opacity & reuse.
     auto child = std::make_shared<View>();
-    child->SetFrame(Rectangle{-16.0, -16.0, 192.0, 122.0});
+    child->SetFrame(nativeapi::Rectangle{-16.0, -16.0, 192.0, 122.0});
     child->SetBackgroundColor(Color::FromRGBA(220, 40, 40, 255));
     parent->AddSubview(child);
 
     auto canvas = std::make_shared<CanvasView>();
     check(canvas->GetBackend() == ViewBackend::Native, "CanvasView uses classic Win32 backend");
-    canvas->SetFrame(Rectangle{-10.0, -10.0, 180.0, 110.0});
+    canvas->SetFrame(nativeapi::Rectangle{-10.0, -10.0, 180.0, 110.0});
     canvas->SetBackgroundColor(Color::FromRGBA(30, 180, 90, 255));
     canvas->SetBorder(Color::FromRGBA(10, 40, 180, 255), 3.0);
     canvas->SetCornerRadius(18.0);
