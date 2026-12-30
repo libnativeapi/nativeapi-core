@@ -423,7 +423,10 @@ TextTruncationResult ClampLinuxLabelText(GtkWidget* widget,
     desc = base ? pango_font_description_copy(base) : pango_font_description_new();
     if (impl.font_family) {
       const std::string normalized_family = NormalizeLinuxFontFamily(*impl.font_family);
-      if (!normalized_family.empty()) {
+      PangoFontMap* pmap = ctx ? pango_context_get_font_map(ctx) : nullptr;
+      if (!normalized_family.empty() &&
+          (linux_font::IsLinuxGenericFamily(*impl.font_family) || !pmap ||
+           linux_font::FontMapHasFamily(pmap, normalized_family))) {
         pango_font_description_set_family(desc, normalized_family.c_str());
       }
     }
@@ -622,7 +625,13 @@ void View::Impl::Platform::SyncLabelDisplay() {
         pango_attr_list_insert(attrs, attr);
       };
       const std::string normalized_family = NormalizeLinuxFontFamily(run.font_family);
-      if (!normalized_family.empty()) attach(pango_attr_family_new(normalized_family.c_str()));
+      PangoContext* pctx = gtk_widget_get_pango_context(widget);
+      PangoFontMap* pmap = pctx ? pango_context_get_font_map(pctx) : nullptr;
+      if (!normalized_family.empty() &&
+          (linux_font::IsLinuxGenericFamily(run.font_family) || !pmap ||
+           linux_font::FontMapHasFamily(pmap, normalized_family))) {
+        attach(pango_attr_family_new(normalized_family.c_str()));
+      }
       if (run.font_size > 0.0) {
         attach(pango_attr_size_new_absolute(
             static_cast<int>(std::lround(run.font_size * PANGO_SCALE))));

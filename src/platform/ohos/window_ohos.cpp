@@ -402,6 +402,14 @@ EdgeInsets Window::GetFrameInsets() const {
   return {top, right, bottom, left};
 }
 
+double Window::GetScaleFactor() const {
+  if (!pimpl_->state_) {
+    return 1.0;
+  }
+  const double scale = ohos::WindowScale(pimpl_->state_);
+  return (std::isfinite(scale) && scale > 0.0) ? scale : 1.0;
+}
+
 void Window::SetMinimumSize(Size size) {
   SetLimits(pimpl_->state_, size, false);
 }

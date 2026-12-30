@@ -6,12 +6,16 @@
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
+#include "../../pixel_rounding.h"
 #include "../../window.h"
 #include "../../window_shape.h"
 #include "../../window_manager.h"
 #include "../../window_mobile_helpers.h"
 #include "../../window_registry.h"
 #include "coordinate_utils_macos.h"
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+#include "../../system_colors_impl.h"
+#endif
 
 // Import Cocoa headers
 #import <Cocoa/Cocoa.h>
@@ -22,6 +26,7 @@
 
 // Key for associated objects (used by both window_macos.mm and window_manager_macos.mm)
 const void* kWindowIdKey = &kWindowIdKey;
+bool NativeApiWindowIsClosed(NSWindow* window);
 
 // Window::SetFocusable() and Window::SetNonActivating() state lives on the NSWindow itself
 // (associated objects) rather than in Window::Impl: the registry may hand out a fresh
@@ -45,6 +50,7 @@ static const void* kWindowShapeFrameKey = &kWindowShapeFrameKey;
 // it is shown; see Window::SetParentWindow().
 static const void* kWindowPendingParentKey = &kWindowPendingParentKey;
 static const void* kWindowKeepScreenOnGuardKey = &kWindowKeepScreenOnGuardKey;
+static const void* kWindowClosedKey = &kWindowClosedKey;
 
 namespace {
 IOPMAssertionID g_macos_keep_screen_on_assertion = kIOPMNullAssertionID;
@@ -996,6 +1002,18 @@ static void NativeApiObserveWindowProperties(NSWindow* window) {
 
 namespace nativeapi {
 
+namespace detail {
+
+bool IsMacWindowClosed(void* ns_window) {
+  if (!ns_window) {
+    return true;
+  }
+  NSWindow* window = (__bridge NSWindow*)ns_window;
+  return objc_getAssociatedObject(window, kWindowClosedKey) != nil;
+}
+
+}  // namespace detail
+
 // Private implementation class
 class Window::Impl {
  public:
@@ -1008,12 +1026,15 @@ class Window::Impl {
 #endif
     if (ns_window_) {
       Impl* self = this;
+      NSWindow* observed_window = ns_window_;
       close_observer_ = [[NSNotificationCenter defaultCenter]
           addObserverForName:NSWindowWillCloseNotification
                       object:ns_window_
                        queue:nil
                   usingBlock:^(NSNotification*) {
                     self->closed_ = true;
+                    objc_setAssociatedObject(observed_window, kWindowClosedKey, @YES,
+                                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     [self->saved_focus_ removeAllObjects];
                   }];
 #if !__has_feature(objc_arc)
@@ -1144,7 +1165,26 @@ void Window::Blur() {
 }
 
 bool Window::IsFocused() const {
-  return [pimpl_->ns_window_ isKeyWindow];
+  return pimpl_->ns_window_ && !pimpl_->closed_ &&
+         !NativeApiWindowIsClosed(pimpl_->ns_window_) && [pimpl_->ns_window_ isKeyWindow];
+}
+
+bool Window::IsKeyWindow() const {
+  return pimpl_->ns_window_ && !pimpl_->closed_ &&
+         !NativeApiWindowIsClosed(pimpl_->ns_window_) && [pimpl_->ns_window_ isKeyWindow];
+}
+
+bool Window::IsKeyWindowSupported() {
+  return true;
+}
+
+bool Window::IsMainWindow() const {
+  return pimpl_->ns_window_ && !pimpl_->closed_ &&
+         !NativeApiWindowIsClosed(pimpl_->ns_window_) && [pimpl_->ns_window_ isMainWindow];
+}
+
+bool Window::IsMainWindowSupported() {
+  return true;
 }
 
 uint32_t Window::GetCurrentModifiers() const {
@@ -1393,6 +1433,8 @@ void Window::Hide() {
   [window orderOut:nil];
   [CATransaction commit];
   window.animationBehavior = saved_anim;
+  [[NSNotificationCenter defaultCenter] postNotificationName:@"NativeApiWindowDidHideNotification"
+                                                      object:window];
 }
 
 bool Window::IsVisible() const {
@@ -1577,6 +1619,18 @@ EdgeInsets Window::GetFrameInsets() const {
   const double top = static_cast<double>((frame.origin.y + frame.size.height) -
                                          (content.origin.y + content.size.height));
   return {std::max(0.0, top), std::max(0.0, right), std::max(0.0, bottom), std::max(0.0, left)};
+}
+
+double Window::GetScaleFactor() const {
+  NSWindow* ns_window = pimpl_->ns_window_;
+  if (!ns_window || pimpl_->closed_) {
+    return 1.0;
+  }
+  CGFloat scale = [ns_window backingScaleFactor];
+  if (!(scale > 0.0) && ns_window.screen) {
+    scale = ns_window.screen.backingScaleFactor;
+  }
+  return pixel_rounding::SafeScaleFactor(static_cast<double>(scale));
 }
 
 void Window::SetMinimumSize(Size size) {
@@ -2208,7 +2262,7 @@ bool Window::IsBrightnessSupported() {
 }
 
 bool Window::SetBrightness(Brightness brightness) {
-  if (!pimpl_ || !pimpl_->ns_window_) {
+  if (!pimpl_ || !pimpl_->ns_window_ || pimpl_->closed_) {
     return false;
   }
   if (IsStatusBarWindow()) {
@@ -2229,6 +2283,9 @@ bool Window::SetBrightness(Brightness brightness) {
         break;
     }
     pimpl_->ns_window_.appearance = appearance;
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+    detail::NotifySystemColorsWindowAppearanceChanged(GetId());
+#endif
     return true;
   }
   return brightness != Brightness::Dark;
