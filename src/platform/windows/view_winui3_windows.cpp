@@ -1765,19 +1765,25 @@ ViewFeatureSupport XamlView::QueryFeatureSupport(ViewFeature feature) const {
   return QueryBackendFeatureSupport(feature);
 }
 
-bool XamlView::MeasureText(const std::string& text,
-                           const TextMeasureOptions& options,
-                           Size* out_size) {
-  if (!out_size) return false;
+bool XamlView::MeasureTextLayout(const std::string& text,
+                                 const TextMeasureOptions& options,
+                                 Size* out_layout_size,
+                                 Size* out_measured_size,
+                                 double* out_first_baseline,
+                                 bool* out_is_truncated) {
+  if (!out_layout_size || !out_measured_size) return false;
   if (text.empty()) {
-    *out_size = Size{0.0, 0.0};
+    *out_layout_size = Size{0.0, 0.0};
+    *out_measured_size = Size{0.0, 0.0};
+    if (out_first_baseline) *out_first_baseline = 0.0;
+    if (out_is_truncated) *out_is_truncated = false;
     return true;
   }
   if (View::GetDefaultBackend() != ViewBackend::WinUI3 || g_runtime_state != 1) {
     return false;
   }
   bool ok = false;
-  Guard("MeasureText", [&] {
+  Guard("MeasureTextLayout", [&] {
     if (!D::DispatcherQueue::GetForCurrentThread()) {
       return;
     }
@@ -1868,18 +1874,40 @@ bool XamlView::MeasureText(const std::string& text,
     if (desired.Width <= 0.0f && desired.Height <= 0.0f) {
       return;
     }
+    const double raw_w = (std::max)(0.0, static_cast<double>(desired.Width));
+    const double raw_h = (std::max)(0.0, static_cast<double>(desired.Height));
+    const bool width_clamped = options.max_width > 0.0 && raw_w > options.max_width;
+    const double layout_w = width_clamped ? options.max_width : raw_w;
+
     // Reserve >= 0.5 DIP of horizontal cushion so fractional-DPI layout
     // rounding (e.g. 125%/150% UseLayoutRounding) never wraps a single-line
     // TextBlock whose detached 1x measure landed on an exact integer DIP.
-    double final_w = std::ceil(static_cast<double>(desired.Width) + 0.5);
+    double final_w = std::ceil(raw_w + 0.5);
     if (options.max_width > 0.0 && final_w > options.max_width) {
       final_w = options.max_width;
     }
-    const double final_h = std::ceil(static_cast<double>(desired.Height));
-    *out_size = Size{(std::max)(0.0, final_w), (std::max)(0.0, final_h)};
+    const double final_h = std::ceil(raw_h);
+
+    *out_layout_size = Size{layout_w, raw_h};
+    *out_measured_size = Size{(std::max)(0.0, final_w), (std::max)(0.0, final_h)};
+    if (out_first_baseline) {
+      const double bl = tb.BaselineOffset();
+      *out_first_baseline = (std::isfinite(bl) && bl > 0.0) ? bl : 0.0;
+    }
+    if (out_is_truncated) {
+      *out_is_truncated = tb.IsTextTrimmed() || width_clamped;
+    }
     ok = true;
   });
   return ok;
+}
+
+bool XamlView::MeasureText(const std::string& text,
+                           const TextMeasureOptions& options,
+                           Size* out_size) {
+  if (!out_size) return false;
+  Size layout_size{0.0, 0.0};
+  return MeasureTextLayout(text, options, &layout_size, out_size, nullptr, nullptr);
 }
 
 namespace {

@@ -2906,6 +2906,791 @@ bool MeasureTextWithGdi(const std::string& text,
   return true;
 }
 
+class DirectWriteInkCollector final : public IDWriteTextRenderer {
+ public:
+  DirectWriteInkCollector(const std::vector<double>& natural_baselines,
+                          const std::vector<double>& line_y_offsets)
+      : natural_baselines_(natural_baselines), line_y_offsets_(line_y_offsets) {}
+
+  bool has_ink() const { return has_ink_; }
+  Rectangle ink_bounds() const {
+    if (!has_ink_) {
+      return Rectangle{0.0, 0.0, 0.0, 0.0};
+    }
+    return Rectangle{min_x_, min_y_, max_x_ - min_x_, max_y_ - min_y_};
+  }
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override {
+    if (!ppvObject) {
+      return E_POINTER;
+    }
+    if (riid == __uuidof(IUnknown) || riid == __uuidof(IDWritePixelSnapping) ||
+        riid == __uuidof(IDWriteTextRenderer)) {
+      *ppvObject = static_cast<IDWriteTextRenderer*>(this);
+      AddRef();
+      return S_OK;
+    }
+    *ppvObject = nullptr;
+    return E_NOINTERFACE;
+  }
+
+  ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+  ULONG STDMETHODCALLTYPE Release() override { return 1; }
+
+  HRESULT STDMETHODCALLTYPE IsPixelSnappingDisabled(void* /*clientDrawingContext*/,
+                                                    BOOL* isDisabled) override {
+    if (!isDisabled) {
+      return E_POINTER;
+    }
+    *isDisabled = TRUE;
+    return S_OK;
+  }
+
+  HRESULT STDMETHODCALLTYPE GetCurrentTransform(void* /*clientDrawingContext*/,
+                                                DWRITE_MATRIX* transform) override {
+    if (!transform) {
+      return E_POINTER;
+    }
+    *transform = DWRITE_MATRIX{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+    return S_OK;
+  }
+
+  HRESULT STDMETHODCALLTYPE GetPixelsPerDip(void* /*clientDrawingContext*/,
+                                            FLOAT* pixelsPerDip) override {
+    if (!pixelsPerDip) {
+      return E_POINTER;
+    }
+    *pixelsPerDip = 1.0f;
+    return S_OK;
+  }
+
+  HRESULT STDMETHODCALLTYPE DrawGlyphRun(
+      void* /*clientDrawingContext*/,
+      FLOAT baselineOriginX,
+      FLOAT baselineOriginY,
+      DWRITE_MEASURING_MODE /*measuringMode*/,
+      DWRITE_GLYPH_RUN const* glyphRun,
+      DWRITE_GLYPH_RUN_DESCRIPTION const* /*glyphRunDescription*/,
+      IUnknown* /*clientDrawingEffect*/) override {
+    if (!glyphRun || glyphRun->glyphCount == 0 || !glyphRun->fontFace) {
+      return S_OK;
+    }
+    DWRITE_FONT_METRICS fm = {};
+    glyphRun->fontFace->GetMetrics(&fm);
+    if (fm.designUnitsPerEm == 0) {
+      return S_OK;
+    }
+    std::vector<DWRITE_GLYPH_METRICS> gm_list(glyphRun->glyphCount);
+    if (FAILED(glyphRun->fontFace->GetDesignGlyphMetrics(
+            glyphRun->glyphIndices, glyphRun->glyphCount, gm_list.data(), glyphRun->isSideways))) {
+      return S_OK;
+    }
+
+    const double y_shift = ResolveLineYOffset(static_cast<double>(baselineOriginY));
+    const double adjusted_bl_y = static_cast<double>(baselineOriginY) + y_shift;
+    const double scale =
+        static_cast<double>(glyphRun->fontEmSize) / static_cast<double>(fm.designUnitsPerEm);
+    const DWRITE_FONT_SIMULATIONS sims = glyphRun->fontFace->GetSimulations();
+    const bool oblique_sim = (sims & DWRITE_FONT_SIMULATIONS_OBLIQUE) != 0;
+    const bool bold_sim = (sims & DWRITE_FONT_SIMULATIONS_BOLD) != 0;
+    const bool rtl = (glyphRun->bidiLevel & 1) != 0;
+
+    double pen_x = 0.0;
+    for (UINT32 i = 0; i < glyphRun->glyphCount; ++i) {
+      const DWRITE_GLYPH_METRICS& gm = gm_list[i];
+      const double adv = glyphRun->glyphAdvances
+                             ? static_cast<double>(glyphRun->glyphAdvances[i])
+                             : static_cast<double>(gm.advanceWidth) * scale;
+      const double off_x = glyphRun->glyphOffsets
+                               ? static_cast<double>(glyphRun->glyphOffsets[i].advanceOffset)
+                               : 0.0;
+      const double off_y = glyphRun->glyphOffsets
+                               ? static_cast<double>(glyphRun->glyphOffsets[i].ascenderOffset)
+                               : 0.0;
+      if (rtl) {
+        pen_x -= adv;
+      }
+
+      const int64_t bb_w = static_cast<int64_t>(gm.advanceWidth) -
+                           static_cast<int64_t>(gm.leftSideBearing) -
+                           static_cast<int64_t>(gm.rightSideBearing);
+      const int64_t bb_h = static_cast<int64_t>(gm.advanceHeight) -
+                           static_cast<int64_t>(gm.topSideBearing) -
+                           static_cast<int64_t>(gm.bottomSideBearing);
+      if (bb_w > 0 && bb_h > 0) {
+        const double gx = static_cast<double>(baselineOriginX) + pen_x + (rtl ? -off_x : off_x);
+        const double gy = adjusted_bl_y - off_y;
+        double left = gx + static_cast<double>(gm.leftSideBearing) * scale;
+        double right = gx + static_cast<double>(static_cast<int64_t>(gm.advanceWidth) -
+                                                static_cast<int64_t>(gm.rightSideBearing)) *
+                                scale;
+        const double top_above_bl =
+            static_cast<double>(static_cast<int64_t>(gm.verticalOriginY) -
+                                static_cast<int64_t>(gm.topSideBearing)) *
+            scale;
+        const double bot_above_bl =
+            static_cast<double>(static_cast<int64_t>(gm.verticalOriginY) -
+                                static_cast<int64_t>(gm.advanceHeight) +
+                                static_cast<int64_t>(gm.bottomSideBearing)) *
+            scale;
+        double top = gy - top_above_bl;
+        double bottom = gy - bot_above_bl;
+        if (oblique_sim) {
+          // DirectWrite synthetic oblique shears by ~20 degrees around the baseline.
+          constexpr double kObliqueShear = 0.36397023426620234;
+          left += (std::min)(top_above_bl, bot_above_bl) * kObliqueShear;
+          right += (std::max)(top_above_bl, bot_above_bl) * kObliqueShear;
+        }
+        if (bold_sim) {
+          right += static_cast<double>(glyphRun->fontEmSize) * 0.02;
+        }
+        if (right > left && bottom > top) {
+          UnionInk(left, top, right, bottom);
+        }
+      }
+
+      if (!rtl) {
+        pen_x += adv;
+      }
+    }
+    return S_OK;
+  }
+
+  HRESULT STDMETHODCALLTYPE DrawUnderline(void*, FLOAT, FLOAT, DWRITE_UNDERLINE const*,
+                                          IUnknown*) override {
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE DrawStrikethrough(void*, FLOAT, FLOAT, DWRITE_STRIKETHROUGH const*,
+                                              IUnknown*) override {
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE DrawInlineObject(void*, FLOAT, FLOAT, IDWriteInlineObject*, BOOL, BOOL,
+                                             IUnknown*) override {
+    return S_OK;
+  }
+
+ private:
+  double ResolveLineYOffset(double baseline_y) const {
+    if (natural_baselines_.empty() || line_y_offsets_.size() != natural_baselines_.size()) {
+      return 0.0;
+    }
+    size_t best_idx = 0;
+    double best_dist = std::fabs(baseline_y - natural_baselines_[0]);
+    for (size_t i = 1; i < natural_baselines_.size(); ++i) {
+      const double dist = std::fabs(baseline_y - natural_baselines_[i]);
+      if (dist < best_dist) {
+        best_dist = dist;
+        best_idx = i;
+      }
+    }
+    return line_y_offsets_[best_idx];
+  }
+
+  void UnionInk(double left, double top, double right, double bottom) {
+    if (!has_ink_) {
+      min_x_ = left;
+      min_y_ = top;
+      max_x_ = right;
+      max_y_ = bottom;
+      has_ink_ = true;
+    } else {
+      min_x_ = (std::min)(min_x_, left);
+      min_y_ = (std::min)(min_y_, top);
+      max_x_ = (std::max)(max_x_, right);
+      max_y_ = (std::max)(max_y_, bottom);
+    }
+  }
+
+  const std::vector<double>& natural_baselines_;
+  const std::vector<double>& line_y_offsets_;
+  bool has_ink_ = false;
+  double min_x_ = 0.0;
+  double min_y_ = 0.0;
+  double max_x_ = 0.0;
+  double max_y_ = 0.0;
+};
+
+bool MeasureTextMetricsWithDirectWrite(const std::string& text,
+                                       const TextMeasureOptions& options,
+                                       bool is_winui3,
+                                       double winui3_baseline_step,
+                                       TextMetrics* out_metrics) {
+  if (!out_metrics) {
+    return false;
+  }
+  *out_metrics = TextMetrics{};
+  out_metrics->backend = is_winui3 ? ViewBackend::WinUI3 : ViewBackend::Native;
+  IDWriteFactory* factory = GetDirectWriteFactory();
+  if (!factory) {
+    return false;
+  }
+  if (text.empty()) {
+    out_metrics->valid = true;
+    out_metrics->ink_source = TextInkMetricsSource::NativeGlyphBounds;
+    ViewInternal::Impl::FinalizeTextMetrics(*out_metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
+    return true;
+  }
+  const std::wstring wide = StringToWString(text);
+  if (wide.empty()) {
+    out_metrics->valid = true;
+    out_metrics->ink_source = TextInkMetricsSource::NativeGlyphBounds;
+    ViewInternal::Impl::FinalizeTextMetrics(*out_metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
+    return true;
+  }
+
+  const std::wstring family = ResolveWindowsFontFamily(options.font_family);
+  const FLOAT font_size = ResolveWindowsFontSizeDips(options.font_size);
+  const bool wrap = options.max_width > 0.0;
+
+  IDWriteTextFormat* format = GetCachedDWriteTextFormat(
+      factory, family, font_size, options.font_weight, options.italic, wrap);
+  if (!format) {
+    return false;
+  }
+
+  const FLOAT max_w = wrap ? static_cast<FLOAT>(options.max_width)
+                           : (std::numeric_limits<float>::max)();
+  const FLOAT max_h = (std::numeric_limits<float>::max)();
+
+  auto create_layout = [&](const wchar_t* str, UINT32 len) -> IDWriteTextLayout* {
+    IDWriteTextLayout* layout = nullptr;
+    if (FAILED(factory->CreateTextLayout(str, len, format, max_w, max_h, &layout)) || !layout) {
+      return nullptr;
+    }
+    if (options.tracking != 0.0 && len > 0) {
+      IDWriteTextLayout1* layout1 = nullptr;
+      if (SUCCEEDED(layout->QueryInterface(__uuidof(IDWriteTextLayout1),
+                                           reinterpret_cast<void**>(&layout1))) &&
+          layout1) {
+        const DWRITE_TEXT_RANGE range{0, len};
+        layout1->SetCharacterSpacing(0.0f, static_cast<FLOAT>(options.tracking), 0.0f, range);
+        layout1->Release();
+      }
+    }
+    return layout;
+  };
+
+  IDWriteTextLayout* full_layout = create_layout(wide.c_str(), static_cast<UINT32>(wide.size()));
+  if (!full_layout) {
+    return false;
+  }
+
+  DWRITE_TEXT_METRICS full_metrics = {};
+  if (FAILED(full_layout->GetMetrics(&full_metrics))) {
+    full_layout->Release();
+    return false;
+  }
+
+  IDWriteTextLayout* active_layout = full_layout;
+  IDWriteTextLayout* sub_layout = nullptr;
+  DWRITE_TEXT_METRICS active_metrics = full_metrics;
+  bool is_truncated = false;
+  bool empty_truncated_prefix = false;
+  double capped_height_from_lines = 0.0;
+  bool use_capped_height = false;
+
+  if (options.line_limit > 0 && full_metrics.lineCount > static_cast<UINT32>(options.line_limit)) {
+    std::vector<DWRITE_LINE_METRICS> all_lines(full_metrics.lineCount);
+    UINT32 actual_count = 0;
+    if (SUCCEEDED(full_layout->GetLineMetrics(all_lines.data(), full_metrics.lineCount,
+                                              &actual_count)) &&
+        actual_count > 0) {
+      is_truncated = actual_count > static_cast<UINT32>(options.line_limit);
+      const UINT32 cap = (std::min)(actual_count, static_cast<UINT32>(options.line_limit));
+      UINT32 prefix_len = 0;
+      for (UINT32 i = 0; i < cap; ++i) {
+        capped_height_from_lines += static_cast<double>(all_lines[i].height);
+        prefix_len += all_lines[i].length;
+      }
+      if (cap > 0 && prefix_len >= all_lines[cap - 1].newlineLength) {
+        prefix_len -= all_lines[cap - 1].newlineLength;
+      }
+      use_capped_height = true;
+      if (prefix_len == 0) {
+        empty_truncated_prefix = true;
+      } else if (prefix_len < wide.size()) {
+        sub_layout = create_layout(wide.c_str(), prefix_len);
+        if (sub_layout) {
+          DWRITE_TEXT_METRICS sub_metrics = {};
+          if (SUCCEEDED(sub_layout->GetMetrics(&sub_metrics))) {
+            active_layout = sub_layout;
+            active_metrics = sub_metrics;
+          }
+        }
+      }
+    }
+  }
+
+  std::vector<DWRITE_LINE_METRICS> line_metrics(
+      (std::max)(UINT32{1}, active_metrics.lineCount));
+  UINT32 line_count_u32 = 0;
+  if (FAILED(active_layout->GetLineMetrics(line_metrics.data(),
+                                           static_cast<UINT32>(line_metrics.size()),
+                                           &line_count_u32))) {
+    line_count_u32 = 0;
+  }
+  if (options.line_limit > 0 && line_count_u32 > static_cast<UINT32>(options.line_limit)) {
+    line_count_u32 = static_cast<UINT32>(options.line_limit);
+    is_truncated = true;
+  }
+
+  std::vector<double> natural_baselines;
+  std::vector<double> line_y_offsets;
+  natural_baselines.reserve(line_count_u32);
+  line_y_offsets.reserve(line_count_u32);
+
+  double y_acc = 0.0;
+  double first_baseline = 0.0;
+  double last_baseline = 0.0;
+  for (UINT32 i = 0; i < line_count_u32; ++i) {
+    const double nat_bl = y_acc + static_cast<double>(line_metrics[i].baseline);
+    double target_bl = nat_bl;
+    if (i > 0) {
+      if (winui3_baseline_step > 0.0) {
+        target_bl = first_baseline + static_cast<double>(i) * winui3_baseline_step;
+      } else if (options.line_spacing != 0.0) {
+        target_bl = nat_bl + static_cast<double>(i) * options.line_spacing;
+      }
+    } else {
+      first_baseline = nat_bl;
+    }
+    last_baseline = target_bl;
+    natural_baselines.push_back(nat_bl);
+    line_y_offsets.push_back(target_bl - nat_bl);
+    y_acc += static_cast<double>(line_metrics[i].height);
+  }
+
+  DirectWriteInkCollector collector(natural_baselines, line_y_offsets);
+  const HRESULT draw_hr =
+      empty_truncated_prefix ? S_OK : active_layout->Draw(nullptr, &collector, 0.0f, 0.0f);
+
+  if (sub_layout) {
+    sub_layout->Release();
+  }
+  full_layout->Release();
+
+  const double legacy_w =
+      empty_truncated_prefix
+          ? 0.0
+          : (active_metrics.width > 0.0f
+                 ? static_cast<double>(active_metrics.width)
+                 : static_cast<double>(active_metrics.widthIncludingTrailingWhitespace));
+  double layout_w = empty_truncated_prefix
+                        ? 0.0
+                        : (!wrap ? static_cast<double>(active_metrics.widthIncludingTrailingWhitespace)
+                                 : legacy_w);
+  if (wrap && options.max_width > 0.0 && layout_w > options.max_width) {
+    layout_w = options.max_width;
+  }
+
+  double layout_h = use_capped_height ? capped_height_from_lines
+                                      : static_cast<double>(active_metrics.height);
+  const UINT32 effective_lines =
+      line_count_u32 > 0 ? line_count_u32 : active_metrics.lineCount;
+  if (effective_lines > 1 && options.line_spacing != 0.0) {
+    layout_h += static_cast<double>(effective_lines - 1) * options.line_spacing;
+  }
+
+  const double pad_w = is_winui3 ? 0.0 : 2.0;
+  const double pad_h = is_winui3 ? 0.0 : 1.0;
+  double measured_w = legacy_w > 0.0 ? std::ceil(legacy_w) + pad_w : 0.0;
+  if (options.max_width > 0.0 && measured_w > options.max_width) {
+    measured_w = options.max_width;
+  }
+  const double measured_h = layout_h > 0.0 ? std::ceil(layout_h) + pad_h : 0.0;
+
+  out_metrics->valid = true;
+  out_metrics->ink_source =
+      SUCCEEDED(draw_hr) ? TextInkMetricsSource::NativeGlyphBounds
+                         : TextInkMetricsSource::Unavailable;
+  out_metrics->has_ink = SUCCEEDED(draw_hr) && collector.has_ink();
+  out_metrics->is_truncated = is_truncated;
+  out_metrics->line_count = static_cast<int>(effective_lines);
+  out_metrics->first_baseline = first_baseline;
+  out_metrics->last_baseline = last_baseline;
+  out_metrics->layout_bounds = Rectangle{0.0, 0.0, layout_w, layout_h};
+  if (out_metrics->has_ink) {
+    out_metrics->ink_bounds = collector.ink_bounds();
+  }
+  out_metrics->measured_size = Size{(std::max)(0.0, measured_w), (std::max)(0.0, measured_h)};
+  const EdgeInsets dw_cushion{0.0, layout_w > 0.0 ? pad_w : 0.0, layout_h > 0.0 ? pad_h : 0.0,
+                              0.0};
+  ViewInternal::Impl::FinalizeTextMetrics(*out_metrics, dw_cushion);
+  return true;
+}
+
+std::vector<std::wstring> BreakGdiTextLines(HDC hdc,
+                                            const std::wstring& wide,
+                                            int max_w_px,
+                                            int max_lines,
+                                            bool* out_truncated) {
+  std::vector<std::wstring> lines;
+  bool truncated = false;
+
+  auto push_line = [&](const std::wstring& line) -> bool {
+    if (max_lines > 0 && static_cast<int>(lines.size()) >= max_lines) {
+      truncated = true;
+      return false;
+    }
+    lines.push_back(line);
+    return true;
+  };
+
+  size_t pos = 0;
+  while (pos <= wide.size()) {
+    size_t nl = wide.find(L'\n', pos);
+    const bool has_nl = (nl != std::wstring::npos);
+    std::wstring para =
+        has_nl ? wide.substr(pos, nl - pos) : wide.substr(pos);
+    if (!para.empty() && para.back() == L'\r') {
+      para.pop_back();
+    }
+
+    if (max_w_px <= 0 || para.empty()) {
+      if (!push_line(para)) {
+        break;
+      }
+    } else {
+      size_t cursor = 0;
+      while (cursor < para.size()) {
+        const wchar_t* seg = para.c_str() + cursor;
+        const int rem = static_cast<int>(para.size() - cursor);
+        INT fit = 0;
+        SIZE ext = {0, 0};
+        if (!GetTextExtentExPointW(hdc, seg, rem, max_w_px, &fit, nullptr, &ext) || fit <= 0) {
+          fit = 1;
+        }
+        if (fit < rem) {
+          // Prefer breaking at the last whitespace within [1, fit].
+          int split = fit;
+          while (split > 0 && seg[split - 1] != L' ' && seg[split - 1] != L'\t') {
+            --split;
+          }
+          if (split > 0) {
+            int visible_end = split;
+            while (visible_end > 0 &&
+                   (seg[visible_end - 1] == L' ' || seg[visible_end - 1] == L'\t')) {
+              --visible_end;
+            }
+            if (!push_line(para.substr(cursor, static_cast<size_t>(visible_end)))) {
+              cursor = para.size();
+              break;
+            }
+            cursor += static_cast<size_t>(split);
+            while (cursor < para.size() && (para[cursor] == L' ' || para[cursor] == L'\t')) {
+              ++cursor;
+            }
+          } else {
+            if (!push_line(para.substr(cursor, static_cast<size_t>(fit)))) {
+              cursor = para.size();
+              break;
+            }
+            cursor += static_cast<size_t>(fit);
+          }
+        } else {
+          if (!push_line(para.substr(cursor))) {
+            cursor = para.size();
+            break;
+          }
+          cursor = para.size();
+        }
+      }
+    }
+
+    if (truncated || !has_nl) {
+      if (has_nl && max_lines > 0 && static_cast<int>(lines.size()) >= max_lines) {
+        truncated = true;
+      }
+      break;
+    }
+    pos = nl + 1;
+  }
+
+  if (lines.empty()) {
+    lines.push_back(L"");
+  }
+  if (out_truncated) {
+    *out_truncated = truncated;
+  }
+  return lines;
+}
+
+bool MeasureTextMetricsWithGdi(const std::string& text,
+                               const TextMeasureOptions& options,
+                               TextMetrics* out_metrics) {
+  if (!out_metrics) {
+    return false;
+  }
+  *out_metrics = TextMetrics{};
+  out_metrics->backend = ViewBackend::Native;
+  if (text.empty()) {
+    out_metrics->valid = true;
+    out_metrics->ink_source = TextInkMetricsSource::NativeGlyphBounds;
+    ViewInternal::Impl::FinalizeTextMetrics(*out_metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
+    return true;
+  }
+  const std::wstring wide = StringToWString(text);
+  if (wide.empty()) {
+    out_metrics->valid = true;
+    out_metrics->ink_source = TextInkMetricsSource::NativeGlyphBounds;
+    ViewInternal::Impl::FinalizeTextMetrics(*out_metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
+    return true;
+  }
+
+  auto& gdi_cache = ThreadGdiCache();
+  HDC hdc = gdi_cache.GetMemoryDc();
+  if (!hdc) {
+    return false;
+  }
+  const HMONITOR primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  const double monitor_scale = primary ? GetScaleFactorForMonitor(primary) : 0.0;
+  const double scale = monitor_scale > 0.0 ? monitor_scale : ScaleFor(nullptr);
+
+  const std::optional<std::string> family_opt =
+      options.font_family.empty() ? std::nullopt : std::optional<std::string>(options.font_family);
+  const LOGFONTW lf = BuildWindowsLogFont(family_opt, options.font_size, options.font_weight,
+                                          options.italic, scale);
+  HFONT hfont = gdi_cache.GetOrCreateFont(lf);
+  if (!hfont) {
+    return false;
+  }
+
+  HGDIOBJ prev_font = SelectObject(hdc, hfont);
+  TEXTMETRICW tm = {};
+  const bool has_tm = GetTextMetricsW(hdc, &tm) != FALSE;
+  const int line_h_px =
+      has_tm ? (std::max)(1, static_cast<int>(tm.tmHeight + tm.tmExternalLeading))
+             : (std::max)(1, ToPixels(options.font_size > 0.0 ? options.font_size : 13.0, scale));
+  const int ascent_px =
+      has_tm ? (std::max)(0, static_cast<int>(tm.tmAscent))
+             : (std::max)(1, static_cast<int>(std::lround(line_h_px * 0.8)));
+  const double line_h_dips = static_cast<double>(line_h_px) / scale;
+  const double ascent_dips = static_cast<double>(ascent_px) / scale;
+
+  // Match MeasureTextWithGdi() layout dimensions exactly for backward compatibility.
+  double legacy_w = 0.0;
+  double legacy_h = 0.0;
+  const int extra_px = options.tracking != 0.0 ? ToPixels(options.tracking, scale) : 0;
+  const int max_w_px =
+      options.max_width > 0.0 ? (std::max)(1, ToPixels(options.max_width, scale)) : 0;
+  if (options.tracking != 0.0) {
+    const int prev_extra = GetTextCharacterExtra(hdc);
+    SetTextCharacterExtra(hdc, extra_px);
+    SIZE ext = {0, 0};
+    GetTextExtentPoint32W(hdc, wide.c_str(), static_cast<int>(wide.size()), &ext);
+    SetTextCharacterExtra(hdc, prev_extra);
+    legacy_w = static_cast<double>(ext.cx) / scale;
+    legacy_h = static_cast<double>((std::max)(static_cast<int>(ext.cy), line_h_px)) / scale;
+    if (options.max_width > 0.0 && legacy_w > options.max_width) {
+      const int est_lines =
+          (std::max)(1, static_cast<int>(std::ceil(legacy_w / options.max_width)));
+      legacy_w = options.max_width;
+      legacy_h = static_cast<double>(est_lines * line_h_px) / scale;
+    }
+  } else {
+    RECT rc = {0, 0, 0, 0};
+    UINT flags = DT_CALCRECT | DT_NOPREFIX | DT_EXPANDTABS;
+    if (options.max_width > 0.0) {
+      rc.right = max_w_px;
+      flags |= DT_WORDBREAK | DT_EDITCONTROL;
+    }
+    DrawTextW(hdc, wide.c_str(), static_cast<int>(wide.size()), &rc, flags);
+    legacy_w = static_cast<double>(rc.right - rc.left) / scale;
+    legacy_h = static_cast<double>(rc.bottom - rc.top) / scale;
+  }
+
+  int total_lines =
+      line_h_dips > 0.0 ? (std::max)(1, static_cast<int>(std::round(legacy_h / line_h_dips))) : 1;
+  bool is_truncated = options.line_limit > 0 && total_lines > options.line_limit;
+  int line_count = is_truncated ? options.line_limit : total_lines;
+  double layout_w = legacy_w;
+  double layout_h = is_truncated ? static_cast<double>(line_count) * line_h_dips : legacy_h;
+  if (line_count > 1 && options.line_spacing != 0.0) {
+    layout_h += static_cast<double>(line_count - 1) * options.line_spacing;
+  }
+
+  // When truncated, spaced, or tracked, break lines explicitly so only the kept
+  // lines are rasterized into the offscreen GDI ink probe.
+  std::vector<std::wstring> explicit_lines;
+  const bool draw_per_line =
+      is_truncated || options.line_spacing != 0.0 || options.tracking != 0.0;
+  if (draw_per_line) {
+    const int prev_extra = GetTextCharacterExtra(hdc);
+    if (options.tracking != 0.0) {
+      SetTextCharacterExtra(hdc, extra_px);
+    }
+    bool break_truncated = false;
+    explicit_lines = BreakGdiTextLines(hdc, wide, max_w_px, options.line_limit, &break_truncated);
+    is_truncated = is_truncated || break_truncated;
+    if (!explicit_lines.empty()) {
+      line_count = static_cast<int>(explicit_lines.size());
+      int max_line_w_px = 0;
+      for (const auto& line : explicit_lines) {
+        if (line.empty()) continue;
+        if (options.tracking != 0.0) {
+          SIZE ext = {0, 0};
+          GetTextExtentPoint32W(hdc, line.c_str(), static_cast<int>(line.size()), &ext);
+          max_line_w_px = (std::max)(max_line_w_px, static_cast<int>(ext.cx));
+        } else {
+          RECT lrc = {0, 0, 0, 0};
+          DrawTextW(hdc, line.c_str(), static_cast<int>(line.size()), &lrc,
+                    DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX | DT_EXPANDTABS);
+          max_line_w_px = (std::max)(max_line_w_px, static_cast<int>(lrc.right - lrc.left));
+        }
+      }
+      layout_w = static_cast<double>(max_line_w_px) / scale;
+      if (options.max_width > 0.0 && layout_w > options.max_width) {
+        layout_w = options.max_width;
+      }
+      layout_h = static_cast<double>(line_count) * line_h_dips +
+                 (line_count > 1 ? static_cast<double>(line_count - 1) * options.line_spacing : 0.0);
+    }
+    if (options.tracking != 0.0) {
+      SetTextCharacterExtra(hdc, prev_extra);
+    }
+  }
+
+  // Render the exact GDI HFONT into a padded unclipped 32bpp DIB so italic left/right
+  // overhang, descenders, and GDI font-linked CJK glyphs are measured faithfully.
+  const int layout_w_px = (std::max)(1, static_cast<int>(std::ceil(layout_w * scale)));
+  const int layout_h_px = (std::max)(1, static_cast<int>(std::ceil(layout_h * scale)));
+  const int pad_x = (std::max)(32, line_h_px * 2);
+  const int pad_y = (std::max)(16, line_h_px);
+  const int dib_w = layout_w_px + pad_x * 2;
+  const int dib_h = layout_h_px + pad_y * 2;
+
+  bool ink_measured = false;
+  bool has_ink = false;
+  Rectangle ink_rect{0.0, 0.0, 0.0, 0.0};
+
+  if (dib_w > 0 && dib_h > 0 && static_cast<int64_t>(dib_w) * dib_h <= 8LL * 1024 * 1024) {
+    HDC dib_dc = CreateCompatibleDC(hdc);
+    if (dib_dc) {
+      BITMAPINFO bmi = {};
+      bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+      bmi.bmiHeader.biWidth = dib_w;
+      bmi.bmiHeader.biHeight = -dib_h;  // top-down
+      bmi.bmiHeader.biPlanes = 1;
+      bmi.bmiHeader.biBitCount = 32;
+      bmi.bmiHeader.biCompression = BI_RGB;
+      void* bits = nullptr;
+      HBITMAP dib = CreateDIBSection(dib_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+      if (dib && bits) {
+        HGDIOBJ old_bmp = SelectObject(dib_dc, dib);
+        HGDIOBJ old_dib_font = SelectObject(dib_dc, hfont);
+        SetBkMode(dib_dc, TRANSPARENT);
+        SetTextColor(dib_dc, RGB(255, 255, 255));
+
+        if (!draw_per_line) {
+          RECT draw_rc = {pad_x, pad_y, pad_x + (max_w_px > 0 ? max_w_px : layout_w_px),
+                          pad_y + layout_h_px};
+          UINT draw_flags = DT_NOPREFIX | DT_EXPANDTABS | DT_NOCLIP;
+          if (max_w_px > 0) {
+            draw_flags |= DT_WORDBREAK | DT_EDITCONTROL;
+          }
+          DrawTextW(dib_dc, wide.c_str(), static_cast<int>(wide.size()), &draw_rc, draw_flags);
+        } else {
+          const int prev_extra = GetTextCharacterExtra(dib_dc);
+          if (options.tracking != 0.0) {
+            SetTextCharacterExtra(dib_dc, extra_px);
+          }
+          const int spacing_px = ToPixels(options.line_spacing, scale);
+          int y_px = pad_y;
+          for (const auto& line : explicit_lines) {
+            if (!line.empty()) {
+              if (options.tracking != 0.0) {
+                ExtTextOutW(dib_dc, pad_x, y_px, 0, nullptr, line.c_str(),
+                            static_cast<UINT>(line.size()), nullptr);
+              } else {
+                RECT lrc = {pad_x, y_px, pad_x + layout_w_px, y_px + line_h_px};
+                DrawTextW(dib_dc, line.c_str(), static_cast<int>(line.size()), &lrc,
+                          DT_SINGLELINE | DT_NOPREFIX | DT_EXPANDTABS | DT_NOCLIP);
+              }
+            }
+            y_px += line_h_px + spacing_px;
+          }
+          if (options.tracking != 0.0) {
+            SetTextCharacterExtra(dib_dc, prev_extra);
+          }
+        }
+
+        GdiFlush();
+
+        const auto* pixels = static_cast<const uint32_t*>(bits);
+        int min_x = dib_w;
+        int min_y = dib_h;
+        int max_x = -1;
+        int max_y = -1;
+        for (int y = 0; y < dib_h; ++y) {
+          const uint32_t* row = pixels + static_cast<size_t>(y) * static_cast<size_t>(dib_w);
+          for (int x = 0; x < dib_w; ++x) {
+            if ((row[x] & 0x00FFFFFFu) != 0u) {
+              if (x < min_x) min_x = x;
+              if (x > max_x) max_x = x;
+              if (y < min_y) min_y = y;
+              if (y > max_y) max_y = y;
+            }
+          }
+        }
+        ink_measured = true;
+        if (max_x >= min_x && max_y >= min_y) {
+          has_ink = true;
+          ink_rect = Rectangle{
+              static_cast<double>(min_x - pad_x) / scale,
+              static_cast<double>(min_y - pad_y) / scale,
+              static_cast<double>(max_x - min_x + 1) / scale,
+              static_cast<double>(max_y - min_y + 1) / scale,
+          };
+        }
+
+        SelectObject(dib_dc, old_dib_font);
+        SelectObject(dib_dc, old_bmp);
+        DeleteObject(dib);
+      }
+      DeleteDC(dib_dc);
+    }
+  }
+
+  if (prev_font) {
+    SelectObject(hdc, prev_font);
+  }
+
+  double measured_w = legacy_w > 0.0 ? std::ceil(legacy_w) + 2.0 : 0.0;
+  if (options.max_width > 0.0 && measured_w > options.max_width) {
+    measured_w = options.max_width;
+  }
+  double measured_h_base =
+      (options.line_limit > 0 && total_lines > options.line_limit)
+          ? static_cast<double>(options.line_limit) * line_h_dips
+          : legacy_h;
+  const int legacy_lines =
+      (options.line_limit > 0 && total_lines > options.line_limit) ? options.line_limit : total_lines;
+  if (legacy_lines > 1 && options.line_spacing != 0.0) {
+    measured_h_base += static_cast<double>(legacy_lines - 1) * options.line_spacing;
+  }
+  const double measured_h = measured_h_base > 0.0 ? std::ceil(measured_h_base) + 1.0 : 0.0;
+
+  out_metrics->valid = true;
+  out_metrics->ink_source =
+      ink_measured ? TextInkMetricsSource::NativeGlyphBounds : TextInkMetricsSource::Unavailable;
+  out_metrics->has_ink = has_ink;
+  out_metrics->is_truncated = is_truncated;
+  out_metrics->line_count = line_count;
+  out_metrics->first_baseline = ascent_dips;
+  out_metrics->last_baseline =
+      (line_count > 1 ? static_cast<double>(line_count - 1) * (line_h_dips + options.line_spacing)
+                      : 0.0) +
+      ascent_dips;
+  out_metrics->layout_bounds = Rectangle{0.0, 0.0, layout_w, layout_h};
+  if (has_ink) {
+    out_metrics->ink_bounds = ink_rect;
+  }
+  out_metrics->measured_size = Size{(std::max)(0.0, measured_w), (std::max)(0.0, measured_h)};
+  const EdgeInsets gdi_cushion{0.0, layout_w > 0.0 ? 2.0 : 0.0, layout_h > 0.0 ? 1.0 : 0.0, 0.0};
+  ViewInternal::Impl::FinalizeTextMetrics(*out_metrics, gdi_cushion);
+  return true;
+}
+
 }  // namespace
 
 Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
@@ -2934,6 +3719,73 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
     return size;
   }
   return MeasureTextFallback(text, options);
+}
+
+TextMetrics View::Impl::MeasureNativeTextMetrics(const std::string& text,
+                                                 const TextMeasureOptions& options) {
+  TextMetrics metrics{};
+  bool use_gdi = View::GetDefaultBackend() == ViewBackend::Native;
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  use_gdi = use_gdi || XamlView::HasStartupFailed();
+  if (!use_gdi) {
+    Size xaml_layout{0.0, 0.0};
+    Size xaml_measured{0.0, 0.0};
+    double xaml_baseline = 0.0;
+    bool xaml_truncated = false;
+    if (XamlView::MeasureTextLayout(text, options, &xaml_layout, &xaml_measured, &xaml_baseline,
+                                    &xaml_truncated)) {
+      if (text.empty()) {
+        metrics.valid = true;
+        metrics.backend = ViewBackend::WinUI3;
+        metrics.ink_source = TextInkMetricsSource::NativeGlyphBounds;
+        FinalizeTextMetrics(metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
+        return metrics;
+      }
+      const double base_size = options.font_size > 0.0 ? options.font_size : 14.0;
+      const double winui3_step =
+          options.line_spacing != 0.0
+              ? (std::max)(1.0, base_size * 1.25 + options.line_spacing)
+              : 0.0;
+      TextMetrics dw_metrics{};
+      if (MeasureTextMetricsWithDirectWrite(text, options, /*is_winui3=*/true, winui3_step,
+                                            &dw_metrics) &&
+          dw_metrics.valid) {
+        metrics = dw_metrics;
+      } else {
+        metrics.ink_source = TextInkMetricsSource::Unavailable;
+        metrics.has_ink = false;
+      }
+      metrics.valid = true;
+      metrics.backend = ViewBackend::WinUI3;
+      metrics.layout_bounds = Rectangle{0.0, 0.0, xaml_layout.width, xaml_layout.height};
+      metrics.measured_size = xaml_measured;
+      metrics.is_truncated = metrics.is_truncated || xaml_truncated;
+      if (xaml_baseline > 0.0) {
+        if (metrics.has_ink && metrics.first_baseline > 0.0) {
+          const double bl_delta = xaml_baseline - metrics.first_baseline;
+          metrics.ink_bounds.y += bl_delta;
+          metrics.last_baseline += bl_delta;
+        }
+        metrics.first_baseline = xaml_baseline;
+        if (metrics.line_count <= 1) {
+          metrics.last_baseline = xaml_baseline;
+        }
+      }
+      // WinUI 3 TextBlock reserves a 0.5 DIP fractional-DPI rounding cushion
+      // on the right edge (never classic Win32/GDI's +2/+1 control margin).
+      const EdgeInsets winui3_cushion{0.0, xaml_layout.width > 0.0 ? 0.5 : 0.0, 0.0, 0.0};
+      FinalizeTextMetrics(metrics, winui3_cushion);
+      return metrics;
+    }
+  }
+#endif
+  if (use_gdi && MeasureTextMetricsWithGdi(text, options, &metrics)) {
+    return metrics;
+  }
+  if (MeasureTextMetricsWithDirectWrite(text, options, /*is_winui3=*/!use_gdi, 0.0, &metrics)) {
+    return metrics;
+  }
+  return TextMetrics{};
 }
 
 FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions& options) {

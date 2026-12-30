@@ -103,6 +103,15 @@ class XamlView {
                           const TextMeasureOptions& options,
                           Size* out_size);
 
+  /// Measures a reusable WinUI 3 TextBlock's unrounded layout box, rounded
+  /// MeasureText() size, baseline offset (when available), and truncation flag
+  /// independently from Win32/GDI.
+  static bool MeasureTextLayout(const std::string& text,
+                                const TextMeasureOptions& options,
+                                Size* out_layout_size,
+                                Size* out_measured_size,
+                                double* out_first_baseline,
+                                bool* out_is_truncated);
   /// Returns true when `window` (an HWND) already hosts a live WinUI 3 root
   /// XAML Island on this thread, without creating or mutating any view.
   static bool HasRootForWindow(void* window);

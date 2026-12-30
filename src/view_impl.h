@@ -153,6 +153,10 @@ class View::Impl {
   /// Deterministic cross-platform text measurement fallback when no native
   /// text engine is available (Android, iOS, WASI, or uninitialized OHOS).
   static Size MeasureTextFallback(const std::string& text, const TextMeasureOptions& options);
+  /// Normalizes TextMetrics and derives `ink_overhang`, `clipped_ink_bounds`,
+  /// and `safety_margin` from `layout_bounds`, `ink_bounds`, and the active
+  /// backend's control protection cushion.
+  static void FinalizeTextMetrics(TextMetrics& metrics, EdgeInsets backend_cushion);
   /// Accumulates native frames along the parent chain up to `root`. Used as a
   /// fallback when a native widget is not yet realized or has pending moves.
   Rectangle AccumulateBoundsInRoot(const Impl& root) const;
@@ -289,6 +293,8 @@ class View::Impl {
   void CancelNativeFrameFence();
   /// Measures formatted UTF-8 text with the platform's native text engine.
   static Size MeasureNativeText(const std::string& text, const TextMeasureOptions& options);
+  static TextMetrics MeasureNativeTextMetrics(const std::string& text,
+                                              const TextMeasureOptions& options);
   static FontMetrics MeasureNativeFontMetrics(const FontMetricsOptions& options);
   /// Returns a token encoding live host/runtime state for backend capability
   /// queries; a token change automatically invalidates cached entries.

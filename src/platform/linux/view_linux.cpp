@@ -563,6 +563,24 @@ void View::Impl::BeginNativeFrameFence(uint64_t fence_token, ViewFrameStage requ
 }
 
 Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
+  const TextMetrics metrics = MeasureNativeTextMetrics(text, options);
+  if (metrics.valid) {
+    return metrics.measured_size;
+  }
+  return MeasureTextFallback(text, options);
+}
+
+TextMetrics View::Impl::MeasureNativeTextMetrics(const std::string& text,
+                                                 const TextMeasureOptions& options) {
+  TextMetrics metrics{};
+  metrics.backend = ViewBackend::Native;
+  if (text.empty()) {
+    metrics.valid = true;
+    metrics.ink_source = TextInkMetricsSource::NativeGlyphBounds;
+    FinalizeTextMetrics(metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
+    return metrics;
+  }
+
   MeasureTextCache& cache = GetMeasureTextCache();
   cache.SyncFontEpoch();
   PangoContext* context = nullptr;
@@ -589,7 +607,7 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
     context = cache.fallback_context;
   }
   if (!context) {
-    return MeasureTextFallback(text, options);
+    return metrics;
   }
   if (!cache.layout || cache.layout_context != context) {
     if (cache.layout) {
@@ -605,7 +623,7 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
   }
   PangoLayout* layout = cache.layout;
   if (!layout) {
-    return MeasureTextFallback(text, options);
+    return metrics;
   }
 
   EnsureBaseFontDescription(cache);
@@ -692,44 +710,105 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
 
   pango_layout_set_text(layout, text.c_str(), static_cast<int>(text.size()));
 
-  Size result{0.0, 0.0};
   const int total_lines = pango_layout_get_line_count(layout);
-  if (options.line_limit > 0 && total_lines > options.line_limit) {
-    PangoLayoutIter* iter = pango_layout_get_iter(layout);
-    int max_width_units = 0;
-    int first_y = 0;
-    int max_bottom = 0;
-    int count = 0;
+  const int max_lines =
+      options.line_limit > 0 ? std::min(total_lines, options.line_limit) : total_lines;
+  const bool truncated = (options.line_limit > 0 && total_lines > options.line_limit) ||
+                         (pango_layout_is_ellipsized(layout) != FALSE);
+
+  PangoLayoutIter* iter = pango_layout_get_iter(layout);
+  int logical_min_x = 0;
+  int logical_max_right = 0;
+  int logical_first_y = 0;
+  int logical_max_bottom = 0;
+  int first_baseline_units = 0;
+  int last_baseline_units = 0;
+  bool has_ink = false;
+  int ink_min_x = 0;
+  int ink_min_y = 0;
+  int ink_max_x = 0;
+  int ink_max_y = 0;
+  int count = 0;
+
+  if (iter && max_lines > 0) {
     do {
-      PangoRectangle line_rect = {};
-      pango_layout_iter_get_line_extents(iter, nullptr, &line_rect);
+      PangoRectangle line_ink = {};
+      PangoRectangle line_logical = {};
+      pango_layout_iter_get_line_extents(iter, &line_ink, &line_logical);
+      const int baseline_units = pango_layout_iter_get_baseline(iter);
       if (count == 0) {
-        first_y = line_rect.y;
+        logical_min_x = line_logical.x;
+        logical_max_right = line_logical.x + line_logical.width;
+        logical_first_y = line_logical.y;
+        logical_max_bottom = line_logical.y + line_logical.height;
+        first_baseline_units = baseline_units;
+      } else {
+        logical_min_x = std::min(logical_min_x, line_logical.x);
+        logical_max_right = std::max(logical_max_right, line_logical.x + line_logical.width);
+        logical_max_bottom = std::max(logical_max_bottom, line_logical.y + line_logical.height);
       }
-      max_width_units = std::max(max_width_units, line_rect.width);
-      max_bottom = std::max(max_bottom, line_rect.y + line_rect.height);
+      last_baseline_units = baseline_units;
+      if (line_ink.width > 0 && line_ink.height > 0) {
+        if (!has_ink) {
+          ink_min_x = line_ink.x;
+          ink_min_y = line_ink.y;
+          ink_max_x = line_ink.x + line_ink.width;
+          ink_max_y = line_ink.y + line_ink.height;
+          has_ink = true;
+        } else {
+          ink_min_x = std::min(ink_min_x, line_ink.x);
+          ink_min_y = std::min(ink_min_y, line_ink.y);
+          ink_max_x = std::max(ink_max_x, line_ink.x + line_ink.width);
+          ink_max_y = std::max(ink_max_y, line_ink.y + line_ink.height);
+        }
+      }
       ++count;
-    } while (count < options.line_limit && pango_layout_iter_next_line(iter));
+    } while (count < max_lines && pango_layout_iter_next_line(iter));
+  }
+  if (iter) {
     pango_layout_iter_free(iter);
-    result.width = std::max(0.0, static_cast<double>(max_width_units) / PANGO_SCALE);
-    result.height = std::max(0.0, static_cast<double>(max_bottom - first_y) / PANGO_SCALE);
-  } else {
-    PangoRectangle logical = {};
-    pango_layout_get_extents(layout, nullptr, &logical);
-    result.width = std::max(0.0, static_cast<double>(logical.width) / PANGO_SCALE);
-    result.height = std::max(0.0, static_cast<double>(logical.height) / PANGO_SCALE);
-  }
-  if (result.width > 0.0) {
-    result.width = std::ceil(result.width) + 3.0;
-    if (options.max_width > 0.0 && result.width > options.max_width) {
-      result.width = options.max_width;
-    }
-  }
-  if (result.height > 0.0) {
-    result.height = std::ceil(result.height);
   }
 
-  return result;
+  const double scale = static_cast<double>(PANGO_SCALE);
+  const double layout_w = std::max(0.0, static_cast<double>(logical_max_right - logical_min_x) / scale);
+  const double layout_h = std::max(0.0, static_cast<double>(logical_max_bottom - logical_first_y) / scale);
+
+  double measured_w = layout_w;
+  double measured_h = layout_h;
+  if (measured_w > 0.0) {
+    measured_w = std::ceil(measured_w) + 3.0;
+    if (options.max_width > 0.0 && measured_w > options.max_width) {
+      measured_w = options.max_width;
+    }
+  }
+  if (measured_h > 0.0) {
+    measured_h = std::ceil(measured_h);
+  }
+
+  metrics.valid = true;
+  metrics.ink_source = TextInkMetricsSource::NativeGlyphBounds;
+  metrics.has_ink = has_ink;
+  metrics.is_truncated = truncated;
+  metrics.line_count = count;
+  metrics.first_baseline =
+      count > 0 ? std::max(0.0, static_cast<double>(first_baseline_units - logical_first_y) / scale)
+                : 0.0;
+  metrics.last_baseline =
+      count > 0 ? std::max(0.0, static_cast<double>(last_baseline_units - logical_first_y) / scale)
+                : 0.0;
+  metrics.layout_bounds = Rectangle{0.0, 0.0, layout_w, layout_h};
+  if (has_ink) {
+    metrics.ink_bounds = Rectangle{
+        static_cast<double>(ink_min_x - logical_min_x) / scale,
+        static_cast<double>(ink_min_y - logical_first_y) / scale,
+        static_cast<double>(ink_max_x - ink_min_x) / scale,
+        static_cast<double>(ink_max_y - ink_min_y) / scale,
+    };
+  }
+  metrics.measured_size = Size{measured_w, measured_h};
+  const EdgeInsets pango_cushion{0.0, layout_w > 0.0 ? 3.0 : 0.0, 0.0, 0.0};
+  FinalizeTextMetrics(metrics, pango_cushion);
+  return metrics;
 }
 
 FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions& options) {

@@ -794,13 +794,34 @@ NSFont* ResolveMeasureFont(const TextMeasureOptions& options) {
 }  // namespace
 
 Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
+  const TextMetrics metrics = MeasureNativeTextMetrics(text, options);
+  if (metrics.valid) {
+    return metrics.measured_size;
+  }
+  return MeasureTextFallback(text, options);
+}
+
+TextMetrics View::Impl::MeasureNativeTextMetrics(const std::string& text,
+                                                 const TextMeasureOptions& options) {
   @autoreleasepool {
+    TextMetrics metrics{};
+    metrics.backend = ViewBackend::Native;
+    if (text.empty()) {
+      metrics.valid = true;
+      metrics.ink_source = TextInkMetricsSource::NativeGlyphBounds;
+      FinalizeTextMetrics(metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
+      return metrics;
+    }
+
     NSString* ns_text = [NSString stringWithUTF8String:text.c_str()];
     if (!ns_text) {
-      return MeasureTextFallback(text, options);
+      return metrics;
     }
     if (ns_text.length == 0) {
-      return Size{0.0, 0.0};
+      metrics.valid = true;
+      metrics.ink_source = TextInkMetricsSource::NativeGlyphBounds;
+      FinalizeTextMetrics(metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
+      return metrics;
     }
 
     auto& cache = ThreadMacTextKitCache();
@@ -817,6 +838,10 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
     paragraph.lineBreakMode = break_mode;
     paragraph.lineSpacing = static_cast<CGFloat>(options.line_spacing);
 
+    const bool synthetic_oblique =
+        options.italic && font &&
+        (font.fontDescriptor.symbolicTraits & NSFontDescriptorTraitItalic) == 0;
+
     [attrs removeAllObjects];
     if (font) {
       attrs[NSFontAttributeName] = font;
@@ -825,8 +850,7 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
     if (options.tracking != 0.0) {
       attrs[NSKernAttributeName] = @(options.tracking);
     }
-    if (options.italic && font &&
-        (font.fontDescriptor.symbolicTraits & NSFontDescriptorTraitItalic) == 0) {
+    if (synthetic_oblique) {
       attrs[NSObliquenessAttributeName] = @(0.2);
     }
 
@@ -844,8 +868,205 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
     [layout_manager ensureLayoutForTextContainer:container];
 
     const NSRect used = [layout_manager usedRectForTextContainer:container];
-    return Size{std::max(0.0, static_cast<double>(used.size.width)),
-                std::max(0.0, static_cast<double>(used.size.height))};
+    const double origin_x = static_cast<double>(used.origin.x);
+    const double origin_y = static_cast<double>(used.origin.y);
+    const double layout_w = std::max(0.0, static_cast<double>(used.size.width));
+    const double layout_h = std::max(0.0, static_cast<double>(used.size.height));
+
+    NSMutableDictionary* ct_attrs = [NSMutableDictionary dictionaryWithCapacity:3];
+    CTFontRef sheared_ct_font = nullptr;
+    if (font) {
+      if (synthetic_oblique) {
+        const CGAffineTransform shear = CGAffineTransformMake(1.0, 0.0, 0.2, 1.0, 0.0, 0.0);
+        sheared_ct_font =
+            CTFontCreateCopyWithAttributes((__bridge CTFontRef)font, 0.0, &shear, nullptr);
+      }
+      ct_attrs[(__bridge NSString*)kCTFontAttributeName] =
+          sheared_ct_font ? (__bridge NSObject*)sheared_ct_font : (NSObject*)font;
+    }
+    if (options.tracking != 0.0) {
+      ct_attrs[(__bridge NSString*)kCTKernAttributeName] = @(options.tracking);
+    }
+
+    const NSRange laid_glyphs = [layout_manager glyphRangeForTextContainer:container];
+    const NSUInteger total_glyphs = layout_manager.numberOfGlyphs;
+    __block bool truncated = (options.line_limit > 0 && NSMaxRange(laid_glyphs) < total_glyphs);
+    __block int line_count = 0;
+    __block double first_baseline = 0.0;
+    __block double last_baseline = 0.0;
+    bool has_ink = false;
+    double ink_min_x = 0.0;
+    double ink_min_y = 0.0;
+    double ink_max_x = 0.0;
+    double ink_max_y = 0.0;
+
+    auto union_ink = [&](double l, double t, double r, double b) {
+      if (r <= l || b <= t) {
+        return;
+      }
+      if (!has_ink) {
+        ink_min_x = l;
+        ink_min_y = t;
+        ink_max_x = r;
+        ink_max_y = b;
+        has_ink = true;
+      } else {
+        ink_min_x = std::min(ink_min_x, l);
+        ink_min_y = std::min(ink_min_y, t);
+        ink_max_x = std::max(ink_max_x, r);
+        ink_max_y = std::max(ink_max_y, b);
+      }
+    };
+
+    if (laid_glyphs.length > 0) {
+      [layout_manager
+          enumerateLineFragmentsForGlyphRange:laid_glyphs
+                                   usingBlock:^(NSRect rect,
+                                                NSRect /*usedRect*/,
+                                                NSTextContainer* /*tc*/,
+                                                NSRange glyphRange,
+                                                BOOL* /*stop*/) {
+            if (glyphRange.length == 0) {
+              return;
+            }
+            const NSRange trunc_range =
+                [layout_manager truncatedGlyphRangeInLineFragmentForGlyphAtIndex:glyphRange.location];
+            if (trunc_range.location != NSNotFound && trunc_range.length > 0) {
+              truncated = true;
+            }
+
+            const NSPoint first_loc = [layout_manager locationForGlyphAtIndex:glyphRange.location];
+            const double line_x = static_cast<double>(rect.origin.x) - origin_x;
+            const double line_baseline_y =
+                (static_cast<double>(rect.origin.y) - origin_y) + static_cast<double>(first_loc.y);
+            if (line_count == 0) {
+              first_baseline = line_baseline_y;
+            }
+            last_baseline = line_baseline_y;
+            ++line_count;
+
+            const NSRange char_range =
+                [layout_manager characterRangeForGlyphRange:glyphRange actualGlyphRange:nullptr];
+            if (char_range.location == NSNotFound || char_range.length == 0) {
+              return;
+            }
+            NSString* line_str = [ns_text substringWithRange:char_range];
+            while (line_str.length > 0) {
+              const unichar ch = [line_str characterAtIndex:line_str.length - 1];
+              if (ch == '\n' || ch == '\r' || ch == 0x2028 || ch == 0x2029) {
+                line_str = [line_str substringToIndex:line_str.length - 1];
+              } else {
+                break;
+              }
+            }
+            if (line_str.length == 0) {
+              return;
+            }
+
+            NSAttributedString* line_attr =
+                [[NSAttributedString alloc] initWithString:line_str attributes:ct_attrs];
+            CTLineRef ct_line =
+                CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)line_attr);
+#if !__has_feature(objc_arc)
+            [line_attr release];
+#endif
+            if (!ct_line) {
+              return;
+            }
+
+            if (synthetic_oblique) {
+              CFArrayRef runs = CTLineGetGlyphRuns(ct_line);
+              const CFIndex run_count = runs ? CFArrayGetCount(runs) : 0;
+              for (CFIndex ri = 0; ri < run_count; ++ri) {
+                CTRunRef run = static_cast<CTRunRef>(CFArrayGetValueAtIndex(runs, ri));
+                if (!run) continue;
+                const CFIndex glyph_count = CTRunGetGlyphCount(run);
+                if (glyph_count <= 0) continue;
+                CFDictionaryRef run_attrs = CTRunGetAttributes(run);
+                CTFontRef run_font =
+                    run_attrs ? static_cast<CTFontRef>(
+                                    CFDictionaryGetValue(run_attrs, kCTFontAttributeName))
+                              : nullptr;
+                if (!run_font) continue;
+                std::vector<CGGlyph> glyphs(static_cast<size_t>(glyph_count));
+                std::vector<CGPoint> positions(static_cast<size_t>(glyph_count));
+                std::vector<CGRect> bboxes(static_cast<size_t>(glyph_count));
+                CTRunGetGlyphs(run, CFRangeMake(0, glyph_count), glyphs.data());
+                CTRunGetPositions(run, CFRangeMake(0, glyph_count), positions.data());
+                CTFontGetBoundingRectsForGlyphs(run_font, kCTFontOrientationDefault, glyphs.data(),
+                                                bboxes.data(), glyph_count);
+                const CGAffineTransform mat = CTFontGetMatrix(run_font);
+                const bool needs_shear = std::fabs(static_cast<double>(mat.c)) < 1e-4;
+                for (CFIndex gi = 0; gi < glyph_count; ++gi) {
+                  const CGRect& gb = bboxes[static_cast<size_t>(gi)];
+                  if (CGRectIsNull(gb) || CGRectIsEmpty(gb) || gb.size.width <= 0.0 ||
+                      gb.size.height <= 0.0) {
+                    continue;
+                  }
+                  const double px =
+                      line_x + static_cast<double>(positions[static_cast<size_t>(gi)].x);
+                  const double py =
+                      line_baseline_y - static_cast<double>(positions[static_cast<size_t>(gi)].y);
+                  double l = px + static_cast<double>(gb.origin.x);
+                  double r = l + static_cast<double>(gb.size.width);
+                  const double y_bot = static_cast<double>(gb.origin.y);
+                  const double y_top = y_bot + static_cast<double>(gb.size.height);
+                  if (needs_shear) {
+                    l += std::min(y_bot, y_top) * 0.2;
+                    r += std::max(y_bot, y_top) * 0.2;
+                  }
+                  union_ink(l, py - y_top, r, py - y_bot);
+                }
+              }
+            } else {
+              const CGRect path_bounds =
+                  CTLineGetBoundsWithOptions(ct_line, kCTLineBoundsUseGlyphPathBounds);
+              if (!CGRectIsNull(path_bounds) && !CGRectIsEmpty(path_bounds) &&
+                  path_bounds.size.width > 0.0 && path_bounds.size.height > 0.0) {
+                const double l = line_x + static_cast<double>(path_bounds.origin.x);
+                const double r = l + static_cast<double>(path_bounds.size.width);
+                const double t = line_baseline_y -
+                                 static_cast<double>(path_bounds.origin.y + path_bounds.size.height);
+                const double b = line_baseline_y - static_cast<double>(path_bounds.origin.y);
+                union_ink(l, t, r, b);
+              }
+            }
+            CFRelease(ct_line);
+          }];
+    }
+
+    const NSRect extra_rect = layout_manager.extraLineFragmentRect;
+    if (!NSIsEmptyRect(extra_rect)) {
+      const double ascent =
+          font ? std::max(0.0, static_cast<double>(CTFontGetAscent((__bridge CTFontRef)font)))
+               : 0.0;
+      const double extra_bl = (static_cast<double>(extra_rect.origin.y) - origin_y) + ascent;
+      if (line_count == 0) {
+        first_baseline = extra_bl;
+      }
+      last_baseline = extra_bl;
+      ++line_count;
+    }
+
+    if (sheared_ct_font) {
+      CFRelease(sheared_ct_font);
+    }
+
+    metrics.valid = true;
+    metrics.ink_source = TextInkMetricsSource::NativeGlyphBounds;
+    metrics.has_ink = has_ink;
+    metrics.is_truncated = truncated;
+    metrics.line_count = line_count;
+    metrics.first_baseline = first_baseline;
+    metrics.last_baseline = last_baseline;
+    metrics.layout_bounds = Rectangle{0.0, 0.0, layout_w, layout_h};
+    if (has_ink) {
+      metrics.ink_bounds = Rectangle{ink_min_x, ink_min_y, ink_max_x - ink_min_x,
+                                     ink_max_y - ink_min_y};
+    }
+    metrics.measured_size = Size{layout_w, layout_h};
+    FinalizeTextMetrics(metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
+    return metrics;
   }
 }
 
