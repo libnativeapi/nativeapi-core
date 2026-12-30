@@ -64,6 +64,22 @@ class XamlView {
                           const TextMeasureOptions& options,
                           Size* out_size);
 
+  /// Returns true when `window` (an HWND) already hosts a live WinUI 3 root
+  /// XAML Island on this thread, without creating or mutating any view.
+  static bool HasRootForWindow(void* window);
+
+  /// Measures a native WinUI 3 Button, Checkbox, or Picker inside a private
+  /// hidden offscreen DesktopWindowXamlSource without mutating `window`,
+  /// existing controls, focus, or window visibility.
+  static bool MeasureControl(void* window,
+                             const ControlMeasureOptions& options,
+                             const std::vector<std::string>& items,
+                             ControlMeasureResult* out_result);
+
+  /// Releases the private offscreen DesktopWindowXamlSource and probe controls
+  /// retained by MeasureControl() on this thread.
+  static void ReleaseControlMeasureResources();
+
   /// A new XAML control of `kind` showing `text` (ignored for ImageView), as an
   /// IInspectable* carrying one reference for View(NativeControl) to take over.
   /// nullptr if it could not be created.

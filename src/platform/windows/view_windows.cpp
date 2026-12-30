@@ -3020,6 +3020,549 @@ FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions& optio
   return metrics;
 }
 
+namespace {
+
+const wchar_t* const kWin32MeasureProbeClass = L"NativeApiWin32MeasureProbe";
+
+struct Win32UxThemeMargins {
+  int cxLeftWidth;
+  int cxRightWidth;
+  int cyTopHeight;
+  int cyBottomHeight;
+};
+
+struct Win32UxThemeApi {
+  using OpenThemeDataFn = HANDLE(WINAPI*)(HWND, LPCWSTR);
+  using OpenThemeDataForDpiFn = HANDLE(WINAPI*)(HWND, LPCWSTR, UINT);
+  using CloseThemeDataFn = HRESULT(WINAPI*)(HANDLE);
+  using GetThemeBackgroundContentRectFn = HRESULT(WINAPI*)(HANDLE, HDC, int, int, LPCRECT, LPRECT);
+  using GetThemeMarginsFn =
+      HRESULT(WINAPI*)(HANDLE, HDC, int, int, int, LPCRECT, Win32UxThemeMargins*);
+  using GetThemePartSizeFn = HRESULT(WINAPI*)(HANDLE, HDC, int, int, LPCRECT, int, SIZE*);
+
+  HMODULE mod = nullptr;
+  OpenThemeDataFn open_theme = nullptr;
+  OpenThemeDataForDpiFn open_theme_dpi = nullptr;
+  CloseThemeDataFn close_theme = nullptr;
+  GetThemeBackgroundContentRectFn get_content_rect = nullptr;
+  GetThemeMarginsFn get_margins = nullptr;
+  GetThemePartSizeFn get_part_size = nullptr;
+
+  static const Win32UxThemeApi& Get() {
+    static const Win32UxThemeApi api = []() {
+      Win32UxThemeApi a{};
+      a.mod = LoadLibraryW(L"uxtheme.dll");
+      if (a.mod) {
+        a.open_theme = reinterpret_cast<OpenThemeDataFn>(GetProcAddress(a.mod, "OpenThemeData"));
+        a.open_theme_dpi =
+            reinterpret_cast<OpenThemeDataForDpiFn>(GetProcAddress(a.mod, "OpenThemeDataForDpi"));
+        a.close_theme =
+            reinterpret_cast<CloseThemeDataFn>(GetProcAddress(a.mod, "CloseThemeData"));
+        a.get_content_rect = reinterpret_cast<GetThemeBackgroundContentRectFn>(
+            GetProcAddress(a.mod, "GetThemeBackgroundContentRect"));
+        a.get_margins =
+            reinterpret_cast<GetThemeMarginsFn>(GetProcAddress(a.mod, "GetThemeMargins"));
+        a.get_part_size =
+            reinterpret_cast<GetThemePartSizeFn>(GetProcAddress(a.mod, "GetThemePartSize"));
+      }
+      return a;
+    }();
+    return api;
+  }
+
+  HANDLE OpenForDpi(HWND hwnd, LPCWSTR cls, UINT dpi) const {
+    if (open_theme_dpi && dpi > 0) {
+      if (HANDLE h = open_theme_dpi(hwnd, cls, dpi)) {
+        return h;
+      }
+    }
+    return open_theme ? open_theme(hwnd, cls) : nullptr;
+  }
+};
+
+LOGFONTW QueryLiveSystemMessageLogFont() {
+  NONCLIENTMETRICSW metrics = {};
+  metrics.cbSize = sizeof(metrics);
+  if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0)) {
+    return metrics.lfMessageFont;
+  }
+  LOGFONTW fallback = {};
+  GetObjectW(GetStockObject(DEFAULT_GUI_FONT), sizeof(fallback), &fallback);
+  return fallback;
+}
+
+LOGFONTW BuildLiveWindowsLogFont(const std::optional<std::string>& font_family,
+                                 double font_size,
+                                 int font_weight,
+                                 bool italic,
+                                 double scale) {
+  LOGFONTW logfont = QueryLiveSystemMessageLogFont();
+  const double safe_scale = scale > 0.0 ? scale : 1.0;
+  if (font_size > 0.0) {
+    logfont.lfHeight = -ToPixels(font_size, safe_scale);
+  } else {
+    const double sys_scale = ScaleFor(nullptr);
+    logfont.lfHeight = static_cast<LONG>(std::lround(logfont.lfHeight * safe_scale / sys_scale));
+  }
+  if (font_weight > 0) {
+    logfont.lfWeight = (std::clamp)(font_weight, 100, 900);
+  }
+  if (italic) {
+    logfont.lfItalic = TRUE;
+  }
+  if (font_family && !font_family->empty() && *font_family != "system-ui") {
+    std::wstring face;
+    if (*font_family == "monospace" || *font_family == "ui-monospace") {
+      face = L"Consolas";
+    } else if (*font_family == "serif" || *font_family == "ui-serif") {
+      face = L"Georgia";
+    } else if (*font_family == "sans-serif") {
+      face = L"Segoe UI";
+    } else {
+      face = StringToWString(*font_family);
+    }
+    if (!face.empty()) {
+      wcsncpy_s(logfont.lfFaceName, LF_FACESIZE, face.c_str(), _TRUNCATE);
+    }
+  }
+  return logfont;
+}
+
+struct Win32ControlMeasureCache {
+  HWND host = nullptr;
+  HWND button = nullptr;
+  HWND checkbox = nullptr;
+  HWND picker = nullptr;
+  HFONT active_font = nullptr;
+
+  ~Win32ControlMeasureCache() { Clear(); }
+
+  void Clear() {
+    auto clear_font_from = [](HWND h) {
+      if (h && IsWindow(h)) {
+        SendMessageW(h, WM_SETFONT, 0, FALSE);
+      }
+    };
+    clear_font_from(button);
+    clear_font_from(checkbox);
+    clear_font_from(picker);
+    if (active_font) {
+      DeleteObject(active_font);
+      active_font = nullptr;
+    }
+    if (host && IsWindow(host)) {
+      DestroyWindow(host);
+    }
+    host = nullptr;
+    button = nullptr;
+    checkbox = nullptr;
+    picker = nullptr;
+  }
+
+  bool EnsureHost(HWND ref_hwnd) {
+    static bool registered = false;
+    EnsureSimpleWindowClass(kWin32MeasureProbeClass, DefWindowProcW, registered);
+    int x = -32000;
+    int y = -32000;
+    if (ref_hwnd && IsWindow(ref_hwnd)) {
+      RECT rc{};
+      if (GetWindowRect(ref_hwnd, &rc)) {
+        x = rc.left;
+        y = rc.top;
+      }
+    }
+    if (!host || !IsWindow(host)) {
+      Clear();
+      host = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, kWin32MeasureProbeClass, L"",
+                             WS_POPUP, x, y, 400, 200, nullptr, nullptr, GetModuleHandleW(nullptr),
+                             nullptr);
+      if (!host) {
+        return false;
+      }
+    } else if (ref_hwnd && IsWindow(ref_hwnd)) {
+      HMONITOR ref_mon = MonitorFromWindow(ref_hwnd, MONITOR_DEFAULTTONEAREST);
+      HMONITOR host_mon = MonitorFromWindow(host, MONITOR_DEFAULTTONEAREST);
+      if (ref_mon && ref_mon != host_mon) {
+        SetWindowPos(host, nullptr, x, y, 400, 200,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE | SWP_HIDEWINDOW);
+      }
+    }
+    return true;
+  }
+
+  HWND EnsureControl(ControlKind kind) {
+    if (!host || !IsWindow(host)) {
+      return nullptr;
+    }
+    EnsureCommonControls();
+    if (kind == ControlKind::Button) {
+      if (!button || !IsWindow(button)) {
+        button = CreateWindowExW(0, L"BUTTON", L"",
+                                 WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON | BS_NOTIFY, 0, 0, 0, 0,
+                                 host, nullptr, GetModuleHandleW(nullptr), nullptr);
+      }
+      return button;
+    }
+    if (kind == ControlKind::Checkbox) {
+      if (!checkbox || !IsWindow(checkbox)) {
+        checkbox = CreateWindowExW(0, L"BUTTON", L"",
+                                   WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX | BS_NOTIFY, 0, 0, 0, 0,
+                                   host, nullptr, GetModuleHandleW(nullptr), nullptr);
+      }
+      return checkbox;
+    }
+    if (kind == ControlKind::Picker) {
+      if (!picker || !IsWindow(picker)) {
+        picker = CreateWindowExW(0, WC_COMBOBOXW, L"",
+                                 WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, 0, 0, 0, 0,
+                                 host, nullptr, GetModuleHandleW(nullptr), nullptr);
+      }
+      return picker;
+    }
+    return nullptr;
+  }
+
+  HFONT ApplyFont(HWND target,
+                  const ControlMeasureOptions& options,
+                  double scale) {
+    const std::optional<std::string> family_opt =
+        options.font_family.empty() ? std::nullopt : std::optional<std::string>(options.font_family);
+    const LOGFONTW lf =
+        BuildLiveWindowsLogFont(family_opt, options.font_size, options.font_weight, options.italic,
+                                scale);
+    HFONT next = CreateFontIndirectW(&lf);
+    if (!next) {
+      return nullptr;
+    }
+    SendMessageW(target, WM_SETFONT, reinterpret_cast<WPARAM>(next), FALSE);
+    if (active_font) {
+      DeleteObject(active_font);
+    }
+    active_font = next;
+    return active_font;
+  }
+};
+
+Win32ControlMeasureCache& ThreadWin32ControlMeasureCache() {
+  thread_local Win32ControlMeasureCache cache;
+  return cache;
+}
+
+bool ComputeWin32Baseline(HWND hwnd,
+                          HFONT font,
+                          double scale,
+                          double natural_height,
+                          bool has_insets,
+                          EdgeInsets insets,
+                          double* out_baseline) {
+  HDC hdc = GetDC(hwnd);
+  if (!hdc) {
+    return false;
+  }
+  HGDIOBJ prev = SelectObject(hdc, font ? font : GetStockObject(DEFAULT_GUI_FONT));
+  TEXTMETRICW tm{};
+  const BOOL ok = GetTextMetricsW(hdc, &tm);
+  if (prev) {
+    SelectObject(hdc, prev);
+  }
+  ReleaseDC(hwnd, hdc);
+  if (!ok || tm.tmHeight <= 0 || tm.tmAscent <= 0) {
+    return false;
+  }
+  const double content_top = has_insets ? insets.top : 0.0;
+  const double content_bottom = has_insets ? (natural_height - insets.bottom) : natural_height;
+  const double content_h = (std::max)(0.0, content_bottom - content_top);
+  const double text_h = static_cast<double>(tm.tmHeight) / scale;
+  const double ascent = static_cast<double>(tm.tmAscent) / scale;
+  const double baseline = content_top + (content_h - text_h) * 0.5 + ascent;
+  if (!std::isfinite(baseline) || baseline <= 0.0 || baseline > natural_height + 0.5) {
+    return false;
+  }
+  *out_baseline = (std::min)(baseline, natural_height);
+  return true;
+}
+
+ControlMeasureResult MeasureWin32Control(HWND ref_hwnd,
+                                         const ControlMeasureOptions& options,
+                                         const std::vector<std::string>& items) {
+  ControlMeasureResult result{};
+  result.backend = ViewBackend::Native;
+  const double scale = ScaleFor(ref_hwnd);
+  result.scale_factor = scale;
+
+  auto& cache = ThreadWin32ControlMeasureCache();
+  if (!cache.EnsureHost(ref_hwnd)) {
+    return result;
+  }
+  HWND hwnd = cache.EnsureControl(options.kind);
+  if (!hwnd || !IsWindow(hwnd)) {
+    return result;
+  }
+
+  HFONT hfont = cache.ApplyFont(hwnd, options, scale);
+  const UINT dpi = static_cast<UINT>(std::lround(scale * 96.0));
+  const auto& ux = Win32UxThemeApi::Get();
+
+  if (options.kind == ControlKind::Button) {
+    SetWindowTextUtf8(hwnd, options.text);
+    SIZE ideal = {0, 0};
+    int nat_w_px = 0;
+    int nat_h_px = 0;
+    if (SendMessageW(hwnd, BCM_GETIDEALSIZE, 0, reinterpret_cast<LPARAM>(&ideal)) &&
+        ideal.cx > 0 && ideal.cy > 0) {
+      nat_w_px = ideal.cx;
+      nat_h_px = ideal.cy;
+    } else {
+      const SIZE text_sz = MeasureControlText(hwnd, hfont, StringToWString(options.text));
+      nat_w_px = text_sz.cx + ToPixels(20.0, scale);
+      nat_h_px =
+          (std::max)(static_cast<int>(text_sz.cy) + ToPixels(12.0, scale), ToPixels(23.0, scale));
+    }
+    if (nat_w_px <= 0 && nat_h_px <= 0) {
+      return result;
+    }
+    result.valid = true;
+    result.natural_size = Size{nat_w_px / scale, nat_h_px / scale};
+
+    RECT text_margin = {};
+    const bool has_bcm_margin =
+        SendMessageW(hwnd, BCM_GETTEXTMARGIN, 0, reinterpret_cast<LPARAM>(&text_margin)) != FALSE;
+    HANDLE htheme = ux.OpenForDpi(hwnd, L"BUTTON", dpi);
+    if (htheme) {
+      if (ux.get_content_rect) {
+        HDC hdc = GetDC(hwnd);
+        RECT outer_rc = {0, 0, nat_w_px, nat_h_px};
+        RECT content_rc = {};
+        constexpr int kBpPushButton = 1;
+        constexpr int kPbsNormal = 1;
+        if (hdc &&
+            SUCCEEDED(ux.get_content_rect(htheme, hdc, kBpPushButton, kPbsNormal, &outer_rc,
+                                          &content_rc))) {
+          const int left_px = content_rc.left + (has_bcm_margin ? text_margin.left : 0);
+          const int top_px = content_rc.top + (has_bcm_margin ? text_margin.top : 0);
+          const int right_px =
+              (nat_w_px - content_rc.right) + (has_bcm_margin ? text_margin.right : 0);
+          const int bottom_px =
+              (nat_h_px - content_rc.bottom) + (has_bcm_margin ? text_margin.bottom : 0);
+          if (left_px >= 0 && top_px >= 0 && right_px >= 0 && bottom_px >= 0 &&
+              left_px + right_px <= nat_w_px && top_px + bottom_px <= nat_h_px) {
+            result.has_content_insets = true;
+            result.content_insets =
+                EdgeInsets{top_px / scale, right_px / scale, bottom_px / scale, left_px / scale};
+          }
+        }
+        if (hdc) {
+          ReleaseDC(hwnd, hdc);
+        }
+      }
+      if (ux.close_theme) {
+        ux.close_theme(htheme);
+      }
+    }
+    if (!result.has_content_insets && has_bcm_margin && text_margin.left >= 0 &&
+        text_margin.top >= 0 && text_margin.right >= 0 && text_margin.bottom >= 0 &&
+        text_margin.left + text_margin.right <= nat_w_px &&
+        text_margin.top + text_margin.bottom <= nat_h_px) {
+      result.has_content_insets = true;
+      result.content_insets = EdgeInsets{text_margin.top / scale, text_margin.right / scale,
+                                         text_margin.bottom / scale, text_margin.left / scale};
+    }
+
+    double baseline = -1.0;
+    if (ComputeWin32Baseline(hwnd, hfont, scale, result.natural_size.height,
+                             result.has_content_insets, result.content_insets, &baseline)) {
+      result.has_baseline = true;
+      result.baseline_from_top = baseline;
+    }
+    return result;
+  }
+
+  if (options.kind == ControlKind::Checkbox) {
+    SetWindowTextUtf8(hwnd, options.text);
+    SendMessageW(hwnd, BM_SETCHECK, options.checked ? BST_CHECKED : BST_UNCHECKED, 0);
+    SIZE ideal = {0, 0};
+    int nat_w_px = 0;
+    int nat_h_px = 0;
+    if (SendMessageW(hwnd, BCM_GETIDEALSIZE, 0, reinterpret_cast<LPARAM>(&ideal)) &&
+        ideal.cx > 0 && ideal.cy > 0) {
+      nat_w_px = ideal.cx;
+      nat_h_px = ideal.cy;
+    } else {
+      const SIZE text_sz = MeasureControlText(hwnd, hfont, StringToWString(options.text));
+      nat_w_px = text_sz.cx + ToPixels(20.0, scale);
+      nat_h_px =
+          (std::max)(static_cast<int>(text_sz.cy) + ToPixels(12.0, scale), ToPixels(23.0, scale));
+    }
+    if (nat_w_px <= 0 && nat_h_px <= 0) {
+      return result;
+    }
+    result.valid = true;
+    result.natural_size = Size{nat_w_px / scale, nat_h_px / scale};
+
+    RECT text_margin = {};
+    const bool has_bcm_margin =
+        SendMessageW(hwnd, BCM_GETTEXTMARGIN, 0, reinterpret_cast<LPARAM>(&text_margin)) != FALSE;
+    HANDLE htheme = ux.OpenForDpi(hwnd, L"BUTTON", dpi);
+    if (htheme) {
+      if (ux.get_part_size) {
+        HDC hdc = GetDC(hwnd);
+        SIZE glyph_sz = {0, 0};
+        Win32UxThemeMargins margins = {};
+        constexpr int kBpCheckBox = 3;
+        const int cb_state = options.checked ? 5 /*CBS_CHECKEDNORMAL*/ : 1 /*CBS_UNCHECKEDNORMAL*/;
+        constexpr int kTsTrue = 1;
+        constexpr int kTmtContentMargins = 3602;
+        if (hdc && SUCCEEDED(ux.get_part_size(htheme, hdc, kBpCheckBox, cb_state, nullptr, kTsTrue,
+                                              &glyph_sz))) {
+          const bool has_margins =
+              ux.get_margins &&
+              SUCCEEDED(ux.get_margins(htheme, hdc, kBpCheckBox, cb_state, kTmtContentMargins,
+                                       nullptr, &margins));
+          const int left_px = (std::min)(
+              nat_w_px, glyph_sz.cx + (has_margins ? margins.cxLeftWidth : 0) +
+                            (has_bcm_margin ? text_margin.left : 0));
+          const int right_px =
+              (has_margins ? margins.cxRightWidth : 0) + (has_bcm_margin ? text_margin.right : 0);
+          const int top_px =
+              (has_margins ? margins.cyTopHeight : 0) + (has_bcm_margin ? text_margin.top : 0);
+          const int bottom_px =
+              (has_margins ? margins.cyBottomHeight : 0) + (has_bcm_margin ? text_margin.bottom : 0);
+          if (left_px >= 0 && top_px >= 0 && right_px >= 0 && bottom_px >= 0 &&
+              left_px + right_px <= nat_w_px && top_px + bottom_px <= nat_h_px) {
+            result.has_content_insets = true;
+            result.content_insets =
+                EdgeInsets{top_px / scale, right_px / scale, bottom_px / scale, left_px / scale};
+          }
+        }
+        if (hdc) {
+          ReleaseDC(hwnd, hdc);
+        }
+      }
+      if (ux.close_theme) {
+        ux.close_theme(htheme);
+      }
+    }
+
+    double baseline = -1.0;
+    if (ComputeWin32Baseline(hwnd, hfont, scale, result.natural_size.height,
+                             result.has_content_insets, result.content_insets, &baseline)) {
+      result.has_baseline = true;
+      result.baseline_from_top = baseline;
+    }
+    return result;
+  }
+
+  if (options.kind == ControlKind::Picker) {
+    SendMessageW(hwnd, CB_RESETCONTENT, 0, 0);
+    for (const auto& item : items) {
+      const std::wstring wide = StringToWString(item);
+      SendMessageW(hwnd, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wide.c_str()));
+    }
+    SendMessageW(hwnd, CB_SETCURSEL, static_cast<WPARAM>(options.selected_index), 0);
+
+    // Match View::Impl::GetNativeIntrinsicSize() for ViewKind::Picker.
+    int max_text_px = ToPixels(48.0, scale);
+    int text_h_px = FontLineHeight(hwnd, hfont);
+    for (const auto& item : items) {
+      if (!item.empty()) {
+        const SIZE s = MeasureControlText(hwnd, hfont, StringToWString(item));
+        if (s.cx > max_text_px) max_text_px = s.cx;
+        if (s.cy > text_h_px) text_h_px = s.cy;
+      }
+    }
+    const int nat_w_px = max_text_px + ToPixels(32.0, scale);
+    const int nat_h_px = (std::max)(text_h_px + ToPixels(10.0, scale), ToPixels(24.0, scale));
+    if (nat_w_px <= 0 && nat_h_px <= 0) {
+      return result;
+    }
+    result.valid = true;
+    result.natural_size = Size{nat_w_px / scale, nat_h_px / scale};
+
+    SetWindowPos(hwnd, nullptr, 0, 0, nat_w_px, nat_h_px,
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOREDRAW);
+    COMBOBOXINFO cbi = {};
+    cbi.cbSize = sizeof(cbi);
+    if (GetComboBoxInfo(hwnd, &cbi)) {
+      RECT client = {};
+      GetClientRect(hwnd, &client);
+      const int cw = client.right - client.left;
+      const int ch = client.bottom - client.top;
+      if (cw > 0 && ch > 0 && cbi.rcItem.right >= cbi.rcItem.left &&
+          cbi.rcItem.bottom >= cbi.rcItem.top) {
+        const int left_px = cbi.rcItem.left;
+        const int top_px = cbi.rcItem.top;
+        const int right_px = cw - cbi.rcItem.right;
+        const int bottom_px = ch - cbi.rcItem.bottom;
+        if (left_px >= 0 && top_px >= 0 && right_px >= 0 && bottom_px >= 0 &&
+            left_px + right_px <= cw && top_px + bottom_px <= ch) {
+          result.has_content_insets = true;
+          result.content_insets =
+              EdgeInsets{top_px / scale, right_px / scale, bottom_px / scale, left_px / scale};
+        }
+      }
+    }
+
+    double baseline = -1.0;
+    if (ComputeWin32Baseline(hwnd, hfont, scale, result.natural_size.height,
+                             result.has_content_insets, result.content_insets, &baseline)) {
+      result.has_baseline = true;
+      result.baseline_from_top = baseline;
+    }
+    return result;
+  }
+
+  return result;
+}
+
+}  // namespace
+
+ControlMeasureResult View::Impl::MeasureNativeControl(const ControlMeasureOptions& options,
+                                                      const std::vector<std::string>& items,
+                                                      const std::shared_ptr<Window>& window) {
+  HWND ref_hwnd = nullptr;
+  if (window) {
+    HWND candidate = static_cast<HWND>(window->GetNativeObject());
+    if (candidate && IsWindow(candidate)) {
+      ref_hwnd = candidate;
+    }
+  }
+
+  ViewBackend target_backend = View::GetDefaultBackend();
+  if (ref_hwnd) {
+#ifdef NATIVEAPI_ENABLE_WINUI3
+    if (XamlView::HasRootForWindow(ref_hwnd)) {
+      target_backend = ViewBackend::WinUI3;
+    } else
+#endif
+        if (GetPropW(ref_hwnd, kViewImplProperty) != nullptr) {
+      target_backend = ViewBackend::Native;
+    }
+  }
+
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  if (target_backend == ViewBackend::WinUI3) {
+    if (XamlView::IsActive()) {
+      ControlMeasureResult winui_result{};
+      // WinUI 3 and Win32 remain strictly independent: when WinUI 3 is active,
+      // never substitute classic Win32 metrics on failure.
+      (void)XamlView::MeasureControl(ref_hwnd, options, items, &winui_result);
+      return winui_result;
+    }
+    // Windows App Runtime failed to start on this thread, so View creates
+    // Win32 controls; report ViewBackend::Native explicitly.
+  }
+#endif
+
+  return MeasureWin32Control(ref_hwnd, options, items);
+}
+
+void View::Impl::ReleaseNativeControlMeasureResources() {
+  ThreadWin32ControlMeasureCache().Clear();
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  XamlView::ReleaseControlMeasureResources();
+#endif
+}
+
 void View::Impl::EndNativeUpdates(bool redraw) {
   // A transaction must not send synchronous erase/paint work to other windows
   // while publishing geometry. Leave it to the final invalidation boundary.
@@ -3689,6 +4232,16 @@ bool XamlView::IsActive() {
 }
 void XamlView::FlushRoots() {}
 void XamlView::SyncWindowBackground(void*, Color) {}
+bool XamlView::HasRootForWindow(void*) {
+  return false;
+}
+bool XamlView::MeasureControl(void*,
+                              const ControlMeasureOptions&,
+                              const std::vector<std::string>&,
+                              ControlMeasureResult*) {
+  return false;
+}
+void XamlView::ReleaseControlMeasureResources() {}
 void* XamlView::CreateControl(ViewKind, const std::string&) {
   return nullptr;
 }

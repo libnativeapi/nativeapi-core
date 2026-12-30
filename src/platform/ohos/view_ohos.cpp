@@ -457,6 +457,14 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
 FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions&) {
   return FontMetrics{};
 }
+
+ControlMeasureResult View::Impl::MeasureNativeControl(const ControlMeasureOptions&,
+                                                      const std::vector<std::string>&,
+                                                      const std::shared_ptr<Window>&) {
+  return ControlMeasureResult{};
+}
+
+void View::Impl::ReleaseNativeControlMeasureResources() {}
 Size View::Impl::GetNativeIntrinsicSize() const {
   if (!Main() || !native)
     return {};

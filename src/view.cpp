@@ -627,6 +627,69 @@ FontMetrics View::MeasureFontMetrics(const FontMetricsOptions& options) {
   return result;
 }
 
+ControlMeasureResult View::MeasureControl(const ControlMeasureOptions& options,
+                                          const std::vector<std::string>& items,
+                                          std::shared_ptr<Window> window) {
+  ControlMeasureOptions normalized = options;
+  if (!std::isfinite(normalized.font_size) || normalized.font_size < 0.0) {
+    normalized.font_size = 0.0;
+  }
+  if (normalized.font_weight < 0) {
+    normalized.font_weight = 0;
+  } else if (normalized.font_weight > 0) {
+    normalized.font_weight = std::clamp(normalized.font_weight, 100, 900);
+  }
+  if (normalized.kind == ControlKind::Picker) {
+    const int count = static_cast<int>(items.size());
+    if (normalized.selected_index < 0 || normalized.selected_index >= count) {
+      normalized.selected_index = -1;
+    }
+  } else {
+    normalized.selected_index = -1;
+  }
+
+  ControlMeasureResult result = Impl::MeasureNativeControl(normalized, items, window);
+  if (!std::isfinite(result.scale_factor) || result.scale_factor <= 0.0) {
+    result.scale_factor = 1.0;
+  }
+  if (!result.valid || !std::isfinite(result.natural_size.width) ||
+      !std::isfinite(result.natural_size.height) || result.natural_size.width < 0.0 ||
+      result.natural_size.height < 0.0) {
+    const ViewBackend backend = result.backend;
+    const double scale = result.scale_factor;
+    result = ControlMeasureResult{};
+    result.backend = backend;
+    result.scale_factor = scale;
+    return result;
+  }
+  if (!result.has_minimum_size || !std::isfinite(result.minimum_size.width) ||
+      !std::isfinite(result.minimum_size.height) || result.minimum_size.width < 0.0 ||
+      result.minimum_size.height < 0.0) {
+    result.has_minimum_size = false;
+    result.minimum_size = Size{0.0, 0.0};
+  }
+  if (!result.has_content_insets || !std::isfinite(result.content_insets.top) ||
+      !std::isfinite(result.content_insets.right) ||
+      !std::isfinite(result.content_insets.bottom) ||
+      !std::isfinite(result.content_insets.left) || result.content_insets.top < 0.0 ||
+      result.content_insets.right < 0.0 || result.content_insets.bottom < 0.0 ||
+      result.content_insets.left < 0.0) {
+    result.has_content_insets = false;
+    result.content_insets = EdgeInsets{0.0, 0.0, 0.0, 0.0};
+  }
+  if (!result.has_baseline || !std::isfinite(result.baseline_from_top) ||
+      result.baseline_from_top < 0.0) {
+    result.has_baseline = false;
+    result.baseline_from_top = -1.0;
+  }
+  return result;
+}
+
+void View::ReleaseControlMeasureResources() {
+  Impl::ReleaseNativeControlMeasureResources();
+  detail::InvalidateViewTextMetricsCache();
+}
+
 namespace {
 
 bool IsWideCodePoint(uint32_t cp) {

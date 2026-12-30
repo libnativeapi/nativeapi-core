@@ -668,6 +668,7 @@ void ClearWinUI3Caches() {
   if (g_rounded_shadow_mask_cache) {
     g_rounded_shadow_mask_cache->Clear();
   }
+  XamlView::ReleaseControlMeasureResources();
 #ifndef NATIVEAPI_EXCLUDE_CANVAS_VIEW
   ClearWinUI3CanvasBrushCache();
 #endif
@@ -1711,6 +1712,461 @@ bool XamlView::MeasureText(const std::string& text,
     ok = true;
   });
   return ok;
+}
+
+namespace {
+
+const wchar_t* const kWinUI3MeasureProbeClass = L"NativeApiWinUI3MeasureProbe";
+
+void EnsureWinUI3MeasureProbeClass() {
+  static bool registered = false;
+  if (registered) {
+    return;
+  }
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = DefWindowProcW;
+  wc.hInstance = GetModuleHandleW(nullptr);
+  wc.lpszClassName = kWinUI3MeasureProbeClass;
+  if (RegisterClassExW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+    registered = true;
+  }
+}
+
+X::FrameworkElement FindDescendantContentPresenter(X::DependencyObject const& root, int depth = 0) {
+  if (!root || depth > 10) {
+    return nullptr;
+  }
+  if (auto cp = root.try_as<C::ContentPresenter>()) {
+    if (cp.Visibility() == X::Visibility::Visible) {
+      return cp;
+    }
+  }
+  const int32_t count = M::VisualTreeHelper::GetChildrenCount(root);
+  for (int32_t i = 0; i < count; ++i) {
+    if (auto found =
+            FindDescendantContentPresenter(M::VisualTreeHelper::GetChild(root, i), depth + 1)) {
+      return found;
+    }
+  }
+  return nullptr;
+}
+
+C::TextBlock FindDescendantTextBlock(X::DependencyObject const& root,
+                                     bool require_non_empty,
+                                     int depth = 0) {
+  if (!root || depth > 10) {
+    return nullptr;
+  }
+  if (auto tb = root.try_as<C::TextBlock>()) {
+    if (tb.Visibility() == X::Visibility::Visible &&
+        (!require_non_empty || !tb.Text().empty())) {
+      return tb;
+    }
+  }
+  const int32_t count = M::VisualTreeHelper::GetChildrenCount(root);
+  for (int32_t i = 0; i < count; ++i) {
+    if (auto found = FindDescendantTextBlock(M::VisualTreeHelper::GetChild(root, i),
+                                             require_non_empty, depth + 1)) {
+      return found;
+    }
+  }
+  return nullptr;
+}
+
+struct WinUI3ControlMeasureCache;
+thread_local WinUI3ControlMeasureCache* g_winui3_control_measure_cache = nullptr;
+
+struct WinUI3ControlMeasureCache {
+  HWND probe_hwnd = nullptr;
+  H::DesktopWindowXamlSource source{nullptr};
+  C::Canvas probe_canvas{nullptr};
+  C::Button probe_button{nullptr};
+  C::CheckBox probe_checkbox{nullptr};
+  C::ComboBox probe_picker{nullptr};
+
+  WinUI3ControlMeasureCache() { g_winui3_control_measure_cache = this; }
+
+  ~WinUI3ControlMeasureCache() {
+    g_winui3_control_measure_cache = nullptr;
+    APTTYPE apt{};
+    APTTYPEQUALIFIER qual{};
+    if (FAILED(CoGetApartmentType(&apt, &qual))) {
+      if (probe_button) (void)winrt::detach_abi(probe_button);
+      if (probe_checkbox) (void)winrt::detach_abi(probe_checkbox);
+      if (probe_picker) (void)winrt::detach_abi(probe_picker);
+      if (probe_canvas) (void)winrt::detach_abi(probe_canvas);
+      if (source) (void)winrt::detach_abi(source);
+      probe_hwnd = nullptr;
+      return;
+    }
+    Clear();
+  }
+
+  void Clear() {
+    Guard("WinUI3ControlMeasureCache.Clear", [&] {
+      probe_button = nullptr;
+      probe_checkbox = nullptr;
+      probe_picker = nullptr;
+      if (probe_canvas) {
+        probe_canvas.Children().Clear();
+        probe_canvas = nullptr;
+      }
+      if (source) {
+        auto closing = std::move(source);
+        source = nullptr;
+        closing.Content(nullptr);
+        closing.Close();
+      }
+    });
+    if (probe_hwnd) {
+      if (IsWindow(probe_hwnd)) {
+        DestroyWindow(probe_hwnd);
+      }
+      probe_hwnd = nullptr;
+    }
+  }
+
+  bool EnsureHost(HWND ref_hwnd) {
+    EnsureWinUI3MeasureProbeClass();
+    int x = -32000;
+    int y = -32000;
+    if (ref_hwnd && IsWindow(ref_hwnd)) {
+      RECT rc{};
+      if (GetWindowRect(ref_hwnd, &rc)) {
+        x = rc.left;
+        y = rc.top;
+      }
+    }
+    if (!probe_hwnd || !IsWindow(probe_hwnd)) {
+      Clear();
+      probe_hwnd = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, kWinUI3MeasureProbeClass,
+                                   L"", WS_POPUP, x, y, 800, 600, nullptr, nullptr,
+                                   GetModuleHandleW(nullptr), nullptr);
+      if (!probe_hwnd) {
+        return false;
+      }
+      const HWND prev_fg = GetForegroundWindow();
+      probe_canvas = C::Canvas();
+      source = H::DesktopWindowXamlSource();
+      source.Initialize(winrt::Microsoft::UI::GetWindowIdFromWindow(probe_hwnd));
+      source.SiteBridge().ResizePolicy(
+          winrt::Microsoft::UI::Content::ContentSizePolicy::ResizeContentToParentWindow);
+      source.Content(probe_canvas);
+      source.SiteBridge().MoveAndResize({0, 0, 800, 600});
+      source.SiteBridge().Show();
+      if (prev_fg && prev_fg != probe_hwnd && IsWindow(prev_fg) &&
+          GetForegroundWindow() == probe_hwnd) {
+        SetForegroundWindow(prev_fg);
+      }
+    } else if (ref_hwnd && IsWindow(ref_hwnd)) {
+      HMONITOR ref_mon = MonitorFromWindow(ref_hwnd, MONITOR_DEFAULTTONEAREST);
+      HMONITOR probe_mon = MonitorFromWindow(probe_hwnd, MONITOR_DEFAULTTONEAREST);
+      if (ref_mon && ref_mon != probe_mon) {
+        SetWindowPos(probe_hwnd, nullptr, x, y, 800, 600,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE | SWP_HIDEWINDOW);
+        if (source) {
+          source.SiteBridge().MoveAndResize({0, 0, 800, 600});
+        }
+      }
+    }
+    return probe_hwnd != nullptr && source != nullptr && probe_canvas != nullptr;
+  }
+
+  X::ElementTheme ResolveTargetTheme(HWND ref_hwnd) const {
+    if (ref_hwnd) {
+      for (XamlView::State* s : g_root_views) {
+        if (s && s->window == ref_hwnd && s->root_grid) {
+          return s->root_grid.RequestedTheme();
+        }
+      }
+    }
+    Brightness b = ref_hwnd ? GetWindowBrightnessOverride(ref_hwnd) : Brightness::System;
+    if (b == Brightness::System) {
+      b = application_brightness.load();
+    }
+    switch (b) {
+      case Brightness::Light:
+        return X::ElementTheme::Light;
+      case Brightness::Dark:
+        return X::ElementTheme::Dark;
+      case Brightness::System:
+      default:
+        return X::ElementTheme::Default;
+    }
+  }
+};
+
+}  // namespace
+
+bool XamlView::HasRootForWindow(void* window) {
+  HWND hwnd = static_cast<HWND>(window);
+  if (!hwnd) {
+    return false;
+  }
+  for (XamlView::State* s : g_root_views) {
+    if (s && s->window == hwnd) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool XamlView::MeasureControl(void* window,
+                              const ControlMeasureOptions& options,
+                              const std::vector<std::string>& items,
+                              ControlMeasureResult* out_result) {
+  if (!out_result) {
+    return false;
+  }
+  *out_result = ControlMeasureResult{};
+  out_result->backend = ViewBackend::WinUI3;
+  HWND ref_hwnd = static_cast<HWND>(window);
+  if (ref_hwnd && !IsWindow(ref_hwnd)) {
+    ref_hwnd = nullptr;
+  }
+  out_result->scale_factor = ScaleFor(ref_hwnd);
+
+  if (g_runtime_state != 1) {
+    return false;
+  }
+
+  bool ok = false;
+  Guard("XamlView::MeasureControl", [&] {
+    if (!D::DispatcherQueue::GetForCurrentThread()) {
+      return;
+    }
+    thread_local WinUI3ControlMeasureCache cache;
+    if (!cache.EnsureHost(ref_hwnd)) {
+      return;
+    }
+
+    cache.probe_canvas.RequestedTheme(cache.ResolveTargetTheme(ref_hwnd));
+    if (auto xr = cache.probe_canvas.XamlRoot(); xr && xr.RasterizationScale() > 0.0) {
+      out_result->scale_factor = xr.RasterizationScale();
+    }
+
+    C::Control control{nullptr};
+    if (options.kind == ControlKind::Button) {
+      if (!cache.probe_button) {
+        cache.probe_button = C::Button();
+        cache.probe_button.Tag(winrt::box_value(kButtonTag));
+        cache.probe_button.Visibility(X::Visibility::Collapsed);
+        cache.probe_canvas.Children().Append(cache.probe_button);
+      }
+      cache.probe_button.Content(winrt::box_value(ToHString(options.text)));
+      control = cache.probe_button;
+    } else if (options.kind == ControlKind::Checkbox) {
+      if (!cache.probe_checkbox) {
+        cache.probe_checkbox = C::CheckBox();
+        cache.probe_checkbox.MinWidth(0.0);
+        cache.probe_checkbox.MinHeight(0.0);
+        cache.probe_checkbox.Visibility(X::Visibility::Collapsed);
+        cache.probe_canvas.Children().Append(cache.probe_checkbox);
+      }
+      cache.probe_checkbox.MinWidth(0.0);
+      cache.probe_checkbox.MinHeight(0.0);
+      cache.probe_checkbox.Content(winrt::box_value(ToHString(options.text)));
+      cache.probe_checkbox.IsChecked(options.checked);
+      control = cache.probe_checkbox;
+    } else if (options.kind == ControlKind::Picker) {
+      if (!cache.probe_picker) {
+        cache.probe_picker = C::ComboBox();
+        cache.probe_picker.MinWidth(0.0);
+        cache.probe_picker.Visibility(X::Visibility::Collapsed);
+        cache.probe_canvas.Children().Append(cache.probe_picker);
+      }
+      cache.probe_picker.MinWidth(0.0);
+      cache.probe_picker.Items().Clear();
+      for (const auto& item : items) {
+        cache.probe_picker.Items().Append(winrt::box_value(ToHString(item)));
+      }
+      cache.probe_picker.SelectedIndex(options.selected_index);
+      control = cache.probe_picker;
+    }
+
+    if (!control) {
+      return;
+    }
+
+    // Apply requested font properties (or restore Fluent defaults).
+    const bool custom_family = !IsWindowsSystemUIFont(options.font_family);
+    if (custom_family) {
+      control.FontFamily(M::FontFamily(ResolveCustomWinUI3FontName(options.font_family)));
+    } else {
+      control.ClearValue(C::Control::FontFamilyProperty());
+    }
+    if (options.font_size > 0.0) {
+      control.FontSize(options.font_size);
+    } else {
+      control.ClearValue(C::Control::FontSizeProperty());
+    }
+    if (options.font_weight > 0) {
+      control.FontWeight(
+          winrt::Windows::UI::Text::FontWeight{static_cast<uint16_t>(options.font_weight)});
+    } else {
+      control.ClearValue(C::Control::FontWeightProperty());
+    }
+    control.FontStyle(options.italic ? winrt::Windows::UI::Text::FontStyle::Italic
+                                     : winrt::Windows::UI::Text::FontStyle::Normal);
+
+    control.ClearValue(X::FrameworkElement::WidthProperty());
+    control.ClearValue(X::FrameworkElement::HeightProperty());
+    control.Visibility(X::Visibility::Visible);
+    C::Canvas::SetLeft(control, 0.0);
+    C::Canvas::SetTop(control, 0.0);
+
+    control.ApplyTemplate();
+    control.InvalidateMeasure();
+    const float inf = std::numeric_limits<float>::infinity();
+    control.Measure(winrt::Windows::Foundation::Size{inf, inf});
+    cache.probe_canvas.UpdateLayout();
+    control.Measure(winrt::Windows::Foundation::Size{inf, inf});
+    const auto desired = control.DesiredSize();
+    Size nat{static_cast<double>(desired.Width), static_cast<double>(desired.Height)};
+
+    // Align natural_size with XamlView::GetIntrinsicSize() for newly created
+    // WinUI 3 controls in the same window environment.
+    if (options.kind == ControlKind::Button) {
+      double text_w = 0.0;
+      double text_h = 0.0;
+      if (!options.text.empty()) {
+        TextMeasureOptions text_opts{};
+        text_opts.font_family = options.font_family;
+        text_opts.font_size = control.FontSize() > 0.0 ? control.FontSize() : 14.0;
+        text_opts.font_weight = static_cast<int>(control.FontWeight().Weight);
+        text_opts.italic = options.italic;
+        text_opts.line_limit = 1;
+        const Size m = View::MeasureText(options.text, text_opts);
+        text_w = m.width;
+        text_h = m.height;
+      }
+      const double min_w = text_w > 0.0 ? (std::max)(44.0, std::ceil(text_w) + 24.0) : 80.0;
+      const double min_h = text_h > 0.0 ? (std::max)(30.0, std::ceil(text_h) + 12.0) : 32.0;
+      nat.width = (std::max)(nat.width, min_w);
+      nat.height = (std::max)(nat.height, min_h);
+    } else if (options.kind == ControlKind::Checkbox) {
+      if (nat.width <= 0.0) nat.width = 20.0;
+      if (nat.height <= 0.0) nat.height = 24.0;
+    } else if (options.kind == ControlKind::Picker) {
+      double max_item_width = 0.0;
+      TextMeasureOptions text_opts{};
+      text_opts.font_family = options.font_family;
+      text_opts.font_size = control.FontSize() > 0.0 ? control.FontSize() : 14.0;
+      text_opts.font_weight = options.font_weight > 0 ? options.font_weight : 400;
+      text_opts.italic = options.italic;
+      text_opts.line_limit = 1;
+      for (const auto& item : items) {
+        if (!item.empty()) {
+          const Size m = View::MeasureText(item, text_opts);
+          max_item_width = (std::max)(max_item_width, m.width);
+        }
+      }
+      const double content_floor =
+          max_item_width > 0.0 ? (std::ceil(max_item_width) + 54.0) : 100.0;
+      nat.width = (std::max)(nat.width, content_floor);
+      if (nat.height <= 0.0) nat.height = 32.0;
+    }
+
+    if (nat.width <= 0.0 && nat.height <= 0.0) {
+      control.Visibility(X::Visibility::Collapsed);
+      return;
+    }
+
+    out_result->valid = true;
+    out_result->natural_size = nat;
+
+    // Report native minimum_size only when the WinUI 3 template defines positive
+    // MinWidth and MinHeight constraints.
+    const double tmpl_min_w = control.MinWidth();
+    const double tmpl_min_h = control.MinHeight();
+    if (std::isfinite(tmpl_min_w) && std::isfinite(tmpl_min_h) && tmpl_min_w > 0.0 &&
+        tmpl_min_h > 0.0) {
+      out_result->has_minimum_size = true;
+      out_result->minimum_size =
+          Size{(std::min)(nat.width, tmpl_min_w), (std::min)(nat.height, tmpl_min_h)};
+    }
+
+    // Arrange the probe control at natural_size to inspect real visual-tree
+    // ContentPresenter bounds and TextBlock::BaselineOffset().
+    control.Width(nat.width);
+    control.Height(nat.height);
+    cache.probe_canvas.UpdateLayout();
+
+    auto cp = FindDescendantContentPresenter(control);
+    if (cp && cp.ActualWidth() > 0.0 && cp.ActualHeight() > 0.0) {
+      try {
+        auto origin = cp.TransformToVisual(control).TransformPoint(
+            winrt::Windows::Foundation::Point{0.0f, 0.0f});
+        const double left = static_cast<double>(origin.X);
+        const double top = static_cast<double>(origin.Y);
+        const double right = nat.width - (left + cp.ActualWidth());
+        const double bottom = nat.height - (top + cp.ActualHeight());
+        auto clamp_tiny = [](double v) { return (v < 0.0 && v > -1e-2) ? 0.0 : v; };
+        const double ct = clamp_tiny(top);
+        const double cr = clamp_tiny(right);
+        const double cb = clamp_tiny(bottom);
+        const double cl = clamp_tiny(left);
+        if (ct >= 0.0 && cr >= 0.0 && cb >= 0.0 && cl >= 0.0 && cl + cr <= nat.width + 1e-2 &&
+            ct + cb <= nat.height + 1e-2) {
+          out_result->has_content_insets = true;
+          out_result->content_insets = EdgeInsets{ct, cr, cb, cl};
+        }
+      } catch (...) {
+      }
+    }
+    if (!out_result->has_content_insets) {
+      const auto pad = control.Padding();
+      const auto border = control.BorderThickness();
+      const double ct = (std::max)(0.0, pad.Top + border.Top);
+      const double cr = (std::max)(0.0, pad.Right + border.Right);
+      const double cb = (std::max)(0.0, pad.Bottom + border.Bottom);
+      const double cl = (std::max)(0.0, pad.Left + border.Left);
+      if (std::isfinite(ct) && std::isfinite(cr) && std::isfinite(cb) && std::isfinite(cl) &&
+          cl + cr <= nat.width + 1e-2 && ct + cb <= nat.height + 1e-2) {
+        out_result->has_content_insets = true;
+        out_result->content_insets = EdgeInsets{ct, cr, cb, cl};
+      }
+    }
+
+    C::TextBlock tb = cp ? FindDescendantTextBlock(cp, /*require_non_empty=*/true) : nullptr;
+    if (!tb && cp) {
+      tb = FindDescendantTextBlock(cp, /*require_non_empty=*/false);
+    }
+    if (!tb) {
+      tb = FindDescendantTextBlock(control, /*require_non_empty=*/true);
+    }
+    if (!tb) {
+      tb = FindDescendantTextBlock(control, /*require_non_empty=*/false);
+    }
+    if (tb) {
+      try {
+        const double bo = tb.BaselineOffset();
+        if (std::isfinite(bo) && bo > 0.0) {
+          auto origin = tb.TransformToVisual(control).TransformPoint(
+              winrt::Windows::Foundation::Point{0.0f, 0.0f});
+          const double baseline = static_cast<double>(origin.Y) + bo;
+          if (std::isfinite(baseline) && baseline > 0.0 && baseline <= nat.height + 0.5) {
+            out_result->has_baseline = true;
+            out_result->baseline_from_top = (std::min)(baseline, nat.height);
+          }
+        }
+      } catch (...) {
+      }
+    }
+
+    control.ClearValue(X::FrameworkElement::WidthProperty());
+    control.ClearValue(X::FrameworkElement::HeightProperty());
+    control.Visibility(X::Visibility::Collapsed);
+    ok = true;
+  });
+  return ok;
+}
+
+void XamlView::ReleaseControlMeasureResources() {
+  if (g_winui3_control_measure_cache) {
+    g_winui3_control_measure_cache->Clear();
+  }
 }
 
 void XamlView::SyncWindowBackground(void* window, Color color) {
