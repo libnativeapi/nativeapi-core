@@ -22,6 +22,14 @@ FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions&) {
   return FontMetrics{};
 }
 
+ControlMeasureResult View::Impl::MeasureNativeControl(const ControlMeasureOptions&,
+                                                      const std::vector<std::string>&,
+                                                      const std::shared_ptr<Window>&) {
+  return ControlMeasureResult{};
+}
+
+void View::Impl::ReleaseNativeControlMeasureResources() {}
+
 struct View::Impl::Platform {};
 
 View::Impl::Impl(View* owner, void* native, bool owned)
