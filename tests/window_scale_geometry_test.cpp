@@ -86,8 +86,8 @@ void PumpEvents(int iterations = 15) {
 }
 
 struct MeasuredViewRect {
-  Rectangle requested{};
-  Rectangle bounds_in_root{};
+  nativeapi::Rectangle requested{};
+  nativeapi::Rectangle bounds_in_root{};
   PixelRect actual_pixels{};
   bool has_native_pixels = false;
 };
@@ -200,35 +200,35 @@ int main(int argc, char** argv) {
   tile_a->SetBackgroundColor(Color{220, 60, 60, 255});
   tile_b->SetBackgroundColor(Color{60, 180, 75, 255});
   tile_c->SetBackgroundColor(Color{60, 120, 220, 255});
-  tile_a->SetFrame(Rectangle{10.5, 12.5, 50.5, 30.0});
-  tile_b->SetFrame(Rectangle{61.0, 12.5, 49.5, 30.0});
-  tile_c->SetFrame(Rectangle{110.5, 12.5, 50.0, 30.0});
+  tile_a->SetFrame(nativeapi::Rectangle{10.5, 12.5, 50.5, 30.0});
+  tile_b->SetFrame(nativeapi::Rectangle{61.0, 12.5, 49.5, 30.0});
+  tile_c->SetFrame(nativeapi::Rectangle{110.5, 12.5, 50.0, 30.0});
   root->AddSubview(tile_a);
   root->AddSubview(tile_b);
   root->AddSubview(tile_c);
 
   // 2. Nested container with inner adjacent children, text label, and gradient canvas.
   auto nested_box = std::make_shared<View>();
-  nested_box->SetFrame(Rectangle{16.5, 60.5, 360.0, 180.0});
+  nested_box->SetFrame(nativeapi::Rectangle{16.5, 60.5, 360.0, 180.0});
   nested_box->SetBorder(Color{100, 100, 100, 255}, 1.0);
   root->AddSubview(nested_box);
 
   auto nested_left = std::make_shared<View>();
   auto nested_right = std::make_shared<View>();
-  nested_left->SetFrame(Rectangle{8.5, 8.5, 80.5, 32.0});
-  nested_right->SetFrame(Rectangle{89.0, 8.5, 80.5, 32.0});
+  nested_left->SetFrame(nativeapi::Rectangle{8.5, 8.5, 80.5, 32.0});
+  nested_right->SetFrame(nativeapi::Rectangle{89.0, 8.5, 80.5, 32.0});
   nested_box->AddSubview(nested_left);
   nested_box->AddSubview(nested_right);
 
   auto label = std::make_shared<Label>("Scale & Pixel Boundary 125/150/175");
   label->SetFontSize(14.0);
   const Size initial_label_size = label->GetIntrinsicSize();
-  label->SetFrame(Rectangle{8.5, 52.0, (std::max)(180.0, initial_label_size.width),
+  label->SetFrame(nativeapi::Rectangle{8.5, 52.0, (std::max)(180.0, initial_label_size.width),
                             (std::max)(24.0, initial_label_size.height)});
   nested_box->AddSubview(label);
 
   auto canvas = std::make_shared<CanvasView>();
-  canvas->SetFrame(Rectangle{8.5, 92.0, 120.0, 60.0});
+  canvas->SetFrame(nativeapi::Rectangle{8.5, 92.0, 120.0, 60.0});
   canvas->SetAngularGradient(
       Point{60.0, 30.0}, 0.0, 360.0,
       std::vector<GradientStop>{{Color{255, 0, 0, 255}, 0.0}, {Color{0, 0, 255, 255}, 1.0}});
@@ -322,8 +322,8 @@ int main(int argc, char** argv) {
   verify_geometry_at_scale("initial", scale0);
 
   if (cross_display_available) {
-    const Rectangle orig_bounds = window->GetBounds();
-    const Rectangle target_work = distinct_scale_display->GetWorkArea();
+    const nativeapi::Rectangle orig_bounds = window->GetBounds();
+    const nativeapi::Rectangle target_work = distinct_scale_display->GetWorkArea();
     const Point target_pos{target_work.x + 40.0, target_work.y + 40.0};
     const size_t events_before = observed_scale_events.size();
 

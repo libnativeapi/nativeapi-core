@@ -104,13 +104,13 @@ void TestAdjacentRectsZeroGapZeroOverlap() {
         std::vector<PixelRect> h_tiles;
         std::vector<PixelRect> v_tiles;
         for (double w : widths) {
-          h_tiles.push_back(SnapRectToPixels(Rectangle{cursor, origin, w, 24.5}, s));
-          v_tiles.push_back(SnapRectToPixels(Rectangle{origin, cursor, 40.5, w}, s));
+          h_tiles.push_back(SnapRectToPixels(nativeapi::Rectangle{cursor, origin, w, 24.5}, s));
+          v_tiles.push_back(SnapRectToPixels(nativeapi::Rectangle{origin, cursor, 40.5, w}, s));
           cursor += w;
           total_logical += w;
         }
-        const PixelRect h_outer = SnapRectToPixels(Rectangle{origin, origin, total_logical, 24.5}, s);
-        const PixelRect v_outer = SnapRectToPixels(Rectangle{origin, origin, 40.5, total_logical}, s);
+        const PixelRect h_outer = SnapRectToPixels(nativeapi::Rectangle{origin, origin, total_logical, 24.5}, s);
+        const PixelRect v_outer = SnapRectToPixels(nativeapi::Rectangle{origin, origin, 40.5, total_logical}, s);
 
         Check(h_tiles.front().left == h_outer.left && h_tiles.back().right == h_outer.right,
               "horizontal outer span matches at scale=" + std::to_string(s));
@@ -133,10 +133,10 @@ void TestAdjacentRectsZeroGapZeroOverlap() {
 void TestNestedRoundTripAndMultiScaleZeroDrift() {
   // Simulate a nested control hierarchy retaining unquantized logical frames
   // while the owning window transitions across 100% -> 125% -> 150% -> 175% -> 200% -> 100%.
-  const Rectangle requested_parent{12.5, 18.25, 240.5, 120.5};
-  const Rectangle requested_child_a{0.0, 0.0, 80.5, 40.5};
-  const Rectangle requested_child_b{80.5, 0.0, 80.0, 40.5};
-  const Rectangle requested_child_c{160.5, 0.0, 80.0, 40.5};
+  const nativeapi::Rectangle requested_parent{12.5, 18.25, 240.5, 120.5};
+  const nativeapi::Rectangle requested_child_a{0.0, 0.0, 80.5, 40.5};
+  const nativeapi::Rectangle requested_child_b{80.5, 0.0, 80.0, 40.5};
+  const nativeapi::Rectangle requested_child_c{160.5, 0.0, 80.0, 40.5};
 
   const double transition_sequence[] = {1.0, 1.25, 1.5, 1.75, 2.0, 1.5, 1.25, 1.0};
   const PixelRect baseline_parent = SnapRectToPixels(requested_parent, 1.0);
@@ -157,11 +157,11 @@ void TestNestedRoundTripAndMultiScaleZeroDrift() {
 
     Check(last_a.right == last_b.left && last_b.right == last_c.left,
           "nested sibling adjacency preserved at scale=" + std::to_string(s));
-    Check(last_c.right - last_a.left == SnapRectToPixels(Rectangle{0.0, 0.0, 240.5, 40.5}, s).Width(),
+    Check(last_c.right - last_a.left == SnapRectToPixels(nativeapi::Rectangle{0.0, 0.0, 240.5, 40.5}, s).Width(),
           "nested sibling span matches container width at scale=" + std::to_string(s));
 
     // Round-trip logical -> physical -> logical stays within <= 0.5 physical pixel per edge.
-    const Rectangle roundtrip = PixelsToLogicalRect(last_parent, s);
+    const nativeapi::Rectangle roundtrip = PixelsToLogicalRect(last_parent, s);
     const double edge_tol = 0.5 / s + 1e-6;
     Check(std::fabs(roundtrip.x - requested_parent.x) <= edge_tol &&
               std::fabs(roundtrip.y - requested_parent.y) <= edge_tol &&
