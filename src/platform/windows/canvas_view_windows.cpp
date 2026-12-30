@@ -407,7 +407,9 @@ LRESULT CALLBACK CanvasWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
         host->render_bitmap_fn(host->owner, back_buffer, w, h, ScaleFor(hwnd), true);
         Gdiplus::Graphics target_g(hdc);
         target_g.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
-        target_g.DrawImage(&back_buffer, 0, 0);
+        target_g.SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);
+        target_g.DrawImage(&back_buffer, Gdiplus::Rect(0, 0, w, h), 0, 0, w, h,
+                           Gdiplus::UnitPixel);
         return 0;
       }
       break;
@@ -427,7 +429,9 @@ LRESULT CALLBACK CanvasWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
           Gdiplus::Bitmap back_buffer(w, h, PixelFormat32bppPARGB);
           host->render_bitmap_fn(host->owner, back_buffer, w, h, ScaleFor(hwnd), false);
           Gdiplus::Graphics screen_g(hdc);
-          screen_g.DrawImage(&back_buffer, 0, 0);
+          screen_g.SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);
+          screen_g.DrawImage(&back_buffer, Gdiplus::Rect(0, 0, w, h), 0, 0, w, h,
+                             Gdiplus::UnitPixel);
         }
       }
       EndPaint(hwnd, &ps);
@@ -801,6 +805,7 @@ void CanvasView::AttachNativeCanvas() {
     Gdiplus::Bitmap back_buffer(width_px, height_px, PixelFormat32bppPARGB);
     h->render_bitmap_fn(self, back_buffer, width_px, height_px, scale, /*transparent_bg=*/true);
     Gdiplus::Graphics screen_g(hdc);
+    screen_g.SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);
     auto& view_impl = ViewInternal::Of(*self);
     const double op = (std::clamp)(view_impl.opacity, 0.0, 1.0);
     if (op < 1.0) {
@@ -816,7 +821,8 @@ void CanvasView::AttachNativeCanvas() {
       screen_g.DrawImage(&back_buffer, Gdiplus::Rect(0, 0, width_px, height_px), 0, 0, width_px,
                          height_px, Gdiplus::UnitPixel, &attrs);
     } else {
-      screen_g.DrawImage(&back_buffer, 0, 0);
+      screen_g.DrawImage(&back_buffer, Gdiplus::Rect(0, 0, width_px, height_px), 0, 0, width_px,
+                         height_px, Gdiplus::UnitPixel);
     }
   };
   host->refresh_layered_fn = [](CanvasView* self, HWND hwnd) {
