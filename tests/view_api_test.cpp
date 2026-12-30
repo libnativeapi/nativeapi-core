@@ -441,6 +441,21 @@ static int CheckViews(int argc, char** argv) {
   label->SetLineLimit(2);
   label->SetLineSpacing(4.0);
   check(label->GetLineHeight() == 16.5, "Label keeps height separate from spacing");
+  check(label->GetTruncationMode() == nativeapi::TextTruncationMode::Tail,
+        "Label truncation mode defaults to Tail");
+  label->SetTruncationMode(nativeapi::TextTruncationMode::Head);
+  check(label->GetTruncationMode() == nativeapi::TextTruncationMode::Head,
+        "Label truncation mode Head");
+  label->SetTruncationMode(nativeapi::TextTruncationMode::Middle);
+  check(label->GetTruncationMode() == nativeapi::TextTruncationMode::Middle,
+        "Label truncation mode Middle");
+  label->SetTruncationMode(nativeapi::TextTruncationMode::Clip);
+  check(label->GetTruncationMode() == nativeapi::TextTruncationMode::Clip,
+        "Label truncation mode Clip");
+  label->SetTruncationMode(static_cast<nativeapi::TextTruncationMode>(99));
+  check(label->GetTruncationMode() == nativeapi::TextTruncationMode::Clip,
+        "Label ignores unknown truncation mode");
+  label->SetTruncationMode(nativeapi::TextTruncationMode::Tail);
   label->SetLineHeight(0.0);
   check(label->GetLineHeight() == 0.0, "Label restores automatic height");
   label->SetTracking(1.5);

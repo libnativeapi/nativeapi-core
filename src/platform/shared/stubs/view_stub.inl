@@ -14,8 +14,9 @@ bool View::Impl::RequestNativeUpdate() {
   return false;
 }
 
-Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
-  return MeasureTextFallback(text, options);
+TextLayoutMetrics View::Impl::MeasureNativeTextLayout(const std::string& text,
+                                                      const TextMeasureOptions& options) {
+  return MeasureTextLayoutFallback(text, options);
 }
 
 FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions&) {

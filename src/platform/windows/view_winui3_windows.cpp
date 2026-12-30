@@ -401,6 +401,7 @@ struct MeasureTextBlockCache {
   bool has_line_height = false;
   int last_line_limit = -1;
   bool last_wrap = false;
+  TextTruncationMode last_truncation_mode = TextTruncationMode::Tail;
 
   MeasureTextBlockCache() { g_measure_text_cache = this; }
   ~MeasureTextBlockCache() {
@@ -426,6 +427,7 @@ struct MeasureTextBlockCache {
     has_line_height = false;
     last_line_limit = -1;
     last_wrap = false;
+    last_truncation_mode = TextTruncationMode::Tail;
   }
 };
 
@@ -840,6 +842,7 @@ struct XamlView::State {
   double line_spacing = 0.0;
   double tracking = 0.0;
   int line_limit = 0;
+  TextTruncationMode truncation_mode = TextTruncationMode::Tail;
   /// Set around a programmatic text change, so it is not reported as input.
   int suppress_change = 0;
 
@@ -1601,19 +1604,20 @@ bool XamlView::HasStartupFailed() {
   return g_runtime_state < 0;
 }
 
-bool XamlView::MeasureText(const std::string& text,
-                           const TextMeasureOptions& options,
-                           Size* out_size) {
-  if (!out_size) return false;
-  if (text.empty()) {
-    *out_size = Size{0.0, 0.0};
-    return true;
-  }
+bool XamlView::MeasureTextLayout(const std::string& text,
+                                 const TextMeasureOptions& options,
+                                 TextLayoutMetrics* out_metrics) {
+  if (!out_metrics) return false;
   if (View::GetDefaultBackend() != ViewBackend::WinUI3 || g_runtime_state != 1) {
     return false;
   }
+  if (text.empty()) {
+    *out_metrics = TextLayoutMetrics{};
+    out_metrics->source = TextMeasureSource::Native;
+    return true;
+  }
   bool ok = false;
-  Guard("MeasureText", [&] {
+  Guard("MeasureTextLayout", [&] {
     if (!D::DispatcherQueue::GetForCurrentThread()) {
       return;
     }
@@ -1668,9 +1672,13 @@ bool XamlView::MeasureText(const std::string& text,
       cache.last_char_spacing = char_spacing;
     }
 
-    const bool want_line_height = options.line_spacing != 0.0;
+    const double natural_line_h = base_size * 1.25;
+    const bool want_line_height = options.line_height > 0.0 || options.line_spacing != 0.0;
     const double line_height =
-        want_line_height ? (std::max)(1.0, base_size * 1.25 + options.line_spacing) : 0.0;
+        want_line_height
+            ? (std::max)(1.0, (options.line_height > 0.0 ? options.line_height : natural_line_h) +
+                                  options.line_spacing)
+            : 0.0;
     if (want_line_height != cache.has_line_height ||
         (want_line_height && line_height != cache.last_line_height)) {
       ApplyLineHeight(tb, line_height);
@@ -1679,9 +1687,15 @@ bool XamlView::MeasureText(const std::string& text,
     }
 
     const int limit = options.line_limit > 0 ? options.line_limit : 0;
-    if (limit != cache.last_line_limit) {
+    if (limit != cache.last_line_limit || options.truncation_mode != cache.last_truncation_mode) {
       tb.MaxLines(limit);
+      tb.TextTrimming(limit > 0
+                          ? (options.truncation_mode == TextTruncationMode::Clip
+                                 ? X::TextTrimming::Clip
+                                 : X::TextTrimming::CharacterEllipsis)
+                          : X::TextTrimming::None);
       cache.last_line_limit = limit;
+      cache.last_truncation_mode = options.truncation_mode;
     }
 
     const bool wrap = options.max_width > 0.0 && limit != 1;
@@ -1699,6 +1713,32 @@ bool XamlView::MeasureText(const std::string& text,
     if (desired.Width <= 0.0f && desired.Height <= 0.0f) {
       return;
     }
+    double first_baseline = (std::max)(0.0, tb.BaselineOffset());
+    if (first_baseline <= 0.0) {
+      FontMetricsOptions fm_opts{};
+      fm_opts.font_family = options.font_family;
+      fm_opts.font_size = base_size;
+      fm_opts.font_weight = weight;
+      fm_opts.italic = options.italic;
+      const FontMetrics fm = View::MeasureFontMetrics(fm_opts);
+      first_baseline = (fm.valid && fm.ascent > 0.0) ? fm.ascent : (base_size * 0.8);
+    }
+
+    bool truncated = false;
+    if (limit > 0) {
+      if (limit == 1 && options.max_width > 0.0) {
+        truncated = static_cast<double>(desired.Width) > options.max_width + 0.5 ||
+                    text.find('\n') != std::string::npos;
+      } else {
+        tb.MaxLines(0);
+        tb.Measure(winrt::Windows::Foundation::Size{avail_w, inf});
+        const auto unlimited = tb.DesiredSize();
+        truncated = unlimited.Height > desired.Height + 0.5f;
+        tb.MaxLines(limit);
+        tb.Measure(winrt::Windows::Foundation::Size{avail_w, inf});
+      }
+    }
+
     // Reserve >= 0.5 DIP of horizontal cushion so fractional-DPI layout
     // rounding (e.g. 125%/150% UseLayoutRounding) never wraps a single-line
     // TextBlock whose detached 1x measure landed on an exact integer DIP.
@@ -1707,10 +1747,39 @@ bool XamlView::MeasureText(const std::string& text,
       final_w = options.max_width;
     }
     const double final_h = std::ceil(static_cast<double>(desired.Height));
-    *out_size = Size{(std::max)(0.0, final_w), (std::max)(0.0, final_h)};
+    const double step_h = want_line_height ? line_height : natural_line_h;
+    int line_count = 1;
+    if (step_h > 0.0 && desired.Height > step_h * 1.35) {
+      line_count = (std::max)(1, static_cast<int>(std::lround(desired.Height / step_h)));
+      if (limit > 0) {
+        line_count = (std::min)(line_count, limit);
+      }
+    }
+    const double last_baseline =
+        line_count > 1 ? first_baseline + static_cast<double>(line_count - 1) * step_h
+                       : first_baseline;
+
+    out_metrics->source = TextMeasureSource::Native;
+    out_metrics->size = Size{(std::max)(0.0, final_w), (std::max)(0.0, final_h)};
+    out_metrics->line_count = line_count;
+    out_metrics->first_baseline = first_baseline;
+    out_metrics->last_baseline = (std::max)(first_baseline, last_baseline);
+    out_metrics->truncated = truncated;
     ok = true;
   });
   return ok;
+}
+
+bool XamlView::MeasureText(const std::string& text,
+                           const TextMeasureOptions& options,
+                           Size* out_size) {
+  if (!out_size) return false;
+  TextLayoutMetrics metrics{};
+  if (!MeasureTextLayout(text, options, &metrics)) {
+    return false;
+  }
+  *out_size = metrics.size;
+  return true;
 }
 
 void XamlView::SyncWindowBackground(void* window, Color color) {
@@ -3248,8 +3317,31 @@ void XamlView::SetLineLimit(int limit) {
       s.label_text.MaxLines(s.line_limit);
       s.label_text.TextWrapping(s.line_limit == 1 ? X::TextWrapping::NoWrap
                                                   : X::TextWrapping::Wrap);
-      s.label_text.TextTrimming(s.line_limit > 0 ? X::TextTrimming::CharacterEllipsis
-                                                 : X::TextTrimming::None);
+      s.label_text.TextTrimming(s.line_limit > 0
+                                    ? (s.truncation_mode == TextTruncationMode::Clip
+                                           ? X::TextTrimming::Clip
+                                           : X::TextTrimming::CharacterEllipsis)
+                                    : (s.truncation_mode == TextTruncationMode::Clip
+                                           ? X::TextTrimming::Clip
+                                           : X::TextTrimming::None));
+      s.MarkVisualDirty(/*affects_measure=*/true);
+    }
+  });
+}
+
+void XamlView::SetTruncationMode(TextTruncationMode mode) {
+  auto& s = *state_;
+  if (s.truncation_mode == mode) return;
+  s.truncation_mode = mode;
+  Guard("SetTruncationMode", [&] {
+    if (s.label_text) {
+      s.label_text.TextTrimming(s.line_limit > 0
+                                    ? (s.truncation_mode == TextTruncationMode::Clip
+                                           ? X::TextTrimming::Clip
+                                           : X::TextTrimming::CharacterEllipsis)
+                                    : (s.truncation_mode == TextTruncationMode::Clip
+                                           ? X::TextTrimming::Clip
+                                           : X::TextTrimming::None));
       s.MarkVisualDirty(/*affects_measure=*/true);
     }
   });

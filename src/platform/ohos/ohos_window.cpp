@@ -133,8 +133,10 @@ void RefreshWindowScale(const std::shared_ptr<WindowState>& state) {
   const double scale = WindowScale(state);
   const double prior = state->observed_scale;
   state->observed_scale = scale;
-  if (prior > 0 && std::abs(prior - scale) > 1e-6)
+  if (prior > 0 && std::abs(prior - scale) > 1e-6) {
+    NotifyViewMetricsContextChanged();
     Emit(WindowScaleFactorChangedEvent(state->id, scale));
+  }
 }
 void GeometryChanged(const std::shared_ptr<WindowState>& state) {
   if (!state->alive)
@@ -895,6 +897,7 @@ void ForgetWindow(const std::shared_ptr<WindowState>& state, bool notify) {
   }
   if (auto cancel = std::move(state->cancel_modes)) cancel();
   DetachViewContent(state);
+  NotifyViewMetricsContextChanged();
   state->content_view.reset();
   state->close->Invalidate();
   // Close observations reach retained wrappers before removing the lookup entry.
@@ -996,6 +999,7 @@ std::shared_ptr<Window> AttachWindow(napi_env env,
     Watch(state, "keyboardHeightChange");
   }
   detail::WindowPropertyDispatch::Refresh(*window);
+  NotifyViewMetricsContextChanged();
   Emit(WindowCreatedEvent(state->id));
   return window;
 }

@@ -245,8 +245,27 @@ void ApplyLabelTypography(ViewInternal::Impl& impl) {
   NSTextField* field = (NSTextField*)view;
   if (field.isEditable) return;
   field.maximumNumberOfLines = impl.line_limit > 0 ? static_cast<NSInteger>(impl.line_limit) : 0;
-  field.lineBreakMode =
-      impl.line_limit == 1 ? NSLineBreakByTruncatingTail : NSLineBreakByWordWrapping;
+  if (impl.line_limit > 0) {
+    switch (impl.truncation_mode) {
+      case TextTruncationMode::Head:
+        field.lineBreakMode = NSLineBreakByTruncatingHead;
+        break;
+      case TextTruncationMode::Middle:
+        field.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        break;
+      case TextTruncationMode::Clip:
+        field.lineBreakMode = NSLineBreakByClipping;
+        break;
+      case TextTruncationMode::Tail:
+      default:
+        field.lineBreakMode = NSLineBreakByTruncatingTail;
+        break;
+    }
+  } else {
+    field.lineBreakMode = impl.truncation_mode == TextTruncationMode::Clip
+                              ? NSLineBreakByClipping
+                              : NSLineBreakByWordWrapping;
+  }
   if (impl.text_runs.empty() && impl.line_height <= 0.0 && impl.line_spacing == 0.0 &&
       impl.tracking == 0.0) {
     return;

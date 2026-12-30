@@ -71,12 +71,15 @@ struct TextMeasureCacheKey {
   int line_limit = 0;
   uint64_t line_spacing_bits = 0;
   uint64_t tracking_bits = 0;
+  uint64_t line_height_bits = 0;
+  int truncation_mode = 0;
 
   bool operator==(const TextMeasureCacheKey& o) const {
     return epoch == o.epoch && backend == o.backend && font_size_bits == o.font_size_bits &&
            font_weight == o.font_weight && italic == o.italic &&
            max_width_bits == o.max_width_bits && line_limit == o.line_limit &&
            line_spacing_bits == o.line_spacing_bits && tracking_bits == o.tracking_bits &&
+           line_height_bits == o.line_height_bits && truncation_mode == o.truncation_mode &&
            font_family == o.font_family && text == o.text;
   }
 };
@@ -94,6 +97,8 @@ struct TextMeasureCacheKeyHash {
     HashCombine(h, static_cast<size_t>(k.line_limit));
     HashCombine(h, std::hash<uint64_t>{}(k.line_spacing_bits));
     HashCombine(h, std::hash<uint64_t>{}(k.tracking_bits));
+    HashCombine(h, std::hash<uint64_t>{}(k.line_height_bits));
+    HashCombine(h, static_cast<size_t>(k.truncation_mode));
     return h;
   }
 };
@@ -166,9 +171,10 @@ class BoundedLruCache {
   std::unordered_map<Key, typename std::list<std::pair<Key, Value>>::iterator, Hash> index_;
 };
 
-BoundedLruCache<TextMeasureCacheKey, Size, TextMeasureCacheKeyHash, 1024>& TextMeasureCache() {
+BoundedLruCache<TextMeasureCacheKey, TextLayoutMetrics, TextMeasureCacheKeyHash, 1024>&
+TextMeasureCache() {
   static auto* cache =
-      new BoundedLruCache<TextMeasureCacheKey, Size, TextMeasureCacheKeyHash, 1024>();
+      new BoundedLruCache<TextMeasureCacheKey, TextLayoutMetrics, TextMeasureCacheKeyHash, 1024>();
   return *cache;
 }
 
@@ -559,6 +565,18 @@ void View::SetFrames(const std::vector<ViewFrameUpdate>& updates) {
 
 namespace {
 
+bool IsValidTruncationMode(TextTruncationMode mode) {
+  switch (mode) {
+    case TextTruncationMode::Tail:
+    case TextTruncationMode::Head:
+    case TextTruncationMode::Middle:
+    case TextTruncationMode::Clip:
+      return true;
+    default:
+      return false;
+  }
+}
+
 void NormalizeFontSizeAndWeight(double& font_size, int& font_weight) {
   if (!std::isfinite(font_size) || font_size < 0.0) font_size = 0.0;
   font_weight = font_weight <= 0 ? 400 : std::clamp(font_weight, 100, 900);
@@ -570,12 +588,27 @@ Size View::MeasureText(const std::string& text, const TextMeasureOptions& option
   if (text.empty()) {
     return Size{0.0, 0.0};
   }
+  return MeasureTextLayout(text, options).size;
+}
+
+TextLayoutMetrics View::MeasureTextLayout(const std::string& text,
+                                          const TextMeasureOptions& options) {
+  if (text.find('\0') != std::string::npos || options.font_family.find('\0') != std::string::npos) {
+    return TextLayoutMetrics{};
+  }
   TextMeasureOptions normalized = options;
   NormalizeFontSizeAndWeight(normalized.font_size, normalized.font_weight);
   if (!std::isfinite(normalized.max_width) || normalized.max_width <= 0.0) normalized.max_width = 0.0;
   if (normalized.line_limit < 0) normalized.line_limit = 0;
   if (!std::isfinite(normalized.line_spacing)) normalized.line_spacing = 0.0;
   if (!std::isfinite(normalized.tracking)) normalized.tracking = 0.0;
+  if (!std::isfinite(normalized.line_height) || normalized.line_height <= 0.0) {
+    normalized.line_height = 0.0;
+  }
+  if (!IsValidTruncationMode(normalized.truncation_mode)) {
+    normalized.truncation_mode = TextTruncationMode::Tail;
+  }
+
   constexpr size_t kMaxCachedTextBytes = 4096;
   const bool cacheable = text.size() <= kMaxCachedTextBytes;
   TextMeasureCacheKey key;
@@ -592,14 +625,16 @@ Size View::MeasureText(const std::string& text, const TextMeasureOptions& option
         normalized.line_limit,
         CanonicalDoubleBits(normalized.line_spacing),
         CanonicalDoubleBits(normalized.tracking),
+        CanonicalDoubleBits(normalized.line_height),
+        static_cast<int>(normalized.truncation_mode),
     };
-    Size cached{0.0, 0.0};
+    TextLayoutMetrics cached{};
     if (TextMeasureCache().Get(key, &cached)) {
       return cached;
     }
   }
-  const Size measured = Impl::MeasureNativeText(text, normalized);
-  if (cacheable) {
+  const TextLayoutMetrics measured = Impl::MeasureNativeTextLayout(text, normalized);
+  if (cacheable && measured.source != TextMeasureSource::Invalid) {
     TextMeasureCache().Put(key, measured);
   }
   return measured;
@@ -699,12 +734,22 @@ double FallbackGlyphAdvance(uint32_t cp, double font_size, bool monospace, doubl
 
 }  // namespace
 
-Size View::Impl::MeasureTextFallback(const std::string& text, const TextMeasureOptions& options) {
+TextLayoutMetrics View::Impl::MeasureTextLayoutFallback(const std::string& text,
+                                                        const TextMeasureOptions& options) {
+  TextLayoutMetrics metrics{};
+  metrics.source = TextMeasureSource::Fallback;
   if (text.empty()) {
-    return Size{0.0, 0.0};
+    return metrics;
   }
   const double font_size = options.font_size > 0.0 ? options.font_size : 14.0;
-  const double line_height = font_size * 1.25;
+  const double natural_line_height = font_size * 1.25;
+  const double line_height =
+      options.line_height > 0.0 ? options.line_height : natural_line_height;
+  const double ascent = font_size * 0.80;
+  const double descent = font_size * 0.20;
+  const double half_leading = std::max(0.0, (line_height - (ascent + descent)) * 0.5);
+  const double first_baseline = ascent + half_leading;
+
   const bool monospace =
       options.font_family == "monospace" || options.font_family == "ui-monospace";
   const double weight_scale = options.font_weight >= 600 ? 1.04 : 1.0;
@@ -715,10 +760,14 @@ Size View::Impl::MeasureTextFallback(const std::string& text, const TextMeasureO
   double current_line_width = 0.0;
   size_t current_line_chars = 0;
   int line_count = 1;
+  bool truncated = false;
 
-  auto finish_line = [&]() -> bool {
+  auto finish_line = [&](bool has_more_content) -> bool {
     max_line_width = std::max(max_line_width, current_line_width);
     if (line_limit > 0 && line_count >= line_limit) {
+      if (has_more_content) {
+        truncated = true;
+      }
       return false;
     }
     ++line_count;
@@ -734,28 +783,47 @@ Size View::Impl::MeasureTextFallback(const std::string& text, const TextMeasureO
       continue;
     }
     if (cp == '\n') {
-      if (!finish_line()) {
+      if (!finish_line(i < text.size())) {
         break;
       }
       continue;
     }
     const double glyph_w = FallbackGlyphAdvance(cp, font_size, monospace, weight_scale);
-    const double step = current_line_chars > 0 ? (glyph_w + options.tracking) : glyph_w;
+    const double step =
+        current_line_chars > 0 ? std::max(0.0, glyph_w + options.tracking) : glyph_w;
     if (max_width > 0.0 && current_line_chars > 0 && current_line_width + step > max_width) {
-      if (!finish_line()) {
+      if (!finish_line(true)) {
         break;
       }
       current_line_width = glyph_w;
       current_line_chars = 1;
     } else {
-      current_line_width += step;
+      current_line_width = std::max(0.0, current_line_width + step);
       ++current_line_chars;
     }
   }
   max_line_width = std::max(max_line_width, current_line_width);
-  const double height = line_count * line_height +
-                        (line_count > 1 ? (line_count - 1) * options.line_spacing : 0.0);
-  return Size{std::max(0.0, max_line_width), std::max(0.0, height)};
+  if (max_width > 0.0 && max_line_width > max_width) {
+    if (line_limit > 0) {
+      truncated = true;
+    }
+    max_line_width = max_width;
+  }
+  const double step_y = std::max(0.0, line_height + options.line_spacing);
+  const double height = std::max(
+      0.0, line_count * line_height + (line_count > 1 ? (line_count - 1) * options.line_spacing : 0.0));
+  metrics.size = Size{std::max(0.0, max_line_width), height};
+  metrics.line_count = line_count;
+  metrics.first_baseline = std::max(0.0, first_baseline);
+  metrics.last_baseline =
+      line_count > 1 ? std::max(metrics.first_baseline, first_baseline + (line_count - 1) * step_y)
+                     : metrics.first_baseline;
+  metrics.truncated = truncated;
+  return metrics;
+}
+
+Size View::Impl::MeasureTextFallback(const std::string& text, const TextMeasureOptions& options) {
+  return MeasureTextLayoutFallback(text, options).size;
 }
 
 Rectangle View::Impl::AccumulateBoundsInRoot(const Impl& root) const {
@@ -1355,6 +1423,13 @@ void Label::SetLineLimit(int limit) {
   pimpl_->InvalidateIntrinsicSize();
 }
 int Label::GetLineLimit() const { return pimpl_->line_limit; }
+void Label::SetTruncationMode(TextTruncationMode mode) {
+  if (!IsValidTruncationMode(mode) || pimpl_->truncation_mode == mode) return;
+  pimpl_->truncation_mode = mode;
+  pimpl_->ApplyNativeLabelTypography(pimpl_->line_spacing);
+  pimpl_->InvalidateIntrinsicSize();
+}
+TextTruncationMode Label::GetTruncationMode() const { return pimpl_->truncation_mode; }
 void Label::SetLineHeight(double height) {
   if (!std::isfinite(height) || height < 0.0 || pimpl_->line_height == height) return;
   pimpl_->line_height = height;

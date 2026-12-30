@@ -23,7 +23,7 @@ if(WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
   add_test(NAME wasi_clipboard_test COMMAND wasi_clipboard_test)
 
   # These tests exercise shared arithmetic without desktop APIs or threads.
-  foreach(test window_shape view_layout screen_layout positioning_strategy ohos_window_mask window_shadow_blur menu_backend_support secure_storage in_app_review window_mobile biometric_auth contact_picker)
+  foreach(test window_shape view_layout screen_layout positioning_strategy ohos_window_mask ohos_text_metrics window_shadow_blur menu_backend_support secure_storage in_app_review window_mobile biometric_auth contact_picker)
     add_executable(${test}_test ${test}_test.cpp)
     target_link_libraries(${test}_test PRIVATE nativeapi)
     add_test(NAME ${test}_test COMMAND ${test}_test)
@@ -125,6 +125,12 @@ add_executable(ohos_window_mask_test ohos_window_mask_test.cpp)
 target_link_libraries(ohos_window_mask_test PRIVATE nativeapi)
 add_test(NAME ohos_window_mask_test COMMAND ohos_window_mask_test)
 
+# SDK-independent OpenHarmony vp/fp/px unit conversion, font metrics normalization,
+# host lifecycle state tracking, and 13pt/124pt fallback typography checks.
+add_executable(ohos_text_metrics_test ohos_text_metrics_test.cpp)
+target_link_libraries(ohos_text_metrics_test PRIVATE nativeapi)
+add_test(NAME ohos_text_metrics_test COMMAND ohos_text_metrics_test)
+
 add_executable(view_layout_test view_layout_test.cpp)
 target_link_libraries(view_layout_test PRIVATE nativeapi)
 add_test(NAME view_layout_test COMMAND view_layout_test)
@@ -192,6 +198,13 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NA
   target_link_libraries(view_cursor_test PRIVATE nativeapi)
   add_test(NAME view_cursor_test COMMAND view_cursor_test)
   set_tests_properties(view_cursor_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+  add_executable(font_metrics_test font_metrics_test.cpp)
+  target_link_libraries(font_metrics_test PRIVATE nativeapi)
+  add_test(NAME font_metrics_test COMMAND font_metrics_test)
+  set_tests_properties(font_metrics_test PROPERTIES TIMEOUT 20)
 endif()
 
 # Plain arithmetic behind the Windows screen coordinates; runs everywhere.

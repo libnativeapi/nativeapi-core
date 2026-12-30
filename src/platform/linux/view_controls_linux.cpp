@@ -438,7 +438,9 @@ std::string ClampMultiparagraphText(GtkWidget* widget,
             *out_cut = cut;
           }
           std::string out = text.substr(0, cut);
-          out += kEllipsis;
+          if (impl.truncation_mode != TextTruncationMode::Clip) {
+            out += kEllipsis;
+          }
           return out;
         }
         if (text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n') {
@@ -493,14 +495,18 @@ std::string ClampMultiparagraphText(GtkWidget* widget,
                      : text.size();
     cut = trim_trailing(cut);
     result = text.substr(0, cut);
-    result += kEllipsis;
+    if (impl.truncation_mode != TextTruncationMode::Clip) {
+      result += kEllipsis;
+    }
     pango_layout_set_text(layout, result.c_str(), static_cast<int>(result.size()));
     while (cut > 0 && pango_layout_get_line_count(layout) > line_limit) {
       const char* prev = g_utf8_find_prev_char(text.c_str(), text.c_str() + cut);
       cut = prev ? static_cast<size_t>(prev - text.c_str()) : 0;
       cut = trim_trailing(cut);
       result = text.substr(0, cut);
-      result += kEllipsis;
+      if (impl.truncation_mode != TextTruncationMode::Clip) {
+        result += kEllipsis;
+      }
       pango_layout_set_text(layout, result.c_str(), static_cast<int>(result.size()));
     }
     if (out_cut) {
@@ -565,8 +571,25 @@ void View::Impl::ApplyNativeLabelTypography(double prev_line_spacing) {
   }
   if (widget && GTK_IS_LABEL(widget)) {
     gtk_label_set_lines(GTK_LABEL(widget), line_limit > 0 ? line_limit : -1);
-    gtk_label_set_ellipsize(GTK_LABEL(widget),
-                            line_limit > 0 ? PANGO_ELLIPSIZE_END : PANGO_ELLIPSIZE_NONE);
+    PangoEllipsizeMode ellipsize = PANGO_ELLIPSIZE_NONE;
+    if (line_limit > 0) {
+      switch (truncation_mode) {
+        case TextTruncationMode::Head:
+          ellipsize = PANGO_ELLIPSIZE_START;
+          break;
+        case TextTruncationMode::Middle:
+          ellipsize = PANGO_ELLIPSIZE_MIDDLE;
+          break;
+        case TextTruncationMode::Clip:
+          ellipsize = PANGO_ELLIPSIZE_NONE;
+          break;
+        case TextTruncationMode::Tail:
+        default:
+          ellipsize = PANGO_ELLIPSIZE_END;
+          break;
+      }
+    }
+    gtk_label_set_ellipsize(GTK_LABEL(widget), ellipsize);
     gtk_label_set_yalign(GTK_LABEL(widget), line_limit > 1 ? 0.0f : 0.5f);
 #if NATIVEAPI_GTK4
     gtk_widget_set_overflow(widget, (line_limit > 0 || clip_to_bounds) ? GTK_OVERFLOW_HIDDEN

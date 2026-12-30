@@ -1882,7 +1882,8 @@ LRESULT CALLBACK LabelPaintSubclassProc(HWND hwnd,
     lines.resize(static_cast<size_t>(impl->line_limit));
     truncated = true;
   }
-  if (!lines.empty() && (truncated || (impl->line_limit > 0 && lines.back().total_width > avail_w))) {
+  if (!lines.empty() && impl->truncation_mode != TextTruncationMode::Clip &&
+      (truncated || (impl->line_limit > 0 && lines.back().total_width > avail_w))) {
     WrappedLine& last = lines.back();
     const size_t ell_run = last.spans.empty() ? 0 : last.spans.back().run_idx;
     if (ell_run < runs.size()) {
@@ -2635,16 +2636,17 @@ IDWriteTextFormat* GetCachedDWriteTextFormat(IDWriteFactory* factory,
   return cache.GetOrCreate(factory, family, font_size, font_weight, italic, wrap);
 }
 
-bool MeasureTextWithDirectWrite(const std::string& text,
-                                const TextMeasureOptions& options,
-                                Size* out_size) {
+bool MeasureTextLayoutWithDirectWrite(const std::string& text,
+                                      const TextMeasureOptions& options,
+                                      TextLayoutMetrics* out_metrics) {
   IDWriteFactory* factory = GetDirectWriteFactory();
-  if (!factory) {
+  if (!factory || !out_metrics) {
     return false;
   }
   const std::wstring wide = StringToWString(text);
   if (wide.empty()) {
-    *out_size = Size{0.0, 0.0};
+    *out_metrics = TextLayoutMetrics{};
+    out_metrics->source = TextMeasureSource::Native;
     return true;
   }
   const std::wstring family = ResolveWindowsFontFamily(options.font_family);
@@ -2666,6 +2668,11 @@ bool MeasureTextWithDirectWrite(const std::string& text,
     IDWriteTextLayout* layout = nullptr;
     if (FAILED(factory->CreateTextLayout(str, len, format, max_w, max_h, &layout)) || !layout) {
       return nullptr;
+    }
+    if (options.line_height > 0.0) {
+      const FLOAT lh = static_cast<FLOAT>(options.line_height);
+      const FLOAT baseline = static_cast<FLOAT>(options.line_height * 0.8);
+      layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, lh, baseline);
     }
     if (options.tracking != 0.0 && len > 0) {
       IDWriteTextLayout1* layout1 = nullptr;
@@ -2696,24 +2703,36 @@ bool MeasureTextWithDirectWrite(const std::string& text,
                                       : static_cast<double>(metrics.widthIncludingTrailingWhitespace);
   double height = static_cast<double>(metrics.height);
   UINT32 effective_lines = metrics.lineCount;
+  bool truncated = false;
+  double first_baseline = 0.0;
+  double last_baseline = 0.0;
 
-  if (options.line_limit > 0 && metrics.lineCount > static_cast<UINT32>(options.line_limit)) {
-    std::vector<DWRITE_LINE_METRICS> line_metrics(metrics.lineCount);
-    UINT32 actual_count = 0;
-    if (SUCCEEDED(layout->GetLineMetrics(line_metrics.data(), metrics.lineCount, &actual_count)) &&
-        actual_count > 0) {
-      const UINT32 cap = (std::min)(actual_count, static_cast<UINT32>(options.line_limit));
-      effective_lines = cap;
-      double capped_height = 0.0;
-      UINT32 prefix_len = 0;
-      for (UINT32 i = 0; i < cap; ++i) {
-        capped_height += static_cast<double>(line_metrics[i].height);
-        prefix_len += line_metrics[i].length;
+  std::vector<DWRITE_LINE_METRICS> line_metrics(metrics.lineCount);
+  UINT32 actual_count = 0;
+  if (metrics.lineCount > 0 &&
+      SUCCEEDED(layout->GetLineMetrics(line_metrics.data(), metrics.lineCount, &actual_count)) &&
+      actual_count > 0) {
+    const UINT32 cap =
+        (options.line_limit > 0 && actual_count > static_cast<UINT32>(options.line_limit))
+            ? static_cast<UINT32>(options.line_limit)
+            : actual_count;
+    truncated = options.line_limit > 0 && actual_count > static_cast<UINT32>(options.line_limit);
+    effective_lines = cap;
+    double y_cursor = 0.0;
+    UINT32 prefix_len = 0;
+    for (UINT32 i = 0; i < cap; ++i) {
+      if (i == 0) {
+        first_baseline = static_cast<double>(line_metrics[i].baseline);
       }
+      last_baseline = y_cursor + static_cast<double>(line_metrics[i].baseline);
+      y_cursor += static_cast<double>(line_metrics[i].height);
+      prefix_len += line_metrics[i].length;
+    }
+    if (truncated) {
       if (cap > 0 && prefix_len >= line_metrics[cap - 1].newlineLength) {
         prefix_len -= line_metrics[cap - 1].newlineLength;
       }
-      height = capped_height;
+      height = y_cursor;
       if (prefix_len > 0 && prefix_len < wide.size()) {
         if (IDWriteTextLayout* sub_layout = create_layout(wide.c_str(), prefix_len)) {
           DWRITE_TEXT_METRICS sub_metrics = {};
@@ -2729,7 +2748,9 @@ bool MeasureTextWithDirectWrite(const std::string& text,
   }
 
   if (effective_lines > 1 && options.line_spacing != 0.0) {
-    height += static_cast<double>(effective_lines - 1) * options.line_spacing;
+    const double extra = static_cast<double>(effective_lines - 1) * options.line_spacing;
+    height = (std::max)(0.0, height + extra);
+    last_baseline = (std::max)(first_baseline, last_baseline + extra);
   }
 
   layout->Release();
@@ -2744,19 +2765,25 @@ bool MeasureTextWithDirectWrite(const std::string& text,
     final_w = options.max_width;
   }
   const double final_h = height > 0.0 ? std::ceil(height) + pad_h : 0.0;
-  *out_size = Size{(std::max)(0.0, final_w), (std::max)(0.0, final_h)};
+  out_metrics->source = TextMeasureSource::Native;
+  out_metrics->size = Size{(std::max)(0.0, final_w), (std::max)(0.0, final_h)};
+  out_metrics->line_count = static_cast<int>(effective_lines);
+  out_metrics->first_baseline = (std::max)(0.0, first_baseline);
+  out_metrics->last_baseline = (std::max)(out_metrics->first_baseline, last_baseline);
+  out_metrics->truncated = truncated;
   return true;
 }
 
-bool MeasureTextWithGdiPlus(const std::string& text,
-                            const TextMeasureOptions& options,
-                            Size* out_size) {
-  if (!EnsureGdiPlusStarted()) {
+bool MeasureTextLayoutWithGdiPlus(const std::string& text,
+                                  const TextMeasureOptions& options,
+                                  TextLayoutMetrics* out_metrics) {
+  if (!EnsureGdiPlusStarted() || !out_metrics) {
     return false;
   }
   const std::wstring wide = StringToWString(text);
   if (wide.empty()) {
-    *out_size = Size{0.0, 0.0};
+    *out_metrics = TextLayoutMetrics{};
+    out_metrics->source = TextMeasureSource::Native;
     return true;
   }
   HDC hdc = GetDC(nullptr);
@@ -2793,23 +2820,48 @@ bool MeasureTextWithGdiPlus(const std::string& text,
     return false;
   }
   double height = static_cast<double>(bounds.Height);
+  bool truncated = false;
   if (options.line_limit > 0 && lines_filled > options.line_limit && lines_filled > 0) {
     height = height * static_cast<double>(options.line_limit) / static_cast<double>(lines_filled);
     lines_filled = options.line_limit;
+    truncated = true;
+  }
+  const double line_h =
+      options.line_height > 0.0
+          ? options.line_height
+          : (lines_filled > 0 ? height / static_cast<double>(lines_filled) : font_size * 1.25);
+  if (options.line_height > 0.0 && lines_filled > 0) {
+    height = static_cast<double>(lines_filled) * options.line_height;
   }
   if (lines_filled > 1 && options.line_spacing != 0.0) {
-    height += static_cast<double>(lines_filled - 1) * options.line_spacing;
+    height = (std::max)(0.0, height + static_cast<double>(lines_filled - 1) * options.line_spacing);
   }
-  *out_size = Size{(std::max)(0.0, static_cast<double>(bounds.Width)), (std::max)(0.0, height)};
+  const double first_baseline = static_cast<double>(font_size) * 0.8;
+  const double last_baseline =
+      lines_filled > 1
+          ? first_baseline +
+                static_cast<double>(lines_filled - 1) * (std::max)(0.0, line_h + options.line_spacing)
+          : first_baseline;
+  out_metrics->source = TextMeasureSource::Native;
+  out_metrics->size = Size{(std::max)(0.0, static_cast<double>(bounds.Width)),
+                           (std::max)(0.0, height)};
+  out_metrics->line_count = (std::max)(0, static_cast<int>(lines_filled));
+  out_metrics->first_baseline = first_baseline;
+  out_metrics->last_baseline = (std::max)(first_baseline, last_baseline);
+  out_metrics->truncated = truncated;
   return true;
 }
 
-bool MeasureTextWithGdi(const std::string& text,
-                        const TextMeasureOptions& options,
-                        Size* out_size) {
+bool MeasureTextLayoutWithGdi(const std::string& text,
+                              const TextMeasureOptions& options,
+                              TextLayoutMetrics* out_metrics) {
+  if (!out_metrics) {
+    return false;
+  }
   const std::wstring wide = StringToWString(text);
   if (wide.empty()) {
-    *out_size = Size{0.0, 0.0};
+    *out_metrics = TextLayoutMetrics{};
+    out_metrics->source = TextMeasureSource::Native;
     return true;
   }
   auto& gdi_cache = ThreadGdiCache();
@@ -2833,9 +2885,13 @@ bool MeasureTextWithGdi(const std::string& text,
   }
   HGDIOBJ prev_font = SelectObject(hdc, hfont);
   TEXTMETRICW tm = {};
+  const bool has_tm = GetTextMetricsW(hdc, &tm) != FALSE;
   const int line_h_px =
-      GetTextMetricsW(hdc, &tm) ? (std::max)(1, static_cast<int>(tm.tmHeight + tm.tmExternalLeading))
-                                : (std::max)(1, ToPixels(options.font_size > 0.0 ? options.font_size : 13.0, scale));
+      has_tm ? (std::max)(1, static_cast<int>(tm.tmHeight + tm.tmExternalLeading))
+             : (std::max)(1, ToPixels(options.font_size > 0.0 ? options.font_size : 13.0, scale));
+  const double ascent_dips =
+      has_tm ? (std::max)(0.0, static_cast<double>(tm.tmAscent) / scale)
+             : (options.font_size > 0.0 ? options.font_size : 13.0) * 0.8;
 
   // Match Win32 STATIC (SS_LEFT | SS_NOPREFIX | SS_EDITCONTROL) layout flags.
   // DrawTextW uses Uniscribe which ignores SetTextCharacterExtra, so when
@@ -2849,7 +2905,7 @@ bool MeasureTextWithGdi(const std::string& text,
     SIZE ext = {0, 0};
     GetTextExtentPoint32W(hdc, wide.c_str(), static_cast<int>(wide.size()), &ext);
     SetTextCharacterExtra(hdc, prev_extra);
-    width = static_cast<double>(ext.cx) / scale;
+    width = (std::max)(0.0, static_cast<double>(ext.cx) / scale);
     height = static_cast<double>((std::max)(static_cast<int>(ext.cy), line_h_px)) / scale;
     if (options.max_width > 0.0 && width > options.max_width) {
       const int est_lines = (std::max)(1, static_cast<int>(std::ceil(width / options.max_width)));
@@ -2872,14 +2928,22 @@ bool MeasureTextWithGdi(const std::string& text,
     SelectObject(hdc, prev_font);
   }
 
-  const double line_h_dips = static_cast<double>(line_h_px) / scale;
-  int line_count = line_h_dips > 0.0 ? (std::max)(1, static_cast<int>(std::round(height / line_h_dips))) : 1;
+  const double natural_line_h_dips = static_cast<double>(line_h_px) / scale;
+  int line_count = natural_line_h_dips > 0.0
+                       ? (std::max)(1, static_cast<int>(std::round(height / natural_line_h_dips)))
+                       : 1;
+  bool truncated = false;
   if (options.line_limit > 0 && line_count > options.line_limit) {
     line_count = options.line_limit;
-    height = static_cast<double>(line_count) * line_h_dips;
+    truncated = true;
+  }
+  const double effective_line_h =
+      options.line_height > 0.0 ? options.line_height : natural_line_h_dips;
+  if (options.line_height > 0.0 || truncated) {
+    height = static_cast<double>(line_count) * effective_line_h;
   }
   if (line_count > 1 && options.line_spacing != 0.0) {
-    height += static_cast<double>(line_count - 1) * options.line_spacing;
+    height = (std::max)(0.0, height + static_cast<double>(line_count - 1) * options.line_spacing);
   }
 
   double final_w = width > 0.0 ? std::ceil(width) + 2.0 : 0.0;
@@ -2887,14 +2951,24 @@ bool MeasureTextWithGdi(const std::string& text,
     final_w = options.max_width;
   }
   const double final_h = height > 0.0 ? std::ceil(height) + 1.0 : 0.0;
-  *out_size = Size{(std::max)(0.0, final_w), (std::max)(0.0, final_h)};
+  const double step_y = (std::max)(0.0, effective_line_h + options.line_spacing);
+  const double last_baseline =
+      line_count > 1 ? ascent_dips + static_cast<double>(line_count - 1) * step_y : ascent_dips;
+
+  out_metrics->source = TextMeasureSource::Native;
+  out_metrics->size = Size{(std::max)(0.0, final_w), (std::max)(0.0, final_h)};
+  out_metrics->line_count = line_count;
+  out_metrics->first_baseline = ascent_dips;
+  out_metrics->last_baseline = (std::max)(ascent_dips, last_baseline);
+  out_metrics->truncated = truncated;
   return true;
 }
 
 }  // namespace
 
-Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
-  Size size{0.0, 0.0};
+TextLayoutMetrics View::Impl::MeasureNativeTextLayout(const std::string& text,
+                                                      const TextMeasureOptions& options) {
+  TextLayoutMetrics metrics{};
   bool use_gdi = View::GetDefaultBackend() == ViewBackend::Native;
 #ifdef NATIVEAPI_ENABLE_WINUI3
   // Same-source measurement: WinUI 3 TextBlock uses XamlAutoFontFamily and
@@ -2903,22 +2977,22 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
   // The requested backend survives a failed startup, but labels on
   // this thread are then regular Win32 controls.
   use_gdi = use_gdi || XamlView::HasStartupFailed();
-  if (!use_gdi && XamlView::MeasureText(text, options, &size)) {
-    return size;
+  if (!use_gdi && XamlView::MeasureTextLayout(text, options, &metrics)) {
+    return metrics;
   }
 #endif
   // Same-source measurement: Win32 STATIC renders with GDI HFONT (ApplyFont),
   // whose hinted bold/semibold advances are wider than DirectWrite natural layout.
-  if (use_gdi && MeasureTextWithGdi(text, options, &size)) {
-    return size;
+  if (use_gdi && MeasureTextLayoutWithGdi(text, options, &metrics)) {
+    return metrics;
   }
-  if (MeasureTextWithDirectWrite(text, options, &size)) {
-    return size;
+  if (MeasureTextLayoutWithDirectWrite(text, options, &metrics)) {
+    return metrics;
   }
-  if (MeasureTextWithGdiPlus(text, options, &size)) {
-    return size;
+  if (MeasureTextLayoutWithGdiPlus(text, options, &metrics)) {
+    return metrics;
   }
-  return MeasureTextFallback(text, options);
+  return MeasureTextLayoutFallback(text, options);
 }
 
 FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions& options) {

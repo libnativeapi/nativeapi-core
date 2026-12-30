@@ -490,14 +490,22 @@ NSFont* ResolveMeasureFont(const TextMeasureOptions& options) {
 
 }  // namespace
 
-Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
+TextLayoutMetrics View::Impl::MeasureNativeTextLayout(const std::string& text,
+                                                      const TextMeasureOptions& options) {
   @autoreleasepool {
+    if (text.empty()) {
+      TextLayoutMetrics empty{};
+      empty.source = TextMeasureSource::Native;
+      return empty;
+    }
     NSString* ns_text = [NSString stringWithUTF8String:text.c_str()];
     if (!ns_text) {
-      return MeasureTextFallback(text, options);
+      return MeasureTextLayoutFallback(text, options);
     }
     if (ns_text.length == 0) {
-      return Size{0.0, 0.0};
+      TextLayoutMetrics empty{};
+      empty.source = TextMeasureSource::Native;
+      return empty;
     }
 
     auto& cache = ThreadMacTextKitCache();
@@ -509,10 +517,32 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
     NSMutableDictionary* attrs = (__bridge NSMutableDictionary*)cache.attrs;
 
     NSFont* font = ResolveMeasureFont(options);
-    const NSLineBreakMode break_mode =
+    auto to_truncation_break = [](TextTruncationMode mode) -> NSLineBreakMode {
+      switch (mode) {
+        case TextTruncationMode::Head:
+          return NSLineBreakByTruncatingHead;
+        case TextTruncationMode::Middle:
+          return NSLineBreakByTruncatingMiddle;
+        case TextTruncationMode::Clip:
+          return NSLineBreakByClipping;
+        case TextTruncationMode::Tail:
+        default:
+          return NSLineBreakByTruncatingTail;
+      }
+    };
+    const NSLineBreakMode wrap_mode =
         options.max_width > 0.0 ? NSLineBreakByWordWrapping : NSLineBreakByClipping;
-    paragraph.lineBreakMode = break_mode;
+    const NSLineBreakMode container_break_mode =
+        options.line_limit > 0 ? to_truncation_break(options.truncation_mode) : wrap_mode;
+    paragraph.lineBreakMode = options.line_limit == 1 ? container_break_mode : wrap_mode;
     paragraph.lineSpacing = static_cast<CGFloat>(options.line_spacing);
+    if (options.line_height > 0.0) {
+      paragraph.minimumLineHeight = static_cast<CGFloat>(options.line_height);
+      paragraph.maximumLineHeight = static_cast<CGFloat>(options.line_height);
+    } else {
+      paragraph.minimumLineHeight = 0.0;
+      paragraph.maximumLineHeight = 0.0;
+    }
 
     [attrs removeAllObjects];
     if (font) {
@@ -532,7 +562,7 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
     container.containerSize = NSMakeSize(container_width, CGFLOAT_MAX);
     container.maximumNumberOfLines =
         options.line_limit > 0 ? static_cast<NSUInteger>(options.line_limit) : 0;
-    container.lineBreakMode = break_mode;
+    container.lineBreakMode = container_break_mode;
 
     [storage beginEditing];
     [storage replaceCharactersInRange:NSMakeRange(0, storage.length) withString:ns_text];
@@ -541,8 +571,66 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
     [layout_manager ensureLayoutForTextContainer:container];
 
     const NSRect used = [layout_manager usedRectForTextContainer:container];
-    return Size{std::max(0.0, static_cast<double>(used.size.width)),
-                std::max(0.0, static_cast<double>(used.size.height))};
+    const NSRange glyph_range = [layout_manager glyphRangeForTextContainer:container];
+    const NSUInteger total_glyphs = layout_manager.numberOfGlyphs;
+    __block int line_count = 0;
+    __block double first_baseline = 0.0;
+    __block double last_baseline = 0.0;
+    __block bool truncated = (NSMaxRange(glyph_range) < total_glyphs);
+    const double fallback_ascent = font ? std::max(0.0, static_cast<double>(font.ascender)) : 0.0;
+
+    if (glyph_range.length > 0) {
+      [layout_manager
+          enumerateLineFragmentsForGlyphRange:glyph_range
+                                   usingBlock:^(NSRect rect, NSRect /*usedRect*/,
+                                                NSTextContainer* /*tc*/, NSRange fragRange,
+                                                BOOL* /*stop*/) {
+                                     double baseline_in_line = fallback_ascent;
+                                     if (fragRange.length > 0) {
+                                       const NSPoint loc =
+                                           [layout_manager locationForGlyphAtIndex:fragRange.location];
+                                       if (loc.y > 0.0) {
+                                         baseline_in_line = static_cast<double>(loc.y);
+                                       }
+                                       if ([layout_manager
+                                               truncatedGlyphRangeInLineFragmentForGlyphAtIndex:
+                                                   fragRange.location]
+                                               .location != NSNotFound) {
+                                         truncated = true;
+                                       }
+                                     }
+                                     const double baseline_y =
+                                         std::max(0.0, static_cast<double>(rect.origin.y) +
+                                                           baseline_in_line);
+                                     if (line_count == 0) {
+                                       first_baseline = baseline_y;
+                                     }
+                                     last_baseline = baseline_y;
+                                     ++line_count;
+                                   }];
+    }
+
+    TextLayoutMetrics result{};
+    result.source = TextMeasureSource::Native;
+    result.size = Size{std::max(0.0, static_cast<double>(used.size.width)),
+                       std::max(0.0, static_cast<double>(used.size.height))};
+    result.line_count = line_count;
+    result.first_baseline = first_baseline;
+    result.last_baseline = std::max(first_baseline, last_baseline);
+    // TextKit may include the ellipsized glyphs in the laid range without
+    // returning a truncation range. Compare with unconstrained wrapping.
+    if (!truncated && options.line_limit > 0 && line_count == options.line_limit) {
+      container.maximumNumberOfLines = 0;
+      container.lineBreakMode = wrap_mode;
+      paragraph.lineBreakMode = wrap_mode;
+      [storage addAttribute:NSParagraphStyleAttributeName value:paragraph
+                      range:NSMakeRange(0, storage.length)];
+      [layout_manager ensureLayoutForTextContainer:container];
+      const NSRect natural = [layout_manager usedRectForTextContainer:container];
+      truncated = NSHeight(natural) > NSHeight(used) + 0.5;
+    }
+    result.truncated = truncated;
+    return result;
   }
 }
 

@@ -132,11 +132,38 @@ struct TextRange {
 };
 
 /**
- * @brief Options for measuring formatted text with View::MeasureText().
+ * @brief How text is truncated when it exceeds the available line limit or width.
+ */
+enum class TextTruncationMode {
+  /** Truncate the end of the last visible line with an ellipsis (default). */
+  Tail,
+  /** Truncate the beginning of the text with an ellipsis. */
+  Head,
+  /** Truncate the middle of the text with an ellipsis. */
+  Middle,
+  /** Clip overflowing text without drawing an ellipsis. */
+  Clip
+};
+
+/**
+ * @brief Origin of a text layout measurement returned by View::MeasureTextLayout().
+ */
+enum class TextMeasureSource {
+  /** Measurement could not be produced (invalid input or unavailable backend). */
+  Invalid,
+  /** Measured by the platform's native text layout engine. */
+  Native,
+  /** Estimated by the cross-platform fallback layout because no native engine was available. */
+  Fallback
+};
+
+/**
+ * @brief Options for measuring formatted text with View::MeasureText() and View::MeasureTextLayout().
  *
- * All dimensions are in logical points. Non-positive values for `font_size`,
- * `font_weight`, `max_width`, or `line_limit` select platform defaults or
- * unconstrained layout.
+ * All dimensions are in logical points (pt on macOS, DIPs at 96 DPI on Windows,
+ * logical pixels on Linux, vp on OpenHarmony). Non-positive values for `font_size`,
+ * `font_weight`, `max_width`, `line_limit`, or `line_height` select platform
+ * defaults or unconstrained layout.
  */
 struct TextMeasureOptions {
   /** Font family name; empty string selects the platform default system font. */
@@ -155,6 +182,37 @@ struct TextMeasureOptions {
   double line_spacing = 0.0;
   /** Additional horizontal character spacing (tracking) in logical points. */
   double tracking = 0.0;
+  /** Fixed line height in logical points; values <= 0 use the font's natural line height. */
+  double line_height = 0.0;
+  /** How overflowing text is truncated when `line_limit > 0` or constrained by width. */
+  TextTruncationMode truncation_mode = TextTruncationMode::Tail;
+};
+
+/**
+ * @brief Detailed text layout measurement returned by View::MeasureTextLayout().
+ *
+ * All dimensions and baseline offsets are in logical points (pt / DIPs / vp).
+ * Baseline offsets are measured downwards from the top edge (`y = 0`) of the
+ * laid-out text box.
+ *
+ * Inspect `source` to distinguish native text engine measurements
+ * (`TextMeasureSource::Native`), deterministic fallback estimates
+ * (`TextMeasureSource::Fallback`), and invalid measurements
+ * (`TextMeasureSource::Invalid`).
+ */
+struct TextLayoutMetrics {
+  /** Origin of this measurement: Native, Fallback, or Invalid. */
+  TextMeasureSource source = TextMeasureSource::Invalid;
+  /** Measured bounding size in logical points. */
+  Size size = {0.0, 0.0};
+  /** Number of laid-out lines (0 when text is empty or measurement is invalid). */
+  int line_count = 0;
+  /** Alphabetic baseline offset of the first line from y = 0 in logical points. */
+  double first_baseline = 0.0;
+  /** Alphabetic baseline offset of the last visible line from y = 0 in logical points. */
+  double last_baseline = 0.0;
+  /** True when the text exceeded `line_limit` or was truncated/clipped. */
+  bool truncated = false;
 };
 
 /**
@@ -735,23 +793,59 @@ class View : public EventEmitter<ViewEvent>,
    * @brief Measures formatted text using the platform's native text engine.
    *
    * Uses the same text layout engine as native controls so width-driven
-   * wrapping, line limits, spacing, and tracking match on-screen rendering.
+   * wrapping, line limits, fixed line height, spacing, tracking, and truncation
+   * match on-screen rendering. Equivalent to `MeasureTextLayout(text, options).size`.
    *
    * @param text UTF-8 text to measure.
-   * @param options Font, wrapping, line limit, spacing, and tracking options.
+   * @param options Font, wrapping, line limit, line height, spacing, tracking,
+   *        and truncation options in logical points.
    * @return Measured bounding size in logical points; {0, 0} when @p text is
-   *         empty.
+   *         empty or invalid (for example containing embedded NUL bytes).
    *
    * @note Platform availability:
    * - macOS: ✅ Fully supported - AppKit NSLayoutManager / CoreText
-   * - Windows: ✅ Fully supported - DirectWrite (with GDI+ fallback)
+   * - Windows: ✅ Fully supported - WinUI 3 TextBlock / DirectWrite / Win32 GDI
    * - Linux: ✅ Fully supported - Pango layout
    * - Android: ⚠️ Deterministic fallback estimation
    * - iOS: ⚠️ Deterministic fallback estimation
-   * - OpenHarmony: ⚠️ ArkUI measureTextSize when UI host is active,
-   *   deterministic fallback estimation otherwise
+   * - OpenHarmony: ✅ Native OH_Drawing typography (with live UIContext vp/fp/px
+   *   unit conversion when UI host is active; primary display density when host
+   *   is uninitialized or destroyed); falls back only if native drawing is unavailable
    */
   static Size MeasureText(const std::string& text, const TextMeasureOptions& options);
+
+  /**
+   * @brief Measures formatted text and returns detailed layout metrics.
+   *
+   * Reports bounding size, laid-out line count, first and last alphabetic
+   * baselines (downwards from `y = 0`), truncation status, and `source` so
+   * callers can distinguish native results (`TextMeasureSource::Native`),
+   * deterministic fallback estimates (`TextMeasureSource::Fallback`), and
+   * invalid measurements (`TextMeasureSource::Invalid`).
+   *
+   * All dimensions are in logical points (`pt` / DIPs / `vp`). On OpenHarmony,
+   * explicit positive `font_size` values represent logical `vp` points (not
+   * double-scaled by system `fontSizeScale`), while non-positive `font_size`
+   * resolves the platform default `16 fp` scaled by the active system font scale.
+   *
+   * @param text UTF-8 text to measure. Embedded NUL bytes yield `source == Invalid`.
+   * @param options Font, wrapping, line limit, fixed line height, inter-line
+   *        spacing, tracking, and truncation options in logical points.
+   * @return Detailed layout metrics in logical points.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - AppKit NSLayoutManager / CoreText
+   * - Windows: ✅ Fully supported - WinUI 3 TextBlock / DirectWrite / Win32 GDI
+   * - Linux: ✅ Fully supported - Pango layout
+   * - Android: ⚠️ Deterministic fallback estimation (`source == Fallback`)
+   * - iOS: ⚠️ Deterministic fallback estimation (`source == Fallback`)
+   * - OpenHarmony: ✅ Native OH_Drawing typography (works when UI host is active,
+   *   uninitialized, or destroyed; uses live UIContext vp/fp/px ratios when active
+   *   and primary display density otherwise); returns `Fallback` only if native
+   *   drawing cannot be loaded, never masking fallback as `Native`
+   */
+  static TextLayoutMetrics MeasureTextLayout(const std::string& text,
+                                             const TextMeasureOptions& options);
 
   /**
    * @brief Queries baseline, ascent, descent, and leading metrics for a font.
@@ -767,7 +861,8 @@ class View : public EventEmitter<ViewEvent>,
    * unsupported platforms or when native resolution fails, `valid` is `false`.
    *
    * @param options Font family, size, weight, and italic slant options.
-   * @return Resolved font metrics in logical points.
+   * @return Resolved font metrics in logical points; `valid == false` when
+   *         unavailable or invalid (never fabricated from fallback estimates).
    *
    * @note Platform availability:
    * - macOS: ✅ Fully supported - CoreText / AppKit NSFont metrics
@@ -775,7 +870,10 @@ class View : public EventEmitter<ViewEvent>,
    * - Linux: ✅ Fully supported - Pango font metrics
    * - Android: ❌ Not implemented - Returns invalid FontMetrics (`valid == false`)
    * - iOS: ❌ Not implemented - Returns invalid FontMetrics (`valid == false`)
-   * - OpenHarmony: ❌ Not implemented - Returns invalid FontMetrics (`valid == false`)
+   * - OpenHarmony: ✅ Native OH_Drawing typography font metrics (`ascent`,
+   *   `descent`, `leading`, `line_height`, `cap_height`, `x_height`) in logical
+   *   `vp` points; works with active, uninitialized, or destroyed UI host and
+   *   returns `valid == false` if native metrics cannot be resolved
    */
   static FontMetrics MeasureFontMetrics(const FontMetricsOptions& options);
 
@@ -1559,6 +1657,32 @@ class Label : public View {
   int GetLineLimit() const;
 
   /**
+   * @brief Sets how overflowing text is truncated when limited by lines or width.
+   *
+   * Applies when `GetLineLimit() > 0` (or `TextTruncationMode::Clip` on
+   * overflowing bounds). Ignored for unrecognized enum values.
+   *
+   * @param mode Truncation mode (`Tail` by default).
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - NSTextField lineBreakMode (Head/Middle/Tail/Clipping)
+   * - Windows: ⚠️ WinUI 3 supports Tail (`CharacterEllipsis`) and Clip (`Clip`);
+   *   Head and Middle map to `CharacterEllipsis`. Win32 supports Tail and Clip
+   * - Linux: ✅ Fully supported - GtkLabel PangoEllipsizeMode (Start/Middle/End/None)
+   * - Android: ⚠️ Stored only - Views are unsupported
+   * - iOS: ⚠️ Stored only - Views are unsupported
+   * - OpenHarmony: ✅ Native ArkUI NODE_TEXT_OVERFLOW & NODE_TEXT_ELLIPSIS_MODE
+   *   (Head/Middle/Tail ellipsis and Clip)
+   */
+  void SetTruncationMode(TextTruncationMode mode);
+
+  /**
+   * @brief Gets the truncation mode applied when text overflows.
+   * @see SetTruncationMode() for platform availability.
+   */
+  TextTruncationMode GetTruncationMode() const;
+
+  /**
    * @brief Sets a fixed line height before additional line spacing.
    *
    * @param height Height in logical points. Zero restores natural line height.
@@ -1573,7 +1697,7 @@ class Label : public View {
    * - Linux: ⚠️ Requires Pango 1.50 or newer. Stored only on older versions
    * - Android: ⚠️ No-op - Views are unsupported
    * - iOS: ⚠️ No-op - Views are unsupported
-   * - OpenHarmony: ⚠️ Stored only
+   * - OpenHarmony: ✅ Native ArkUI NODE_TEXT_LINE_HEIGHT with half-leading alignment
    */
   void SetLineHeight(double height);
 
@@ -1594,7 +1718,8 @@ class Label : public View {
    * - Linux: ⚠️ Stored and applied when supported by Pango/GTK
    * - Android: ⚠️ Stored only - Views are unsupported
    * - iOS: ⚠️ Stored only - Views are unsupported
-   * - OpenHarmony: ⚠️ Stored only
+   * - OpenHarmony: ✅ Native ArkUI NODE_TEXT_LINE_SPACING for positive values;
+   *   negative values adjust NODE_TEXT_LINE_HEIGHT relative to natural line height
    */
   void SetLineSpacing(double spacing);
 

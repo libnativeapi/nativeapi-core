@@ -111,8 +111,11 @@ class View::Impl {
   /// What a Row or Column parent needs to know about this view.
   LayoutChild AsLayoutChild() const;
   /// Deterministic cross-platform text measurement fallback when no native
-  /// text engine is available (Android, iOS, WASI, or uninitialized OHOS).
+  /// text engine is available (Android, iOS, WASI, or unavailable OHOS drawing).
   static Size MeasureTextFallback(const std::string& text, const TextMeasureOptions& options);
+  /// Deterministic cross-platform detailed text layout fallback.
+  static TextLayoutMetrics MeasureTextLayoutFallback(const std::string& text,
+                                                     const TextMeasureOptions& options);
   /// Accumulates native frames along the parent chain up to `root`. Used as a
   /// fallback when a native widget is not yet realized or has pending moves.
   Rectangle AccumulateBoundsInRoot(const Impl& root) const;
@@ -203,6 +206,7 @@ class View::Impl {
   std::optional<std::string> font_family;
   int font_weight = 0;
   int line_limit = 0;
+  TextTruncationMode truncation_mode = TextTruncationMode::Tail;
   double line_height = 0.0;
   double line_spacing = 0.0;
   double tracking = 0.0;
@@ -220,8 +224,9 @@ class View::Impl {
   static void BeginNativeUpdates();
   static void EndNativeUpdates(bool redraw);
   bool RequestNativeUpdate();
-  /// Measures formatted UTF-8 text with the platform's native text engine.
-  static Size MeasureNativeText(const std::string& text, const TextMeasureOptions& options);
+  /// Measures formatted UTF-8 text and layout metrics with the platform's native text engine.
+  static TextLayoutMetrics MeasureNativeTextLayout(const std::string& text,
+                                                   const TextMeasureOptions& options);
   static FontMetrics MeasureNativeFontMetrics(const FontMetricsOptions& options);
 
   /// Creates the native container for a plain View.

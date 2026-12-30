@@ -63,6 +63,9 @@ class XamlView {
   static bool MeasureText(const std::string& text,
                           const TextMeasureOptions& options,
                           Size* out_size);
+  static bool MeasureTextLayout(const std::string& text,
+                                const TextMeasureOptions& options,
+                                TextLayoutMetrics* out_metrics);
 
   /// A new XAML control of `kind` showing `text` (ignored for ImageView), as an
   /// IInspectable* carrying one reference for View(NativeControl) to take over.
@@ -116,6 +119,7 @@ class XamlView {
   void SetFontWeight(int weight);
   void SetTextAlignment(TextAlignment alignment);
   void SetLineLimit(int limit);
+  void SetTruncationMode(TextTruncationMode mode);
   void SetLineHeight(double height);
   void SetLineSpacing(double spacing);
   void SetTracking(double tracking);
