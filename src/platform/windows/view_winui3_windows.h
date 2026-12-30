@@ -102,6 +102,9 @@ class XamlView {
   void Focus();
   void Blur();
   bool IsFocused() const;
+  ViewInteractionState GetInteractionState() const;
+  void ResetTransientInteractionState();
+  void SyncWindowObservation();
   void StartListening();
   void StopListening();
   void ObserveResize(bool observe);

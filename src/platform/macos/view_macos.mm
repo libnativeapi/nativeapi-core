@@ -46,14 +46,342 @@ NativeApiViewBridge* ListeningBridge(NSTextField* field) {
 void ReportFocus(NSTextField* field, bool focused) {
   NativeApiViewBridge* bridge = ListeningBridge(field);
   if (!bridge || g_views_being_destroyed > 0) return;
+  auto* impl = bridge.impl;
+  if (!impl || impl->destroying) return;
+  auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+  if (impl->platform) {
+    impl->platform->becoming_focus = focused;
+    impl->platform->resigning_focus = !focused;
+  }
   if (focused) {
-    bridge.impl->Emit(nativeapi::ViewFocusedEvent(bridge.impl->id));
+    impl->Emit(nativeapi::ViewFocusedEvent(impl->id));
   } else {
-    bridge.impl->Emit(nativeapi::ViewBlurredEvent(bridge.impl->id));
+    impl->Emit(nativeapi::ViewBlurredEvent(impl->id));
+  }
+  impl->NotifyInteractionStateChanged();
+  if (impl->platform) {
+    impl->platform->becoming_focus = false;
+    impl->platform->resigning_focus = false;
   }
 }
 
+void ReportControlFocus(nativeapi::ViewInternal::Impl* impl, bool focused) {
+  if (!impl || impl->destroying || g_views_being_destroyed > 0) return;
+  auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+  if (impl->platform) {
+    impl->platform->becoming_focus = focused;
+    impl->platform->resigning_focus = !focused;
+  }
+  if (impl->listening_events) {
+    if (focused) {
+      impl->Emit(nativeapi::ViewFocusedEvent(impl->id));
+    } else {
+      impl->Emit(nativeapi::ViewBlurredEvent(impl->id));
+    }
+    impl->NotifyInteractionStateChanged();
+  }
+  if (impl->platform) {
+    impl->platform->becoming_focus = false;
+    impl->platform->resigning_focus = false;
+  }
+}
+
+void NotifyControlInteractionState(nativeapi::ViewInternal::Impl* impl) {
+  if (!impl || impl->destroying || g_views_being_destroyed > 0) return;
+  impl->NotifyInteractionStateChanged();
+}
+
+void AttachControlImpl(NSView* view, nativeapi::ViewInternal::Impl* impl) {
+  if ([view isKindOfClass:[NativeApiButton class]]) {
+    ((NativeApiButton*)view).impl = impl;
+  } else if ([view isKindOfClass:[NativeApiSwitch class]]) {
+    ((NativeApiSwitch*)view).impl = impl;
+  } else if ([view isKindOfClass:[NativeApiPopUpButton class]]) {
+    ((NativeApiPopUpButton*)view).impl = impl;
+  }
+}
+
+void ClearTrackedControlPressed(NSView* view) {
+  if ([view isKindOfClass:[NativeApiSwitch class]]) {
+    ((NativeApiSwitch*)view).trackingPressed = NO;
+  } else if ([view isKindOfClass:[NativeApiPopUpButton class]]) {
+    ((NativeApiPopUpButton*)view).trackingPressed = NO;
+  }
+}
+
+bool IsPushButtonControl(NSView* view) {
+  if (![view isKindOfClass:[NSButton class]]) return false;
+  if ([view isKindOfClass:[NSPopUpButton class]]) return false;
+  if ([view isKindOfClass:[NativeApiButton class]] && ((NativeApiButton*)view).isCheckbox) {
+    return false;
+  }
+  return true;
+}
+
+bool IsControlEnabledForHover(NSView* view) {
+  if ([view isKindOfClass:[NSControl class]]) {
+    return ((NSControl*)view).isEnabled != NO;
+  }
+  return true;
+}
+
 }  // namespace
+
+@implementation NativeApiButtonCell
+
+- (void)setHighlighted:(BOOL)flag {
+  const BOOL prev = self.isHighlighted;
+  [super setHighlighted:flag];
+  if (prev != self.isHighlighted) {
+    NSView* cv = self.controlView;
+    if ([cv isKindOfClass:[NativeApiButton class]]) {
+      NotifyControlInteractionState(((NativeApiButton*)cv).impl);
+    }
+  }
+}
+
+@end
+
+@implementation NativeApiButton
+
++ (Class)cellClass {
+  return [NativeApiButtonCell class];
+}
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  if ((self = [super initWithFrame:frameRect])) {
+    _hitTestVisible = YES;
+  }
+  return self;
+}
+
+#if !__has_feature(objc_arc)
+- (void)dealloc {
+  [_nativeCursor release];
+  [super dealloc];
+}
+#endif
+
+- (NSView*)hitTest:(NSPoint)point {
+  return self.hitTestVisible ? [super hitTest:point] : nil;
+}
+
+- (BOOL)acceptsFirstResponder {
+  return self.isEnabled && !self.isHiddenOrHasHiddenAncestor && self.hitTestVisible;
+}
+
+- (BOOL)becomeFirstResponder {
+  BOOL became = [super becomeFirstResponder];
+  if (became) ReportControlFocus(self.impl, true);
+  return became;
+}
+
+- (BOOL)resignFirstResponder {
+  BOOL resigned = [super resignFirstResponder];
+  if (resigned) ReportControlFocus(self.impl, false);
+  return resigned;
+}
+
+- (void)highlight:(BOOL)flag {
+  [super highlight:flag];
+  NotifyControlInteractionState(self.impl);
+}
+
+- (void)viewDidMoveToWindow {
+  [super viewDidMoveToWindow];
+  if (self.impl && !self.impl->destroying) {
+    self.impl->SyncNativeWindowObservation();
+  }
+}
+
+- (void)resetCursorRects {
+  [super resetCursorRects];
+  ApplyNativeCursorRect(self, self.nativeCursor, self.hitTestVisible);
+}
+
+@end
+
+@implementation NativeApiSwitch
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  if ((self = [super initWithFrame:frameRect])) {
+    _hitTestVisible = YES;
+    _trackingPressed = NO;
+  }
+  return self;
+}
+
+#if !__has_feature(objc_arc)
+- (void)dealloc {
+  [_nativeCursor release];
+  [super dealloc];
+}
+#endif
+
+- (NSView*)hitTest:(NSPoint)point {
+  return self.hitTestVisible ? [super hitTest:point] : nil;
+}
+
+- (BOOL)acceptsFirstResponder {
+  return self.isEnabled && !self.isHiddenOrHasHiddenAncestor && self.hitTestVisible;
+}
+
+- (BOOL)becomeFirstResponder {
+  BOOL became = [super becomeFirstResponder];
+  if (became) ReportControlFocus(self.impl, true);
+  return became;
+}
+
+- (BOOL)resignFirstResponder {
+  BOOL resigned = [super resignFirstResponder];
+  if (resigned) ReportControlFocus(self.impl, false);
+  return resigned;
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+  [super setHighlighted:highlighted];
+  NotifyControlInteractionState(self.impl);
+}
+
+- (void)mouseDown:(NSEvent*)event {
+  if (!self.isEnabled || !self.hitTestVisible || self.isHiddenOrHasHiddenAncestor) {
+    return;
+  }
+  auto* impl = self.impl;
+  auto keep_alive = (impl && impl->owner) ? impl->owner->weak_from_this().lock() : nullptr;
+  self.trackingPressed = YES;
+  NotifyControlInteractionState(impl);
+
+  NativeApiSwitch* sw = self;
+  ::id drag_monitor = [NSEvent
+      addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp)
+                                   handler:^NSEvent*(NSEvent* ev) {
+                                     if (ev.type == NSEventTypeLeftMouseUp) {
+                                       if (sw.trackingPressed) {
+                                         sw.trackingPressed = NO;
+                                         NotifyControlInteractionState(sw.impl);
+                                       }
+                                     } else if (ev.type == NSEventTypeLeftMouseDragged) {
+                                       const NSPoint pt = [sw convertPoint:ev.locationInWindow
+                                                                  fromView:nil];
+                                       const BOOL inside = NSPointInRect(pt, sw.bounds) &&
+                                                           sw.isEnabled &&
+                                                           !sw.isHiddenOrHasHiddenAncestor;
+                                       if (sw.trackingPressed != inside) {
+                                         sw.trackingPressed = inside;
+                                         NotifyControlInteractionState(sw.impl);
+                                       }
+                                     }
+                                     return ev;
+                                   }];
+  [super mouseDown:event];
+  if (drag_monitor) {
+    [NSEvent removeMonitor:drag_monitor];
+  }
+  if (self.trackingPressed) {
+    self.trackingPressed = NO;
+    NotifyControlInteractionState(self.impl);
+  }
+}
+
+- (void)viewDidMoveToWindow {
+  [super viewDidMoveToWindow];
+  if (self.impl && !self.impl->destroying) {
+    self.impl->SyncNativeWindowObservation();
+  }
+}
+
+- (void)resetCursorRects {
+  [super resetCursorRects];
+  ApplyNativeCursorRect(self, self.nativeCursor, self.hitTestVisible);
+}
+
+@end
+
+@implementation NativeApiPopUpButtonCell
+
+- (void)setHighlighted:(BOOL)flag {
+  const BOOL prev = self.isHighlighted;
+  [super setHighlighted:flag];
+  if (prev != self.isHighlighted) {
+    NSView* cv = self.controlView;
+    if ([cv isKindOfClass:[NativeApiPopUpButton class]]) {
+      NotifyControlInteractionState(((NativeApiPopUpButton*)cv).impl);
+    }
+  }
+}
+
+@end
+
+@implementation NativeApiPopUpButton
+
++ (Class)cellClass {
+  return [NativeApiPopUpButtonCell class];
+}
+
+- (instancetype)initWithFrame:(NSRect)frameRect pullsDown:(BOOL)flag {
+  if ((self = [super initWithFrame:frameRect pullsDown:flag])) {
+    _hitTestVisible = YES;
+    _trackingPressed = NO;
+  }
+  return self;
+}
+
+#if !__has_feature(objc_arc)
+- (void)dealloc {
+  [_nativeCursor release];
+  [super dealloc];
+}
+#endif
+
+- (NSView*)hitTest:(NSPoint)point {
+  return self.hitTestVisible ? [super hitTest:point] : nil;
+}
+
+- (BOOL)acceptsFirstResponder {
+  return self.isEnabled && !self.isHiddenOrHasHiddenAncestor && self.hitTestVisible;
+}
+
+- (BOOL)becomeFirstResponder {
+  BOOL became = [super becomeFirstResponder];
+  if (became) ReportControlFocus(self.impl, true);
+  return became;
+}
+
+- (BOOL)resignFirstResponder {
+  BOOL resigned = [super resignFirstResponder];
+  if (resigned) ReportControlFocus(self.impl, false);
+  return resigned;
+}
+
+- (void)mouseDown:(NSEvent*)event {
+  if (!self.isEnabled || !self.hitTestVisible || self.isHiddenOrHasHiddenAncestor) {
+    return;
+  }
+  auto* impl = self.impl;
+  auto keep_alive = (impl && impl->owner) ? impl->owner->weak_from_this().lock() : nullptr;
+  self.trackingPressed = YES;
+  NotifyControlInteractionState(impl);
+  [super mouseDown:event];
+  if (self.trackingPressed) {
+    self.trackingPressed = NO;
+    NotifyControlInteractionState(self.impl);
+  }
+}
+
+- (void)viewDidMoveToWindow {
+  [super viewDidMoveToWindow];
+  if (self.impl && !self.impl->destroying) {
+    self.impl->SyncNativeWindowObservation();
+  }
+}
+
+- (void)resetCursorRects {
+  [super resetCursorRects];
+  ApplyNativeCursorRect(self, self.nativeCursor, self.hitTestVisible);
+}
+
+@end
 
 @implementation NativeApiContainerView
 
@@ -266,12 +594,13 @@ static void TrackingEventToRoot(NSWindow* win,
   NSView* target = self.impl->platform->view;
   NSWindow* win = target.window;
   if (!win || !self.impl->hit_test_visible || target.isHiddenOrHasHiddenAncestor ||
-      self.impl->platform->pointer_inside) {
+      !IsControlEnabledForHover(target) || self.impl->platform->pointer_inside) {
     return;
   }
   self.impl->platform->pointer_inside = true;
   MacTrackHoverState(self.impl, true);
   [self emitTracking:event kind:nativeapi::ViewPointerEventKind::Enter window:win target:target];
+  NotifyControlInteractionState(self.impl);
 }
 
 - (void)mouseExited:(NSEvent*)event {
@@ -286,16 +615,24 @@ static void TrackingEventToRoot(NSWindow* win,
                 kind:nativeapi::ViewPointerEventKind::Leave
               window:target.window
               target:target];
+  NotifyControlInteractionState(self.impl);
 }
 
 - (void)mouseMoved:(NSEvent*)event {
   if (!self.impl || !self.impl->platform || !self.impl->platform->view) return;
   NSView* target = self.impl->platform->view;
   NSWindow* win = target.window;
-  if (!win || !self.impl->hit_test_visible || target.isHiddenOrHasHiddenAncestor) return;
+  if (!win || !self.impl->hit_test_visible || target.isHiddenOrHasHiddenAncestor ||
+      !IsControlEnabledForHover(target)) {
+    return;
+  }
   if (event && event.timestamp == self.impl->platform->last_move_timestamp) return;
   if (event) self.impl->platform->last_move_timestamp = event.timestamp;
+  const bool was_inside = self.impl->platform->pointer_inside;
   [self emitTracking:event kind:nativeapi::ViewPointerEventKind::Move window:win target:target];
+  if (!was_inside && self.impl && self.impl->platform && self.impl->platform->pointer_inside) {
+    NotifyControlInteractionState(self.impl);
+  }
 }
 
 @end
@@ -642,6 +979,7 @@ View::Impl::Platform::Platform(Impl* impl, NSView* view) : impl(impl), view(view
 #if !__has_feature(objc_arc)
   [view retain];
 #endif
+  AttachControlImpl(view, impl);
 }
 
 namespace {
@@ -662,6 +1000,8 @@ void RemoveFrameObserver(NSObject*& observer) {
 }  // namespace
 
 View::Impl::Platform::~Platform() {
+  AttachControlImpl(view, nullptr);
+  RemoveWindowObservers();
   RemoveCursorTracking();
   RemoveInputMonitor();
   UnhookControl();
@@ -886,14 +1226,17 @@ struct MacViewInputRouter {
           v->platform->pointer_inside = false;
           auto keep_alive = v->owner ? v->owner->weak_from_this().lock() : nullptr;
           v->Emit(ViewPointerEvent(v->id, ViewPointerEventKind::Leave, root_x, root_y, mods, 0));
+          v->NotifyInteractionStateChanged();
         }
         for (ViewInternal::Impl* v : hit_chain) {
           if (!IsRegistered(v) || !v->platform) continue;
+          if (!IsControlEnabledForHover(v->platform->view)) continue;
           auto keep_alive = v->owner ? v->owner->weak_from_this().lock() : nullptr;
           if (!v->platform->pointer_inside) {
             v->platform->pointer_inside = true;
             hovered_views.insert(v);
             v->Emit(ViewPointerEvent(v->id, ViewPointerEventKind::Enter, root_x, root_y, mods, 0));
+            v->NotifyInteractionStateChanged();
           }
           if (!IsRegistered(v) || !v->platform) continue;
           v->platform->last_move_timestamp = event.timestamp;
@@ -1057,6 +1400,61 @@ void View::Impl::Platform::RemoveInputMonitor() {
   }
 }
 
+void View::Impl::Platform::RemoveWindowObservers() {
+  RemoveFrameObserver(window_become_key_observer);
+  RemoveFrameObserver(window_resign_key_observer);
+  RemoveFrameObserver(window_close_observer);
+  observed_window = nil;
+}
+
+void View::Impl::Platform::UpdateWindowObservers() {
+  NSWindow* win = (listening && view) ? view.window : nil;
+  if (win == observed_window) {
+    return;
+  }
+  RemoveWindowObservers();
+  if (!win) {
+    return;
+  }
+  observed_window = win;
+  Impl* self = impl;
+  NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
+  window_become_key_observer =
+      [center addObserverForName:NSWindowDidBecomeKeyNotification
+                          object:win
+                           queue:nil
+                      usingBlock:^(NSNotification*) {
+                        if (!self || self->destroying) return;
+                        self->NotifyInteractionStateChanged();
+                      }];
+  window_resign_key_observer =
+      [center addObserverForName:NSWindowDidResignKeyNotification
+                          object:win
+                           queue:nil
+                      usingBlock:^(NSNotification*) {
+                        if (!self || self->destroying) return;
+                        self->ResetNativeTransientInteractionState();
+                        self->NotifyInteractionStateChanged();
+                      }];
+  window_close_observer =
+      [center addObserverForName:NSWindowWillCloseNotification
+                          object:win
+                           queue:nil
+                      usingBlock:^(NSNotification*) {
+                        if (!self || self->destroying) return;
+                        self->ResetNativeTransientInteractionState();
+                        self->NotifyInteractionStateChanged();
+                        if (self->platform) {
+                          self->platform->RemoveWindowObservers();
+                        }
+                      }];
+#if !__has_feature(objc_arc)
+  [window_become_key_observer retain];
+  [window_resign_key_observer retain];
+  [window_close_observer retain];
+#endif
+}
+
 void View::Impl::Platform::ApplyTransform() {
   if (!view) {
     return;
@@ -1118,7 +1516,7 @@ void View::Impl::Platform::HookControl() {
   }
   bridge.impl = impl;
   bridge.multiline = impl->multiline;
-  if ([view isKindOfClass:[NSButton class]]) {
+  if (IsPushButtonControl(view)) {
     NSButton* button = (NSButton*)view;
     button.target = bridge;
     button.action = @selector(buttonClicked:);
@@ -1131,7 +1529,7 @@ void View::Impl::Platform::HookControl() {
 void View::Impl::Platform::UnhookControl() {
   RemoveInputMonitor();
   bridge.impl = nullptr;
-  if ([view isKindOfClass:[NSButton class]]) {
+  if (IsPushButtonControl(view)) {
     NSButton* button = (NSButton*)view;
     if (button.target == bridge) {
       button.target = nil;
@@ -1150,6 +1548,8 @@ void View::Impl::Platform::ReplaceView(NSView* replacement) {
     return;
   }
   const bool had_frame_observer = frame_observer != nil;
+  AttachControlImpl(view, nullptr);
+  RemoveWindowObservers();
   RemoveFrameObserver(frame_observer);
   RemoveCursorTracking();
   UnhookControl();
@@ -1167,12 +1567,14 @@ void View::Impl::Platform::ReplaceView(NSView* replacement) {
   [view release];
 #endif
   view = replacement;
+  AttachControlImpl(view, impl);
   impl->NativeReplaced((__bridge void*)replacement);
   ApplyVisualProperties();
   if (had_frame_observer) {
     impl->ObserveNativeResize(true);
   }
   HookControl();
+  UpdateWindowObservers();
 }
 
 // ---------------------------------------------------------------------------
@@ -1349,6 +1751,9 @@ void View::Impl::SetNativeEnabled(bool is_enabled) {
     return;
   }
   NSView* view = platform->view;
+  if (!is_enabled && IsNativeFocused()) {
+    NativeBlur();
+  }
   if ([view isKindOfClass:[NSControl class]]) {
     ((NSControl*)view).enabled = is_enabled;
   }
@@ -1430,6 +1835,12 @@ void View::Impl::SetNativeHitTestVisible(bool is_hit_test_visible) {
     ((NativeApiTextField*)view).hitTestVisible = is_hit_test_visible ? YES : NO;
   } else if ([view isKindOfClass:[NativeApiSecureTextField class]]) {
     ((NativeApiSecureTextField*)view).hitTestVisible = is_hit_test_visible ? YES : NO;
+  } else if ([view isKindOfClass:[NativeApiButton class]]) {
+    ((NativeApiButton*)view).hitTestVisible = is_hit_test_visible ? YES : NO;
+  } else if ([view isKindOfClass:[NativeApiSwitch class]]) {
+    ((NativeApiSwitch*)view).hitTestVisible = is_hit_test_visible ? YES : NO;
+  } else if ([view isKindOfClass:[NativeApiPopUpButton class]]) {
+    ((NativeApiPopUpButton*)view).hitTestVisible = is_hit_test_visible ? YES : NO;
   }
   if (cursor != ViewCursor::Inherit) {
     InvalidateWindowCursorRects(view.window, view);
@@ -1448,6 +1859,12 @@ void View::Impl::SetNativeCursor(ViewCursor cursor) {
     ((NativeApiTextField*)view).nativeCursor = ns_cursor;
   } else if ([view isKindOfClass:[NativeApiSecureTextField class]]) {
     ((NativeApiSecureTextField*)view).nativeCursor = ns_cursor;
+  } else if ([view isKindOfClass:[NativeApiButton class]]) {
+    ((NativeApiButton*)view).nativeCursor = ns_cursor;
+  } else if ([view isKindOfClass:[NativeApiSwitch class]]) {
+    ((NativeApiSwitch*)view).nativeCursor = ns_cursor;
+  } else if ([view isKindOfClass:[NativeApiPopUpButton class]]) {
+    ((NativeApiPopUpButton*)view).nativeCursor = ns_cursor;
   } else {
     platform->RemoveCursorTracking();
     if (cursor != ViewCursor::Inherit) {
@@ -1515,7 +1932,13 @@ void View::Impl::SetNativeAccessibilityLabel(const std::optional<std::string>& l
 
 void View::Impl::NativeFocus() {
   NSView* view = editor ? ((NSScrollView*)platform->view).documentView : platform->view;
-  if (view.window && view.acceptsFirstResponder) {
+  if (!view || !view.window || view.isHiddenOrHasHiddenAncestor) {
+    return;
+  }
+  if ([view isKindOfClass:[NSControl class]] && !((NSControl*)view).isEnabled) {
+    return;
+  }
+  if (view.acceptsFirstResponder) {
     [view.window makeFirstResponder:view];
   }
 }
@@ -1528,6 +1951,12 @@ void View::Impl::NativeBlur() {
 }
 
 bool View::Impl::IsNativeFocused() const {
+  if (platform->resigning_focus) {
+    return false;
+  }
+  if (platform->becoming_focus) {
+    return true;
+  }
   NSView* view = platform->view;
   NSResponder* responder = view.window.firstResponder;
   if (!responder) {
@@ -1542,6 +1971,137 @@ bool View::Impl::IsNativeFocused() const {
     return delegate == view;
   }
   return false;
+}
+
+ViewInteractionState View::Impl::GetNativeInteractionState() const {
+  ViewInteractionState state{};
+  NSView* view = platform ? platform->view : nil;
+  if (!view) {
+    return state;
+  }
+
+  const bool is_checkbox =
+      [view isKindOfClass:[NativeApiButton class]] && ((NativeApiButton*)view).isCheckbox;
+  const bool is_toggle = [view isKindOfClass:[NSSwitch class]];
+  const bool is_picker = [view isKindOfClass:[NSPopUpButton class]];
+  const bool is_button = [view isKindOfClass:[NSButton class]] && !is_checkbox && !is_picker;
+  const bool is_slider = [view isKindOfClass:[NSSlider class]];
+  const bool is_editable_text =
+      ([view isKindOfClass:[NSTextField class]] && ((NSTextField*)view).isEditable) ||
+      editor != nullptr;
+  const bool is_control = [view isKindOfClass:[NSControl class]];
+  const bool is_focusable_control =
+      is_button || is_checkbox || is_toggle || is_picker || is_slider || is_editable_text;
+  const bool is_pressable_control = is_button || is_checkbox || is_toggle || is_picker;
+
+  NSWindow* win = view.window;
+  const bool win_key = (win != nil) && (win.isKeyWindow != NO);
+  state.window_focused = win_key ? ViewStateValue::Active : ViewStateValue::Inactive;
+
+  if (is_control) {
+    const bool enabled = ((NSControl*)view).isEnabled != NO;
+    state.disabled = enabled ? ViewStateValue::Inactive : ViewStateValue::Active;
+  } else {
+    state.disabled = ViewStateValue::NotApplicable;
+  }
+
+  const bool effective_enabled = (state.disabled != ViewStateValue::Active);
+  const bool effective_visible = !view.isHiddenOrHasHiddenAncestor;
+  const bool can_interact = (win != nil) && effective_visible && effective_enabled && hit_test_visible;
+
+  if (is_focusable_control) {
+    state.focused =
+        (can_interact && IsNativeFocused()) ? ViewStateValue::Active : ViewStateValue::Inactive;
+  } else {
+    state.focused = ViewStateValue::NotApplicable;
+  }
+
+  // Hover applies to interactive controls and containers.
+  const bool hover_applicable = is_focusable_control || [view isKindOfClass:[NativeApiContainerView class]];
+  if (hover_applicable) {
+    bool is_hovered = false;
+    if (can_interact) {
+      if (platform->pointer_inside) {
+        is_hovered = true;
+      } else if (win.isVisible && (inactive_hover_enabled || win_key)) {
+        const NSPoint screen_pt = [NSEvent mouseLocation];
+        const NSInteger top_win = [NSWindow windowNumberAtPoint:screen_pt
+                                        belowWindowWithWindowNumber:0];
+        if (top_win == win.windowNumber && win.contentView) {
+          const NSPoint win_pt = [win convertPointFromScreen:screen_pt];
+          NSView* root_view = win.contentView;
+          const NSPoint hit_pt =
+              root_view.superview ? [root_view.superview convertPoint:win_pt fromView:nil] : win_pt;
+          NSView* hit = [root_view hitTest:hit_pt];
+          if (hit && (hit == view || [hit isDescendantOf:view])) {
+            is_hovered = true;
+          }
+        }
+      }
+    }
+    state.hovered = is_hovered ? ViewStateValue::Active : ViewStateValue::Inactive;
+  } else {
+    state.hovered = ViewStateValue::NotApplicable;
+  }
+
+  if (is_pressable_control) {
+    bool is_pressed = false;
+    if (can_interact) {
+      if (is_button || is_checkbox) {
+        is_pressed = ((NSButton*)view).isHighlighted != NO;
+      } else if (is_toggle) {
+        is_pressed = (((NSSwitch*)view).isHighlighted != NO) ||
+                     ([view isKindOfClass:[NativeApiSwitch class]] &&
+                      ((NativeApiSwitch*)view).trackingPressed != NO);
+      } else if (is_picker) {
+        is_pressed = (((NSPopUpButton*)view).isHighlighted != NO) ||
+                     ([view isKindOfClass:[NativeApiPopUpButton class]] &&
+                      ((NativeApiPopUpButton*)view).trackingPressed != NO);
+      }
+    }
+    state.pressed = is_pressed ? ViewStateValue::Active : ViewStateValue::Inactive;
+  } else {
+    state.pressed = ViewStateValue::NotApplicable;
+  }
+
+  if (is_checkbox) {
+    state.checked = (((NSButton*)view).state == NSControlStateValueOn)
+                        ? ViewStateValue::Active
+                        : ViewStateValue::Inactive;
+  } else if (is_toggle) {
+    state.checked = (((NSSwitch*)view).state == NSControlStateValueOn)
+                        ? ViewStateValue::Active
+                        : ViewStateValue::Inactive;
+  } else {
+    state.checked = ViewStateValue::NotApplicable;
+  }
+
+  if (is_picker) {
+    state.selected = (((NSPopUpButton*)view).indexOfSelectedItem >= 0)
+                         ? ViewStateValue::Active
+                         : ViewStateValue::Inactive;
+  } else {
+    state.selected = ViewStateValue::NotApplicable;
+  }
+
+  return state;
+}
+
+void View::Impl::ResetNativeTransientInteractionState() {
+  if (!platform) {
+    return;
+  }
+  platform->pointer_inside = false;
+  platform->pointer_captured = false;
+  MacTrackHoverStateImpl(this, false);
+  MacViewInputRouter::Instance().captured_views.erase(this);
+  ClearTrackedControlPressed(platform->view);
+}
+
+void View::Impl::SyncNativeWindowObservation() {
+  if (platform) {
+    platform->UpdateWindowObservers();
+  }
 }
 
 void View::Impl::StartNativeListening() {

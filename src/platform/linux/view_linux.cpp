@@ -959,12 +959,14 @@ void OnFocusEnter(GtkEventControllerFocus*, gpointer data) {
   auto* impl = static_cast<Impl*>(data);
   std::shared_ptr<View> keep_alive = impl->owner ? impl->owner->shared_from_this() : nullptr;
   impl->Emit(ViewFocusedEvent(impl->id));
+  impl->NotifyInteractionStateChanged();
 }
 
 void OnFocusLeave(GtkEventControllerFocus*, gpointer data) {
   auto* impl = static_cast<Impl*>(data);
   std::shared_ptr<View> keep_alive = impl->owner ? impl->owner->shared_from_this() : nullptr;
   impl->Emit(ViewBlurredEvent(impl->id));
+  impl->NotifyInteractionStateChanged();
 }
 
 void EmitGtk4Pointer(Impl* impl,
@@ -1073,6 +1075,7 @@ gboolean OnFocusIn(GtkWidget*, GdkEventFocus*, gpointer data) {
   auto* impl = static_cast<Impl*>(data);
   std::shared_ptr<View> keep_alive = impl->owner ? impl->owner->shared_from_this() : nullptr;
   impl->Emit(ViewFocusedEvent(impl->id));
+  impl->NotifyInteractionStateChanged();
   return FALSE;  // let GTK's own handler run too
 }
 
@@ -1080,6 +1083,7 @@ gboolean OnFocusOut(GtkWidget*, GdkEventFocus*, gpointer data) {
   auto* impl = static_cast<Impl*>(data);
   std::shared_ptr<View> keep_alive = impl->owner ? impl->owner->shared_from_this() : nullptr;
   impl->Emit(ViewBlurredEvent(impl->id));
+  impl->NotifyInteractionStateChanged();
   return FALSE;
 }
 
@@ -1097,9 +1101,17 @@ gboolean EmitGtk3Pointer(Impl* impl,
   return FALSE;
 }
 
-gboolean OnButtonPress(GtkWidget*, GdkEventButton* event, gpointer data) {
+gboolean OnButtonPress(GtkWidget* widget, GdkEventButton* event, gpointer data) {
   if (!event) return FALSE;
   auto* impl = static_cast<Impl*>(data);
+  if (event->button == 1 && impl->hit_test_visible && widget && gtk_widget_is_sensitive(widget) &&
+      gtk_widget_get_visible(widget)) {
+    impl->platform->state_press_tracking = true;
+    impl->platform->state_pressed = true;
+    impl->platform->state_hovered = true;
+    impl->platform->suppress_stale_prelight = false;
+    impl->NotifyInteractionStateChanged();
+  }
   const ViewPointerEventKind kind =
       event->button == 3 ? ViewPointerEventKind::SecondaryDown : ViewPointerEventKind::Down;
   const int click_count =
@@ -1111,26 +1123,77 @@ gboolean OnButtonPress(GtkWidget*, GdkEventButton* event, gpointer data) {
 gboolean OnButtonRelease(GtkWidget*, GdkEventButton* event, gpointer data) {
   if (!event || event->button != 1) return FALSE;
   auto* impl = static_cast<Impl*>(data);
+  const bool was_pressed = impl->platform->state_pressed || impl->platform->state_press_tracking;
+  impl->platform->state_press_tracking = false;
+  impl->platform->state_pressed = false;
+  if (was_pressed) {
+    impl->NotifyInteractionStateChanged();
+  }
   return EmitGtk3Pointer(impl, event->x, event->y, event->state, ViewPointerEventKind::Up,
                          impl->platform->last_click_count);
 }
 
-gboolean OnMotionNotify(GtkWidget*, GdkEventMotion* event, gpointer data) {
-  return event ? EmitGtk3Pointer(static_cast<Impl*>(data), event->x, event->y, event->state,
-                                 ViewPointerEventKind::Move)
-               : FALSE;
+gboolean OnMotionNotify(GtkWidget* widget, GdkEventMotion* event, gpointer data) {
+  if (!event) return FALSE;
+  auto* impl = static_cast<Impl*>(data);
+  impl->platform->suppress_stale_prelight = false;
+  if (impl->platform->state_press_tracking && widget) {
+    GtkAllocation alloc{};
+    gtk_widget_get_allocation(widget, &alloc);
+    const bool inside = event->x >= 0.0 && event->y >= 0.0 &&
+                        event->x <= static_cast<double>(alloc.width) &&
+                        event->y <= static_cast<double>(alloc.height) &&
+                        gtk_widget_is_sensitive(widget) && gtk_widget_get_visible(widget);
+    if (impl->platform->state_pressed != inside || impl->platform->state_hovered != inside) {
+      impl->platform->state_pressed = inside;
+      impl->platform->state_hovered = inside;
+      impl->NotifyInteractionStateChanged();
+    }
+  }
+  return EmitGtk3Pointer(impl, event->x, event->y, event->state, ViewPointerEventKind::Move);
 }
 
-gboolean OnEnterNotify(GtkWidget*, GdkEventCrossing* event, gpointer data) {
-  return event ? EmitGtk3Pointer(static_cast<Impl*>(data), event->x, event->y, event->state,
-                                 ViewPointerEventKind::Enter)
-               : FALSE;
+gboolean OnEnterNotify(GtkWidget* widget, GdkEventCrossing* event, gpointer data) {
+  if (!event) return FALSE;
+  auto* impl = static_cast<Impl*>(data);
+  if (impl->hit_test_visible && widget && gtk_widget_is_sensitive(widget) &&
+      gtk_widget_get_visible(widget)) {
+    impl->platform->suppress_stale_prelight = false;
+    if (!impl->platform->state_hovered) {
+      impl->platform->state_hovered = true;
+      impl->NotifyInteractionStateChanged();
+    }
+  }
+  return EmitGtk3Pointer(impl, event->x, event->y, event->state, ViewPointerEventKind::Enter);
 }
 
 gboolean OnLeaveNotify(GtkWidget*, GdkEventCrossing* event, gpointer data) {
-  return event ? EmitGtk3Pointer(static_cast<Impl*>(data), event->x, event->y, event->state,
-                                 ViewPointerEventKind::Leave)
-               : FALSE;
+  if (!event) return FALSE;
+  auto* impl = static_cast<Impl*>(data);
+  const bool changed =
+      impl->platform->state_hovered ||
+      (impl->platform->state_press_tracking && impl->platform->state_pressed);
+  impl->platform->state_hovered = false;
+  if (impl->platform->state_press_tracking) {
+    impl->platform->state_pressed = false;
+  }
+  if (changed) {
+    impl->NotifyInteractionStateChanged();
+  }
+  return EmitGtk3Pointer(impl, event->x, event->y, event->state, ViewPointerEventKind::Leave);
+}
+
+gboolean OnGrabBroken(GtkWidget*, GdkEventGrabBroken*, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (impl && impl->platform) {
+    const bool changed = impl->platform->state_pressed || impl->platform->state_press_tracking;
+    impl->platform->state_press_tracking = false;
+    impl->platform->state_pressed = false;
+    if (changed) {
+      impl->NotifyInteractionStateChanged();
+    }
+  }
+  return FALSE;
 }
 
 gboolean OnScrollEvent(GtkWidget*, GdkEventScroll* event, gpointer data) {
@@ -1275,6 +1338,230 @@ gboolean OnDrawContainerBackground(GtkWidget* widget, cairo_t* cr, gpointer) {
 }
 #endif
 
+GtkWidget* ToplevelWindowOf(GtkWidget* widget) {
+  if (!widget || !GTK_IS_WIDGET(widget)) {
+    return nullptr;
+  }
+#if NATIVEAPI_GTK4
+  GtkRoot* root = gtk_widget_get_root(widget);
+  return (root && GTK_IS_WINDOW(root)) ? GTK_WIDGET(root) : nullptr;
+#else
+  GtkWidget* toplevel = gtk_widget_get_toplevel(widget);
+  return (toplevel && GTK_IS_WINDOW(toplevel)) ? toplevel : nullptr;
+#endif
+}
+
+GtkWidget* FindInnerPickerButton(GtkWidget* widget) {
+  if (!widget || !GTK_IS_WIDGET(widget)) {
+    return nullptr;
+  }
+#if NATIVEAPI_GTK4
+  if (!GTK_IS_DROP_DOWN(widget)) {
+    return nullptr;
+  }
+  for (GtkWidget* child = gtk_widget_get_first_child(widget); child;
+       child = gtk_widget_get_next_sibling(child)) {
+    if (GTK_IS_TOGGLE_BUTTON(child) || GTK_IS_BUTTON(child)) {
+      return child;
+    }
+  }
+  return nullptr;
+#else
+  if (!GTK_IS_COMBO_BOX(widget)) {
+    return nullptr;
+  }
+  GtkWidget* found = nullptr;
+  gtk_container_forall(
+      GTK_CONTAINER(widget),
+      [](GtkWidget* child, gpointer data) {
+        auto** out = static_cast<GtkWidget**>(data);
+        if (!*out && GTK_IS_TOGGLE_BUTTON(child)) {
+          *out = child;
+        }
+      },
+      &found);
+  return found;
+#endif
+}
+
+void OnStateFlagsChanged(GtkWidget* widget, GtkStateFlags, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl || impl->destroying || !impl->platform) {
+    return;
+  }
+  if (widget && (gtk_widget_get_state_flags(widget) & GTK_STATE_FLAG_INSENSITIVE) != 0) {
+    impl->platform->state_hovered = false;
+    impl->platform->state_pressed = false;
+    impl->platform->state_press_tracking = false;
+  }
+  impl->NotifyInteractionStateChanged();
+}
+
+void OnWidgetUnmap(GtkWidget*, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl || impl->destroying || !impl->platform) {
+    return;
+  }
+  impl->platform->state_hovered = false;
+  impl->platform->state_pressed = false;
+  impl->platform->state_press_tracking = false;
+  impl->NotifyInteractionStateChanged();
+}
+
+#if NATIVEAPI_GTK4
+void OnWidgetRootChanged(GObject*, GParamSpec*, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl || impl->destroying) {
+    return;
+  }
+  impl->SyncNativeWindowObservation();
+  impl->NotifyInteractionStateChanged();
+}
+
+void OnStateClickPressed(GtkGestureClick* gesture, gint, gdouble, gdouble, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl || impl->destroying || !impl->platform || !impl->platform->widget) {
+    return;
+  }
+  if (gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture)) != GDK_BUTTON_PRIMARY) {
+    return;
+  }
+  GtkWidget* w = impl->platform->widget;
+  if (!impl->hit_test_visible || !gtk_widget_is_sensitive(w) || !gtk_widget_get_visible(w)) {
+    return;
+  }
+  impl->platform->state_press_tracking = true;
+  impl->platform->state_pressed = true;
+  impl->platform->state_hovered = true;
+  impl->platform->suppress_stale_prelight = false;
+  impl->NotifyInteractionStateChanged();
+}
+
+void OnStateClickReleased(GtkGestureClick* gesture, gint, gdouble, gdouble, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl || impl->destroying || !impl->platform) {
+    return;
+  }
+  if (gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture)) != GDK_BUTTON_PRIMARY) {
+    return;
+  }
+  const bool changed = impl->platform->state_pressed || impl->platform->state_press_tracking;
+  impl->platform->state_press_tracking = false;
+  impl->platform->state_pressed = false;
+  if (changed) {
+    impl->NotifyInteractionStateChanged();
+  }
+}
+
+void OnStateClickCancel(GtkGesture*, GdkEventSequence*, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl || impl->destroying || !impl->platform) {
+    return;
+  }
+  const bool changed = impl->platform->state_pressed || impl->platform->state_press_tracking;
+  impl->platform->state_press_tracking = false;
+  impl->platform->state_pressed = false;
+  if (changed) {
+    impl->NotifyInteractionStateChanged();
+  }
+}
+
+void OnStateMotionEnter(GtkEventControllerMotion*, gdouble, gdouble, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl || impl->destroying || !impl->platform || !impl->platform->widget) {
+    return;
+  }
+  GtkWidget* w = impl->platform->widget;
+  if (!impl->hit_test_visible || !gtk_widget_is_sensitive(w) || !gtk_widget_get_visible(w)) {
+    return;
+  }
+  impl->platform->suppress_stale_prelight = false;
+  const bool changed = !impl->platform->state_hovered ||
+                       (impl->platform->state_press_tracking && !impl->platform->state_pressed);
+  impl->platform->state_hovered = true;
+  if (impl->platform->state_press_tracking) {
+    impl->platform->state_pressed = true;
+  }
+  if (changed) {
+    impl->NotifyInteractionStateChanged();
+  }
+}
+
+void OnStateMotionMove(GtkEventControllerMotion*, gdouble x, gdouble y, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl || impl->destroying || !impl->platform || !impl->platform->widget) {
+    return;
+  }
+  impl->platform->suppress_stale_prelight = false;
+  if (!impl->platform->state_press_tracking) {
+    return;
+  }
+  GtkWidget* w = impl->platform->widget;
+  const int width = gtk_widget_get_width(w);
+  const int height = gtk_widget_get_height(w);
+  const bool inside = width > 0 && height > 0 && x >= 0.0 && y >= 0.0 &&
+                      x <= static_cast<double>(width) && y <= static_cast<double>(height) &&
+                      gtk_widget_is_sensitive(w) && gtk_widget_get_visible(w);
+  if (impl->platform->state_pressed != inside || impl->platform->state_hovered != inside) {
+    impl->platform->state_pressed = inside;
+    impl->platform->state_hovered = inside;
+    impl->NotifyInteractionStateChanged();
+  }
+}
+
+void OnStateMotionLeave(GtkEventControllerMotion*, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl || impl->destroying || !impl->platform) {
+    return;
+  }
+  const bool changed =
+      impl->platform->state_hovered ||
+      (impl->platform->state_press_tracking && impl->platform->state_pressed);
+  impl->platform->state_hovered = false;
+  if (impl->platform->state_press_tracking) {
+    impl->platform->state_pressed = false;
+  }
+  if (changed) {
+    impl->NotifyInteractionStateChanged();
+  }
+}
+#else
+void OnWidgetHierarchyChanged(GtkWidget*, GtkWidget*, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl || impl->destroying) {
+    return;
+  }
+  impl->SyncNativeWindowObservation();
+  impl->NotifyInteractionStateChanged();
+}
+#endif
+
+void OnWindowIsActiveChanged(GObject* obj, GParamSpec*, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl || impl->destroying || !impl->platform || !GTK_IS_WINDOW(obj)) {
+    return;
+  }
+  const bool active = gtk_window_is_active(GTK_WINDOW(obj)) != FALSE;
+  if (impl->platform->last_window_active && !active) {
+    impl->platform->state_hovered = false;
+    impl->platform->state_pressed = false;
+    impl->platform->state_press_tracking = false;
+    impl->platform->suppress_stale_prelight = true;
+  } else if (active) {
+    impl->platform->suppress_stale_prelight = false;
+  }
+  impl->platform->last_window_active = active;
+  impl->NotifyInteractionStateChanged();
+}
+
+void OnWindowFocusWidgetChanged(GObject*, GParamSpec*, gpointer data) {
+  auto* impl = static_cast<Impl*>(data);
+  if (!impl || impl->destroying) {
+    return;
+  }
+  impl->NotifyInteractionStateChanged();
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -1310,6 +1597,9 @@ View::Impl::Platform::Platform(Impl* impl, GtkWidget* widget, bool owned)
     draw_id = g_signal_connect(widget, "draw", G_CALLBACK(OnDrawContainerBackground), this);
   }
 #endif
+  if (owned) {
+    InstallStateTrackers();
+  }
 }
 
 namespace {
@@ -1356,6 +1646,8 @@ View::Impl::Platform::~Platform() {
     css_needs_resize = false;
   }
   DetachPlaceholderAndRelayout(*this);
+  RemoveWindowObservers();
+  RemoveStateTrackers();
   UnhookControl();
   if (widget && GTK_IS_WIDGET(widget)) {
 #if NATIVEAPI_GTK4
@@ -1403,7 +1695,7 @@ void View::Impl::Platform::HookControl() {
     return;
   }
   UnhookControl();
-  if (GTK_IS_BUTTON(widget)) {
+  if (GTK_IS_BUTTON(widget) && !GTK_IS_CHECK_BUTTON(widget)) {
     clicked_id = g_signal_connect(widget, "clicked", G_CALLBACK(OnButtonClicked), impl);
   } else if (GTK_IS_ENTRY(widget)) {
     changed_id = g_signal_connect(widget, "changed", G_CALLBACK(OnEntryChanged), impl);
@@ -1484,7 +1776,130 @@ void View::Impl::Platform::HookControl() {
   key_press_id = g_signal_connect(widget, "key-press-event", G_CALLBACK(OnKeyPressEvent), impl);
   key_release_id =
       g_signal_connect(widget, "key-release-event", G_CALLBACK(OnKeyReleaseEvent), impl);
+  grab_broken_id =
+      g_signal_connect(widget, "grab-broken-event", G_CALLBACK(OnGrabBroken), impl);
 #endif
+}
+
+void View::Impl::Platform::InstallStateTrackers() {
+  RemoveStateTrackers();
+  if (!widget || !GTK_IS_WIDGET(widget)) {
+    return;
+  }
+  state_flags_changed_id =
+      g_signal_connect(widget, "state-flags-changed", G_CALLBACK(OnStateFlagsChanged), impl);
+  unmap_id = g_signal_connect(widget, "unmap", G_CALLBACK(OnWidgetUnmap), impl);
+#if NATIVEAPI_GTK4
+  hierarchy_id =
+      g_signal_connect(widget, "notify::root", G_CALLBACK(OnWidgetRootChanged), impl);
+#else
+  hierarchy_id =
+      g_signal_connect(widget, "hierarchy-changed", G_CALLBACK(OnWidgetHierarchyChanged), impl);
+#endif
+  if (GtkWidget* inner = FindInnerPickerButton(widget)) {
+    inner_state_widget = inner;
+    g_object_add_weak_pointer(G_OBJECT(inner_state_widget),
+                              reinterpret_cast<gpointer*>(&inner_state_widget));
+    inner_state_flags_changed_id = g_signal_connect(inner, "state-flags-changed",
+                                                    G_CALLBACK(OnStateFlagsChanged), impl);
+  }
+#if NATIVEAPI_GTK4
+  if (GTK_IS_BUTTON(widget) || GTK_IS_CHECK_BUTTON(widget) || GTK_IS_SWITCH(widget) ||
+      GTK_IS_DROP_DOWN(widget)) {
+    state_tracker_widget = widget;
+    state_click_gesture = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(state_click_gesture), GDK_BUTTON_PRIMARY);
+    gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(state_click_gesture),
+                                               GTK_PHASE_CAPTURE);
+    g_signal_connect(state_click_gesture, "pressed", G_CALLBACK(OnStateClickPressed), impl);
+    g_signal_connect(state_click_gesture, "released", G_CALLBACK(OnStateClickReleased), impl);
+    g_signal_connect(state_click_gesture, "cancel", G_CALLBACK(OnStateClickCancel), impl);
+    gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(state_click_gesture));
+
+    state_motion_controller = gtk_event_controller_motion_new();
+    gtk_event_controller_set_propagation_phase(state_motion_controller, GTK_PHASE_CAPTURE);
+    g_signal_connect(state_motion_controller, "enter", G_CALLBACK(OnStateMotionEnter), impl);
+    g_signal_connect(state_motion_controller, "motion", G_CALLBACK(OnStateMotionMove), impl);
+    g_signal_connect(state_motion_controller, "leave", G_CALLBACK(OnStateMotionLeave), impl);
+    gtk_widget_add_controller(widget, state_motion_controller);
+  }
+#endif
+}
+
+void View::Impl::Platform::RemoveStateTrackers() {
+  if (widget && GTK_IS_WIDGET(widget)) {
+    DisconnectSignal(widget, state_flags_changed_id);
+    DisconnectSignal(widget, unmap_id);
+    DisconnectSignal(widget, hierarchy_id);
+  } else {
+    state_flags_changed_id = unmap_id = hierarchy_id = 0;
+  }
+  if (inner_state_widget) {
+    if (GTK_IS_WIDGET(inner_state_widget)) {
+      DisconnectSignal(inner_state_widget, inner_state_flags_changed_id);
+      g_object_remove_weak_pointer(G_OBJECT(inner_state_widget),
+                                   reinterpret_cast<gpointer*>(&inner_state_widget));
+    } else {
+      inner_state_flags_changed_id = 0;
+    }
+    inner_state_widget = nullptr;
+  } else {
+    inner_state_flags_changed_id = 0;
+  }
+#if NATIVEAPI_GTK4
+  if (state_tracker_widget && GTK_IS_WIDGET(state_tracker_widget)) {
+    if (state_click_gesture && GTK_IS_EVENT_CONTROLLER(state_click_gesture)) {
+      gtk_widget_remove_controller(state_tracker_widget, GTK_EVENT_CONTROLLER(state_click_gesture));
+    }
+    if (state_motion_controller && GTK_IS_EVENT_CONTROLLER(state_motion_controller)) {
+      gtk_widget_remove_controller(state_tracker_widget, state_motion_controller);
+    }
+  }
+  state_click_gesture = nullptr;
+  state_motion_controller = nullptr;
+  state_tracker_widget = nullptr;
+#endif
+  state_hovered = false;
+  state_pressed = false;
+  state_press_tracking = false;
+}
+
+void View::Impl::Platform::RemoveWindowObservers() {
+  if (observed_window) {
+    if (G_IS_OBJECT(observed_window)) {
+      DisconnectSignal(observed_window, window_active_id);
+      DisconnectSignal(observed_window, window_focus_id);
+      g_object_remove_weak_pointer(G_OBJECT(observed_window),
+                                   reinterpret_cast<gpointer*>(&observed_window));
+    } else {
+      window_active_id = 0;
+      window_focus_id = 0;
+    }
+    observed_window = nullptr;
+  } else {
+    window_active_id = 0;
+    window_focus_id = 0;
+  }
+  last_window_active = false;
+}
+
+void View::Impl::Platform::UpdateWindowObservers() {
+  GtkWidget* top = (listening && widget) ? ToplevelWindowOf(widget) : nullptr;
+  if (top == observed_window) {
+    return;
+  }
+  RemoveWindowObservers();
+  if (!top || !GTK_IS_WINDOW(top)) {
+    return;
+  }
+  observed_window = top;
+  g_object_add_weak_pointer(G_OBJECT(observed_window),
+                            reinterpret_cast<gpointer*>(&observed_window));
+  last_window_active = gtk_window_is_active(GTK_WINDOW(top)) != FALSE;
+  window_active_id =
+      g_signal_connect(top, "notify::is-active", G_CALLBACK(OnWindowIsActiveChanged), impl);
+  window_focus_id =
+      g_signal_connect(top, "notify::focus-widget", G_CALLBACK(OnWindowFocusWidgetChanged), impl);
 }
 
 void View::Impl::Platform::UnhookControl() {
@@ -1492,7 +1907,8 @@ void View::Impl::Platform::UnhookControl() {
     for (gulong* id : {&clicked_id, &changed_id, &activate_id,
 #if !NATIVEAPI_GTK4
                        &button_press_id, &button_release_id, &motion_notify_id, &enter_notify_id,
-                       &leave_notify_id, &scroll_event_id, &key_press_id, &key_release_id,
+                       &leave_notify_id, &grab_broken_id, &scroll_event_id, &key_press_id,
+                       &key_release_id,
 #endif
          }) {
       DisconnectSignal(widget, *id);
@@ -1501,7 +1917,7 @@ void View::Impl::Platform::UnhookControl() {
     clicked_id = changed_id = activate_id = 0;
 #if !NATIVEAPI_GTK4
     button_press_id = button_release_id = motion_notify_id = enter_notify_id = leave_notify_id =
-        scroll_event_id = key_press_id = key_release_id = 0;
+        grab_broken_id = scroll_event_id = key_press_id = key_release_id = 0;
 #endif
   }
 #if NATIVEAPI_GTK4
@@ -1915,6 +2331,8 @@ void View::Impl::Platform::ReplaceWidget(GtkWidget* replacement,
   }
 #endif
   DetachPlaceholderAndRelayout(*this);
+  RemoveWindowObservers();
+  RemoveStateTrackers();
   UnhookControl();
   DetachCssProviders(*this);
   g_object_ref_sink(replacement);
@@ -2001,7 +2419,11 @@ void View::Impl::Platform::ReplaceWidget(GtkWidget* replacement,
       gtk_widget_grab_focus(focusable);
     }
   }
+  if (impl->owned) {
+    InstallStateTrackers();
+  }
   HookControl();
+  UpdateWindowObservers();
 }
 
 // ---------------------------------------------------------------------------
@@ -2591,8 +3013,14 @@ void View::Impl::SetNativeAccessibilityLabel(const std::optional<std::string>& l
 
 void View::Impl::NativeFocus() {
   GtkWidget* focusable = platform->FocusWidget();
-  if (focusable && gtk_widget_get_can_focus(focusable)) {
+  if (!focusable || !gtk_widget_is_sensitive(focusable) || !gtk_widget_get_visible(focusable)) {
+    return;
+  }
+  if (gtk_widget_get_can_focus(focusable)) {
     gtk_widget_grab_focus(focusable);
+  } else if (GtkWidget* inner = FindInnerPickerButton(focusable);
+             inner && gtk_widget_get_can_focus(inner)) {
+    gtk_widget_grab_focus(inner);
   }
 }
 
@@ -2629,9 +3057,149 @@ void View::Impl::NativeBlur() {
 
 bool View::Impl::IsNativeFocused() const {
   GtkWidget* focusable = platform->FocusWidget();
+  if (!focusable) {
+    return false;
+  }
   // is_focus: the toplevel's focus widget, whether or not the window is
   // active; has_focus would also demand an active window.
-  return focusable && gtk_widget_is_focus(focusable) == TRUE;
+  if (gtk_widget_is_focus(focusable) == TRUE) {
+    return true;
+  }
+  GtkWidget* top = ToplevelWindowOf(focusable);
+  if (top && GTK_IS_WINDOW(top)) {
+    GtkWidget* current = gtk_window_get_focus(GTK_WINDOW(top));
+    if (current && (current == focusable || gtk_widget_is_ancestor(current, focusable))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+ViewInteractionState View::Impl::GetNativeInteractionState() const {
+  ViewInteractionState state{};
+  GtkWidget* widget = platform ? platform->widget : nullptr;
+  if (!widget || !GTK_IS_WIDGET(widget)) {
+    return state;
+  }
+
+  const bool is_checkbox = GTK_IS_CHECK_BUTTON(widget) != FALSE;
+  const bool is_toggle = GTK_IS_SWITCH(widget) != FALSE;
+#if NATIVEAPI_GTK4
+  const bool is_picker = GTK_IS_DROP_DOWN(widget) != FALSE;
+#else
+  const bool is_picker = GTK_IS_COMBO_BOX(widget) != FALSE;
+#endif
+  const bool is_button = (GTK_IS_BUTTON(widget) != FALSE) && !is_checkbox;
+  const bool is_slider = GTK_IS_RANGE(widget) != FALSE;
+  const bool is_text = (GTK_IS_ENTRY(widget) != FALSE) || (platform->text_view != nullptr);
+  const bool is_focusable =
+      is_button || is_checkbox || is_toggle || is_picker || is_slider || is_text;
+  const bool is_pressable = is_button || is_checkbox || is_toggle || is_picker;
+
+  GtkWidget* top = ToplevelWindowOf(widget);
+  const bool attached = top != nullptr && GTK_IS_WINDOW(top);
+  const bool win_active = attached && gtk_window_is_active(GTK_WINDOW(top)) != FALSE;
+  state.window_focused = win_active ? ViewStateValue::Active : ViewStateValue::Inactive;
+
+  const GtkStateFlags flags = gtk_widget_get_state_flags(widget);
+  const bool insensitive =
+      (flags & GTK_STATE_FLAG_INSENSITIVE) != 0 || !gtk_widget_is_sensitive(widget);
+  state.disabled = insensitive ? ViewStateValue::Active : ViewStateValue::Inactive;
+
+  const bool visible_ok = gtk_widget_get_visible(widget) != FALSE;
+  const bool can_interact = attached && visible_ok && !insensitive && hit_test_visible;
+
+  if (is_focusable) {
+    state.focused =
+        (can_interact && IsNativeFocused()) ? ViewStateValue::Active : ViewStateValue::Inactive;
+  } else {
+    state.focused = ViewStateValue::NotApplicable;
+  }
+
+  GtkWidget* inner_btn = is_picker ? FindInnerPickerButton(widget) : nullptr;
+  const GtkStateFlags inner_flags =
+      inner_btn ? gtk_widget_get_state_flags(inner_btn) : static_cast<GtkStateFlags>(0);
+
+  const bool hover_applicable = is_focusable || (GTK_IS_FIXED(widget) != FALSE);
+  if (hover_applicable) {
+    bool is_hovered = false;
+    if (can_interact && !platform->suppress_stale_prelight) {
+      is_hovered = platform->state_hovered || ((flags & GTK_STATE_FLAG_PRELIGHT) != 0) ||
+                   ((inner_flags & GTK_STATE_FLAG_PRELIGHT) != 0);
+    }
+    state.hovered = is_hovered ? ViewStateValue::Active : ViewStateValue::Inactive;
+  } else {
+    state.hovered = ViewStateValue::NotApplicable;
+  }
+
+  if (is_pressable) {
+    bool is_pressed = false;
+    if (can_interact) {
+#if NATIVEAPI_GTK4
+      if (is_button || is_checkbox) {
+        is_pressed = ((flags & GTK_STATE_FLAG_ACTIVE) != 0) || platform->state_pressed;
+      } else if (is_toggle) {
+        is_pressed = platform->state_pressed;
+      } else if (is_picker) {
+        is_pressed = ((inner_flags & GTK_STATE_FLAG_ACTIVE) != 0) || platform->state_pressed;
+      }
+#else
+      if (is_button && !GTK_IS_TOGGLE_BUTTON(widget)) {
+        is_pressed = ((flags & GTK_STATE_FLAG_ACTIVE) != 0) || platform->state_pressed;
+      } else {
+        // GTK 3 GtkToggleButton / GtkSwitch conflates GTK_STATE_FLAG_ACTIVE with
+        // checked state; rely on pointer press/motion/release/grab-broken tracking.
+        is_pressed = platform->state_pressed;
+      }
+#endif
+    }
+    state.pressed = is_pressed ? ViewStateValue::Active : ViewStateValue::Inactive;
+  } else {
+    state.pressed = ViewStateValue::NotApplicable;
+  }
+
+  if (is_checkbox) {
+#if NATIVEAPI_GTK4
+    const bool checked = gtk_check_button_get_active(GTK_CHECK_BUTTON(widget)) != FALSE;
+#else
+    const bool checked = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(widget)) != FALSE;
+#endif
+    state.checked = checked ? ViewStateValue::Active : ViewStateValue::Inactive;
+  } else if (is_toggle) {
+    const bool checked = gtk_switch_get_active(GTK_SWITCH(widget)) != FALSE;
+    state.checked = checked ? ViewStateValue::Active : ViewStateValue::Inactive;
+  } else {
+    state.checked = ViewStateValue::NotApplicable;
+  }
+
+  if (is_picker) {
+#if NATIVEAPI_GTK4
+    const bool selected =
+        gtk_drop_down_get_selected(GTK_DROP_DOWN(widget)) != GTK_INVALID_LIST_POSITION;
+#else
+    const bool selected = gtk_combo_box_get_active(GTK_COMBO_BOX(widget)) >= 0;
+#endif
+    state.selected = selected ? ViewStateValue::Active : ViewStateValue::Inactive;
+  } else {
+    state.selected = ViewStateValue::NotApplicable;
+  }
+
+  return state;
+}
+
+void View::Impl::ResetNativeTransientInteractionState() {
+  if (!platform) {
+    return;
+  }
+  platform->state_hovered = false;
+  platform->state_pressed = false;
+  platform->state_press_tracking = false;
+}
+
+void View::Impl::SyncNativeWindowObservation() {
+  if (platform) {
+    platform->UpdateWindowObservers();
+  }
 }
 
 void View::Impl::StartNativeListening() {

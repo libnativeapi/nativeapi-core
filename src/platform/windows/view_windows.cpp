@@ -201,6 +201,14 @@ ViewKind DetectKind(HWND hwnd) {
     return ViewKind::Label;
   }
   if (_wcsicmp(name, L"Button") == 0) {
+    if (GetPropW(hwnd, kViewToggleSwitchProperty) != nullptr) {
+      return ViewKind::Toggle;
+    }
+    const LONG_PTR btn_type = GetWindowLongPtrW(hwnd, GWL_STYLE) & BS_TYPEMASK;
+    if (btn_type == BS_AUTOCHECKBOX || btn_type == BS_CHECKBOX || btn_type == BS_3STATE ||
+        btn_type == BS_AUTO3STATE) {
+      return ViewKind::Checkbox;
+    }
     return ViewKind::Button;
   }
   if (_wcsicmp(name, L"Edit") == 0) {
@@ -225,13 +233,13 @@ ViewKind DetectKind(HWND hwnd) {
 }
 
 bool IsInteractiveNativeControl(ViewKind kind) {
-  return kind == ViewKind::Button || kind == ViewKind::TextField || kind == ViewKind::Picker ||
-         kind == ViewKind::Slider;
+  return kind == ViewKind::Button || kind == ViewKind::Checkbox || kind == ViewKind::Toggle ||
+         kind == ViewKind::TextField || kind == ViewKind::Picker || kind == ViewKind::Slider;
 }
 
 bool IsFontControl(ViewKind kind) {
-  return kind == ViewKind::Label || kind == ViewKind::Button || kind == ViewKind::TextField ||
-         kind == ViewKind::Picker;
+  return kind == ViewKind::Label || kind == ViewKind::Button || kind == ViewKind::Checkbox ||
+         kind == ViewKind::Toggle || kind == ViewKind::TextField || kind == ViewKind::Picker;
 }
 
 Color DecodeArgbColor(uintptr_t stored) {
@@ -1164,6 +1172,7 @@ View::Impl::Platform::Platform(Impl* impl, HWND hwnd)
 }
 
 View::Impl::Platform::~Platform() {
+  RemoveWindowActivateHook();
   UnhookParent();
   Unsubclass();
   RemoveLabelPaintSubclass();
@@ -1238,8 +1247,14 @@ void View::Impl::Platform::HookParent() {
         reinterpret_cast<HWND>(lparam) != self->platform->hwnd) {
       return std::nullopt;
     }
+    const ViewKind kind = self->platform->kind;
     self->platform->OnCommand(HIWORD(wparam));
     // `self` may be gone: a listener can destroy the view.
+    // Leave WM_COMMAND unconsumed for ext controls so Win32ExtControlSubclass
+    // still receives BN_CLICKED / CBN_SELCHANGE regardless of registration order.
+    if (kind == ViewKind::Checkbox || kind == ViewKind::Toggle || kind == ViewKind::Picker) {
+      return std::nullopt;
+    }
     return std::optional<LRESULT>(0);
   };
   if (listening && !command_handler_id) {
@@ -1457,14 +1472,36 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
     }
   }
 
+  const bool state_sync_message =
+      msg == BM_SETSTATE || msg == BM_SETCHECK || msg == CB_SETCURSEL ||
+      msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_CAPTURECHANGED ||
+      msg == WM_ENABLE || msg == WM_SHOWWINDOW || msg == WM_SETFOCUS || msg == WM_KILLFOCUS;
+
   // Most subclass messages are unrelated to input (e.g. WM_SETTEXT,
   // WM_PAINT and WM_WINDOWPOSCHANGED). Do not walk the HWND ancestry,
   // retain owners or query keyboard state for those messages.
   const bool input_message = (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) ||
                              (msg >= WM_KEYFIRST && msg <= WM_KEYLAST) ||
                              msg == WM_MOUSELEAVE || msg == WM_CAPTURECHANGED;
-  if (!input_message) {
+  if (!input_message && !state_sync_message) {
     return DefSubclassProc(hwnd, msg, wparam, lparam);
+  }
+  if (!input_message && state_sync_message) {
+    if ((msg == WM_ENABLE || msg == WM_SHOWWINDOW) && wparam == FALSE) {
+      impl->platform->pointer_inside = false;
+      impl->platform->pointer_captured = false;
+    } else if (msg == BM_SETSTATE && wparam != FALSE) {
+      impl->platform->suppress_stale_transient = false;
+    }
+    const LRESULT res = DefSubclassProc(hwnd, msg, wparam, lparam);
+    DWORD_PTR current_ref = 0;
+    if (IsWindow(hwnd) &&
+        GetWindowSubclass(hwnd, InputSubclassProc, kInputSubclassId, &current_ref)) {
+      if (auto* target_impl = reinterpret_cast<ViewInternal::Impl*>(current_ref)) {
+        target_impl->NotifyInteractionStateChanged();
+      }
+    }
+    return res;
   }
 
   if (msg == WM_CHAR || msg == WM_SYSCHAR) {
@@ -1515,6 +1552,7 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
       case WM_LBUTTONDOWN:
       case WM_LBUTTONDBLCLK: {
         if (impl->hit_test_visible) {
+          impl->platform->suppress_stale_transient = false;
           double rx = 0.0, ry = 0.0;
           Win32ToRootCoords(target, hwnd, lparam, false, &rx, &ry);
           const int clicks = NextWin32ClickCount(*target->platform, rx, ry, false);
@@ -1555,14 +1593,29 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
         if (impl->hit_test_visible || impl->platform->pointer_captured) {
           double rx = 0.0, ry = 0.0;
           Win32ToRootCoords(target, hwnd, lparam, false, &rx, &ry);
-          if (!impl->platform->pointer_inside) {
-            impl->platform->pointer_inside = true;
-            TRACKMOUSEEVENT tme = {};
-            tme.cbSize = sizeof(tme);
-            tme.dwFlags = TME_LEAVE;
-            tme.hwndTrack = hwnd;
-            TrackMouseEvent(&tme);
-            target->Emit(ViewPointerEvent(target->id, ViewPointerEventKind::Enter, rx, ry, mods));
+          RECT rc = {};
+          GetClientRect(hwnd, &rc);
+          const POINT client_pt{static_cast<int>(static_cast<short>(LOWORD(lparam))),
+                                static_cast<int>(static_cast<short>(HIWORD(lparam)))};
+          const bool in_bounds = PtInRect(&rc, client_pt) != FALSE;
+          const bool active_hover =
+              in_bounds && impl->hit_test_visible && IsWindowEnabled(hwnd) && IsWindowVisible(hwnd);
+          if (active_hover) {
+            impl->platform->suppress_stale_transient = false;
+            if (!impl->platform->pointer_inside) {
+              impl->platform->pointer_inside = true;
+              TRACKMOUSEEVENT tme = {};
+              tme.cbSize = sizeof(tme);
+              tme.dwFlags = TME_LEAVE;
+              tme.hwndTrack = hwnd;
+              TrackMouseEvent(&tme);
+              target->Emit(
+                  ViewPointerEvent(target->id, ViewPointerEventKind::Enter, rx, ry, mods));
+              impl->NotifyInteractionStateChanged();
+            }
+          } else if (impl->platform->pointer_inside) {
+            impl->platform->pointer_inside = false;
+            impl->NotifyInteractionStateChanged();
           }
           target->Emit(ViewPointerEvent(target->id, ViewPointerEventKind::Move, rx, ry, mods));
         }
@@ -1575,6 +1628,7 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
         double rx = 0.0, ry = 0.0;
         Win32ToRootCoords(target, hwnd, MAKELPARAM(pt.x, pt.y), true, &rx, &ry);
         target->Emit(ViewPointerEvent(target->id, ViewPointerEventKind::Leave, rx, ry, mods));
+        impl->NotifyInteractionStateChanged();
         break;
       }
       case WM_CAPTURECHANGED: {
@@ -1604,11 +1658,103 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
       default:
         break;
     }
+  } else {
+    // Track hover and capture transitions even when no pointer listener is attached.
+    if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) {
+      if (impl->hit_test_visible && IsWindowEnabled(hwnd) && IsWindowVisible(hwnd)) {
+        impl->platform->suppress_stale_transient = false;
+      }
+    } else if (msg == WM_MOUSEMOVE) {
+      RECT rc = {};
+      GetClientRect(hwnd, &rc);
+      const POINT client_pt{static_cast<int>(static_cast<short>(LOWORD(lparam))),
+                            static_cast<int>(static_cast<short>(HIWORD(lparam)))};
+      const bool active_hover = PtInRect(&rc, client_pt) != FALSE && impl->hit_test_visible &&
+                                IsWindowEnabled(hwnd) && IsWindowVisible(hwnd);
+      if (active_hover) {
+        impl->platform->suppress_stale_transient = false;
+        if (!impl->platform->pointer_inside) {
+          impl->platform->pointer_inside = true;
+          TRACKMOUSEEVENT tme = {};
+          tme.cbSize = sizeof(tme);
+          tme.dwFlags = TME_LEAVE;
+          tme.hwndTrack = hwnd;
+          TrackMouseEvent(&tme);
+          impl->NotifyInteractionStateChanged();
+        }
+      } else if (impl->platform->pointer_inside) {
+        impl->platform->pointer_inside = false;
+        impl->NotifyInteractionStateChanged();
+      }
+    } else if (msg == WM_MOUSELEAVE) {
+      if (impl->platform->pointer_inside) {
+        impl->platform->pointer_inside = false;
+        impl->NotifyInteractionStateChanged();
+      }
+    } else if (msg == WM_CAPTURECHANGED && reinterpret_cast<HWND>(lparam) != hwnd) {
+      impl->platform->pointer_captured = false;
+    }
   }
-  return DefSubclassProc(hwnd, msg, wparam, lparam);
+  const LRESULT res = DefSubclassProc(hwnd, msg, wparam, lparam);
+  if (state_sync_message && IsWindow(hwnd)) {
+    DWORD_PTR current_ref = 0;
+    if (GetWindowSubclass(hwnd, InputSubclassProc, kInputSubclassId, &current_ref)) {
+      if (auto* target_impl = reinterpret_cast<ViewInternal::Impl*>(current_ref)) {
+        target_impl->NotifyInteractionStateChanged();
+      }
+    }
+  }
+  return res;
 }
 
 }  // namespace
+
+void View::Impl::Platform::UpdateWindowActivateHook() {
+  HWND host = WindowMessageDispatcher::GetInstance().GetHostWindow();
+  HWND root = (listening && hwnd && IsWindow(hwnd)) ? GetAncestor(hwnd, GA_ROOT) : nullptr;
+  if (root == host || (root && !IsWindow(root))) {
+    root = nullptr;
+  }
+  if (root == observed_root_window) {
+    return;
+  }
+  RemoveWindowActivateHook();
+  if (!root) {
+    return;
+  }
+  observed_root_window = root;
+  Impl* self = impl;
+  window_activate_handler_id = WindowMessageDispatcher::GetInstance().RegisterHandler(
+      root, {WM_ACTIVATE, WM_DESTROY},
+      [self](HWND, UINT msg, WPARAM wp, LPARAM) -> std::optional<LRESULT> {
+        if (!self || self->destroying || !self->platform) {
+          return std::nullopt;
+        }
+        if (msg == WM_DESTROY) {
+          self->platform->suppress_stale_transient = true;
+          self->ResetNativeTransientInteractionState();
+          self->NotifyInteractionStateChanged();
+          self->platform->RemoveWindowActivateHook();
+        } else if (msg == WM_ACTIVATE) {
+          if (LOWORD(wp) == WA_INACTIVE) {
+            self->platform->suppress_stale_transient = true;
+            self->ResetNativeTransientInteractionState();
+          } else {
+            self->platform->suppress_stale_transient = false;
+          }
+          self->NotifyInteractionStateChanged();
+        }
+        return std::nullopt;
+      });
+}
+
+void View::Impl::Platform::RemoveWindowActivateHook() {
+  if (window_activate_handler_id != 0) {
+    WindowMessageDispatcher::GetInstance().UnregisterHandler(window_activate_handler_id);
+    window_activate_handler_id = 0;
+  }
+  observed_root_window = nullptr;
+}
 
 void View::Impl::Platform::UpdateInputSubclass() {
   const bool need = hwnd && IsWindow(hwnd) &&
@@ -2080,8 +2226,33 @@ void View::Impl::Platform::OnCommand(UINT code) {
         self->Emit(ButtonClickedEvent(self->id));
       } else if (code == BN_SETFOCUS) {
         self->Emit(ViewFocusedEvent(self->id));
+        self->NotifyInteractionStateChanged();
       } else if (code == BN_KILLFOCUS) {
         self->Emit(ViewBlurredEvent(self->id));
+        self->NotifyInteractionStateChanged();
+      }
+      break;
+    case ViewKind::Checkbox:
+    case ViewKind::Toggle:
+      if (code == BN_CLICKED) {
+        self->NotifyInteractionStateChanged();
+      } else if (code == BN_SETFOCUS) {
+        self->Emit(ViewFocusedEvent(self->id));
+        self->NotifyInteractionStateChanged();
+      } else if (code == BN_KILLFOCUS) {
+        self->Emit(ViewBlurredEvent(self->id));
+        self->NotifyInteractionStateChanged();
+      }
+      break;
+    case ViewKind::Picker:
+      if (code == CBN_SETFOCUS) {
+        self->Emit(ViewFocusedEvent(self->id));
+        self->NotifyInteractionStateChanged();
+      } else if (code == CBN_KILLFOCUS) {
+        self->Emit(ViewBlurredEvent(self->id));
+        self->NotifyInteractionStateChanged();
+      } else if (code == CBN_SELCHANGE) {
+        self->NotifyInteractionStateChanged();
       }
       break;
     case ViewKind::TextField:
@@ -2092,8 +2263,10 @@ void View::Impl::Platform::OnCommand(UINT code) {
         }
       } else if (code == EN_SETFOCUS) {
         self->Emit(ViewFocusedEvent(self->id));
+        self->NotifyInteractionStateChanged();
       } else if (code == EN_KILLFOCUS) {
         self->Emit(ViewBlurredEvent(self->id));
+        self->NotifyInteractionStateChanged();
       }
       break;
     default:
@@ -2157,6 +2330,7 @@ void View::Impl::Platform::ReplaceHwnd(HWND replacement) {
     WindowMessageDispatcher::GetInstance().UnregisterHandler(resize_handler_id);
     resize_handler_id = 0;
   }
+  RemoveWindowActivateHook();
   UnhookParent();
   Unsubclass();
   RemoveLabelPaintSubclass();
@@ -2203,6 +2377,7 @@ void View::Impl::Platform::ReplaceHwnd(HWND replacement) {
   }
   UpdateLabelPaintSubclass();
   UpdateInputSubclass();
+  UpdateWindowActivateHook();
   if (had_resize_handler) {
     impl->ObserveNativeResize(true);
   }
@@ -3200,6 +3375,9 @@ Size View::Impl::GetNativeIntrinsicSize() const {
       // A little room so glyph overhang is not clipped at the edges.
       return Size{(text.cx + 4) / scale, (text.cy + 2) / scale};
     }
+    case ViewKind::Toggle:
+      return Size{36.0, 20.0};
+    case ViewKind::Checkbox:
     case ViewKind::Button: {
       if (GetPropW(hwnd, kViewToggleSwitchProperty) != nullptr) {
         return Size{36.0, 20.0};
@@ -3560,10 +3738,10 @@ void View::Impl::SetNativeAccessibilityLabel(const std::optional<std::string>& l
 void View::Impl::NativeFocus() {
   NATIVEAPI_VIEW_XAML(*this, Focus())
   HWND hwnd = platform->hwnd;
-  if (!hwnd || is_root) {
+  if (!hwnd || is_root || !IsWindow(hwnd) || !IsWindowEnabled(hwnd) || !IsWindowVisible(hwnd)) {
     return;
   }
-  if (platform->kind == ViewKind::TextField || platform->kind == ViewKind::Button) {
+  if (IsInteractiveNativeControl(platform->kind)) {
     SetFocus(hwnd);
   }
 }
@@ -3580,7 +3758,122 @@ void View::Impl::NativeBlur() {
 bool View::Impl::IsNativeFocused() const {
   NATIVEAPI_VIEW_XAML(*this, IsFocused())
   HWND hwnd = platform->hwnd;
-  return hwnd && GetFocus() == hwnd;
+  if (!hwnd || !IsWindow(hwnd)) {
+    return false;
+  }
+  HWND focused = GetFocus();
+  if (!focused) {
+    return false;
+  }
+  if (focused == hwnd) {
+    return true;
+  }
+  if (platform->kind == ViewKind::Picker) {
+    if (IsChild(hwnd, focused)) {
+      return true;
+    }
+    COMBOBOXINFO cbi = {};
+    cbi.cbSize = sizeof(cbi);
+    if (GetComboBoxInfo(hwnd, &cbi) && (focused == cbi.hwndItem || focused == cbi.hwndList)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+ViewInteractionState View::Impl::GetNativeInteractionState() const {
+  NATIVEAPI_VIEW_XAML(*this, GetInteractionState())
+  ViewInteractionState state{};
+  HWND hwnd = platform ? platform->hwnd : nullptr;
+  if (!hwnd || !IsWindow(hwnd)) {
+    return state;
+  }
+
+  HWND host = WindowMessageDispatcher::GetInstance().GetHostWindow();
+  HWND top = GetAncestor(hwnd, GA_ROOT);
+  const bool attached = top && top != host && IsWindow(top);
+  const bool win_focused = attached && GetForegroundWindow() == top;
+  state.window_focused = win_focused ? ViewStateValue::Active : ViewStateValue::Inactive;
+
+  const bool enabled = IsWindowEnabled(hwnd) != FALSE;
+  const bool visible_ok = IsWindowVisible(hwnd) != FALSE;
+  const bool can_interact = attached && visible_ok && enabled && hit_test_visible;
+  const ViewKind kind = platform->kind;
+  const bool is_interactive = IsInteractiveNativeControl(kind);
+
+  state.disabled = enabled ? ViewStateValue::Inactive : ViewStateValue::Active;
+
+  if (is_interactive) {
+    state.focused =
+        (can_interact && IsNativeFocused()) ? ViewStateValue::Active : ViewStateValue::Inactive;
+  } else {
+    state.focused = ViewStateValue::NotApplicable;
+  }
+
+  const bool hover_applicable = is_interactive || kind == ViewKind::Container;
+  if (hover_applicable) {
+    state.hovered = (can_interact && !platform->suppress_stale_transient &&
+                     platform->pointer_inside)
+                        ? ViewStateValue::Active
+                        : ViewStateValue::Inactive;
+  } else {
+    state.hovered = ViewStateValue::NotApplicable;
+  }
+
+  switch (kind) {
+    case ViewKind::Button:
+    case ViewKind::Checkbox:
+    case ViewKind::Toggle: {
+      const bool pushed =
+          can_interact && !platform->suppress_stale_transient &&
+          ((SendMessageW(hwnd, BM_GETSTATE, 0, 0) & BST_PUSHED) != 0);
+      state.pressed = pushed ? ViewStateValue::Active : ViewStateValue::Inactive;
+      break;
+    }
+    case ViewKind::Picker:
+      // Classic Win32 ComboBox (CBS_DROPDOWNLIST) has no BM_GETSTATE-equivalent
+      // control-level pressed state; report Unsupported rather than estimating.
+      state.pressed = ViewStateValue::Unsupported;
+      break;
+    default:
+      state.pressed = ViewStateValue::NotApplicable;
+      break;
+  }
+
+  if (kind == ViewKind::Checkbox || kind == ViewKind::Toggle) {
+    const bool checked = SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    state.checked = checked ? ViewStateValue::Active : ViewStateValue::Inactive;
+  } else {
+    state.checked = ViewStateValue::NotApplicable;
+  }
+
+  if (kind == ViewKind::Picker) {
+    const LRESULT cur = SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
+    state.selected = (cur != CB_ERR) ? ViewStateValue::Active : ViewStateValue::Inactive;
+  } else {
+    state.selected = ViewStateValue::NotApplicable;
+  }
+
+  return state;
+}
+
+void View::Impl::ResetNativeTransientInteractionState() {
+  NATIVEAPI_VIEW_XAML(*this, ResetTransientInteractionState())
+  if (!platform) {
+    return;
+  }
+  platform->pointer_inside = false;
+  if (platform->pointer_captured && platform->hwnd && GetCapture() == platform->hwnd) {
+    ReleaseCapture();
+  }
+  platform->pointer_captured = false;
+}
+
+void View::Impl::SyncNativeWindowObservation() {
+  NATIVEAPI_VIEW_XAML(*this, SyncWindowObservation())
+  if (platform) {
+    platform->UpdateWindowActivateHook();
+  }
 }
 
 void View::Impl::StartNativeListening() {
@@ -3692,6 +3985,11 @@ void XamlView::SyncWindowBackground(void*, Color) {}
 void* XamlView::CreateControl(ViewKind, const std::string&) {
   return nullptr;
 }
+ViewInteractionState XamlView::GetInteractionState() const {
+  return ViewInteractionState{};
+}
+void XamlView::ResetTransientInteractionState() {}
+void XamlView::SyncWindowObservation() {}
 XamlView::~XamlView() = default;
 #endif
 

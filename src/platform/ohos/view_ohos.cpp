@@ -185,6 +185,7 @@ struct View::Impl::Platform {
         if (impl->platform->tooltip_hovered) impl->platform->ShowTooltip(*impl);
         else impl->platform->HideTooltip();
       } catch (...) { impl->platform->tooltip_hovered = false; }
+      if (impl->platform->listening) impl->NotifyInteractionStateChanged();
       return;
     }
     if (target == 7 || target == 8) {
@@ -213,9 +214,11 @@ struct View::Impl::Platform {
     switch (target) {
       case 1:
         impl->Emit(ViewFocusedEvent(impl->id));
+        impl->NotifyInteractionStateChanged();
         break;
       case 2:
         impl->Emit(ViewBlurredEvent(impl->id));
+        impl->NotifyInteractionStateChanged();
         break;
       case 3:
         impl->Emit(ButtonClickedEvent(impl->id));
@@ -606,8 +609,42 @@ void View::Impl::NativeBlur() {
 bool View::Impl::IsNativeFocused() const {
   return Int(Node(*this), NODE_FOCUS_STATUS) != 0;
 }
+ViewInteractionState View::Impl::GetNativeInteractionState() const {
+  ViewInteractionState state{};
+  if (!Main() || !native) {
+    return state;
+  }
+  const auto type = platform->type;
+  const bool focusable = type == ARKUI_NODE_BUTTON || type == ARKUI_NODE_TEXT_INPUT ||
+                         type == ARKUI_NODE_TEXT_AREA;
+  const bool enabled = IsNativeEnabled();
+  state.disabled = enabled ? ViewStateValue::Inactive : ViewStateValue::Active;
+  auto win = owner ? owner->GetWindow() : nullptr;
+  state.window_focused =
+      (win && win->IsFocused()) ? ViewStateValue::Active : ViewStateValue::Inactive;
+  state.focused = focusable ? ((enabled && IsNativeFocused()) ? ViewStateValue::Active
+                                                              : ViewStateValue::Inactive)
+                            : ViewStateValue::NotApplicable;
+  state.hovered = (enabled && visible && hit_test_visible && platform->tooltip_hovered)
+                      ? ViewStateValue::Active
+                      : ViewStateValue::Inactive;
+  state.pressed =
+      (type == ARKUI_NODE_BUTTON) ? ViewStateValue::Unsupported : ViewStateValue::NotApplicable;
+  state.checked = ViewStateValue::NotApplicable;
+  state.selected = ViewStateValue::NotApplicable;
+  return state;
+}
+void View::Impl::ResetNativeTransientInteractionState() {
+  if (platform) {
+    platform->tooltip_hovered = false;
+  }
+}
+void View::Impl::SyncNativeWindowObservation() {}
 void View::Impl::StartNativeListening() {
   platform->listening = true;
+  if (Main() && native) {
+    platform->HookTooltip(*this);
+  }
 }
 void View::Impl::StopNativeListening() {
   platform->listening = false;

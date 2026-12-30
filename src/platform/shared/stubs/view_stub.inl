@@ -84,6 +84,14 @@ bool View::Impl::IsNativeFocused() const {
   return false;
 }
 
+ViewInteractionState View::Impl::GetNativeInteractionState() const {
+  return ViewInteractionState{};
+}
+
+void View::Impl::ResetNativeTransientInteractionState() {}
+
+void View::Impl::SyncNativeWindowObservation() {}
+
 void View::Impl::StartNativeListening() {}
 
 void View::Impl::StopNativeListening() {}

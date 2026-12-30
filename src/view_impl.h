@@ -13,6 +13,12 @@
 
 namespace nativeapi {
 
+inline bool SameInteractionState(const ViewInteractionState& a, const ViewInteractionState& b) {
+  return a.hovered == b.hovered && a.pressed == b.pressed && a.disabled == b.disabled &&
+         a.focused == b.focused && a.window_focused == b.window_focused &&
+         a.checked == b.checked && a.selected == b.selected;
+}
+
 /// Token for the protected View(NativeControl) constructor: a native control
 /// a subclass created and the view now owns.
 struct View::NativeControl {
@@ -118,6 +124,15 @@ class View::Impl {
   Rectangle AccumulateBoundsInRoot(const Impl& root) const;
   /// Walks from this view up through ancestors to find the first non-Inherit cursor.
   ViewCursor EffectiveCursor() const;
+  /// Queries the current native interaction state snapshot without mutating the control.
+  ViewInteractionState QueryInteractionState() const;
+  /// Re-queries native state and emits ViewInteractionStateChangedEvent if any
+  /// field changed while listeners are active.
+  void NotifyInteractionStateChanged();
+  /// Clears transient hover/pressed state on this view and its subtree.
+  void ResetTransientInteractionStateRecursive(bool notify);
+  /// Re-syncs window activation observers on this view and its subtree.
+  void SyncWindowObservationRecursive(bool notify);
   /// Called by a platform that replaced the native view: keeps `native` and
   /// the tree's z-order bookkeeping consistent.
   void NativeReplaced(void* replacement) { native = replacement; }
@@ -195,6 +210,9 @@ class View::Impl {
   ViewCursor cursor = ViewCursor::Inherit;
   std::optional<std::string> accessibility_label;
   bool listening_events = false;
+  bool destroying = false;
+  bool has_last_interaction_state = false;
+  ViewInteractionState last_interaction_state{};
   Size last_emitted_size{-1.0, -1.0};
 
   // Shared control state (Label / Button / TextField / ImageView).
@@ -262,6 +280,12 @@ class View::Impl {
   void NativeFocus();
   void NativeBlur();
   bool IsNativeFocused() const;
+  /// Reads the platform's live interaction state without synthesizing input.
+  ViewInteractionState GetNativeInteractionState() const;
+  /// Clears any platform-tracked transient hover/pressed flags.
+  void ResetNativeTransientInteractionState();
+  /// Updates native window-activation observation after reparent/detach/listen changes.
+  void SyncNativeWindowObservation();
   /// Hooks up / tears down the native callbacks that produce ViewEvents.
   void StartNativeListening();
   void StopNativeListening();

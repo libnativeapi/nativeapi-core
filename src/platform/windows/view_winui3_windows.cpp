@@ -830,6 +830,27 @@ struct XamlView::State {
   bool multiline = false;
   bool listening = false;
   bool clip_to_bounds = false;
+  bool state_pointer_over = false;
+  bool state_is_pressed = false;
+  bool state_press_captured = false;
+  bool suppress_stale_transient = false;
+  int64_t pointer_over_prop_token = 0;
+  int64_t pressed_prop_token = 0;
+  C::Primitives::ButtonBase observed_button_base{nullptr};
+  X::VisualStateGroup common_states_group{nullptr};
+  X::VisualStateGroup::CurrentStateChanged_revoker common_states_changed;
+  X::FrameworkElement::Loaded_revoker state_loaded;
+  X::FrameworkElement::Unloaded_revoker state_unloaded;
+  C::Control::IsEnabledChanged_revoker is_enabled_changed;
+  X::Input::PointerEventHandler state_pointer_entered{nullptr};
+  X::Input::PointerEventHandler state_pointer_exited{nullptr};
+  X::Input::PointerEventHandler state_pointer_pressed{nullptr};
+  X::Input::PointerEventHandler state_pointer_moved{nullptr};
+  X::Input::PointerEventHandler state_pointer_released{nullptr};
+  X::Input::PointerEventHandler state_pointer_canceled{nullptr};
+  X::Input::PointerEventHandler state_pointer_capture_lost{nullptr};
+  HWND observed_host_window = nullptr;
+  int host_activate_handler_id = 0;
   double font_size = 0.0;
   double line_height = 0.0;
   double EffectiveLineHeight() const {
@@ -1511,6 +1532,296 @@ struct XamlView::State {
     return last_click_count;
   }
 
+  void RemoveHostActivateHook() {
+    if (host_activate_handler_id != 0) {
+      WindowMessageDispatcher::GetInstance().UnregisterHandler(host_activate_handler_id);
+      host_activate_handler_id = 0;
+    }
+    observed_host_window = nullptr;
+  }
+
+  void UpdateHostActivateHook() {
+    State* root = FindRootState();
+    HWND host = (listening && root && root->window && IsWindow(root->window)) ? root->window : nullptr;
+    if (host == observed_host_window) {
+      return;
+    }
+    RemoveHostActivateHook();
+    if (!host) {
+      return;
+    }
+    observed_host_window = host;
+    State* self = this;
+    host_activate_handler_id = WindowMessageDispatcher::GetInstance().RegisterHandler(
+        host, {WM_ACTIVATE, WM_DESTROY},
+        [self](HWND, UINT msg, WPARAM wp, LPARAM) -> std::optional<LRESULT> {
+          if (!self || !self->impl || self->impl->destroying) {
+            return std::nullopt;
+          }
+          if (msg == WM_DESTROY) {
+            self->suppress_stale_transient = true;
+            self->state_pointer_over = false;
+            self->state_is_pressed = false;
+            self->state_press_captured = false;
+            self->impl->NotifyInteractionStateChanged();
+            self->RemoveHostActivateHook();
+          } else if (msg == WM_ACTIVATE) {
+            if (LOWORD(wp) == WA_INACTIVE) {
+              self->suppress_stale_transient = true;
+              self->state_pointer_over = false;
+              self->state_is_pressed = false;
+              self->state_press_captured = false;
+            } else {
+              self->suppress_stale_transient = false;
+            }
+            self->impl->NotifyInteractionStateChanged();
+          }
+          return std::nullopt;
+        });
+  }
+
+  static X::VisualStateGroup FindCommonStatesGroup(X::FrameworkElement const& ctrl) {
+    if (!ctrl || M::VisualTreeHelper::GetChildrenCount(ctrl) <= 0) {
+      return nullptr;
+    }
+    auto root = M::VisualTreeHelper::GetChild(ctrl, 0).try_as<X::FrameworkElement>();
+    if (!root) {
+      return nullptr;
+    }
+    auto groups = X::VisualStateManager::GetVisualStateGroups(root);
+    if (!groups) {
+      return nullptr;
+    }
+    for (auto const& group : groups) {
+      if (group && group.Name() == L"CommonStates") {
+        return group;
+      }
+    }
+    return nullptr;
+  }
+
+  void HookCommonStates() {
+    common_states_changed.revoke();
+    common_states_group = nullptr;
+    if (!element || (kind != ViewKind::Toggle && kind != ViewKind::Picker)) {
+      return;
+    }
+    auto group = FindCommonStatesGroup(element);
+    if (!group) {
+      return;
+    }
+    common_states_group = group;
+    State* self = this;
+    common_states_changed = group.CurrentStateChanged(
+        winrt::auto_revoke, [self](auto&&, auto&&) {
+          if (self && self->impl && !self->impl->destroying) {
+            self->impl->NotifyInteractionStateChanged();
+          }
+        });
+  }
+
+  void InstallStateTrackers() {
+    if (!element || window) {
+      return;
+    }
+    State* self = this;
+    Guard("InstallStateTrackers", [&] {
+      if (auto btn_base = element.try_as<C::Primitives::ButtonBase>()) {
+        observed_button_base = btn_base;
+        pointer_over_prop_token = btn_base.RegisterPropertyChangedCallback(
+            C::Primitives::ButtonBase::IsPointerOverProperty(),
+            [self](X::DependencyObject const&, X::DependencyProperty const&) {
+              if (self && self->impl && !self->impl->destroying) {
+                self->suppress_stale_transient = false;
+                self->impl->NotifyInteractionStateChanged();
+              }
+            });
+        pressed_prop_token = btn_base.RegisterPropertyChangedCallback(
+            C::Primitives::ButtonBase::IsPressedProperty(),
+            [self](X::DependencyObject const&, X::DependencyProperty const&) {
+              if (self && self->impl && !self->impl->destroying) {
+                self->suppress_stale_transient = false;
+                self->impl->NotifyInteractionStateChanged();
+              }
+            });
+      }
+      if (auto ctrl = FocusTarget()) {
+        is_enabled_changed = ctrl.IsEnabledChanged(winrt::auto_revoke, [self](auto&&, auto&&) {
+          if (!self || !self->impl || self->impl->destroying) return;
+          if (auto c = self->FocusTarget(); c && !c.IsEnabled()) {
+            self->state_pointer_over = false;
+            self->state_is_pressed = false;
+            self->state_press_captured = false;
+          }
+          self->impl->NotifyInteractionStateChanged();
+        });
+      }
+      if (kind == ViewKind::Toggle || kind == ViewKind::Picker || kind == ViewKind::Container ||
+          kind == ViewKind::TextField || kind == ViewKind::Slider) {
+        auto add_state_handler = [&](X::Input::PointerEventHandler& slot, X::RoutedEvent const& ev,
+                                     auto&& fn) {
+          slot = X::Input::PointerEventHandler(fn);
+          element.AddHandler(ev, winrt::box_value(slot), true);
+        };
+        add_state_handler(
+            state_pointer_entered, X::UIElement::PointerEnteredEvent(),
+            [self](IInspectable const&, X::Input::PointerRoutedEventArgs const&) {
+              if (!self || !self->impl || self->impl->destroying) return;
+              if (!self->enabled || !self->visible || !self->hit_test_visible) return;
+              self->suppress_stale_transient = false;
+              if (!self->state_pointer_over) {
+                self->state_pointer_over = true;
+                self->impl->NotifyInteractionStateChanged();
+              }
+            });
+        add_state_handler(
+            state_pointer_exited, X::UIElement::PointerExitedEvent(),
+            [self](IInspectable const&, X::Input::PointerRoutedEventArgs const&) {
+              if (!self || !self->impl || self->impl->destroying) return;
+              const bool changed = self->state_pointer_over ||
+                                   (self->state_press_captured && self->state_is_pressed);
+              self->state_pointer_over = false;
+              if (self->state_press_captured) {
+                self->state_is_pressed = false;
+              }
+              if (changed) {
+                self->impl->NotifyInteractionStateChanged();
+              }
+            });
+        if (kind == ViewKind::Toggle || kind == ViewKind::Picker) {
+          add_state_handler(
+              state_pointer_pressed, X::UIElement::PointerPressedEvent(),
+              [self](IInspectable const&, X::Input::PointerRoutedEventArgs const& args) {
+                if (!self || !self->impl || self->impl->destroying) return;
+                if (!self->enabled || !self->visible || !self->hit_test_visible) return;
+                auto props = args.GetCurrentPoint(self->element).Properties();
+                if (!props.IsLeftButtonPressed()) return;
+                self->suppress_stale_transient = false;
+                self->state_press_captured = true;
+                self->state_is_pressed = true;
+                self->state_pointer_over = true;
+                self->impl->NotifyInteractionStateChanged();
+              });
+          add_state_handler(
+              state_pointer_moved, X::UIElement::PointerMovedEvent(),
+              [self](IInspectable const&, X::Input::PointerRoutedEventArgs const& args) {
+                if (!self || !self->impl || self->impl->destroying ||
+                    !self->state_press_captured) {
+                  return;
+                }
+                const auto pt = args.GetCurrentPoint(self->element).Position();
+                const double w = self->element.ActualWidth();
+                const double h = self->element.ActualHeight();
+                const bool inside = w > 0.0 && h > 0.0 && pt.X >= 0.0f && pt.Y >= 0.0f &&
+                                    pt.X <= static_cast<float>(w) &&
+                                    pt.Y <= static_cast<float>(h);
+                if (self->state_is_pressed != inside || self->state_pointer_over != inside) {
+                  self->state_is_pressed = inside;
+                  self->state_pointer_over = inside;
+                  self->impl->NotifyInteractionStateChanged();
+                }
+              });
+          add_state_handler(
+              state_pointer_released, X::UIElement::PointerReleasedEvent(),
+              [self](IInspectable const&, X::Input::PointerRoutedEventArgs const&) {
+                if (!self || !self->impl || self->impl->destroying) return;
+                const bool changed = self->state_is_pressed;
+                self->state_press_captured = false;
+                self->state_is_pressed = false;
+                if (changed) {
+                  self->impl->NotifyInteractionStateChanged();
+                }
+              });
+          add_state_handler(
+              state_pointer_canceled, X::UIElement::PointerCanceledEvent(),
+              [self](IInspectable const&, X::Input::PointerRoutedEventArgs const&) {
+                if (!self || !self->impl || self->impl->destroying) return;
+                const bool changed = self->state_is_pressed || self->state_pointer_over;
+                self->state_press_captured = false;
+                self->state_is_pressed = false;
+                self->state_pointer_over = false;
+                if (changed) {
+                  self->impl->NotifyInteractionStateChanged();
+                }
+              });
+          add_state_handler(
+              state_pointer_capture_lost, X::UIElement::PointerCaptureLostEvent(),
+              [self](IInspectable const&, X::Input::PointerRoutedEventArgs const&) {
+                if (!self || !self->impl || self->impl->destroying) return;
+                const bool changed = self->state_is_pressed;
+                self->state_press_captured = false;
+                self->state_is_pressed = false;
+                if (changed) {
+                  self->impl->NotifyInteractionStateChanged();
+                }
+              });
+        }
+      }
+      state_loaded = element.Loaded(winrt::auto_revoke, [self](auto&&, auto&&) {
+        if (!self || !self->impl || self->impl->destroying) return;
+        Guard("StateLoaded", [self] {
+          self->HookCommonStates();
+          self->UpdateHostActivateHook();
+        });
+        self->impl->NotifyInteractionStateChanged();
+      });
+      state_unloaded = element.Unloaded(winrt::auto_revoke, [self](auto&&, auto&&) {
+        if (!self || !self->impl || self->impl->destroying) return;
+        self->common_states_changed.revoke();
+        self->common_states_group = nullptr;
+        self->state_pointer_over = false;
+        self->state_is_pressed = false;
+        self->state_press_captured = false;
+        self->RemoveHostActivateHook();
+        self->impl->NotifyInteractionStateChanged();
+      });
+      if (element.IsLoaded()) {
+        HookCommonStates();
+      }
+    });
+  }
+
+  void RemoveStateTrackers() {
+    RemoveHostActivateHook();
+    state_loaded.revoke();
+    state_unloaded.revoke();
+    is_enabled_changed.revoke();
+    common_states_changed.revoke();
+    common_states_group = nullptr;
+    Guard("RemoveStateTrackers", [&] {
+      if (observed_button_base) {
+        if (pointer_over_prop_token != 0) {
+          observed_button_base.UnregisterPropertyChangedCallback(
+              C::Primitives::ButtonBase::IsPointerOverProperty(), pointer_over_prop_token);
+          pointer_over_prop_token = 0;
+        }
+        if (pressed_prop_token != 0) {
+          observed_button_base.UnregisterPropertyChangedCallback(
+              C::Primitives::ButtonBase::IsPressedProperty(), pressed_prop_token);
+          pressed_prop_token = 0;
+        }
+        observed_button_base = nullptr;
+      }
+      auto remove_handler = [&](X::Input::PointerEventHandler& slot, X::RoutedEvent const& ev) {
+        if (element && slot) {
+          element.RemoveHandler(ev, winrt::box_value(slot));
+        }
+        slot = nullptr;
+      };
+      remove_handler(state_pointer_entered, X::UIElement::PointerEnteredEvent());
+      remove_handler(state_pointer_exited, X::UIElement::PointerExitedEvent());
+      remove_handler(state_pointer_pressed, X::UIElement::PointerPressedEvent());
+      remove_handler(state_pointer_moved, X::UIElement::PointerMovedEvent());
+      remove_handler(state_pointer_released, X::UIElement::PointerReleasedEvent());
+      remove_handler(state_pointer_canceled, X::UIElement::PointerCanceledEvent());
+      remove_handler(state_pointer_capture_lost, X::UIElement::PointerCaptureLostEvent());
+    });
+    state_pointer_over = false;
+    state_is_pressed = false;
+    state_press_captured = false;
+    suppress_stale_transient = false;
+  }
+
   template <typename E>
   void Emit(const E& event) {
     // The listener may destroy the view: nothing may touch `this` afterwards.
@@ -2035,6 +2346,7 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
         break;
     }
     impl.native = winrt::get_abi(s.element.as<IInspectable>());
+    s.InstallStateTrackers();
   });
 }
 
@@ -2047,6 +2359,7 @@ XamlView::~XamlView() {
   }
   s.current_image.reset();
   s.has_image_source = false;
+  s.RemoveStateTrackers();
   StopListening();
   ObserveResize(false);
   s.CloseIsland();
@@ -2411,6 +2724,11 @@ void XamlView::SetEnabled(bool is_enabled) {
   auto& s = *state_;
   if (s.window || s.enabled == is_enabled) return;
   s.enabled = is_enabled;
+  if (!is_enabled) {
+    s.pointer_over = false;
+    s.pointer_pressed = false;
+    s.pointer_captured_for_press = false;
+  }
   Guard("SetEnabled", [&] {
     for (auto& control : s.Controls()) control.IsEnabled(is_enabled);
     if (s.container_host) s.SyncContainerAccessibility(s.impl->accessibility_label);
@@ -2783,20 +3101,165 @@ void XamlView::Blur() {
 
 bool XamlView::IsFocused() const {
   auto& s = *state_;
+  if (!s.enabled) return false;
   bool focused = false;
   Guard("IsFocused", [&] {
     auto target = s.FocusTarget();
     if (!target || !target.XamlRoot()) return;
+    if (target.FocusState() != X::FocusState::Unfocused) {
+      focused = true;
+      return;
+    }
     const auto current = X::Input::FocusManager::GetFocusedElement(target.XamlRoot());
     focused = Same(current, target);
   });
   return focused;
 }
 
+ViewInteractionState XamlView::GetInteractionState() const {
+  auto& s = *state_;
+  ViewInteractionState state{};
+  if (!s.element) {
+    return state;
+  }
+
+  State* root = s.FindRootState();
+  HWND host = (root && root->window && IsWindow(root->window)) ? root->window : nullptr;
+  const bool win_focused = host != nullptr && GetForegroundWindow() == host;
+  state.window_focused = win_focused ? ViewStateValue::Active : ViewStateValue::Inactive;
+
+  const bool is_control_kind =
+      s.kind == ViewKind::Button || s.kind == ViewKind::Checkbox || s.kind == ViewKind::Toggle ||
+      s.kind == ViewKind::Picker || s.kind == ViewKind::TextField || s.kind == ViewKind::Slider;
+
+  bool effective_enabled = s.enabled;
+  Guard("GetInteractionState.Enabled", [&] {
+    if (auto ctrl = s.FocusTarget()) {
+      effective_enabled = ctrl.IsEnabled();
+    }
+  });
+  if (is_control_kind || s.kind == ViewKind::ProgressBar) {
+    state.disabled = effective_enabled ? ViewStateValue::Inactive : ViewStateValue::Active;
+  } else {
+    state.disabled = s.enabled ? ViewStateValue::Inactive : ViewStateValue::Active;
+  }
+
+  bool is_loaded = false;
+  Guard("GetInteractionState.Loaded", [&] { is_loaded = s.element.IsLoaded(); });
+  const bool can_interact = is_loaded && s.visible && s.hit_test_visible && effective_enabled;
+
+  if (is_control_kind) {
+    state.focused =
+        (can_interact && IsFocused()) ? ViewStateValue::Active : ViewStateValue::Inactive;
+  } else {
+    state.focused = ViewStateValue::NotApplicable;
+  }
+
+  const bool hover_applicable = is_control_kind || s.kind == ViewKind::Container;
+  if (hover_applicable) {
+    bool is_hovered = false;
+    if (can_interact && !s.suppress_stale_transient) {
+      Guard("GetInteractionState.Hover", [&] {
+        if (auto btn_base = s.element.try_as<C::Primitives::ButtonBase>()) {
+          is_hovered = btn_base.IsPointerOver();
+        } else {
+          is_hovered = s.state_pointer_over;
+          if (!is_hovered && s.common_states_group) {
+            if (auto cur = s.common_states_group.CurrentState()) {
+              const auto name = cur.Name();
+              if (name == L"PointerOver" || name == L"PointerOverUnfocused" ||
+                  name == L"PointerOverPressed") {
+                is_hovered = true;
+              }
+            }
+          }
+        }
+      });
+    }
+    state.hovered = is_hovered ? ViewStateValue::Active : ViewStateValue::Inactive;
+  } else {
+    state.hovered = ViewStateValue::NotApplicable;
+  }
+
+  if (s.kind == ViewKind::Button || s.kind == ViewKind::Checkbox || s.kind == ViewKind::Toggle ||
+      s.kind == ViewKind::Picker) {
+    bool is_pressed = false;
+    if (can_interact && !s.suppress_stale_transient) {
+      Guard("GetInteractionState.Pressed", [&] {
+        if (auto btn_base = s.element.try_as<C::Primitives::ButtonBase>()) {
+          is_pressed = btn_base.IsPressed();
+        } else {
+          bool group_has_state = false;
+          if (s.common_states_group) {
+            if (auto cur = s.common_states_group.CurrentState()) {
+              group_has_state = true;
+              const auto name = cur.Name();
+              is_pressed = (name == L"Pressed" || name == L"PointerOverPressed");
+            }
+          }
+          if (!group_has_state || s.state_is_pressed) {
+            is_pressed = is_pressed || s.state_is_pressed;
+          }
+        }
+      });
+    }
+    state.pressed = is_pressed ? ViewStateValue::Active : ViewStateValue::Inactive;
+  } else {
+    state.pressed = ViewStateValue::NotApplicable;
+  }
+
+  if (s.kind == ViewKind::Checkbox) {
+    bool checked = false;
+    Guard("GetInteractionState.Checkbox", [&] {
+      if (auto cb = s.element.try_as<C::CheckBox>()) {
+        auto val = cb.IsChecked();
+        checked = (val != nullptr && val.Value());
+      }
+    });
+    state.checked = checked ? ViewStateValue::Active : ViewStateValue::Inactive;
+  } else if (s.kind == ViewKind::Toggle) {
+    bool checked = false;
+    Guard("GetInteractionState.Toggle", [&] {
+      if (auto sw = s.element.try_as<C::ToggleSwitch>()) {
+        checked = sw.IsOn();
+      }
+    });
+    state.checked = checked ? ViewStateValue::Active : ViewStateValue::Inactive;
+  } else {
+    state.checked = ViewStateValue::NotApplicable;
+  }
+
+  if (s.kind == ViewKind::Picker) {
+    bool selected = false;
+    Guard("GetInteractionState.Picker", [&] {
+      if (auto combo = s.element.try_as<C::ComboBox>()) {
+        selected = combo.SelectedIndex() >= 0;
+      }
+    });
+    state.selected = selected ? ViewStateValue::Active : ViewStateValue::Inactive;
+  } else {
+    state.selected = ViewStateValue::NotApplicable;
+  }
+
+  return state;
+}
+
+void XamlView::ResetTransientInteractionState() {
+  auto& s = *state_;
+  s.state_pointer_over = false;
+  s.state_is_pressed = false;
+  s.state_press_captured = false;
+}
+
+void XamlView::SyncWindowObservation() {
+  state_->UpdateHostActivateHook();
+}
+
 void XamlView::StartListening() {
   auto& s = *state_;
   if (s.listening) return;
   s.listening = true;
+  s.UpdateHostActivateHook();
   State* state = state_.get();
   Guard("StartListening", [&] {
     if (s.button) {
@@ -2829,14 +3292,24 @@ void XamlView::StartListening() {
       s.text_key = s.text_box.PreviewKeyDown(winrt::auto_revoke, on_key);
       s.password_key = s.password_box.PreviewKeyDown(winrt::auto_revoke, on_key);
     }
-    if (s.button || s.field_host) {
+    if (s.button || s.field_host || s.generic_control) {
       // GotFocus / LostFocus bubble: the text field's Grid hears both boxes.
-      X::UIElement source = s.button ? X::UIElement(s.button) : X::UIElement(s.field_host);
+      X::UIElement source =
+          s.button ? X::UIElement(s.button)
+                   : (s.field_host ? X::UIElement(s.field_host) : X::UIElement(s.generic_control));
       s.got_focus = source.GotFocus(winrt::auto_revoke, [state](auto&&, auto&&) {
+        auto keep = (state->impl && state->impl->owner)
+                        ? state->impl->owner->weak_from_this().lock()
+                        : nullptr;
         state->Emit(ViewFocusedEvent(state->impl->id));
+        state->impl->NotifyInteractionStateChanged();
       });
       s.lost_focus = source.LostFocus(winrt::auto_revoke, [state](auto&&, auto&&) {
+        auto keep = (state->impl && state->impl->owner)
+                        ? state->impl->owner->weak_from_this().lock()
+                        : nullptr;
         state->Emit(ViewBlurredEvent(state->impl->id));
+        state->impl->NotifyInteractionStateChanged();
       });
     }
     if (s.element) {
@@ -2978,6 +3451,7 @@ void XamlView::StartListening() {
 void XamlView::StopListening() {
   auto& s = *state_;
   s.listening = false;
+  s.RemoveHostActivateHook();
   s.click.revoke();
   s.text_changed.revoke();
   s.password_changed.revoke();
