@@ -396,63 +396,25 @@ GtkWidget* MakeTextView(const std::string& text,
   return overlay;
 }
 
-bool ContainsNewline(const std::string& text) {
-  return text.find('\n') != std::string::npos || text.find('\r') != std::string::npos;
-}
-
 /// Pango's `pango_layout_set_height(-N)` (used by `gtk_label_set_lines(N)`)
-/// caps N lines *per paragraph*, so multi-paragraph text containing `\n`
-/// expands vertically across every paragraph and overflows its frame into
-/// sibling views. Clamp multi-paragraph text to at most `line_limit` total
-/// lines at `width_px` with a trailing ellipsis.
-std::string ClampMultiparagraphText(GtkWidget* widget,
-                                    const Impl& impl,
-                                    const std::string& text,
-                                    PangoAttrList* attrs,
-                                    int width_px,
-                                    int line_limit,
-                                    size_t* out_cut) {
-  constexpr const char* kEllipsis = "\xE2\x80\xA6";
-  if (out_cut) {
-    *out_cut = text.size();
-  }
-  if (line_limit <= 0 || text.empty() || !ContainsNewline(text)) {
-    return text;
+/// caps N lines *per paragraph* and has no effect when
+/// `PANGO_ELLIPSIZE_NONE` is set. Clamp multi-paragraph or non-ellipsized
+/// line-limited text using a real PangoLayout configured with the label's font
+/// and attributes, breaking strictly on UAX #29 Extended Grapheme Clusters.
+TextTruncationResult ClampLinuxLabelText(GtkWidget* widget,
+                                         const Impl& impl,
+                                         const std::string& text,
+                                         PangoAttrList* attrs,
+                                         int width_px,
+                                         int line_limit,
+                                         TextTruncationMode mode) {
+  if (line_limit <= 0 || text.empty()) {
+    return {text, false};
   }
 
-  auto trim_trailing = [&](size_t cut) -> size_t {
-    while (cut > 0 && (text[cut - 1] == '\n' || text[cut - 1] == '\r' || text[cut - 1] == ' ' ||
-                       text[cut - 1] == '\t')) {
-      --cut;
-    }
-    return cut;
-  };
-
-  if (width_px <= 0) {
-    int paragraphs = 1;
-    for (size_t i = 0; i < text.size(); ++i) {
-      if (text[i] == '\n' || text[i] == '\r') {
-        if (paragraphs >= line_limit) {
-          const size_t cut = trim_trailing(i);
-          if (out_cut) {
-            *out_cut = cut;
-          }
-          std::string out = text.substr(0, cut);
-          out += kEllipsis;
-          return out;
-        }
-        if (text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n') {
-          ++i;
-        }
-        ++paragraphs;
-      }
-    }
-    return text;
-  }
-
-  PangoLayout* layout = gtk_widget_create_pango_layout(widget, text.c_str());
+  PangoLayout* layout = gtk_widget_create_pango_layout(widget, "");
   if (!layout) {
-    return text;
+    return {text, false};
   }
   PangoFontDescription* desc = nullptr;
   if (impl.font_size > 0.0 || impl.font_family || impl.font_weight > 0) {
@@ -480,36 +442,24 @@ std::string ClampMultiparagraphText(GtkWidget* widget,
   }
 
   pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
-  pango_layout_set_width(layout, width_px * PANGO_SCALE);
+  pango_layout_set_width(layout, -1);
   pango_layout_set_height(layout, -1);
+  pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_NONE);
   if (attrs) {
     pango_layout_set_attributes(layout, attrs);
   }
 
-  std::string result = text;
-  if (pango_layout_get_line_count(layout) > line_limit) {
-    PangoLayoutLine* last_line = pango_layout_get_line_readonly(layout, line_limit - 1);
-    size_t cut = last_line
-                     ? std::min<size_t>(text.size(),
-                                        static_cast<size_t>(std::max(0, last_line->start_index +
-                                                                            last_line->length)))
-                     : text.size();
-    cut = trim_trailing(cut);
-    result = text.substr(0, cut);
-    result += kEllipsis;
-    pango_layout_set_text(layout, result.c_str(), static_cast<int>(result.size()));
-    while (cut > 0 && pango_layout_get_line_count(layout) > line_limit) {
-      const char* prev = g_utf8_find_prev_char(text.c_str(), text.c_str() + cut);
-      cut = prev ? static_cast<size_t>(prev - text.c_str()) : 0;
-      cut = trim_trailing(cut);
-      result = text.substr(0, cut);
-      result += kEllipsis;
-      pango_layout_set_text(layout, result.c_str(), static_cast<int>(result.size()));
-    }
-    if (out_cut) {
-      *out_cut = cut;
-    }
-  }
+  auto measure_single = [&](const std::string& candidate) -> double {
+    if (candidate.empty()) return 0.0;
+    pango_layout_set_text(layout, candidate.c_str(), static_cast<int>(candidate.size()));
+    PangoRectangle logical = {};
+    pango_layout_get_extents(layout, nullptr, &logical);
+    return std::max(0.0, static_cast<double>(logical.width) / PANGO_SCALE);
+  };
+
+  const double max_w = width_px > 0 ? static_cast<double>(width_px) : 0.0;
+  const TextTruncationResult result =
+      TruncateMultilineUtf8(text, max_w, line_limit, mode, measure_single);
 
   if (desc) {
     pango_font_description_free(desc);
@@ -566,16 +516,6 @@ void View::Impl::ApplyNativeLabelTypography(double prev_line_spacing) {
     }
     return;
   }
-  if (widget && GTK_IS_LABEL(widget)) {
-    gtk_label_set_lines(GTK_LABEL(widget), line_limit > 0 ? line_limit : -1);
-    gtk_label_set_ellipsize(GTK_LABEL(widget),
-                            line_limit > 0 ? PANGO_ELLIPSIZE_END : PANGO_ELLIPSIZE_NONE);
-    gtk_label_set_yalign(GTK_LABEL(widget), line_limit > 1 ? 0.0f : 0.5f);
-#if NATIVEAPI_GTK4
-    gtk_widget_set_overflow(widget, (line_limit > 0 || clip_to_bounds) ? GTK_OVERFLOW_HIDDEN
-                                                                       : GTK_OVERFLOW_VISIBLE);
-#endif
-  }
   platform->SyncLabelDisplay();
 }
 
@@ -586,6 +526,37 @@ void View::Impl::ApplyNativeLabelTypography(double prev_line_spacing) {
 Label::Label(const std::string& text) : View(Adopt(MakeLabel(text))) {
   if (pimpl_ && pimpl_->platform) {
     pimpl_->platform->label_text = text;
+  }
+}
+
+void View::Impl::Platform::SyncLabelAccessibility() {
+  if (!widget || !GTK_IS_LABEL(widget)) return;
+  if (impl->accessibility_label) {
+#if NATIVEAPI_GTK4
+    gtk_accessible_update_property(GTK_ACCESSIBLE(widget), GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   impl->accessibility_label->c_str(), -1);
+#else
+    if (AtkObject* accessible = gtk_widget_get_accessible(widget)) {
+      atk_object_set_name(accessible, impl->accessibility_label->c_str());
+    }
+#endif
+  } else if (label_display_clamped) {
+#if NATIVEAPI_GTK4
+    gtk_accessible_update_property(GTK_ACCESSIBLE(widget), GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   label_text.c_str(), -1);
+#else
+    if (AtkObject* accessible = gtk_widget_get_accessible(widget)) {
+      atk_object_set_name(accessible, label_text.c_str());
+    }
+#endif
+  } else {
+#if NATIVEAPI_GTK4
+    gtk_accessible_reset_property(GTK_ACCESSIBLE(widget), GTK_ACCESSIBLE_PROPERTY_LABEL);
+#else
+    if (AtkObject* accessible = gtk_widget_get_accessible(widget)) {
+      atk_object_set_name(accessible, nullptr);
+    }
+#endif
   }
 }
 
@@ -602,6 +573,43 @@ void View::Impl::Platform::SyncLabelDisplay() {
 #endif
   const int width_px = req_w > 0 ? req_w : alloc_w;
   p.last_label_clamp_width = width_px;
+
+  const TextTruncationMode mode = NormalizeTextTruncationMode(state.truncation_mode);
+  auto apply_label_layout_props = [&](bool clamped_display) {
+    if (state.line_limit <= 0) {
+#if NATIVEAPI_GTK4
+      gtk_label_set_wrap(GTK_LABEL(widget), TRUE);
+#else
+      gtk_label_set_line_wrap(GTK_LABEL(widget), TRUE);
+#endif
+      gtk_label_set_lines(GTK_LABEL(widget), -1);
+      gtk_label_set_ellipsize(GTK_LABEL(widget), PANGO_ELLIPSIZE_NONE);
+      gtk_label_set_yalign(GTK_LABEL(widget), 0.5f);
+    } else if (clamped_display || mode == TextTruncationMode::None) {
+#if NATIVEAPI_GTK4
+      gtk_label_set_wrap(GTK_LABEL(widget), state.line_limit > 1 ? TRUE : FALSE);
+#else
+      gtk_label_set_line_wrap(GTK_LABEL(widget), state.line_limit > 1 ? TRUE : FALSE);
+#endif
+      gtk_label_set_lines(GTK_LABEL(widget), -1);
+      gtk_label_set_ellipsize(GTK_LABEL(widget), PANGO_ELLIPSIZE_NONE);
+      gtk_label_set_yalign(GTK_LABEL(widget), state.line_limit > 1 ? 0.0f : 0.5f);
+    } else {
+#if NATIVEAPI_GTK4
+      gtk_label_set_wrap(GTK_LABEL(widget), state.line_limit > 1 ? TRUE : FALSE);
+#else
+      gtk_label_set_line_wrap(GTK_LABEL(widget), state.line_limit > 1 ? TRUE : FALSE);
+#endif
+      gtk_label_set_lines(GTK_LABEL(widget), state.line_limit);
+      gtk_label_set_ellipsize(GTK_LABEL(widget), ToPangoEllipsizeMode(mode));
+      gtk_label_set_yalign(GTK_LABEL(widget), state.line_limit > 1 ? 0.0f : 0.5f);
+    }
+#if NATIVEAPI_GTK4
+    gtk_widget_set_overflow(widget, (state.line_limit > 0 || state.clip_to_bounds)
+                                        ? GTK_OVERFLOW_HIDDEN
+                                        : GTK_OVERFLOW_VISIBLE);
+#endif
+  };
 
   if (!state.text_runs.empty()) {
     std::string combined;
@@ -649,15 +657,40 @@ void View::Impl::Platform::SyncLabelDisplay() {
       }
     }
     AddLabelLineHeight(attrs, state.line_height);
-    size_t cut = combined.size();
-    std::string display = (state.line_limit > 0 && ContainsNewline(combined))
-                              ? ClampMultiparagraphText(widget, state, combined, attrs, width_px,
-                                                        state.line_limit, &cut)
-                              : combined;
-    gtk_label_set_text(GTK_LABEL(widget), display.c_str());
-    gtk_label_set_attributes(GTK_LABEL(widget), attrs);
+    const bool need_clamp =
+        state.line_limit > 0 && (TextContainsNewline(combined) || mode == TextTruncationMode::None);
+    TextTruncationResult clamped{combined, false};
+    if (need_clamp) {
+      PangoAttrList* measure_attrs = nullptr;
+      if (state.tracking != 0.0) {
+        measure_attrs = pango_attr_list_new();
+        pango_attr_list_insert(measure_attrs, pango_attr_letter_spacing_new(static_cast<int>(
+                                                  std::lround(state.tracking * PANGO_SCALE))));
+      }
+      clamped = ClampLinuxLabelText(widget, state, combined, measure_attrs, width_px,
+                                    state.line_limit, mode);
+      if (measure_attrs) pango_attr_list_unref(measure_attrs);
+    }
+    p.label_display_clamped = clamped.truncated;
+    apply_label_layout_props(clamped.truncated);
+    gtk_label_set_text(GTK_LABEL(widget), clamped.text.c_str());
+    if (clamped.truncated &&
+        (mode == TextTruncationMode::Head || mode == TextTruncationMode::Middle)) {
+      PangoAttrList* plain_attrs = nullptr;
+      if (state.tracking != 0.0) {
+        plain_attrs = pango_attr_list_new();
+        pango_attr_list_insert(plain_attrs, pango_attr_letter_spacing_new(static_cast<int>(
+                                                std::lround(state.tracking * PANGO_SCALE))));
+      }
+      AddLabelLineHeight(plain_attrs, state.line_height);
+      gtk_label_set_attributes(GTK_LABEL(widget), plain_attrs);
+      if (plain_attrs) pango_attr_list_unref(plain_attrs);
+    } else {
+      gtk_label_set_attributes(GTK_LABEL(widget), attrs);
+    }
     pango_attr_list_unref(attrs);
     if (state.line_spacing != 0) ApplyLabelSpacing(widget, LabelSpacingUnits(state.line_spacing));
+    p.SyncLabelAccessibility();
     return;
   }
 
@@ -669,15 +702,22 @@ void View::Impl::Platform::SyncLabelDisplay() {
         pango_attr_letter_spacing_new(static_cast<int>(std::lround(state.tracking * PANGO_SCALE))));
   }
   AddLabelLineHeight(attrs, state.line_height);
-  const std::string display = (state.line_limit > 0 && ContainsNewline(p.label_text))
-                                  ? ClampMultiparagraphText(widget, state, p.label_text, attrs,
-                                                            width_px, state.line_limit, nullptr)
-                                  : p.label_text;
+  const bool need_clamp =
+      state.line_limit > 0 && (TextContainsNewline(p.label_text) || mode == TextTruncationMode::None);
+  const TextTruncationResult clamped =
+      need_clamp ? ClampLinuxLabelText(widget, state, p.label_text, attrs, width_px,
+                                       state.line_limit, mode)
+                 : TextTruncationResult{p.label_text, false};
+  p.label_display_clamped = clamped.truncated;
+  apply_label_layout_props(clamped.truncated);
   const gchar* current = gtk_label_get_text(GTK_LABEL(widget));
-  if (!current || display != current) gtk_label_set_text(GTK_LABEL(widget), display.c_str());
+  if (!current || clamped.text != current) {
+    gtk_label_set_text(GTK_LABEL(widget), clamped.text.c_str());
+  }
   gtk_label_set_attributes(GTK_LABEL(widget), attrs);
   if (state.line_spacing != 0) ApplyLabelSpacing(widget, LabelSpacingUnits(state.line_spacing));
   if (attrs) pango_attr_list_unref(attrs);
+  p.SyncLabelAccessibility();
 }
 
 void Label::SetText(const std::string& text) {

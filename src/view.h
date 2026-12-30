@@ -91,6 +91,40 @@ enum class TextAlignment {
 };
 
 /**
+ * @brief Where an ellipsis is inserted when a Label or measured text overflows
+ * its available line limit and width.
+ *
+ * `Tail` is the default (value 0) so existing callers that configure
+ * `line_limit > 0` without selecting a truncation mode retain trailing-ellipsis
+ * behaviour. When `line_limit <= 0` (unlimited lines), text wraps without
+ * inserting an ellipsis regardless of truncation mode.
+ */
+enum class TextTruncationMode {
+  /**
+   * Truncate at the trailing edge of the final visible line (`prefix…`).
+   * The default.
+   */
+  Tail,
+
+  /**
+   * Truncate at the leading edge of the final visible line (`…suffix`).
+   */
+  Head,
+
+  /**
+   * Truncate in the middle of the final visible line (`prefix…suffix`),
+   * preserving both leading and trailing context whenever room permits.
+   */
+  Middle,
+
+  /**
+   * Do not insert an ellipsis; clip or stop at the line limit without
+   * ellipsizing.
+   */
+  None
+};
+
+/**
  * @brief Mouse cursor shape associated with a View.
  *
  * Inherit defers to the enclosing parent view's cursor (or the platform
@@ -156,6 +190,12 @@ struct TextMeasureOptions {
   double line_spacing = 0.0;
   /** Additional horizontal character spacing (tracking) in logical points. */
   double tracking = 0.0;
+  /**
+   * Where an ellipsis is inserted when text overflows `line_limit` and
+   * `max_width` (`TextTruncationMode::Tail` by default). Ignored when
+   * `line_limit <= 0`.
+   */
+  TextTruncationMode truncation_mode = TextTruncationMode::Tail;
 };
 
 /**
@@ -1595,22 +1635,26 @@ class View : public EventEmitter<ViewEvent>,
    * @brief Measures formatted text using the platform's native text engine.
    *
    * Uses the same text layout engine as native controls so width-driven
-   * wrapping, line limits, spacing, and tracking match on-screen rendering.
+   * wrapping, line limits, truncation modes, spacing, and tracking match
+   * on-screen rendering.
    *
    * @param text UTF-8 text to measure.
-   * @param options Font, wrapping, line limit, spacing, and tracking options.
+   * @param options Font, wrapping, line limit, truncation mode, spacing, and
+   *        tracking options (all spatial dimensions in logical points).
    * @return Measured bounding size in logical points; {0, 0} when @p text is
-   *         empty.
+   *         empty. Never throws; invalid option values are normalized to
+   *         safe defaults.
    *
    * @note Platform availability:
    * - macOS: ✅ Fully supported - AppKit NSLayoutManager / CoreText
-   * - Windows: ✅ Fully supported - WinUI 3 TextBlock / DirectWrite on WinUI 3;
-   *   GDI layout matching classic Win32 Label rendering (with DirectWrite /
-   *   GDI+ fallback) on classic Win32/GDI
+   * - Windows: ✅ Fully supported - WinUI 3 TextBlock measurement when active,
+   *   GDI HFONT measurement on the classic Win32 backend (with DirectWrite /
+   *   GDI+ fallback)
    * - Linux: ✅ Fully supported - Pango layout
    * - Android: ⚠️ Deterministic fallback estimation
    * - iOS: ⚠️ Deterministic fallback estimation
-   * - OpenHarmony: ⚠️ ArkUI measureTextSize when UI host is active,
+   * - OpenHarmony: ⚠️ ArkUI measureTextSize when UI host is active
+   *   (truncation_mode not passed to ArkUI JS measureTextSize),
    *   deterministic fallback estimation otherwise
    */
   static Size MeasureText(const std::string& text, const TextMeasureOptions& options);
@@ -2868,10 +2912,10 @@ class Label : public View {
    * @param limit Maximum line count; values <= 0 allow unlimited lines (default).
    *
    * @note Platform availability:
-   * - macOS: ✅ Fully supported - NSTextField maximumNumberOfLines
-   * - Windows: ✅ Fully supported - WinUI 3 TextBlock.MaxLines; custom GDI layout
-   *   with tail ellipsis on classic Win32/GDI
-   * - Linux: ✅ Fully supported - gtk_label_set_lines
+   * - macOS: ✅ Fully supported - NSTextField maximumNumberOfLines and TextKit layout
+   * - Windows: ✅ Fully supported - WinUI 3 TextBlock.MaxLines and classic Win32 GDI
+   *   custom paint subclass
+   * - Linux: ✅ Fully supported - GtkLabel lines / Pango layout
    * - Android: ⚠️ Stored only - Views are unsupported
    * - iOS: ⚠️ Stored only - Views are unsupported
    * - OpenHarmony: ✅ Native ArkUI NODE_TEXT_MAX_LINES
@@ -2883,6 +2927,56 @@ class Label : public View {
    * @see SetLineLimit() for platform availability.
    */
   int GetLineLimit() const;
+
+  /**
+   * @brief Sets where an ellipsis is inserted when text overflows the label's
+   * line limit and width.
+   *
+   * Truncation affects visual presentation only: GetText() always returns the
+   * full untruncated UTF-8 text, and assistive technologies continue to
+   * receive either the explicit SetAccessibilityLabel() override or the full
+   * untruncated text. Changing width, font, tracking, line limit, text, or
+   * truncation mode re-evaluates truncation cleanly without mutating the
+   * stored text, and widening the label so the full text fits removes any
+   * ellipsis. When GetLineLimit() is 0 (unlimited lines), text wraps normally
+   * without ellipsizing. Invalid enum values are normalized to
+   * TextTruncationMode::Tail.
+   *
+   * @param mode Truncation mode (`TextTruncationMode::Tail` by default).
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Single-line without explicit newlines uses
+   *   native NSTextField NSLineBreakByTruncatingHead / Middle / Tail /
+   *   Clipping; multi-line Head / Middle and explicit-newline overflow use
+   *   AppKit TextKit grapheme-safe layout while preserving GetText() and
+   *   NSAccessibility value.
+   * - Windows: ✅ Fully supported on both backends independently - WinUI 3
+   *   uses native TextBlock TextTrimming (CharacterEllipsis / Clip) for
+   *   single-paragraph Tail and None, and TextBlock-measured grapheme-safe
+   *   display text for Head, Middle, and explicit-newline overflow while
+   *   preserving GetText() and AutomationProperties.Name; classic Win32/GDI
+   *   measures and draws grapheme-safe Tail / Head / Middle / None in its
+   *   custom paint subclass while keeping full text on the HWND and MSAA/UIA.
+   * - Linux: ✅ Fully supported - Single-paragraph Tail / Head / Middle use
+   *   native GtkLabel Pango ellipsize modes; None and multi-paragraph newline
+   *   overflow use Pango-measured grapheme-safe clamping while preserving
+   *   GetText() and GTK/ATK accessible name.
+   * - Android: ⚠️ Stored only - Views are unsupported.
+   * - iOS: ⚠️ Stored only - Views are unsupported.
+   * - OpenHarmony: ✅ Native ArkUI NODE_TEXT_OVERFLOW and
+   *   NODE_TEXT_ELLIPSIS_MODE (start / center / end / clip) when line_limit > 0.
+   */
+  void SetTruncationMode(TextTruncationMode mode);
+
+  /**
+   * @brief Gets the truncation mode applied when text overflows the label's
+   * line limit.
+   *
+   * @return The mode set by SetTruncationMode() (`TextTruncationMode::Tail` by
+   *         default).
+   * @see SetTruncationMode() for platform availability.
+   */
+  TextTruncationMode GetTruncationMode() const;
 
   /**
    * @brief Sets a fixed line height before additional line spacing.

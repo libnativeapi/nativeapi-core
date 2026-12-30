@@ -188,7 +188,13 @@ class XamlView {
   void SetFontWeight(int weight);
   void SetTextAlignment(TextAlignment alignment);
   void SetLineLimit(int limit);
+  void SetTruncationMode(TextTruncationMode mode);
   void SetLineHeight(double height);
+  /// Internal inspection helpers for tests: returns the visible TextBlock.Text(),
+  /// AutomationProperties.Name, and TextTrimming enum value.
+  std::string GetDisplayedLabelText() const;
+  std::string GetLabelAccessibleName() const;
+  int GetLabelNativeTextTrimming() const;
   void SetLineSpacing(double spacing);
   void SetTracking(double tracking);
   void SetTextRuns(const std::vector<TextRun>& runs);

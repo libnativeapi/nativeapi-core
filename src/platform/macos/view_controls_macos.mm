@@ -139,8 +139,10 @@ ViewInternal::NativeControl Adopt(NSView* view) {
 }
 
 NSTextField* MakeLabel(const std::string& text) {
-  NSTextField* field = [[NSTextField alloc] initWithFrame:NSZeroRect];
-  field.stringValue = ToNSString(text);
+  NativeApiLabelField* field = [[NativeApiLabelField alloc] initWithFrame:NSZeroRect];
+  NSString* initial = ToNSString(text);
+  field.fullText = initial;
+  field.stringValue = initial;
   field.editable = NO;
   field.selectable = NO;
   field.bezeled = NO;
@@ -149,6 +151,8 @@ NSTextField* MakeLabel(const std::string& text) {
   field.lineBreakMode = NSLineBreakByWordWrapping;
   field.cell.wraps = YES;
   field.cell.scrollable = NO;
+  field.cell.truncatesLastVisibleLine = NO;
+  field.usesSingleLineMode = NO;
   field.maximumNumberOfLines = 0;
   return field;
 }
@@ -207,20 +211,114 @@ NSMutableParagraphStyle* MakeLabelParagraphStyle(NSTextField* field,
   return paragraph;
 }
 
+NSLineBreakMode LabelSingleLineBreakMode(TextTruncationMode mode) {
+  switch (NormalizeTextTruncationMode(mode)) {
+    case TextTruncationMode::Head:
+      return NSLineBreakByTruncatingHead;
+    case TextTruncationMode::Middle:
+      return NSLineBreakByTruncatingMiddle;
+    case TextTruncationMode::None:
+      return NSLineBreakByClipping;
+    case TextTruncationMode::Tail:
+    default:
+      return NSLineBreakByTruncatingTail;
+  }
+}
+
+double MeasureMacSingleLineForLabel(NSFont* font, double tracking, const std::string& candidate) {
+  if (candidate.empty()) return 0.0;
+  NSString* str = ToNSString(candidate);
+  if (str.length == 0) return 0.0;
+  NSMutableDictionary* attrs = [NSMutableDictionary dictionaryWithCapacity:3];
+  if (font) attrs[NSFontAttributeName] = font;
+  if (tracking != 0.0) attrs[NSKernAttributeName] = @(tracking);
+  const NSSize sz = [str sizeWithAttributes:attrs];
+  return std::max(0.0, static_cast<double>(sz.width));
+}
+
 void ApplyLabelTypography(ViewInternal::Impl& impl) {
   NSView* view = impl.platform->view;
   if (![view isKindOfClass:[NSTextField class]]) return;
   NSTextField* field = (NSTextField*)view;
   if (field.isEditable) return;
-  field.maximumNumberOfLines = impl.line_limit > 0 ? static_cast<NSInteger>(impl.line_limit) : 0;
-  field.lineBreakMode =
-      impl.line_limit == 1 ? NSLineBreakByTruncatingTail : NSLineBreakByWordWrapping;
+
+  NativeApiLabelField* label_field =
+      [view isKindOfClass:[NativeApiLabelField class]] ? (NativeApiLabelField*)view : nil;
+  if (label_field && label_field.syncingDisplay) return;
+  if (label_field) label_field.syncingDisplay = YES;
+
+  const TextTruncationMode mode = NormalizeTextTruncationMode(impl.truncation_mode);
+  const std::string full_text =
+      label_field && label_field.fullText ? FromNSString(label_field.fullText)
+                                          : FromNSString(field.stringValue);
+  const bool has_nl = TextContainsNewline(full_text);
+  const bool need_manual_truncate =
+      impl.line_limit > 0 &&
+      (has_nl || (impl.line_limit > 1 &&
+                  (mode == TextTruncationMode::Head || mode == TextTruncationMode::Middle)));
+
+  std::string display_text = full_text;
+  bool did_truncate_display = false;
+  if (need_manual_truncate) {
+    const double frame_w =
+        impl.has_frame ? impl.frame.width : static_cast<double>(field.bounds.size.width);
+    const double avail_w = frame_w > 0.0 ? std::max(0.5, frame_w - 4.0) : 0.0;
+    NSFont* font = field.font ?: [NSFont systemFontOfSize:[NSFont systemFontSize]];
+    const auto res = TruncateMultilineUtf8(
+        full_text, avail_w, impl.line_limit, mode,
+        [&](const std::string& candidate) {
+          return MeasureMacSingleLineForLabel(font, impl.tracking, candidate);
+        });
+    display_text = res.text;
+    did_truncate_display = res.truncated;
+  }
+
+  if (impl.line_limit <= 0) {
+    field.maximumNumberOfLines = 0;
+    field.usesSingleLineMode = NO;
+    field.cell.wraps = YES;
+    field.cell.scrollable = NO;
+    field.cell.truncatesLastVisibleLine = NO;
+    field.lineBreakMode = NSLineBreakByWordWrapping;
+  } else if (did_truncate_display) {
+    field.maximumNumberOfLines = static_cast<NSInteger>(impl.line_limit);
+    field.usesSingleLineMode = (impl.line_limit == 1) ? YES : NO;
+    field.cell.wraps = (impl.line_limit > 1) ? YES : NO;
+    field.cell.scrollable = NO;
+    field.cell.truncatesLastVisibleLine = NO;
+    field.lineBreakMode =
+        (impl.line_limit == 1) ? NSLineBreakByClipping : NSLineBreakByWordWrapping;
+  } else if (impl.line_limit == 1) {
+    field.maximumNumberOfLines = 1;
+    field.usesSingleLineMode = YES;
+    field.cell.wraps = NO;
+    field.cell.scrollable = NO;
+    field.cell.truncatesLastVisibleLine = (mode != TextTruncationMode::None) ? YES : NO;
+    field.lineBreakMode = LabelSingleLineBreakMode(mode);
+  } else {
+    field.maximumNumberOfLines = static_cast<NSInteger>(impl.line_limit);
+    field.usesSingleLineMode = NO;
+    field.cell.wraps = YES;
+    field.cell.scrollable = NO;
+    field.cell.truncatesLastVisibleLine = (mode == TextTruncationMode::Tail) ? YES : NO;
+    field.lineBreakMode = NSLineBreakByWordWrapping;
+  }
+
+  if (label_field) {
+    label_field.usesTruncatedDisplay = did_truncate_display ? YES : NO;
+  }
+
   if (impl.text_runs.empty() && impl.line_height <= 0.0 && impl.line_spacing == 0.0 &&
       impl.tracking == 0.0) {
+    NSString* target = ToNSString(display_text);
+    if (![field.stringValue isEqualToString:target]) {
+      field.stringValue = target;
+    }
+    if (label_field) label_field.syncingDisplay = NO;
     return;
   }
   NSMutableParagraphStyle* paragraph = MakeLabelParagraphStyle(field, impl);
-  if (!impl.text_runs.empty()) {
+  if (!impl.text_runs.empty() && !did_truncate_display) {
     NSMutableAttributedString* full = [[NSMutableAttributedString alloc] init];
     for (const auto& run : impl.text_runs) {
       NSMutableDictionary* attrs = [NSMutableDictionary dictionary];
@@ -259,7 +357,7 @@ void ApplyLabelTypography(ViewInternal::Impl& impl) {
     attrs[NSParagraphStyleAttributeName] = paragraph;
     if (impl.tracking != 0.0) attrs[NSKernAttributeName] = @(impl.tracking);
     NSAttributedString* attributed =
-        [[NSAttributedString alloc] initWithString:(field.stringValue ?: @"") attributes:attrs];
+        [[NSAttributedString alloc] initWithString:ToNSString(display_text) attributes:attrs];
     field.attributedStringValue = attributed;
 #if !__has_feature(objc_arc)
     [attributed release];
@@ -268,6 +366,7 @@ void ApplyLabelTypography(ViewInternal::Impl& impl) {
 #if !__has_feature(objc_arc)
   [paragraph release];
 #endif
+  if (label_field) label_field.syncingDisplay = NO;
 }
 
 void ApplyControlFont(ViewInternal::Impl& impl) {
@@ -314,10 +413,21 @@ void View::Impl::ApplyNativeTextAlignment() {
   if (!field.isEditable) ApplyLabelTypography(*this);
 }
 
+void View::Impl::Platform::SyncLabelDisplay() {
+  if (impl) {
+    ApplyLabelTypography(*impl);
+  }
+}
+
 void View::Impl::ApplyNativeLabelTypography(double) {
   if (text_runs.empty() && line_height == 0.0 && line_spacing == 0.0 && tracking == 0.0) {
     NSTextField* field = (NSTextField*)platform->view;
-    field.stringValue = field.stringValue ?: @"";
+    if ([field isKindOfClass:[NativeApiLabelField class]]) {
+      NativeApiLabelField* label = (NativeApiLabelField*)field;
+      field.stringValue = label.fullText ?: @"";
+    } else {
+      field.stringValue = field.stringValue ?: @"";
+    }
   }
   ApplyLabelTypography(*this);
 }
@@ -326,35 +436,47 @@ void View::Impl::ApplyNativeLabelTypography(double) {
 // Label
 // ---------------------------------------------------------------------------
 
-Label::Label(const std::string& text) : View(Adopt(MakeLabel(text))) {}
+Label::Label(const std::string& text) : View(Adopt(MakeLabel(text))) {
+  if (pimpl_ && pimpl_->platform &&
+      [pimpl_->platform->view isKindOfClass:[NativeApiLabelField class]]) {
+    ((NativeApiLabelField*)pimpl_->platform->view).impl = pimpl_.get();
+  }
+}
 
 void Label::SetText(const std::string& text) {
-  NSTextField* field = (NSTextField*)pimpl_->platform->view;
+  NativeApiLabelField* field = (NativeApiLabelField*)pimpl_->platform->view;
   const bool had_runs = !pimpl_->text_runs.empty();
-  if (!had_runs && FromNSString(field.stringValue) == text) return;
+  if (!had_runs && FromNSString(field.fullText) == text) return;
   pimpl_->text_runs.clear();
-  field.stringValue = ToNSString(text);
+  NSString* ns = ToNSString(text);
+  field.fullText = ns;
+  field.stringValue = ns;
   ApplyLabelTypography(*pimpl_);
   pimpl_->InvalidateIntrinsicSize();
 }
 
 std::string Label::GetText() const {
-  return FromNSString(((NSTextField*)pimpl_->platform->view).stringValue);
+  NativeApiLabelField* field = (NativeApiLabelField*)pimpl_->platform->view;
+  return FromNSString(field.fullText ?: field.stringValue);
 }
 
 void Label::SetTextRuns(const std::vector<TextRun>& runs) {
   pimpl_->text_runs = runs;
-  if (runs.empty()) ((NSTextField*)pimpl_->platform->view).stringValue = @"";
+  std::string combined;
+  for (const auto& run : runs) combined += run.text;
+  NativeApiLabelField* field = (NativeApiLabelField*)pimpl_->platform->view;
+  NSString* ns = ToNSString(combined);
+  field.fullText = ns;
+  if (runs.empty()) field.stringValue = @"";
   ApplyLabelTypography(*pimpl_);
   pimpl_->InvalidateIntrinsicSize();
 }
 
 void Label::ClearTextRuns() {
   if (pimpl_->text_runs.empty()) return;
-  NSTextField* field = (NSTextField*)pimpl_->platform->view;
-  std::string plain = FromNSString(field.stringValue);
+  NativeApiLabelField* field = (NativeApiLabelField*)pimpl_->platform->view;
   pimpl_->text_runs.clear();
-  field.stringValue = ToNSString(plain);
+  field.stringValue = field.fullText ?: @"";
   ApplyLabelTypography(*pimpl_);
   pimpl_->InvalidateIntrinsicSize();
 }

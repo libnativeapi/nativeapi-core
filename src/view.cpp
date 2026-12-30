@@ -369,6 +369,7 @@ struct TextMeasureCacheKey {
   bool italic = false;
   uint64_t max_width_bits = 0;
   int line_limit = 0;
+  int truncation_mode = 0;
   uint64_t line_spacing_bits = 0;
   uint64_t tracking_bits = 0;
 
@@ -376,8 +377,8 @@ struct TextMeasureCacheKey {
     return epoch == o.epoch && backend == o.backend && font_size_bits == o.font_size_bits &&
            font_weight == o.font_weight && italic == o.italic &&
            max_width_bits == o.max_width_bits && line_limit == o.line_limit &&
-           line_spacing_bits == o.line_spacing_bits && tracking_bits == o.tracking_bits &&
-           font_family == o.font_family && text == o.text;
+           truncation_mode == o.truncation_mode && line_spacing_bits == o.line_spacing_bits &&
+           tracking_bits == o.tracking_bits && font_family == o.font_family && text == o.text;
   }
 };
 
@@ -392,6 +393,7 @@ struct TextMeasureCacheKeyHash {
     HashCombine(h, static_cast<size_t>(k.italic ? 1 : 0));
     HashCombine(h, std::hash<uint64_t>{}(k.max_width_bits));
     HashCombine(h, static_cast<size_t>(k.line_limit));
+    HashCombine(h, static_cast<size_t>(k.truncation_mode));
     HashCombine(h, std::hash<uint64_t>{}(k.line_spacing_bits));
     HashCombine(h, std::hash<uint64_t>{}(k.tracking_bits));
     return h;
@@ -1142,6 +1144,7 @@ TextMeasureOptions NormalizeTextMeasureOptions(const TextMeasureOptions& options
   if (normalized.line_limit < 0) normalized.line_limit = 0;
   if (!std::isfinite(normalized.line_spacing)) normalized.line_spacing = 0.0;
   if (!std::isfinite(normalized.tracking)) normalized.tracking = 0.0;
+  normalized.truncation_mode = NormalizeTextTruncationMode(normalized.truncation_mode);
   return normalized;
 }
 
@@ -1157,6 +1160,7 @@ TextMeasureCacheKey MakeTextMeasureCacheKey(const std::string& text,
       normalized.italic,
       CanonicalDoubleBits(normalized.max_width),
       normalized.line_limit,
+      static_cast<int>(normalized.truncation_mode),
       CanonicalDoubleBits(normalized.line_spacing),
       CanonicalDoubleBits(normalized.tracking),
   };
@@ -1435,6 +1439,46 @@ Size View::Impl::MeasureTextFallback(const std::string& text, const TextMeasureO
   const double weight_scale = options.font_weight >= 600 ? 1.04 : 1.0;
   const double max_width = options.max_width > 0.0 ? options.max_width : 0.0;
   const int line_limit = options.line_limit > 0 ? options.line_limit : 0;
+
+  auto measure_single_line = [&](const std::string& line) -> double {
+    double w = 0.0;
+    size_t chars = 0;
+    size_t idx = 0;
+    while (idx < line.size()) {
+      const uint32_t cp = DecodeUtf8(line, idx);
+      if (cp == '\r' || cp == '\n') continue;
+      const double glyph_w = FallbackGlyphAdvance(cp, font_size, monospace, weight_scale);
+      w += chars > 0 ? (glyph_w + options.tracking) : glyph_w;
+      ++chars;
+    }
+    return std::max(0.0, w);
+  };
+
+  if (line_limit > 0) {
+    const auto truncated = TruncateMultilineUtf8(text, max_width, line_limit,
+                                                 options.truncation_mode, measure_single_line);
+    if (truncated.truncated) {
+      double max_line_w = 0.0;
+      int lines = 1;
+      size_t start = 0;
+      for (size_t i = 0; i <= truncated.text.size(); ++i) {
+        if (i == truncated.text.size() || truncated.text[i] == '\n') {
+          max_line_w = std::max(max_line_w,
+                                measure_single_line(truncated.text.substr(start, i - start)));
+          if (i < truncated.text.size()) {
+            ++lines;
+            start = i + 1;
+          }
+        }
+      }
+      if (max_width > 0.0 && max_line_w > max_width) {
+        max_line_w = max_width;
+      }
+      const double height =
+          lines * line_height + (lines > 1 ? (lines - 1) * options.line_spacing : 0.0);
+      return Size{std::max(0.0, max_line_w), std::max(0.0, height)};
+    }
+  }
 
   double max_line_width = 0.0;
   double current_line_width = 0.0;
@@ -2422,6 +2466,14 @@ void Label::SetLineLimit(int limit) {
   pimpl_->InvalidateIntrinsicSize();
 }
 int Label::GetLineLimit() const { return pimpl_->line_limit; }
+void Label::SetTruncationMode(TextTruncationMode mode) {
+  const TextTruncationMode normalized = NormalizeTextTruncationMode(mode);
+  if (pimpl_->truncation_mode == normalized) return;
+  pimpl_->truncation_mode = normalized;
+  pimpl_->ApplyNativeLabelTypography(pimpl_->line_spacing);
+  pimpl_->InvalidateIntrinsicSize();
+}
+TextTruncationMode Label::GetTruncationMode() const { return pimpl_->truncation_mode; }
 void Label::SetLineHeight(double height) {
   if (!std::isfinite(height) || height < 0.0 || pimpl_->line_height == height) return;
   pimpl_->line_height = height;
