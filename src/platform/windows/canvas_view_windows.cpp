@@ -338,6 +338,7 @@ struct CanvasWin32Host {
 #ifdef NATIVEAPI_ENABLE_WINUI3
   void (*flush_winui3_fn)(CanvasView*) = nullptr;
   winrt::Microsoft::UI::Xaml::Controls::Grid xaml_root{nullptr};
+  winrt::Microsoft::UI::Xaml::Controls::Panel xaml_content{nullptr};
   winrt::Microsoft::UI::Xaml::Shapes::Path xaml_path{nullptr};
   winrt::Microsoft::UI::Xaml::Controls::Image xaml_image{nullptr};
   winrt::Microsoft::UI::Xaml::XamlRoot observed_xaml_root{nullptr};
@@ -702,6 +703,15 @@ View::NativeControl CanvasView::CreateNativeCanvas() {
   if (XamlView::IsActive()) {
     try {
       winrt::Microsoft::UI::Xaml::Controls::Grid root;
+      winrt::Microsoft::UI::Xaml::Controls::Border clip_border;
+      clip_border.Padding(winrt::Microsoft::UI::Xaml::Thickness{0, 0, 0, 0});
+      clip_border.HorizontalAlignment(winrt::Microsoft::UI::Xaml::HorizontalAlignment::Stretch);
+      clip_border.VerticalAlignment(winrt::Microsoft::UI::Xaml::VerticalAlignment::Stretch);
+      winrt::Microsoft::UI::Xaml::Controls::Canvas content;
+      content.HorizontalAlignment(winrt::Microsoft::UI::Xaml::HorizontalAlignment::Stretch);
+      content.VerticalAlignment(winrt::Microsoft::UI::Xaml::VerticalAlignment::Stretch);
+      clip_border.Child(content);
+      root.Children().Append(clip_border);
       winrt::Windows::Foundation::IInspectable boxed = root;
       void* raw = winrt::detach_abi(boxed);
       return ViewInternal::NativeControl{raw};
@@ -1128,6 +1138,17 @@ void CanvasView::AttachNativeCanvas() {
           if (self) self->InvalidateNativeCanvas();
         };
         host->xaml_root = grid;
+        host->xaml_content = grid;
+        for (auto const& child : grid.Children()) {
+          if (auto clip_border =
+                  child.try_as<winrt::Microsoft::UI::Xaml::Controls::Border>()) {
+            if (auto content =
+                    clip_border.Child().try_as<winrt::Microsoft::UI::Xaml::Controls::Panel>()) {
+              host->xaml_content = content;
+              break;
+            }
+          }
+        }
         g_winui3_canvas_hosts[this] = host;
         host->xaml_path = winrt::Microsoft::UI::Xaml::Shapes::Path{};
         host->xaml_path.HorizontalAlignment(winrt::Microsoft::UI::Xaml::HorizontalAlignment::Left);
@@ -1138,7 +1159,7 @@ void CanvasView::AttachNativeCanvas() {
         host->xaml_path.StrokeEndLineCap(winrt::Microsoft::UI::Xaml::Media::PenLineCap::Flat);
         host->xaml_path.StrokeDashCap(winrt::Microsoft::UI::Xaml::Media::PenLineCap::Flat);
         host->xaml_path.StrokeMiterLimit(10.0);
-        grid.Children().Append(host->xaml_path);
+        host->xaml_content.Children().Append(host->xaml_path);
         host->size_changed_token = grid.SizeChanged([this, host](auto const&, auto const&) {
           if (!state_ || !host->xaml_root) return;
           if (host->deferred_paint) {
@@ -1444,11 +1465,13 @@ void CanvasView::InvalidateNativeCanvas() {
               winrt::Microsoft::UI::Xaml::VerticalAlignment::Top);
           host->xaml_image.Stretch(M::Stretch::Fill);
           host->xaml_image.UseLayoutRounding(false);
+          auto content_children =
+              host->xaml_content ? host->xaml_content.Children() : host->xaml_root.Children();
           uint32_t path_index = 0;
-          if (host->xaml_root.Children().IndexOf(host->xaml_path, path_index)) {
-            host->xaml_root.Children().InsertAt(path_index, host->xaml_image);
+          if (content_children.IndexOf(host->xaml_path, path_index)) {
+            content_children.InsertAt(path_index, host->xaml_image);
           } else {
-            host->xaml_root.Children().InsertAt(0, host->xaml_image);
+            content_children.InsertAt(0, host->xaml_image);
           }
         }
       };
