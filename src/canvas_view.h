@@ -94,6 +94,19 @@ struct GradientStop {
 class CanvasView : public View {
  public:
   /**
+   * @brief Checks if this platform supports explicitly controlling CanvasView
+   *        path fill and stroke anti-aliasing.
+   *
+   * @return true on platforms with a native CanvasView rendering backend that
+   *         supports toggling anti-aliasing on and off (macOS, Windows Win32
+   *         and WinUI 3, Linux); false on platforms without native CanvasView
+   *         drawing (Android, iOS, OpenHarmony).
+   *
+   * @see SetAntialiased() for per-platform rendering details.
+   */
+  static bool IsAntialiasingControlSupported();
+
+  /**
    * @brief Creates an empty CanvasView.
    */
   CanvasView();
@@ -184,7 +197,67 @@ class CanvasView : public View {
                           const std::vector<GradientStop>& stops);
 
   /**
+   * @brief Sets whether path fill, gradient clip, and stroke edges are
+   *        anti-aliased, and requests a redraw.
+   *
+   * Anti-aliasing is enabled by default (`true`) so existing callers retain
+   * smooth edge rendering. Toggling this option never alters, rounds, or
+   * snaps the path coordinates passed to SetPath(); it controls only whether
+   * the rendering backend applies edge anti-aliasing during rasterization.
+   *
+   * The setting applies to all vector drawing operations on this CanvasView:
+   * solid fills (SetFillColor()), linear/radial/angular gradient fills clipped
+   * to the path, and strokes (SetStroke()), for both straight segments and
+   * cubic Bézier curves as well as the default full-bounds fill when no path
+   * is set. It persists across path/fill/stroke updates, redraws, and
+   * ClearDrawing() until changed again.
+   *
+   * When the active backend or platform cannot control or disable
+   * anti-aliasing (or the native canvas surface is unavailable), this method
+   * returns `false` and leaves IsAntialiased() unchanged (`true`).
+   *
+   * @param is_antialiased true to enable edge anti-aliasing (default); false
+   *        to rasterize path fill and stroke edges without anti-aliasing
+   *        (binary edge coverage, no extra edge blending).
+   * @return true if the setting was applied (including when the requested
+   *         value matches the current state on a supported backend); false if
+   *         anti-aliasing control is unsupported on this platform/backend or
+   *         the native canvas is unavailable.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - CoreGraphics `CGContextSetShouldAntialias`
+   *   applied to path fills, gradient clips, and strokes.
+   * - Windows: ✅ Fully supported - Classic Win32 uses GDI+
+   *   `SmoothingModeAntiAlias` / `SmoothingModeNone` (with
+   *   `PixelOffsetModeHighQuality`); WinUI 3 uses XAML `Shapes::Path` when
+   *   enabled and a `RasterizationScale`-matched aliased `WriteableBitmap`
+   *   rasterization path when disabled.
+   * - Linux: ✅ Fully supported - Cairo `CAIRO_ANTIALIAS_DEFAULT` /
+   *   `CAIRO_ANTIALIAS_NONE` on `GtkDrawingArea` (GTK 4 and GTK 3).
+   * - Android: ❌ Not applicable - Always returns false; IsAntialiased()
+   *   remains true.
+   * - iOS: ❌ Not applicable - Always returns false; IsAntialiased() remains
+   *   true.
+   * - OpenHarmony: ❌ Not applicable - Always returns false; IsAntialiased()
+   *   remains true.
+   */
+  bool SetAntialiased(bool is_antialiased);
+
+  /**
+   * @brief Checks if edge anti-aliasing is enabled for path fills and strokes.
+   *
+   * @return true when anti-aliasing is enabled (the default, and always true
+   *         when disabling anti-aliasing is unsupported); false after a
+   *         successful SetAntialiased(false).
+   *
+   * @see SetAntialiased() for scope and platform availability.
+   */
+  bool IsAntialiased() const;
+
+  /**
    * @brief Clears the path, fill, gradient, and stroke and requests a redraw.
+   *
+   * The anti-aliasing preference configured via SetAntialiased() is preserved.
    */
   void ClearDrawing();
 
@@ -215,6 +288,8 @@ class CanvasView : public View {
     Color stroke_color{0, 0, 0, 0};
     double stroke_width = 0.0;
 
+    bool antialiased = true;
+
     void* platform_data = nullptr;
   };
 
@@ -231,6 +306,7 @@ class CanvasView : public View {
   void AttachNativeCanvas();
   void DetachNativeCanvas();
   void InvalidateNativeCanvas();
+  bool IsNativeAntialiasingControlSupported() const;
 
   std::unique_ptr<State> state_;
 };

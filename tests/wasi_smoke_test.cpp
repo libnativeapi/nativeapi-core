@@ -32,6 +32,13 @@ int main() {
                   !InAppReview::IsSupported() && !TrayManager::GetInstance().IsSupported(),
               "Desktop services must report unavailable");
   {
+    CanvasView canvas;
+    ok &= check(!CanvasView::IsAntialiasingControlSupported() && canvas.IsAntialiased() &&
+                    !canvas.SetAntialiased(false) && canvas.IsAntialiased() &&
+                    !canvas.SetAntialiased(true) && canvas.IsAntialiased(),
+                "Unsupported CanvasView must report antialiasing control unavailable and stay true");
+  }
+  {
     bool review_called = false;
     bool listing_called = false;
     InAppReview::GetInstance().RequestReview([&](bool ok_val) { review_called = !ok_val; });

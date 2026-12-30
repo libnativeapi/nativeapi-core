@@ -14,6 +14,9 @@ std::shared_ptr<Window> WindowManager::Get(WindowId id) {
 std::shared_ptr<Window> WindowManager::GetCurrent() {
   return Get(wasi::Host().focused);
 }
+std::shared_ptr<Window> WindowManager::GetFocused() const {
+  return WindowRegistry::GetInstance().Get(wasi::Host().focused);
+}
 std::vector<std::shared_ptr<Window>> WindowManager::GetAll() {
   std::vector<std::shared_ptr<Window>> result;
   for (const auto& state : wasi::Host().stack)
