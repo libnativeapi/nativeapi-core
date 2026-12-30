@@ -92,7 +92,7 @@ int main() {
   if (root) {
     root->AddSubview(canvas);
   }
-  canvas->SetFrame(Rectangle{0.0, 0.0, 120.0, 80.0});
+  canvas->SetFrame(nativeapi::Rectangle{0.0, 0.0, 120.0, 80.0});
 
   S::Path path = ExtractXamlPath(canvas);
   check(path != nullptr, "WinUI3 CanvasView hosts Microsoft.UI.Xaml.Shapes.Path");

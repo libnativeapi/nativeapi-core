@@ -153,7 +153,7 @@ int main() {
   if (root) {
     root->AddSubview(canvas);
   }
-  canvas->SetFrame(Rectangle{0.0, 0.0, static_cast<double>(kCanvasW),
+  canvas->SetFrame(nativeapi::Rectangle{0.0, 0.0, static_cast<double>(kCanvasW),
                              static_cast<double>(kCanvasH)});
 
   const Color kRed = Color::FromRGBA(255, 0, 0, 255);
