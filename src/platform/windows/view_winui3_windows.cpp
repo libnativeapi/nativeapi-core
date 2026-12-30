@@ -7401,11 +7401,9 @@ void XamlView::CaptureDirectSnapshot(
 
   try {
     M::Imaging::RenderTargetBitmap rtb;
-    const int32_t target_px_w = (std::max)(
-        1, static_cast<int32_t>(std::ceil(info.element_width * info.scale_factor - 1e-9)));
-    const int32_t target_px_h = (std::max)(
-        1, static_cast<int32_t>(std::ceil(info.element_height * info.scale_factor - 1e-9)));
-    auto render_op = rtb.RenderAsync(render_target, target_px_w, target_px_h);
+    // XAML already applies XamlRoot.RasterizationScale to the render target.
+    // Passing physical pixels as a logical size scales twice on high-DPI displays.
+    auto render_op = rtb.RenderAsync(render_target);
     {
       std::lock_guard<std::mutex> lock(holder->mutex);
       holder->active = render_op;
@@ -7455,7 +7453,7 @@ void XamlView::CaptureDirectSnapshot(
           std::lock_guard<std::mutex> lock(holder->mutex);
           holder->active = pixels_op;
         }
-        pixels_op.Completed([rtb_w, rtb_h, info, options, out_pixel_rect, hwnd, cancel, holder,
+        pixels_op.Completed([rtb, rtb_w, rtb_h, info, options, out_pixel_rect, hwnd, cancel, holder,
                              finish = std::move(finish)](
                                 auto const& px_op,
                                 winrt::Windows::Foundation::AsyncStatus px_status) mutable {
@@ -7487,17 +7485,19 @@ void XamlView::CaptureDirectSnapshot(
           }
           try {
             auto buffer = px_op.GetResults();
-            const size_t expected_bytes =
-                static_cast<size_t>(rtb_w) * static_cast<size_t>(rtb_h) * 4;
-            if (!buffer || buffer.Length() < expected_bytes) {
-              fail_px(ViewCaptureStatus::Failed, "RenderTargetBitmap returned truncated pixels");
+            // The bitmap must stay alive through GetPixelsAsync, even on cancellation.
+            (void)rtb;
+            const uint8_t* raw = buffer ? buffer.data() : nullptr;
+            size_t expected_bytes = 0;
+            std::string error;
+            if (!detail::ValidateSnapshotPixelBuffer(rtb_w, rtb_h, raw,
+                                                     buffer ? buffer.Length() : 0,
+                                                     expected_bytes, error)) {
+              fail_px(ViewCaptureStatus::Failed, error);
               return;
             }
-            const uint8_t* raw = buffer.data();
-            const double actual_scale =
-                info.element_width > 0.0
-                    ? static_cast<double>(rtb_w) / info.element_width
-                    : info.scale_factor;
+            const double actual_scale = detail::ResolveEffectiveSnapshotScale(
+                rtb_w, rtb_h, info.element_width, info.element_height, info.scale_factor);
 
             int final_w = 0;
             int final_h = 0;
