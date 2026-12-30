@@ -3112,14 +3112,14 @@ bool MeasureTextMetricsWithDirectWrite(const std::string& text,
   if (text.empty()) {
     out_metrics->valid = true;
     out_metrics->ink_source = TextInkMetricsSource::NativeGlyphBounds;
-    View::Impl::FinalizeTextMetrics(*out_metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
+    ViewInternal::Impl::FinalizeTextMetrics(*out_metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
     return true;
   }
   const std::wstring wide = StringToWString(text);
   if (wide.empty()) {
     out_metrics->valid = true;
     out_metrics->ink_source = TextInkMetricsSource::NativeGlyphBounds;
-    View::Impl::FinalizeTextMetrics(*out_metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
+    ViewInternal::Impl::FinalizeTextMetrics(*out_metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
     return true;
   }
 
@@ -3300,7 +3300,7 @@ bool MeasureTextMetricsWithDirectWrite(const std::string& text,
   out_metrics->measured_size = Size{(std::max)(0.0, measured_w), (std::max)(0.0, measured_h)};
   const EdgeInsets dw_cushion{0.0, layout_w > 0.0 ? pad_w : 0.0, layout_h > 0.0 ? pad_h : 0.0,
                               0.0};
-  View::Impl::FinalizeTextMetrics(*out_metrics, dw_cushion);
+  ViewInternal::Impl::FinalizeTextMetrics(*out_metrics, dw_cushion);
   return true;
 }
 
@@ -3411,14 +3411,14 @@ bool MeasureTextMetricsWithGdi(const std::string& text,
   if (text.empty()) {
     out_metrics->valid = true;
     out_metrics->ink_source = TextInkMetricsSource::NativeGlyphBounds;
-    View::Impl::FinalizeTextMetrics(*out_metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
+    ViewInternal::Impl::FinalizeTextMetrics(*out_metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
     return true;
   }
   const std::wstring wide = StringToWString(text);
   if (wide.empty()) {
     out_metrics->valid = true;
     out_metrics->ink_source = TextInkMetricsSource::NativeGlyphBounds;
-    View::Impl::FinalizeTextMetrics(*out_metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
+    ViewInternal::Impl::FinalizeTextMetrics(*out_metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
     return true;
   }
 
@@ -3672,7 +3672,7 @@ bool MeasureTextMetricsWithGdi(const std::string& text,
   }
   out_metrics->measured_size = Size{(std::max)(0.0, measured_w), (std::max)(0.0, measured_h)};
   const EdgeInsets gdi_cushion{0.0, layout_w > 0.0 ? 2.0 : 0.0, layout_h > 0.0 ? 1.0 : 0.0, 0.0};
-  View::Impl::FinalizeTextMetrics(*out_metrics, gdi_cushion);
+  ViewInternal::Impl::FinalizeTextMetrics(*out_metrics, gdi_cushion);
   return true;
 }
 

@@ -49,7 +49,7 @@ bool Near(double a, double b, double eps = 1e-5) {
   return std::fabs(a - b) <= eps;
 }
 
-bool ZeroRect(const Rectangle& r) {
+bool ZeroRect(const nativeapi::Rectangle& r) {
   return r.x == 0.0 && r.y == 0.0 && r.width == 0.0 && r.height == 0.0;
 }
 
