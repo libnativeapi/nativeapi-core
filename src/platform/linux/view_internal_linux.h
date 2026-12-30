@@ -13,6 +13,7 @@
 
 #include "../../image.h"
 #include "../../view_impl.h"
+#include "font_resolution_linux.h"
 
 namespace nativeapi {
 
@@ -142,27 +143,10 @@ struct View::Impl::Platform {
   void SyncLabelDisplay();
 };
 
-/// Maps cross-platform system UI font aliases (such as "Segoe UI" or "SF Pro")
-/// to empty string so Pango measurement and GTK CSS both inherit the exact same
-/// default GTK theme font, and normalizes generic family aliases.
+/// Maps cross-platform system UI font aliases to empty string so Pango
+/// measurement, GTK CSS, and FontManager share the exact same family rules.
 inline std::string NormalizeLinuxFontFamily(const std::string& family) {
-  if (family.empty() || family == "system-ui" || family == "-apple-system" ||
-      family == "BlinkMacSystemFont" || family == "Segoe UI" || family == "SF Pro" ||
-      family == "SF Pro Text" || family == "SF Pro Display" || family == ".AppleSystemUIFont") {
-    return "";
-  }
-  if (family == "monospace" || family == "ui-monospace" || family == "Consolas" ||
-      family == "SF Mono" || family == "Menlo" || family == "Courier New") {
-    return "monospace";
-  }
-  if (family == "serif" || family == "ui-serif" || family == "Georgia" ||
-      family == "New York" || family == "Times New Roman") {
-    return "serif";
-  }
-  if (family == "sans-serif" || family == "ui-sans-serif") {
-    return "sans-serif";
-  }
-  return family;
+  return linux_font::NormalizeLinuxFontFamily(family);
 }
 
 /// Disconnects `id` from `instance` if it is still connected, and zeroes it.

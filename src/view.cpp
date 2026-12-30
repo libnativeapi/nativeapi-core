@@ -12,11 +12,15 @@
 
 #include "foundation/dispatcher.h"
 #include "foundation/event_request_dispatch.h"
+#include "foundation/font_runtime_state.h"
 #include "image.h"
 #include "view_impl.h"
 #include "view_layout.h"
 
 namespace nativeapi {
+namespace detail {
+void InvalidateViewTextMetricsCache();
+}  // namespace detail
 
 namespace {
 
@@ -58,6 +62,19 @@ void HashCombine(size_t& seed, size_t value) noexcept {
 }
 
 std::atomic<uint64_t> g_text_metrics_cache_epoch{1};
+std::atomic<uint64_t> g_last_seen_font_cache_epoch{0};
+
+uint64_t SyncViewTextMetricsEpoch() {
+  const uint64_t font_epoch = detail::GetFontCacheEpoch();
+  uint64_t seen = g_last_seen_font_cache_epoch.load(std::memory_order_acquire);
+  if (seen != font_epoch &&
+      g_last_seen_font_cache_epoch.compare_exchange_strong(seen, font_epoch,
+                                                           std::memory_order_acq_rel)) {
+    detail::InvalidateViewTextMetricsCache();
+  }
+  return g_text_metrics_cache_epoch.load(std::memory_order_acquire) ^
+         (font_epoch * 0x9e3779b97f4a7c15ULL);
+}
 
 struct TextMeasureCacheKey {
   uint64_t epoch = 0;
@@ -581,7 +598,7 @@ Size View::MeasureText(const std::string& text, const TextMeasureOptions& option
   TextMeasureCacheKey key;
   if (cacheable) {
     key = TextMeasureCacheKey{
-        g_text_metrics_cache_epoch.load(std::memory_order_acquire),
+        SyncViewTextMetricsEpoch(),
         static_cast<int>(View::GetDefaultBackend()),
         text,
         normalized.font_family,
@@ -609,7 +626,7 @@ FontMetrics View::MeasureFontMetrics(const FontMetricsOptions& options) {
   FontMetricsOptions normalized = options;
   NormalizeFontSizeAndWeight(normalized.font_size, normalized.font_weight);
   const FontMetricsCacheKey key{
-      g_text_metrics_cache_epoch.load(std::memory_order_acquire),
+      SyncViewTextMetricsEpoch(),
       static_cast<int>(View::GetDefaultBackend()),
       normalized.font_family,
       CanonicalDoubleBits(normalized.font_size),

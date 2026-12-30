@@ -45,6 +45,7 @@
 #include <winrt/Windows.UI.Text.h>
 #include <winrt/Windows.UI.h>
 
+#include "../../foundation/font_runtime_state.h"
 #include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
 #include "application_theme_windows.h"
@@ -390,6 +391,7 @@ struct MeasureTextBlockCache;
 thread_local MeasureTextBlockCache* g_measure_text_cache = nullptr;
 
 struct MeasureTextBlockCache {
+  uint64_t font_epoch = 0;
   C::TextBlock tb{nullptr};
   bool has_custom_family = false;
   std::string last_family;
@@ -415,6 +417,7 @@ struct MeasureTextBlockCache {
   }
 
   void Clear() {
+    font_epoch = 0;
     tb = nullptr;
     has_custom_family = false;
     last_family.clear();
@@ -1588,10 +1591,12 @@ bool XamlView::IsActive() {
     } catch (const winrt::hresult_error& error) {
       Log("starting the Windows App Runtime; views on this thread use Win32 controls", error);
       g_runtime_state = -1;
+      detail::SetWinUI3FontBackendActive(false);
     } catch (...) {
       NATIVEAPI_LOG_WARN("View", "WinUI3 view: the Windows App Runtime did not start; views on this "
                                  "thread use Win32 controls");
       g_runtime_state = -1;
+      detail::SetWinUI3FontBackendActive(false);
     }
   }
   return g_runtime_state == 1;
@@ -1618,6 +1623,11 @@ bool XamlView::MeasureText(const std::string& text,
       return;
     }
     thread_local MeasureTextBlockCache cache;
+    const uint64_t current_epoch = detail::GetFontCacheEpoch();
+    if (cache.font_epoch != current_epoch) {
+      cache.Clear();
+      cache.font_epoch = current_epoch;
+    }
     if (!cache.tb) {
       cache.tb = C::TextBlock();
       cache.tb.TextTrimming(X::TextTrimming::None);
