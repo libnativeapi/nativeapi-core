@@ -852,6 +852,69 @@ enum class ViewPointerEventKind {
   SecondaryDown
 };
 
+/**
+ * @brief Four-valued result of querying a native view or control state.
+ *
+ * Distinguishes a genuinely inactive (false) state from a state that does not
+ * apply to the control kind (`NotApplicable`) and from a state that the active
+ * platform or backend cannot read natively (`Unsupported`).
+ */
+enum class ViewStateValue {
+  /** The active platform or backend cannot read this state natively, or the view is invalid. */
+  Unsupported,
+  /** This state does not apply to this kind of view or control. */
+  NotApplicable,
+  /** The state is supported, applicable, and currently inactive (false). */
+  Inactive,
+  /** The state is supported, applicable, and currently active (true). */
+  Active
+};
+
+/**
+ * @brief Snapshot of a view or control's presented interaction and control states.
+ *
+ * Returned by View::GetInteractionState() and delivered by
+ * ViewInteractionStateChangedEvent without synthesizing input or mutating the
+ * underlying native control.
+ *
+ * Control focus (`focused`) and window focus (`window_focused`) are reported
+ * separately:
+ * - `focused` indicates whether this control currently holds control-level
+ *   keyboard focus within its window (first responder / focus widget). On
+ *   macOS AppKit and Linux GTK, a control can remain its window's focused
+ *   control while `window_focused` is `ViewStateValue::Inactive`. On Windows
+ *   Win32 and WinUI 3, deactivating the window clears control focus.
+ * - `window_focused` indicates whether the window hosting this view is
+ *   currently active/key (`ViewStateValue::Inactive` when detached).
+ *
+ * Applicability by control kind on supported desktop backends:
+ * - Button: `hovered`, `pressed`, `disabled`, `focused`, `window_focused`;
+ *   `checked` and `selected` are `ViewStateValue::NotApplicable`.
+ * - Checkbox: `hovered`, `pressed`, `disabled`, `focused`, `window_focused`,
+ *   `checked`; `selected` is `ViewStateValue::NotApplicable`.
+ * - Toggle: `hovered`, `pressed`, `disabled`, `focused`, `window_focused`,
+ *   `checked`; `selected` is `ViewStateValue::NotApplicable`.
+ * - Picker: `hovered`, `pressed` (`ViewStateValue::Unsupported` on classic
+ *   Win32), `disabled`, `focused`, `window_focused`, `selected`; `checked` is
+ *   `ViewStateValue::NotApplicable`.
+ */
+struct ViewInteractionState {
+  /** Whether the pointer is currently hovering over this view or control. */
+  ViewStateValue hovered = ViewStateValue::Unsupported;
+  /** Whether this control is currently pressed or armed by pointer or keyboard input. */
+  ViewStateValue pressed = ViewStateValue::Unsupported;
+  /** Whether this view or control is currently disabled (not accepting input). */
+  ViewStateValue disabled = ViewStateValue::Unsupported;
+  /** Whether this control holds control-level keyboard focus within its window. */
+  ViewStateValue focused = ViewStateValue::Unsupported;
+  /** Whether the window hosting this view is currently the active or key window. */
+  ViewStateValue window_focused = ViewStateValue::Unsupported;
+  /** Whether a checkable control (Checkbox, Toggle) is currently checked or on. */
+  ViewStateValue checked = ViewStateValue::Unsupported;
+  /** Whether a selection control (Picker) currently has a selected item (selected index >= 0). */
+  ViewStateValue selected = ViewStateValue::Unsupported;
+};
+
 // ---------------------------------------------------------------------------
 // Events
 // ---------------------------------------------------------------------------
@@ -911,6 +974,31 @@ class ViewBlurredEvent : public ViewEvent {
   explicit ViewBlurredEvent(ViewId view_id) : ViewEvent(view_id) {}
 
   std::string GetTypeName() const override { return "ViewBlurredEvent"; }
+};
+
+/**
+ * @brief A view or control's presented interaction state changed.
+ *
+ * Emitted when any field of View::GetInteractionState() changes while
+ * listeners are attached to the view, including hover enter/leave, press
+ * down/drag-out/release/cancel, enable/disable, control focus and window focus
+ * transitions, and user or programmatic changes to checked or selected state.
+ *
+ * Observing this event does not synthesize input or alter control state.
+ * Removing all listeners tears down native observation hooks cleanly.
+ */
+class ViewInteractionStateChangedEvent : public ViewEvent {
+ public:
+  ViewInteractionStateChangedEvent(ViewId view_id, ViewInteractionState state)
+      : ViewEvent(view_id), state_(state) {}
+
+  /** @brief Gets the updated interaction state snapshot. */
+  ViewInteractionState GetState() const { return state_; }
+
+  std::string GetTypeName() const override { return "ViewInteractionStateChangedEvent"; }
+
+ private:
+  ViewInteractionState state_;
 };
 
 /**
@@ -2519,6 +2607,53 @@ class View : public EventEmitter<ViewEvent>,
    * - OpenHarmony: ✅ Supported
    */
   bool IsFocused() const;
+
+  /**
+   * @brief Queries the view or control's current presented interaction state.
+   *
+   * Reads native control state without synthesizing input or mutating the
+   * control. Each field distinguishes `ViewStateValue::Inactive` (currently
+   * false) from `ViewStateValue::NotApplicable` (state does not apply to this
+   * control kind) and `ViewStateValue::Unsupported` (active platform or
+   * backend cannot read this state natively, or the view is invalid). Control
+   * focus (`focused`) and window focus (`window_focused`) are reported
+   * separately.
+   *
+   * Transient `hovered` and `pressed` states never remain stale after control
+   * reuse, hiding, disabling, detaching, window deactivation, or destruction.
+   *
+   * @return A ViewInteractionState snapshot describing the current presented
+   *         states; all fields are `ViewStateValue::Unsupported` when views
+   *         are unsupported or the native control is unavailable.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported (AppKit) - Button, Checkbox, Toggle, and Picker
+   *   report hovered, pressed, disabled, focused (NSWindow.firstResponder),
+   *   window_focused (NSWindow.isKeyWindow), and control-specific checked or
+   *   selected states.
+   * - Windows: ⚠️ Backend-specific - WinUI 3 fully supports Button, Checkbox,
+   *   Toggle, and Picker (ButtonBase IsPointerOver/IsPressed, Control visual
+   *   and pointer state, IsEnabled, FocusState, foreground window,
+   *   IsChecked/IsOn, and SelectedIndex). Classic Win32 supports Button,
+   *   Checkbox, and Toggle (WM_MOUSEMOVE/WM_MOUSELEAVE, BM_GETSTATE BST_PUSHED,
+   *   IsWindowEnabled, GetFocus, GetForegroundWindow, BM_GETCHECK); classic
+   *   Win32 Picker supports hovered, disabled, focused, window_focused, and
+   *   selected (CB_GETCURSEL), and reports ViewStateValue::Unsupported for
+   *   pressed.
+   * - Linux: ✅ Fully supported (GTK 4 / GTK 3) - Button, Checkbox, Toggle, and
+   *   Picker report hovered (PRELIGHT), pressed (GTK 4 ACTIVE / passive pointer
+   *   tracking), disabled (INSENSITIVE), focused (toplevel focus widget
+   *   independent of window activation), window_focused (gtk_window_is_active),
+   *   and checked or selected states.
+   * - Android: ❌ Not applicable - Views are unsupported; all fields return
+   *   ViewStateValue::Unsupported.
+   * - iOS: ❌ Not applicable - Views are unsupported; all fields return
+   *   ViewStateValue::Unsupported.
+   * - OpenHarmony: ⚠️ Partial - Native ArkUI nodes report hovered, disabled,
+   *   focused, and window_focused where available and Unsupported for pressed;
+   *   unbacked extended controls (Toggle, Checkbox, Picker) return Unsupported.
+   */
+  ViewInteractionState GetInteractionState() const;
 
  protected:
   /**

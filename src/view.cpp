@@ -1002,6 +1002,12 @@ View::View(NativeControl control) : pimpl_(std::make_unique<Impl>(this, control.
 }
 
 View::~View() {
+  if (pimpl_) {
+    pimpl_->destroying = true;
+    pimpl_->listening_events = false;
+    pimpl_->has_last_interaction_state = false;
+    pimpl_->ResetNativeTransientInteractionState();
+  }
   ShutdownEmitter();
   pimpl_->CancelOwnFrameNotifications();
   if (pimpl_->is_root && pimpl_->frame_sync) {
@@ -1808,9 +1814,11 @@ void View::InsertSubview(size_t index, std::shared_ptr<View> view) {
     old_parent->RemoveSubview(view);
   }
   index = std::min(index, pimpl_->subviews.size());
+  view->pimpl_->ResetTransientInteractionStateRecursive(false);
   view->pimpl_->parent = weak_from_this();
   pimpl_->subviews.insert(pimpl_->subviews.begin() + static_cast<std::ptrdiff_t>(index), view);
   pimpl_->AddNativeSubview(*view->pimpl_, index);
+  view->pimpl_->SyncWindowObservationRecursive(true);
   if (HasOnlyAbsoluteAncestors(pimpl_.get())) {
     LayoutPass pass;
     const Rectangle target = view->pimpl_->AbsoluteFrame();
@@ -1847,6 +1855,8 @@ bool View::RemoveSubviewAt(size_t index) {
   view->pimpl_->parent.reset();
   view->pimpl_->DetachSubtreeFrameNotifications();
   pimpl_->RemoveNativeSubview(*view->pimpl_);
+  view->pimpl_->ResetTransientInteractionStateRecursive(true);
+  view->pimpl_->SyncWindowObservationRecursive(true);
   if (!HasOnlyAbsoluteAncestors(pimpl_.get())) {
     pimpl_->RelayoutTree();
   }
@@ -2005,7 +2015,15 @@ void View::SetVisible(bool is_visible) {
   if (pimpl_->owned && pimpl_->visible == is_visible)
     return;
   pimpl_->visible = is_visible;
+  if (!is_visible) {
+    pimpl_->ResetTransientInteractionStateRecursive(false);
+  }
   pimpl_->SetNativeVisible(is_visible);
+  if (!is_visible) {
+    pimpl_->ResetTransientInteractionStateRecursive(true);
+  } else {
+    pimpl_->NotifyInteractionStateChanged();
+  }
   if (auto parent = pimpl_->parent.lock();
       parent && parent->pimpl_->layout != ViewLayout::Absolute) {
     pimpl_->RelayoutTree();
@@ -2021,7 +2039,14 @@ bool View::IsVisible() const {
 void View::SetEnabled(bool is_enabled) {
   if (pimpl_->IsNativeEnabled() == is_enabled)
     return;
+  if (!is_enabled) {
+    pimpl_->ResetNativeTransientInteractionState();
+  }
   pimpl_->SetNativeEnabled(is_enabled);
+  if (!is_enabled) {
+    pimpl_->ResetNativeTransientInteractionState();
+  }
+  pimpl_->NotifyInteractionStateChanged();
 }
 
 bool View::IsEnabled() const {
@@ -2107,7 +2132,11 @@ void View::SetHitTestVisible(bool is_hit_test_visible) {
     return;
   }
   pimpl_->hit_test_visible = is_hit_test_visible;
+  if (!is_hit_test_visible) {
+    pimpl_->ResetNativeTransientInteractionState();
+  }
   pimpl_->SetNativeHitTestVisible(is_hit_test_visible);
+  pimpl_->NotifyInteractionStateChanged();
 }
 
 bool View::IsHitTestVisible() const {
@@ -2230,14 +2259,65 @@ std::optional<std::string> View::GetAccessibilityLabel() const {
 
 void View::Focus() {
   pimpl_->NativeFocus();
+  pimpl_->NotifyInteractionStateChanged();
 }
 
 void View::Blur() {
   pimpl_->NativeBlur();
+  pimpl_->NotifyInteractionStateChanged();
 }
 
 bool View::IsFocused() const {
   return pimpl_->IsNativeFocused();
+}
+
+ViewInteractionState View::Impl::QueryInteractionState() const {
+  if (destroying || !native) {
+    return ViewInteractionState{};
+  }
+  return GetNativeInteractionState();
+}
+
+void View::Impl::NotifyInteractionStateChanged() {
+  if (destroying || !listening_events || !owner) {
+    return;
+  }
+  auto lifetime = owner->weak_from_this().lock();
+  const ViewInteractionState current = QueryInteractionState();
+  if (has_last_interaction_state && SameInteractionState(last_interaction_state, current)) {
+    return;
+  }
+  has_last_interaction_state = true;
+  last_interaction_state = current;
+  Emit(ViewInteractionStateChangedEvent(id, current));
+}
+
+void View::Impl::ResetTransientInteractionStateRecursive(bool notify) {
+  ResetNativeTransientInteractionState();
+  if (notify && !destroying && listening_events) {
+    NotifyInteractionStateChanged();
+  }
+  for (const auto& subview : subviews) {
+    if (subview && subview->pimpl_) {
+      subview->pimpl_->ResetTransientInteractionStateRecursive(notify);
+    }
+  }
+}
+
+void View::Impl::SyncWindowObservationRecursive(bool notify) {
+  SyncNativeWindowObservation();
+  if (notify && !destroying && listening_events) {
+    NotifyInteractionStateChanged();
+  }
+  for (const auto& subview : subviews) {
+    if (subview && subview->pimpl_) {
+      subview->pimpl_->SyncWindowObservationRecursive(notify);
+    }
+  }
+}
+
+ViewInteractionState View::GetInteractionState() const {
+  return pimpl_->QueryInteractionState();
 }
 
 void View::StartEventListening() {
@@ -2248,12 +2328,17 @@ void View::StartEventListening() {
     pimpl_->ObserveNativeResize(true);
   }
   pimpl_->StartNativeListening();
+  pimpl_->SyncNativeWindowObservation();
+  pimpl_->last_interaction_state = pimpl_->QueryInteractionState();
+  pimpl_->has_last_interaction_state = true;
 }
 
 void View::StopEventListening() {
   pimpl_->listening_events = false;
+  pimpl_->has_last_interaction_state = false;
   pimpl_->CancelOwnFrameNotifications();
   pimpl_->StopNativeListening();
+  pimpl_->SyncNativeWindowObservation();
   if (!pimpl_->is_root) {
     pimpl_->ObserveNativeResize(false);
   }
