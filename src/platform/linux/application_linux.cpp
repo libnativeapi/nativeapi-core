@@ -735,7 +735,7 @@ class Application::Impl {
     if (!impl || !impl->event_monitoring_) {
       return TRUE;
     }
-    GObject* obj = g_value_get_object(&param_values[0]);
+    GObject* obj = G_OBJECT(g_value_get_object(&param_values[0]));
     if (obj && GTK_IS_WINDOW(obj)) {
       impl->WatchToplevel(GTK_WINDOW(obj));
     }

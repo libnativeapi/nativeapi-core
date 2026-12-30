@@ -185,50 +185,51 @@ std::shared_ptr<std::atomic<bool>> g_app_activation_lifetime;
 bool g_app_last_active = false;
 bool g_app_has_active_state = false;
 
-void CALLBACK ApplicationActivationWinEventProc(HWINEVENTHOOK,
-                                                DWORD event,
-                                                HWND,
-                                                LONG id_object,
-                                                LONG id_child,
-                                                DWORD,
-                                                DWORD) {
-  if ((event != EVENT_SYSTEM_FOREGROUND && event != EVENT_OBJECT_DESTROY) ||
-      id_object != OBJID_WINDOW || id_child != CHILDID_SELF) {
-    return;
-  }
-  Application* app = nullptr;
-  std::shared_ptr<std::atomic<bool>> lifetime;
-  bool emit = false;
-  bool became_active = false;
-  {
-    std::lock_guard<std::mutex> lock(g_app_activation_mutex);
-    if (!g_app_activation_target || !g_app_activation_lifetime ||
-        !g_app_activation_lifetime->load()) {
-      return;
-    }
-    const bool now_active = g_app_activation_target->IsActive();
-    if (!g_app_has_active_state || now_active != g_app_last_active) {
-      g_app_last_active = now_active;
-      g_app_has_active_state = true;
-      app = g_app_activation_target;
-      lifetime = g_app_activation_lifetime;
-      became_active = now_active;
-      emit = true;
-    }
-  }
-  if (emit && app && lifetime && lifetime->load()) {
-    if (became_active) {
-      app->Emit<ApplicationActivatedEvent>();
-    } else {
-      app->Emit<ApplicationDeactivatedEvent>();
-    }
-  }
-}
 
 }  // namespace
 
 class Application::Impl {
  public:
+  static void CALLBACK ApplicationActivationWinEventProc(HWINEVENTHOOK,
+                                                  DWORD event,
+                                                  HWND,
+                                                  LONG id_object,
+                                                  LONG id_child,
+                                                  DWORD,
+                                                  DWORD) {
+    if ((event != EVENT_SYSTEM_FOREGROUND && event != EVENT_OBJECT_DESTROY) ||
+        id_object != OBJID_WINDOW || id_child != CHILDID_SELF) {
+      return;
+    }
+    Application* app = nullptr;
+    std::shared_ptr<std::atomic<bool>> lifetime;
+    bool emit = false;
+    bool became_active = false;
+    {
+      std::lock_guard<std::mutex> lock(g_app_activation_mutex);
+      if (!g_app_activation_target || !g_app_activation_lifetime ||
+          !g_app_activation_lifetime->load()) {
+        return;
+      }
+      const bool now_active = g_app_activation_target->IsActive();
+      if (!g_app_has_active_state || now_active != g_app_last_active) {
+        g_app_last_active = now_active;
+        g_app_has_active_state = true;
+        app = g_app_activation_target;
+        lifetime = g_app_activation_lifetime;
+        became_active = now_active;
+        emit = true;
+      }
+    }
+    if (emit && app && lifetime && lifetime->load()) {
+      if (became_active) {
+        app->Emit<ApplicationActivatedEvent>();
+      } else {
+        app->Emit<ApplicationDeactivatedEvent>();
+      }
+    }
+  }
+
   Impl(Application* app) : app_(app), hinstance_(GetModuleHandle(nullptr)) {}
   ~Impl() {
     StopEventMonitoring();
