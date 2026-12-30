@@ -15,6 +15,7 @@
 
 namespace nativeapi {
 class View;
+struct MacFrameFenceState;
 }
 
 /// Target / delegate for the controls: forwards actions and text-field
@@ -32,6 +33,10 @@ class View;
 @interface NativeApiContainerView : NSView
 @property(nonatomic, assign) BOOL hitTestVisible;
 @property(nonatomic, strong) NSCursor* nativeCursor;
+@property(nonatomic, assign) double transformScaleX;
+@property(nonatomic, assign) double transformScaleY;
+@property(nonatomic, assign) double transformRotationDegrees;
+- (void)reapplyNativeTransform;
 @end
 
 /// Text fields that report focus themselves. The delegate's begin / end editing
@@ -62,6 +67,7 @@ struct View::Impl::Platform {
   NSView* view;
   NativeApiViewBridge* bridge = nil;
   NSObject* frame_observer = nil;
+  NSObject* backing_observer = nil;
   ::id input_monitor = nil;
   NSTrackingArea* cursor_tracking_area = nil;
   NativeApiCursorTracker* cursor_tracker = nil;
@@ -70,6 +76,7 @@ struct View::Impl::Platform {
   bool pointer_inside = false;
   bool pointer_captured = false;
   bool listening = false;
+  std::shared_ptr<MacFrameFenceState> frame_fence;
 
   /// Swaps the native control for `replacement`, keeping frame, superview,
   /// z-order and the listening state. Used when a text field turns secure.

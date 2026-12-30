@@ -34,6 +34,11 @@ void WindowManager::StartEventListening() {}
 void WindowManager::StopEventListening() {}
 #endif
 
+#ifndef NATIVEAPI_WINDOW_MANAGER_CUSTOM_KEY_MAIN
+std::shared_ptr<Window> WindowManager::GetKeyWindow() const { return nullptr; }
+std::shared_ptr<Window> WindowManager::GetMainWindow() const { return nullptr; }
+#endif
+
 void WindowManager::SetWillShowHook(std::optional<WindowWillShowHook>) {}
 void WindowManager::SetWillHideHook(std::optional<WindowWillHideHook>) {}
 bool WindowManager::HasWillShowHook() const { return false; }

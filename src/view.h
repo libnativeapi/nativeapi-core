@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -419,6 +420,330 @@ struct TextMetrics {
 };
 
 /**
+ * @brief Runtime text layout and resolved font diagnostics for a text-bearing View.
+ *
+ * Populated by View::GetDiagnostics() for text controls (Label, Button,
+ * TextField, TextView) when native inspection is available. Raw text content,
+ * user input, and password values are never included in diagnostics.
+ *
+ * Coordinate space and units:
+ * - All lengths, baselines, and rectangles are in logical points (pt on
+ *   macOS/iOS, DIPs at 96 DPI on Windows, logical pixels on Linux, vp on
+ *   OpenHarmony) with y growing downwards.
+ * - `first_baseline`, `last_baseline`, `ink_bounds`, and `layout_bounds` are
+ *   relative to the view's own top-left corner (`{0, 0}`). Add
+ *   `ViewDiagnostics::bounds_in_root` or `ViewDiagnostics::screen_bounds`
+ *   origins to place them in root or screen space.
+ * - Every metric group has an explicit `has_*` availability flag. When a
+ *   platform backend does not expose a native metric (or masks a secure field),
+ *   the flag is `false` and the field stays at its neutral default.
+ */
+struct ViewTextDiagnostics {
+  /** True when this view is a text-bearing control (Label, Button, TextField, TextView). */
+  bool is_text_control = false;
+  /** True when native text/font diagnostics were queried from the control. */
+  bool available = false;
+  /**
+   * True when the control masks sensitive input (e.g. a secure TextField).
+   * Secure controls never report input content or glyph/line/ink geometry.
+   */
+  bool is_secure = false;
+
+  /** Requested font family name, or empty string when using the platform default font. */
+  std::string requested_font_family;
+  /** True when `actual_font_family` was read from the native font/text engine. */
+  bool has_actual_font_family = false;
+  /** Actual resolved font family name used by the native renderer (empty if unavailable). */
+  std::string actual_font_family;
+  /** True when font fallback status was determined natively. */
+  bool has_font_fallback = false;
+  /** True when an explicit requested font family fell back to another family or glyph fallback occurred. */
+  bool is_font_fallback = false;
+
+  /** True when `actual_font_weight` was read from the native font/text engine. */
+  bool has_actual_font_weight = false;
+  /** Actual resolved numeric font weight in 100..900 (0 if unavailable). */
+  int actual_font_weight = 0;
+
+  /** True when `actual_font_size` was read from the native font/text engine. */
+  bool has_actual_font_size = false;
+  /** Actual effective font size in logical points (0.0 if unavailable). */
+  double actual_font_size = 0.0;
+
+  /** True when `line_count` was read natively. */
+  bool has_line_count = false;
+  /** Number of laid-out visual lines (0 when empty or unavailable). */
+  int line_count = 0;
+
+  /** True when `first_baseline` and `last_baseline` were read natively. */
+  bool has_baselines = false;
+  /** Distance from the view's top edge to the first line's baseline in logical points. */
+  double first_baseline = 0.0;
+  /** Distance from the view's top edge to the last line's baseline in logical points. */
+  double last_baseline = 0.0;
+
+  /** True when `ink_bounds` (tight glyph ink bounding box) was read natively. */
+  bool has_ink_bounds = false;
+  /** Tight glyph ink bounding box relative to the view's top-left corner in logical points. */
+  Rectangle ink_bounds = {0.0, 0.0, 0.0, 0.0};
+
+  /** True when `layout_bounds` (typographic text layout box) was read natively. */
+  bool has_layout_bounds = false;
+  /** Typographic text layout bounds relative to the view's top-left corner in logical points. */
+  Rectangle layout_bounds = {0.0, 0.0, 0.0, 0.0};
+
+  /** True when `is_truncated` was determined natively. */
+  bool has_truncation = false;
+  /** True when laid-out text is truncated by line limit, ellipsization, or view bounds clipping. */
+  bool is_truncated = false;
+};
+
+/**
+ * @brief Runtime geometry, backend, clipping, and text diagnostics for a View.
+ *
+ * Returned by View::GetDiagnostics(). Captures a read-only snapshot without
+ * triggering native layout, focus changes, or input events.
+ *
+ * Coordinate origins and units:
+ * - All coordinates and sizes are in logical points (pt on macOS/iOS, DIPs at
+ *   96 DPI on Windows, logical pixels on Linux, vp on OpenHarmony) with y
+ *   growing downwards.
+ * - `requested_frame` and `actual_frame`: origin at the parent view's top-left
+ *   corner (matching View::GetFrame()).
+ * - `bounds_in_root`, `visible_bounds_in_root`, `parent_clip_bounds_in_root`,
+ *   and `scroll_viewport_bounds_in_root`: origin at the owning window's content
+ *   area top-left corner (matching View::GetBoundsInRoot()).
+ * - `screen_bounds` and `visible_screen_bounds`: origin at the primary display's
+ *   top-left corner in virtual-desktop logical coordinates (matching
+ *   Window::ClientToScreen()).
+ * - `text` baselines and ink/layout rectangles: origin at this view's own
+ *   top-left corner.
+ *
+ * Clipping attribution:
+ * - `clipped_by_parent`: trimmed by a non-scroll clipping ancestor (such as
+ *   SetClipToBounds(true), Win32 parent HWND client bounds, or window content
+ *   bounds).
+ * - `clipped_by_scroll_viewport`: trimmed by one or more enclosing scroll
+ *   viewports (including nested ScrollView containers).
+ * - `clipped_by_self_overflow`: this view's own content (such as height-limited
+ *   text or scrollable content) exceeds `actual_frame`.
+ *
+ * Windows backend separation:
+ * - `requested_backend` records the default backend active when the view was
+ *   created; `actual_backend` records the backend actually backing the view.
+ *   If WinUI 3 initialization failed and fell back to Win32/GDI,
+ *   `backend_fell_back` is `true`, `actual_backend` is `ViewBackend::Native`,
+ *   `backend_name` is `"Win32/GDI"`, and all diagnostics reflect the Win32/GDI
+ *   path rather than WinUI 3.
+ */
+struct ViewDiagnostics {
+  /** True when the view currently wraps a live native object. */
+  bool valid = false;
+  /** True when the view is mounted inside a live window hierarchy (including inside scroll views). */
+  bool mounted = false;
+  /** True when this view and its ancestors in the window are visible. */
+  bool is_visible = false;
+  /** Unique identifier of the inspected view. */
+  ViewId view_id = IdAllocator::kInvalidId;
+
+  /** Backend requested when this view was created. */
+  ViewBackend requested_backend = ViewBackend::Native;
+  /** Backend actually backing this view at runtime. */
+  ViewBackend actual_backend = ViewBackend::Native;
+  /** True when `requested_backend != actual_backend` (for example WinUI 3 fell back to Win32). */
+  bool backend_fell_back = false;
+  /**
+   * Concrete native rendering path name: `"AppKit"`, `"Win32/GDI"`,
+   * `"WinUI3"`, `"GTK4"`, `"GTK3"`, `"ArkUI"`, or `"Unsupported"`.
+   */
+  std::string backend_name;
+
+  /** True when `window_scale_factor` was read from the owning window. */
+  bool has_window_scale_factor = false;
+  /** Backing display scale factor of the owning window (e.g. 2.0 on Retina, 1.5 at 150% DPI; 0.0 if unmounted). */
+  double window_scale_factor = 0.0;
+
+  /** True when `requested_frame` is known (from SetFrame(), Row/Column layout, or root content size). */
+  bool has_requested_frame = false;
+  /** Last requested frame in parent-local logical points (parent top-left origin, y down). */
+  Rectangle requested_frame = {0.0, 0.0, 0.0, 0.0};
+
+  /** True when `actual_frame` was read from the native view. */
+  bool has_actual_frame = false;
+  /** Actual placed frame in parent-local logical points (parent top-left origin, y down). */
+  Rectangle actual_frame = {0.0, 0.0, 0.0, 0.0};
+
+  /** True when `bounds_in_root` was resolved relative to the root view. */
+  bool has_bounds_in_root = false;
+  /** Actual drawn bounds in window content-root logical points (root top-left origin, y down). */
+  Rectangle bounds_in_root = {0.0, 0.0, 0.0, 0.0};
+
+  /** True when `visible_bounds_in_root` was computed. */
+  bool has_visible_bounds = false;
+  /** Visible portion of `bounds_in_root` after parent and scroll viewport clipping (root top-left origin, y down). */
+  Rectangle visible_bounds_in_root = {0.0, 0.0, 0.0, 0.0};
+
+  /** True when `screen_bounds` was mapped via the owning window. */
+  bool has_screen_bounds = false;
+  /** Actual drawn bounds in virtual-desktop screen logical coordinates (primary display top-left, y down). */
+  Rectangle screen_bounds = {0.0, 0.0, 0.0, 0.0};
+
+  /** True when `visible_screen_bounds` was mapped via the owning window. */
+  bool has_visible_screen_bounds = false;
+  /** Visible region in virtual-desktop screen logical coordinates (primary display top-left, y down). */
+  Rectangle visible_screen_bounds = {0.0, 0.0, 0.0, 0.0};
+
+  /** True when a non-scroll clipping ancestor or the window content area trims `bounds_in_root`. */
+  bool clipped_by_parent = false;
+  /** True when `parent_clip_bounds_in_root` is populated. */
+  bool has_parent_clip_bounds = false;
+  /** Intersection of enclosing non-scroll clipping ancestors in root logical points. */
+  Rectangle parent_clip_bounds_in_root = {0.0, 0.0, 0.0, 0.0};
+
+  /** True when this view lies inside one or more scroll viewports. */
+  bool inside_scroll_viewport = false;
+  /** Number of enclosing scroll viewports (for example 2 inside nested ScrollViews). */
+  int scroll_viewport_depth = 0;
+  /** True when enclosing scroll viewport(s) trim `bounds_in_root`. */
+  bool clipped_by_scroll_viewport = false;
+  /** True when `scroll_viewport_bounds_in_root` is populated. */
+  bool has_scroll_viewport_bounds = false;
+  /** Intersection of all enclosing scroll viewports in root logical points. */
+  Rectangle scroll_viewport_bounds_in_root = {0.0, 0.0, 0.0, 0.0};
+
+  /** True when self content overflow could be evaluated for this view. */
+  bool has_content_overflow = false;
+  /** True when this view's own content overflows its own `actual_frame` horizontally or vertically. */
+  bool clipped_by_self_overflow = false;
+  /** True when this view's own content exceeds `actual_frame.width`. */
+  bool overflows_horizontally = false;
+  /** True when this view's own content exceeds `actual_frame.height`. */
+  bool overflows_vertically = false;
+
+  /** Runtime text layout and resolved font diagnostics (populated for text controls). */
+  ViewTextDiagnostics text;
+};
+
+/**
+ * @brief Native control kind supported by View::MeasureControl().
+ */
+enum class ControlKind {
+  /** Standard push button (Button). Default value. */
+  Button,
+  /** Checkable button with a text label (Checkbox). */
+  Checkbox,
+  /** Single-selection dropdown picker (Picker). */
+  Picker
+};
+
+/**
+ * @brief Style and scalar content inputs for View::MeasureControl().
+ *
+ * Units:
+ * - `font_size` is in logical points (pt on macOS, DIPs at 96 DPI on Windows,
+ *   logical pixels on Linux), matching TextMeasureOptions and FontMetricsOptions.
+ * - Non-positive `font_size` or `font_weight` selects the native control's
+ *   platform default font size or weight under the active theme and settings.
+ */
+struct ControlMeasureOptions {
+  /** Which native control kind to measure (Button, Checkbox, or Picker). */
+  ControlKind kind = ControlKind::Button;
+  /**
+   * UTF-8 title for Button or label text for Checkbox. Ignored for Picker,
+   * whose selectable option titles are passed via the `items` parameter of
+   * View::MeasureControl().
+   */
+  std::string text;
+  /**
+   * Font family name; empty string, "system-ui", or "sans-serif" selects the
+   * platform default UI font; "monospace" or "ui-monospace" selects the system
+   * monospace font; "serif" or "ui-serif" selects the serif font.
+   */
+  std::string font_family;
+  /** Font size in logical points; values <= 0 use the control's platform default. */
+  double font_size = 0.0;
+  /** Numeric font weight (100-900); values <= 0 use the control's platform default. */
+  int font_weight = 0;
+  /** Whether italic or oblique slant is applied. */
+  bool italic = false;
+  /** Checked state for Checkbox (ignored for Button and Picker). */
+  bool checked = false;
+  /**
+   * Zero-based selected option index for Picker, or -1 for no selection.
+   * Out-of-range indices are normalized to -1. Ignored for Button and Checkbox.
+   */
+  int selected_index = -1;
+};
+
+/**
+ * @brief Native sizing metrics for a control, returned by View::MeasureControl().
+ *
+ * Units and coordinate space:
+ * - All dimensions (`natural_size`, `minimum_size`, `content_insets`, and
+ *   `baseline_from_top`) are in logical points (pt on macOS, DIPs at 96 DPI on
+ *   Windows, logical pixels on Linux).
+ * - Reference origin is the top-left corner `(0, 0)` of the control's outer
+ *   frame, with x growing rightward and y growing downward (matching
+ *   View::GetFrame() and View::GetIntrinsicSize()).
+ * - `content_insets` reports the distances from the control's outer frame edges
+ *   (`top`, `right`, `bottom`, `left`) to its inner content/title region as
+ *   reported by the active native control/theme.
+ * - `baseline_from_top` reports the vertical distance from the control's outer
+ *   frame top edge (`y = 0`) down to its primary text baseline.
+ *
+ * Unavailable metric semantics:
+ * - When the current platform or backend cannot natively measure the requested
+ *   control, `valid` is `false`, `natural_size` and `minimum_size` are `{0, 0}`,
+ *   `has_minimum_size`, `has_content_insets`, and `has_baseline` are `false`,
+ *   `content_insets` is `{0, 0, 0, 0}`, and `baseline_from_top` is `-1.0`.
+ * - When `valid` is `true` (`natural_size` was natively measured), individual
+ *   sub-metrics that the backend cannot natively query report their matching
+ *   `has_*` flag as `false` along with deterministic sentinel values:
+ *   `minimum_size = {0, 0}`, `content_insets = {0, 0, 0, 0}`,
+ *   `baseline_from_top = -1.0`.
+ *
+ * Backend rounding rules:
+ * - macOS (AppKit): fractional or integer logical points as returned directly
+ *   by `NSView.intrinsicContentSize` + `alignmentRectInsets` and `NSCell`.
+ * - Windows Win32 (`ViewBackend::Native`): physical device pixels returned by
+ *   `BCM_GETIDEALSIZE` / GDI / `uxtheme` divided by the window DPI scale factor
+ *   (`scale_factor`, rounded to physical pixels by Win32).
+ * - Windows WinUI 3 (`ViewBackend::WinUI3`): XAML effective pixels (DIPs)
+ *   returned by WinUI 3 Fluent layout (`DesiredSize` / `VisualTreeHelper` /
+ *   `TextBlock.BaselineOffset`), independent of Win32/GDI metrics.
+ * - Linux (GTK 4 / GTK 3): integer logical pixels returned directly by
+ *   `gtk_widget_measure` / `gtk_widget_get_preferred_*` and CSS box metrics.
+ */
+struct ControlMeasureResult {
+  /** Whether native control measurement succeeded (`natural_size` is valid). */
+  bool valid = false;
+  /** Actual view backend that produced this measurement (Native or WinUI3). */
+  ViewBackend backend = ViewBackend::Native;
+  /** Natural outer frame size in logical points, matching View::GetIntrinsicSize(). */
+  Size natural_size = {0.0, 0.0};
+  /** True when the backend natively provides `minimum_size`; false otherwise. */
+  bool has_minimum_size = false;
+  /** Minimum outer frame size in logical points, or `{0, 0}` when unavailable. */
+  Size minimum_size = {0.0, 0.0};
+  /** True when the backend natively provides `content_insets`; false otherwise. */
+  bool has_content_insets = false;
+  /**
+   * Outer-frame-to-content distances (`top`, `right`, `bottom`, `left`) in
+   * logical points, or `{0, 0, 0, 0}` when unavailable.
+   */
+  EdgeInsets content_insets = {0.0, 0.0, 0.0, 0.0};
+  /** True when the backend natively provides `baseline_from_top`; false otherwise. */
+  bool has_baseline = false;
+  /**
+   * Primary text baseline offset from the outer frame top edge (`y = 0`) in
+   * logical points, or `-1.0` when unavailable.
+   */
+  double baseline_from_top = -1.0;
+  /** Effective display/window backing scale factor (> 0) used during measurement. */
+  double scale_factor = 1.0;
+};
+
+/**
  * @brief Kind of pointer interaction reported by ViewPointerEvent.
  */
 enum class ViewPointerEventKind {
@@ -460,7 +785,21 @@ class ViewEvent : public Event {
 };
 
 /**
- * @brief A focusable view gained keyboard focus.
+ * @brief A focusable view gained keyboard focus (control-level focus).
+ *
+ * Distinct from application activation (`ApplicationActivatedEvent`) and
+ * top-level window focus (`WindowFocusedEvent`). On Windows, Classic Win32
+ * controls (`ViewBackend::Native`) emit this from native child HWND focus
+ * (`EN_SETFOCUS` / `WM_SETFOCUS`) while WinUI 3 controls (`ViewBackend::WinUI3`)
+ * emit it from XAML `GotFocus` within their own window's `XamlRoot`.
+ *
+ * @note Platform availability:
+ * - macOS: ✅ Fully supported - AppKit first-responder focus notifications.
+ * - Windows: ✅ Fully supported - Independently tracked per Win32 and WinUI 3 backend.
+ * - Linux: ✅ Fully supported - GTK focus-in / `has-focus` notifications.
+ * - Android: ❌ Not applicable - Views are unsupported.
+ * - iOS: ❌ Not applicable - Views are unsupported.
+ * - OpenHarmony: ✅ Supported - ArkUI focus events.
  */
 class ViewFocusedEvent : public ViewEvent {
  public:
@@ -470,7 +809,13 @@ class ViewFocusedEvent : public ViewEvent {
 };
 
 /**
- * @brief A focusable view lost keyboard focus.
+ * @brief A focusable view lost keyboard focus (control-level blur).
+ *
+ * Distinct from application deactivation (`ApplicationDeactivatedEvent`) and
+ * top-level window blur (`WindowBlurredEvent`). Once transitions settle,
+ * `View::IsFocused()` returns false.
+ *
+ * @see ViewFocusedEvent for platform availability and Windows backend details.
  */
 class ViewBlurredEvent : public ViewEvent {
  public:
@@ -717,6 +1062,137 @@ class TextViewPasteRequestedEvent : public ViewEvent {
   std::shared_ptr<EventRequest> request_;
 };
 
+/**
+ * @brief Rendering pipeline stage guaranteed or reached for a view update.
+ *
+ * Values are ordered from least to most complete so callers can compare
+ * reached stages against requested stages.
+ */
+enum class ViewFrameStage {
+  /** No rendering stage could be confirmed (unsupported, unavailable, or aborted). */
+  None,
+
+  /** View layout and native geometry/property updates were committed on the UI thread. */
+  LayoutCommitted,
+
+  /** The native toolkit completed its draw/paint pass for the updated view tree. */
+  Painted,
+
+  /** The platform compositor confirmed presentation of the updated frame. */
+  Presented,
+
+  /** The presented frame is committed to the compositor surface and ready to capture. */
+  Capturable
+};
+
+/**
+ * @brief Terminal outcome reported by ViewFrameNotificationEvent.
+ */
+enum class ViewFrameNotificationStatus {
+  /** Neutral default; never emitted for a real frame notification. */
+  None,
+
+  /** The update reached at least the requested stage as the latest committed frame. */
+  Completed,
+
+  /**
+   * A newer update was committed in the same rendered frame before this update
+   * was presented. GetPresentedUpdateId() identifies the newer update whose
+   * pixels are on screen; callers should not attribute that frame to this
+   * superseded update ID.
+   */
+  Coalesced,
+
+  /** The owning window was hidden before the requested stage completed. */
+  WindowHidden,
+
+  /** The owning window was minimized before the requested stage completed. */
+  WindowMinimized,
+
+  /** The owning window was closed or destroyed before completion. */
+  WindowClosed,
+
+  /** The view is not attached to a live window or was removed before completion. */
+  ViewDetached,
+
+  /** The platform or backend does not support confirming the requested stage. */
+  Unsupported,
+
+  /**
+   * The backend normally supports the requested stage, but the native
+   * presentation or display-sync signal is currently unavailable (for example,
+   * DWM composition disabled, asleep/inactive display, or missing frame clock).
+   */
+  Unavailable
+};
+
+/**
+ * @brief Terminal notification for a frame update requested via
+ *        View::RequestFrameNotification().
+ *
+ * Always delivered asynchronously on the owning main/UI thread (never
+ * synchronously inside View::SetFrames(), View::EndUpdates(), or
+ * View::RequestFrameNotification()), and at most once per update ID.
+ *
+ * Callers correlating screenshots (for example, with ScreenCapturer::Capture())
+ * should check `GetStatus() == ViewFrameNotificationStatus::Completed` and
+ * `GetUpdateId() == expected_id` before capturing. When multiple updates are
+ * submitted before a native frame begins painting, earlier updates report
+ * `ViewFrameNotificationStatus::Coalesced` with `GetPresentedUpdateId()` set
+ * to the newer update ID actually rendered, preventing stale-frame attribution.
+ */
+class ViewFrameNotificationEvent : public ViewEvent {
+ public:
+  ViewFrameNotificationEvent(ViewId view_id,
+                             uint64_t update_id,
+                             uint64_t presented_update_id,
+                             ViewBackend backend,
+                             ViewFrameStage requested_stage,
+                             ViewFrameStage reached_stage,
+                             ViewFrameNotificationStatus status)
+      : ViewEvent(view_id),
+        update_id_(update_id),
+        presented_update_id_(presented_update_id),
+        backend_(backend),
+        requested_stage_(requested_stage),
+        reached_stage_(reached_stage),
+        status_(status) {}
+
+  /** @brief Gets the correlation token returned by View::RequestFrameNotification(). */
+  uint64_t GetUpdateId() const { return update_id_; }
+
+  /**
+   * @brief Gets the latest update ID included in the rendered frame.
+   *
+   * Equals GetUpdateId() when status is Completed, is strictly greater than
+   * GetUpdateId() when status is Coalesced, and is 0 when no frame stage was
+   * reached (for example, WindowClosed or Unsupported on an unsupported platform).
+   */
+  uint64_t GetPresentedUpdateId() const { return presented_update_id_; }
+
+  /** @brief Gets the view backend that produced this notification. */
+  ViewBackend GetBackend() const { return backend_; }
+
+  /** @brief Gets the minimum rendering stage requested by the caller. */
+  ViewFrameStage GetRequestedStage() const { return requested_stage_; }
+
+  /** @brief Gets the highest rendering stage natively confirmed by the backend. */
+  ViewFrameStage GetReachedStage() const { return reached_stage_; }
+
+  /** @brief Gets the terminal status of this frame notification. */
+  ViewFrameNotificationStatus GetStatus() const { return status_; }
+
+  std::string GetTypeName() const override { return "ViewFrameNotificationEvent"; }
+
+ private:
+  uint64_t update_id_;
+  uint64_t presented_update_id_;
+  ViewBackend backend_;
+  ViewFrameStage requested_stage_;
+  ViewFrameStage reached_stage_;
+  ViewFrameNotificationStatus status_;
+};
+
 // ---------------------------------------------------------------------------
 // View: the container and the base of every control
 // ---------------------------------------------------------------------------
@@ -880,7 +1356,9 @@ class View : public EventEmitter<ViewEvent>,
    *
    * @note Platform availability:
    * - macOS: ✅ Fully supported - AppKit NSLayoutManager / CoreText
-   * - Windows: ✅ Fully supported - DirectWrite (with GDI+ fallback)
+   * - Windows: ✅ Fully supported - WinUI 3 TextBlock / DirectWrite on WinUI 3;
+   *   GDI layout matching classic Win32 Label rendering (with DirectWrite /
+   *   GDI+ fallback) on classic Win32/GDI
    * - Linux: ✅ Fully supported - Pango layout
    * - Android: ⚠️ Deterministic fallback estimation
    * - iOS: ⚠️ Deterministic fallback estimation
@@ -953,6 +1431,83 @@ class View : public EventEmitter<ViewEvent>,
   static FontMetrics MeasureFontMetrics(const FontMetricsOptions& options);
 
   /**
+   * @brief Queries native layout metrics for a control without requiring the
+   * caller to create or attach a temporary control instance.
+   *
+   * Measures a `Button`, `Checkbox`, or `Picker` under the active theme,
+   * system/requested font, and display scale of @p window (or the primary
+   * display / application defaults when @p window is `nullptr`).
+   *
+   * Coordinate space, units, and unavailable metrics:
+   * - All sizes, insets, and baseline offsets are in logical points with the
+   *   origin at the top-left corner `(0, 0)` of the control's outer frame and
+   *   y growing downwards.
+   * - Inspect `ControlMeasureResult::valid` before using `natural_size`, and
+   *   inspect `has_minimum_size`, `has_content_insets`, and `has_baseline`
+   *   before using the corresponding metrics. Unavailable sub-metrics carry
+   *   `false` with `{0, 0}`, `{0, 0, 0, 0}`, or `-1.0` respectively.
+   * - Never mutates @p window, its subviews, keyboard focus, or visibility.
+   * - On Windows, WinUI 3 and Win32 measurements remain strictly independent:
+   *   the active backend of @p window (or `View::GetDefaultBackend()` when
+   *   @p window has no content root yet) is measured and reported in
+   *   `ControlMeasureResult::backend`. When WinUI 3 is active and measurement
+   *   fails, `valid` is `false` rather than substituting Win32 metrics.
+   * - Must be called on the main/UI thread. Call
+   *   `View::ReleaseControlMeasureResources()` to release internal offscreen
+   *   measurement resources when no longer needed.
+   *
+   * @param options Control kind, text/state, and font style inputs.
+   * @param items Ordered UTF-8 option labels for `ControlKind::Picker` (empty
+   *        for an empty picker; ignored for `Button` and `Checkbox`).
+   * @param window Optional reference window providing theme, backend, and
+   *        display scale context, or `nullptr` for application/primary-display
+   *        defaults.
+   * @return Native control sizing metrics in logical points.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - AppKit `NSButton` / `NSPopUpButton` metrics
+   *   (`intrinsicContentSize` + `alignmentRectInsets`, `fittingSize`,
+   *   `NSCell.titleRectForBounds:`, `firstBaselineOffsetFromTop`) under the
+   *   window's effective `NSAppearance` and `backingScaleFactor`.
+   * - Windows: ✅ Fully supported with separate WinUI 3 and Win32 backends -
+   *   WinUI 3 measures live Fluent templates in a hidden offscreen
+   *   `DesktopWindowXamlSource` (`DesiredSize`, visual-tree `ContentPresenter`
+   *   or `Padding`+`BorderThickness`, `TextBlock.BaselineOffset`); Win32
+   *   measures via `BCM_GETIDEALSIZE`, `uxtheme`, `GetComboBoxInfo`, and GDI
+   *   `TEXTMETRICW` at the window's Per-Monitor V2 DPI (`has_minimum_size` is
+   *   `false` on Win32 because common controls expose no distinct minimum size).
+   * - Linux: ✅ Fully supported - GTK 4 `gtk_widget_measure` / GTK 3
+   *   `gtk_widget_get_preferred_*_and_baseline_for_width` and `GtkStyleContext`
+   *   padding+border inside a hidden offscreen `GtkWindow`.
+   * - Android: ❌ Not implemented - Returns invalid result (`valid == false`).
+   * - iOS: ❌ Not implemented - Returns invalid result (`valid == false`).
+   * - OpenHarmony: ❌ Not implemented - Returns invalid result (`valid == false`).
+   */
+  static ControlMeasureResult MeasureControl(
+      const ControlMeasureOptions& options,
+      const std::vector<std::string>& items = {},
+      std::shared_ptr<Window> window = nullptr);
+
+  /**
+   * @brief Releases internal offscreen resources and caches retained by
+   * View::MeasureControl().
+   *
+   * Idempotent and safe to call at any time on the main/UI thread. Subsequent
+   * calls to `View::MeasureControl()` lazily recreate measurement resources as
+   * needed. Also invalidates cached text/font metrics.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Releases cached offscreen AppKit probe controls.
+   * - Windows: ✅ Destroys hidden Win32 probe HWNDs and closes any hidden
+   *   WinUI 3 offscreen `DesktopWindowXamlSource` probe island.
+   * - Linux: ✅ Destroys the hidden offscreen GTK probe `GtkWindow` and CSS provider.
+   * - Android: ⚠️ No-op (control measurement is not implemented).
+   * - iOS: ⚠️ No-op (control measurement is not implemented).
+   * - OpenHarmony: ⚠️ No-op (control measurement is not implemented).
+   */
+  static void ReleaseControlMeasureResources();
+
+  /**
    * @brief Requests a coalesced asynchronous ViewUpdatingEvent.
    *
    * Call on the owning UI thread. The view must have shared ownership. This
@@ -979,6 +1534,119 @@ class View : public EventEmitter<ViewEvent>,
    * @return true after a successful RequestUpdate until delivery or cancellation.
    */
   bool IsUpdatePending() const;
+
+  /**
+   * @brief Gets the highest rendering stage this view's backend can natively
+   *        guarantee for frame completion notifications in the current runtime.
+   *
+   * Call on the owning UI thread. The returned stage reflects this view's
+   * actual backend (for example, Win32 vs WinUI 3 on Windows) and runtime
+   * compositor availability without using fixed timers or estimates.
+   *
+   * @return The highest guaranteed ViewFrameStage, or ViewFrameStage::None when
+   *         frame notifications are unsupported.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Capturable when an active CoreVideo display is available (AppKit
+   *   layout/display + Core Animation flush + post-commit CVDisplayLink sync);
+   *   Painted if no active display sync is available.
+   * - Windows: ✅ Win32 (Native) and WinUI 3 are tracked independently:
+   *   Capturable when DWM composition is enabled (Win32 RedrawWindow + GdiFlush
+   *   + off-thread DwmFlush; WinUI 3 UpdateLayout + CompositionTarget::Rendering
+   *   + off-thread DwmFlush); Painted when DWM composition is unavailable.
+   * - Linux: ⚠️ Painted (GTK 4 / GTK 3 GdkFrameClock after-paint; may report
+   *   Presented when GdkFrameTimings reports compositor presentation time, but
+   *   Capturable is not guaranteed).
+   * - Android: ❌ None - Views are unsupported.
+   * - iOS: ❌ None - Views are unsupported.
+   * - OpenHarmony: ⚠️ LayoutCommitted - Native ArkUI NDK does not expose a
+   *   public paint/presentation completion signal.
+   */
+  ViewFrameStage GetGuaranteedFrameStage() const;
+
+  /**
+   * @brief Requests a correlated one-shot ViewFrameNotificationEvent for the
+   *        latest update committed to this view's window.
+   *
+   * Call on the owning main/UI thread after mutating views (such as via
+   * View::SetFrames() or property setters), or inside a View::BeginUpdates() /
+   * View::EndUpdates() transaction (in which case waiting begins only after the
+   * outermost EndUpdates() completes). Empty updates (including an empty
+   * View::SetFrames({})) still run a real native barrier and produce a
+   * correlated notification.
+   *
+   * Ordering, coalescing, and fallback semantics:
+   * - Callback thread: ViewFrameNotificationEvent is always delivered
+   *   asynchronously on the owning main/UI thread (never blocking the UI thread
+   *   on compositor waits, and never re-entering synchronously inside this call
+   *   or EndUpdates()). If no main-thread dispatcher exists on the platform,
+   *   fallback notifications are delivered inline rather than silently dropped.
+   * - Correlation & stale-frame protection: Each accepted call returns a unique,
+   *   monotonically increasing non-zero update ID. A native render/present
+   *   cycle captures the latest revision when painting begins and never
+   *   satisfies requests created after that point.
+   * - Coalescing: Multiple updates submitted before the next native paint
+   *   cycle begins share one fence; earlier IDs report
+   *   ViewFrameNotificationStatus::Coalesced with GetPresentedUpdateId() set
+   *   to the newer ID actually rendered, while the latest ID reports Completed.
+   * - Multi-window independence: Tracking and native fences are scoped per
+   *   window root view, so independent windows never block or satisfy each other.
+   * - Fallback when presentation cannot be confirmed: The backend never fakes
+   *   presentation with a fixed delay. If @p required_stage exceeds what the
+   *   backend can natively confirm, the event explicitly reports Unsupported or
+   *   Unavailable along with the highest natively confirmed GetReachedStage().
+   * - Termination: Hiding, minimizing, or closing the owning window, detaching
+   *   the view, cancelling via CancelFrameNotification(), or removing all
+   *   listeners terminates waiting promptly without duplicate callbacks or
+   *   resource leaks.
+   *
+   * @param required_stage Minimum ViewFrameStage required for Completed status
+   *        (defaults to ViewFrameStage::Capturable). ViewFrameStage::None or an
+   *        out-of-range value is rejected and returns 0.
+   * @return A non-zero monotonic update ID correlated with the subsequent
+   *         ViewFrameNotificationEvent, or 0 if @p required_stage is invalid or
+   *         this view does not have shared ownership.
+   *
+   * @see GetGuaranteedFrameStage() for six-platform availability and stage guarantees.
+   */
+  uint64_t RequestFrameNotification(ViewFrameStage required_stage = ViewFrameStage::Capturable);
+
+  /**
+   * @brief Cancels a pending frame notification requested by update ID.
+   *
+   * Silent cancellation: guarantees no ViewFrameNotificationEvent will be
+   * emitted for @p update_id and releases native observers once no pending
+   * requests remain on the owning window.
+   *
+   * @param update_id Correlation token previously returned by
+   *        RequestFrameNotification().
+   * @return true if @p update_id was pending and has been cancelled; false if
+   *         @p update_id is 0, unknown, or already completed/cancelled.
+   *
+   * @see GetGuaranteedFrameStage() for platform availability.
+   */
+  bool CancelFrameNotification(uint64_t update_id);
+
+  /**
+   * @brief Cancels all pending frame notifications requested on this view.
+   *
+   * Guarantees no further ViewFrameNotificationEvent will be emitted for
+   * previously requested update IDs on this view, and tears down native frame
+   * observers once no pending requests remain on the owning window.
+   *
+   * @see CancelFrameNotification() and GetGuaranteedFrameStage().
+   */
+  void CancelAllFrameNotifications();
+
+  /**
+   * @brief Checks if this view has any pending frame notifications awaiting delivery.
+   *
+   * @return true while at least one request from RequestFrameNotification() on
+   *         this view has neither completed nor been cancelled.
+   *
+   * @see GetGuaranteedFrameStage() for platform availability.
+   */
+  bool HasPendingFrameNotifications() const;
 
   /**
    * @brief Creates an empty container.
@@ -1139,6 +1807,57 @@ class View : public EventEmitter<ViewEvent>,
    * - OpenHarmony: ⚠️ Accumulates native layout offsets along the parent chain
    */
   Rectangle GetBoundsInRoot() const;
+
+  /**
+   * @brief Captures a read-only snapshot of runtime geometry, backend,
+   * clipping, and text/font diagnostics for this view.
+   *
+   * Reports requested vs. actual placed geometry, visible region after parent
+   * and scroll viewport clipping, owning window scale factor, requested and
+   * actual backends, and (for text controls) resolved font family, weight,
+   * line count, first/last baselines, tight ink bounds, layout bounds, and
+   * truncation.
+   *
+   * Coordinate origins and units:
+   * - All coordinates and dimensions are in logical points (pt / DIPs / vp),
+   *   with y growing downwards.
+   * - `requested_frame` and `actual_frame` use the parent top-left origin.
+   * - `*_in_root` rectangles use the owning window content area top-left origin.
+   * - `screen_bounds` and `visible_screen_bounds` use the virtual-desktop
+   *   primary display top-left origin (via Window::ClientToScreen()).
+   * - `text` baselines and ink/layout rectangles use this view's top-left origin.
+   *
+   * Safety and privacy guarantees:
+   * - Strictly read-only: never triggers native layout passes, focus changes,
+   *   or synthetic input events.
+   * - Never outputs raw text content, user input, or passwords. Secure fields
+   *   report `text.is_secure == true` and omit line/baseline/ink/truncation metrics.
+   * - Safe on detached, hidden, unsupported, or closed-window views: returns
+   *   `valid == false` or `mounted == false` with unavailable fields explicitly
+   *   marked via `has_* == false`.
+   *
+   * @return Runtime diagnostics snapshot for this view.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - AppKit NSView / NSScrollView / NSWindow
+   *   geometry and CoreText / TextKit font, baseline, ink-bounds, and truncation
+   *   diagnostics.
+   * - Windows: ✅ Fully supported - Independent paths for classic Win32/GDI
+   *   (HWND / GDI HFONT / GetTextFaceW / GetGlyphOutlineW) and WinUI 3
+   *   (XAML VisualTree / TransformToVisual / XamlRoot scale / TextBlock /
+   *   DirectWrite). Records both requested and actual backends so Win32
+   *   fallbacks are never misattributed to WinUI 3.
+   * - Linux: ✅ Fully supported - GTK 4 / GTK 3 widget bounds, GtkScrolledWindow
+   *   viewport clipping, window scale factor, and live Pango font, baseline,
+   *   ink-bounds, and ellipsization diagnostics.
+   * - Android: ❌ Not applicable - Views are unsupported; returns `valid == false`.
+   * - iOS: ❌ Not applicable - Views are unsupported; returns `valid == false`.
+   * - OpenHarmony: ⚠️ Geometry, mount state, window scale factor, and parent
+   *   clipping are reported from ArkUI nodes; text font/baseline/ink diagnostics
+   *   are explicitly marked unavailable (`has_* == false`) because the public
+   *   ArkUI C NDK does not expose resolved glyph layout metrics.
+   */
+  ViewDiagnostics GetDiagnostics() const;
 
   /**
    * @brief Sets the size a Row or Column parent should give this view.
@@ -1576,9 +2295,33 @@ class View : public EventEmitter<ViewEvent>,
   void Blur();
 
   /**
-   * @brief Checks if the view has keyboard focus.
+   * @brief Checks whether this view currently holds control-level keyboard focus.
    *
-   * @return true while the view is the window's focused control.
+   * This is a strictly read-only query that never activates the application or
+   * steals window/control focus. Control focus is distinct from top-level window
+   * focus (`Window::IsFocused()`) and application activation
+   * (`Application::IsActive()`):
+   * - macOS: Checks whether this control (or its active field editor) is its
+   *   `NSWindow.firstResponder`; a window remembers its first responder even
+   *   when unfocused, so combine with `Window::IsFocused()` to know whether the
+   *   control is actively receiving keyboard input.
+   * - Windows (Classic Win32, `ViewBackend::Native`): Checks `GetFocus()` on
+   *   the native child HWND (false when another window or app is focused).
+   * - Windows (WinUI 3, `ViewBackend::WinUI3`): Checks that this control is the
+   *   focused element in its `XamlRoot` AND its `FocusState` is not `Unfocused`
+   *   (agrees with `ViewFocusedEvent` / `ViewBlurredEvent` across windows).
+   * - Linux: Checks `gtk_widget_has_focus()` (GTK 3/4).
+   *
+   * @return true if this view currently holds control-level focus; false
+   *         otherwise or on unsupported platforms.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported
+   * - Windows: ✅ Fully supported - Independent Classic Win32 and WinUI 3 queries
+   * - Linux: ✅ Fully supported
+   * - Android: ❌ Not applicable - Always returns false
+   * - iOS: ❌ Not applicable - Always returns false
+   * - OpenHarmony: ✅ Supported
    */
   bool IsFocused() const;
 
@@ -1717,7 +2460,8 @@ class Label : public View {
    *
    * @note Platform availability:
    * - macOS: ✅ Fully supported - NSTextField maximumNumberOfLines
-   * - Windows: ⚠️ WinUI 3 TextBlock.MaxLines; stored only on Win32 STATIC
+   * - Windows: ✅ Fully supported - WinUI 3 TextBlock.MaxLines; custom GDI layout
+   *   with tail ellipsis on classic Win32/GDI
    * - Linux: ✅ Fully supported - gtk_label_set_lines
    * - Android: ⚠️ Stored only - Views are unsupported
    * - iOS: ⚠️ Stored only - Views are unsupported
@@ -1742,7 +2486,8 @@ class Label : public View {
    *
    * @note Platform availability:
    * - macOS: ✅ Fixed minimum and maximum paragraph line heights
-   * - Windows: ⚠️ WinUI 3 baseline distance after the first line. Stored only on Win32
+   * - Windows: ⚠️ WinUI 3 baseline distance after the first line; stored only on
+   *   classic Win32/GDI (which uses native font line height)
    * - Linux: ⚠️ Requires Pango 1.50 or newer. Stored only on older versions
    * - Android: ⚠️ No-op - Views are unsupported
    * - iOS: ⚠️ No-op - Views are unsupported
@@ -1763,7 +2508,8 @@ class Label : public View {
    *
    * @note Platform availability:
    * - macOS: ✅ Fully supported - NSParagraphStyle lineSpacing
-   * - Windows: ⚠️ WinUI 3 TextBlock.LineHeight; stored only on Win32 STATIC
+   * - Windows: ✅ Fully supported - WinUI 3 TextBlock.LineHeight; custom GDI layout
+   *   on classic Win32/GDI
    * - Linux: ⚠️ Stored and applied when supported by Pango/GTK
    * - Android: ⚠️ Stored only - Views are unsupported
    * - iOS: ⚠️ Stored only - Views are unsupported
@@ -1784,7 +2530,8 @@ class Label : public View {
    *
    * @note Platform availability:
    * - macOS: ✅ Fully supported - NSKernAttributeName
-   * - Windows: ⚠️ WinUI 3 TextBlock.CharacterSpacing; stored only on Win32 STATIC
+   * - Windows: ✅ Fully supported - WinUI 3 TextBlock.CharacterSpacing; custom GDI
+   *   layout (`SetTextCharacterExtra` / `ExtTextOutW`) on classic Win32/GDI
    * - Linux: ✅ Fully supported - Pango letter-spacing attribute
    * - Android: ⚠️ Stored only - Views are unsupported
    * - iOS: ⚠️ Stored only - Views are unsupported
@@ -1809,8 +2556,8 @@ class Label : public View {
    *
    * @note Platform availability:
    * - macOS: ✅ Fully supported - NSAttributedString on NSTextField
-   * - Windows: ⚠️ WinUI 3 TextBlock.Inlines() fully supported; Win32 STATIC
-   *   displays concatenated plain text
+   * - Windows: ✅ Fully supported - WinUI 3 TextBlock.Inlines(); custom GDI
+   *   multi-run layout on classic Win32/GDI
    * - Linux: ✅ Fully supported - PangoAttrList on GtkLabel
    * - Android: ❌ Not applicable - Views are unsupported
    * - iOS: ❌ Not applicable - Views are unsupported

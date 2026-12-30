@@ -52,6 +52,9 @@ class WindowCloseState : public std::enable_shared_from_this<WindowCloseState> {
 };
 
 void EmitObservedWindowEvent(const WindowEvent& event);
+// Strictly read-only check: returns false when a known window close state has
+// been invalidated by native destruction/close; never installs hooks.
+bool IsWindowCloseStateAlive(WindowId id);
 // All six platform definitions; no native handles are captured by common code.
 std::shared_ptr<WindowCloseState> GetNativeWindowCloseState(void* window, WindowId id);
 bool RequestNativeWindowClose(void* window, WindowId id);

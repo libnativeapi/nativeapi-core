@@ -86,6 +86,44 @@ std::shared_ptr<Window> WindowManager::GetCurrent() {
   return wrapped;
 }
 
+std::shared_ptr<Window> WindowManager::GetFocused() const {
+  return GetKeyWindow();
+}
+
+std::shared_ptr<Window> WindowManager::GetKeyWindow() const {
+  for (const auto& window : WindowRegistry::GetInstance().GetAll()) {
+    if (window && window->IsKeyWindow())
+      return window;
+  }
+  __block UIWindow* active = nil;
+  auto resolve = ^{
+    UIWindow* candidate = ios::GetActiveKeyWindow();
+    if (candidate && [candidate isKeyWindow]) {
+      active = candidate;
+    }
+  };
+  if ([NSThread isMainThread]) {
+    resolve();
+  } else {
+    dispatch_sync(dispatch_get_main_queue(), resolve);
+  }
+  if (!active)
+    return nullptr;
+  auto wrapped = std::make_shared<Window>((__bridge void*)active);
+  const WindowId id = wrapped->GetId();
+  if (id != IdAllocator::kInvalidId) {
+    if (auto existing = WindowRegistry::GetInstance().Get(id)) {
+      return existing;
+    }
+    WindowRegistry::GetInstance().Add(id, wrapped);
+  }
+  return wrapped;
+}
+
+std::shared_ptr<Window> WindowManager::GetMainWindow() const {
+  return nullptr;
+}
+
 std::shared_ptr<Window> WindowManager::GetWindowAtPoint(Point point, WindowId excluded_window_id) {
   for (const auto& window : GetAll()) {
     if (!window || window->GetId() == excluded_window_id || !window->IsVisible())
@@ -109,6 +147,7 @@ void WindowManager::StopEventListening() {
 }
 
 #define NATIVEAPI_WINDOW_MANAGER_CUSTOM_CORE
+#define NATIVEAPI_WINDOW_MANAGER_CUSTOM_KEY_MAIN
 #include "../shared/stubs/window_manager_noop.inl"
 
 }  // namespace nativeapi

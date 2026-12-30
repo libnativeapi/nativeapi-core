@@ -15,6 +15,13 @@ bool Window::RestoreFocus(WindowFocusId) { return false; }
 bool Window::DiscardSavedFocus(WindowFocusId) { return false; }
 bool Window::IsTextComposing() const { return false; }
 
+#ifndef NATIVEAPI_WINDOW_CUSTOM_KEY_MAIN_WINDOW
+bool Window::IsKeyWindow() const { return false; }
+bool Window::IsKeyWindowSupported() { return false; }
+bool Window::IsMainWindow() const { return false; }
+bool Window::IsMainWindowSupported() { return false; }
+#endif
+
 #ifndef NATIVEAPI_WINDOW_CUSTOM_OCCLUSION
 WindowOcclusionState Window::GetOcclusionState() const { return WindowOcclusionState::Unknown; }
 bool Window::IsOcclusionStateSupported() { return false; }
