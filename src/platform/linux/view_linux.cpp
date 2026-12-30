@@ -1639,7 +1639,11 @@ void OnBufferChanged(GtkTextBuffer*, gpointer data) {
 }
 
 void OnPlaceholderBufferChanged(GtkTextBuffer*, gpointer data) {
-  static_cast<Impl::Platform*>(data)->SyncPlaceholderVisibility();
+  auto* platform = static_cast<Impl::Platform*>(data);
+  platform->SyncPlaceholderVisibility();
+  if (platform->impl) {
+    platform->impl->InvalidateIntrinsicSize();
+  }
 }
 
 int FromGdkModifiers(guint state) {
@@ -4418,6 +4422,45 @@ Size View::Impl::GetNativeIntrinsicSize() const {
     pango_layout_set_spacing(gtk_label_get_layout(GTK_LABEL(widget)), label_spacing_units);
   }
   gtk_widget_get_preferred_size(widget, &minimum, &natural);
+  double multiline_height = -1.0;
+  if (platform->text_view != nullptr) {
+    // Multiline fields wrap GtkTextView in a non-propagating GtkScrolledWindow
+    // whose scrollbar vertical min-height is zeroed so compact vertical fields
+    // are not forced to ~54px. Derive intrinsic height from the Pango layout of
+    // the text (or placeholder / single-line sample when empty) plus any frame
+    // chrome and text-view margins, with width 0 matching macOS and Windows.
+    const double chrome_h = static_cast<double>(std::max({0, minimum.height, natural.height}));
+    const double margins_h = static_cast<double>(
+        gtk_text_view_get_top_margin(platform->text_view) +
+        gtk_text_view_get_bottom_margin(platform->text_view));
+    double text_h = 0.0;
+    PangoContext* ctx = gtk_widget_get_pango_context(GTK_WIDGET(platform->text_view));
+    if (PangoLayout* layout = ctx ? pango_layout_new(ctx) : nullptr) {
+      PangoFontDescription* desc = BuildWidgetFontDesc(ctx, *this);
+      pango_layout_set_font_description(layout, desc);
+      pango_font_description_free(desc);
+#if PANGO_VERSION_CHECK(1, 50, 0)
+      if (editor && editor->line_height > 0.0) {
+        PangoAttrList* attrs = pango_attr_list_new();
+        const int lh_units =
+            std::max(1, static_cast<int>(std::lround(editor->line_height * PANGO_SCALE)));
+        pango_attr_list_insert(attrs, pango_attr_line_height_new_absolute(lh_units));
+        pango_layout_set_attributes(layout, attrs);
+        pango_attr_list_unref(attrs);
+      }
+#endif
+      std::string sample = ReadWidgetText(nullptr, platform->text_view);
+      if (sample.empty()) {
+        sample = (placeholder && !placeholder->empty()) ? *placeholder : "A";
+      }
+      pango_layout_set_text(layout, sample.c_str(), static_cast<int>(sample.size()));
+      PangoRectangle logical_rect{};
+      pango_layout_get_extents(layout, nullptr, &logical_rect);
+      text_h = std::ceil(static_cast<double>(logical_rect.height) / PANGO_SCALE);
+      g_object_unref(layout);
+    }
+    multiline_height = std::max(0.0, text_h + margins_h + chrome_h);
+  }
   if (temp_probe_fixed) {
 #if NATIVEAPI_GTK4
     gtk_fixed_remove(GTK_FIXED(temp_probe_fixed), widget);
@@ -4432,6 +4475,9 @@ Size View::Impl::GetNativeIntrinsicSize() const {
     gtk_widget_set_size_request(widget, request_width, request_height);
   }
   if (probe_button) g_object_unref(probe_button);
+  if (multiline_height >= 0.0) {
+    return Size{0.0, multiline_height};
+  }
   return Size{static_cast<double>(std::max({0, minimum.width, natural.width})),
               static_cast<double>(std::max({0, minimum.height, natural.height}))};
 }
