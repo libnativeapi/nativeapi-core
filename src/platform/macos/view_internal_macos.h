@@ -15,6 +15,7 @@
 
 namespace nativeapi {
 class View;
+struct MacFrameFenceState;
 }
 
 /// Target / delegate for the controls: forwards actions and text-field
@@ -75,6 +76,7 @@ struct View::Impl::Platform {
   bool pointer_inside = false;
   bool pointer_captured = false;
   bool listening = false;
+  std::shared_ptr<MacFrameFenceState> frame_fence;
 
   /// Swaps the native control for `replacement`, keeping frame, superview,
   /// z-order and the listening state. Used when a text field turns secure.

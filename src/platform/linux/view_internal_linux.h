@@ -90,6 +90,23 @@ struct View::Impl::Platform {
   int last_width = -1;
   int last_height = -1;
 
+  // Active native frame notification fence state (root views only).
+  uint64_t frame_fence_token = 0;
+  ViewFrameStage frame_fence_requested = ViewFrameStage::None;
+  GdkFrameClock* frame_fence_clock = nullptr;
+  gulong frame_fence_after_paint_id = 0;
+  GtkWidget* frame_fence_toplevel = nullptr;
+  gulong frame_fence_map_id = 0;
+  gulong frame_fence_hide_id = 0;
+  gulong frame_fence_unmap_id = 0;
+  gulong frame_fence_destroy_id = 0;
+#if NATIVEAPI_GTK4
+  GdkSurface* frame_fence_surface = nullptr;
+  gulong frame_fence_surface_state_id = 0;
+#else
+  gulong frame_fence_window_state_id = 0;
+#endif
+
   // Everything a programmatic change should not report as user input.
   int suppress_changed = 0;
 
