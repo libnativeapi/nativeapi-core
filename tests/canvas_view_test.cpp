@@ -81,6 +81,15 @@ int main(int argc, char** argv) {
     canvas->SetFrame(Rectangle{12.0, 16.0, 200.0, 120.0});
     check(RectApproxEqual(canvas->GetBoundsInRoot(), Rectangle{12.0, 16.0, 200.0, 120.0}, 1.0),
           "CanvasView GetBoundsInRoot within 1pt");
+    check(CanvasView::IsAntialiasingControlSupported(),
+          "CanvasView::IsAntialiasingControlSupported() is true on desktop");
+    check(canvas->IsAntialiased(), "CanvasView anti-aliasing defaults to enabled");
+    check(canvas->SetAntialiased(false) && !canvas->IsAntialiased(),
+          "CanvasView SetAntialiased(false) disables anti-aliasing");
+    check(canvas->SetAntialiased(false) && !canvas->IsAntialiased(),
+          "CanvasView SetAntialiased(false) is idempotent");
+    check(canvas->SetAntialiased(true) && canvas->IsAntialiased(),
+          "CanvasView SetAntialiased(true) re-enables anti-aliasing");
 
     const std::vector<PathCommand> commands = {
         PathCommand{0, 10.0, 10.0, 0.0, 0.0, 0.0, 0.0},
@@ -148,7 +157,12 @@ int main(int argc, char** argv) {
     canvas->SetRadialGradient(Point{80.0, 50.0}, 0.0, 75.0, updated_stops);
     check(RectApproxEqual(canvas->GetBoundsInRoot(), Rectangle{12.0, 16.0, 160.0, 100.0}, 1.0),
           "CanvasView resized bounds after gradient cache invalidation");
+    check(canvas->SetAntialiased(false) && !canvas->IsAntialiased(),
+          "CanvasView SetAntialiased(false) before ClearDrawing");
     canvas->ClearDrawing();
+    check(!canvas->IsAntialiased(), "CanvasView ClearDrawing preserves anti-aliasing preference");
+    check(canvas->SetAntialiased(true) && canvas->IsAntialiased(),
+          "CanvasView restores anti-aliasing after ClearDrawing");
 
     root->RemoveSubview(canvas);
   }

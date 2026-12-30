@@ -153,6 +153,7 @@ struct CanvasViewMacBridge {
                    CGFloat scale,
                    const std::vector<PathCommand>& commands,
                    bool even_odd,
+                   bool antialiased,
                    int fill_kind,
                    Color fill_color,
                    Point gradient_start,
@@ -186,6 +187,7 @@ struct CanvasViewMacBridge {
 
     if (fill_kind == 1 && fill_color.a > 0) {
       CGContextSaveGState(ctx);
+      CGContextSetShouldAntialias(ctx, antialiased);
       CGContextAddPath(ctx, path);
       CGContextSetRGBFillColor(ctx, fill_color.r / 255.0, fill_color.g / 255.0,
                                fill_color.b / 255.0, fill_color.a / 255.0);
@@ -200,6 +202,7 @@ struct CanvasViewMacBridge {
       CGGradientRef gradient = CreateGradient(gradient_stops, space);
       if (gradient) {
         CGContextSaveGState(ctx);
+        CGContextSetShouldAntialias(ctx, antialiased);
         CGContextAddPath(ctx, path);
         if (even_odd) {
           CGContextEOClip(ctx);
@@ -292,6 +295,7 @@ struct CanvasViewMacBridge {
       }
       if (image) {
         CGContextSaveGState(ctx);
+        CGContextSetShouldAntialias(ctx, antialiased);
         CGContextAddPath(ctx, path);
         if (even_odd) {
           CGContextEOClip(ctx);
@@ -312,6 +316,7 @@ struct CanvasViewMacBridge {
 
     if (has_stroke && stroke_width > 0.0 && stroke_color.a > 0) {
       CGContextSaveGState(ctx);
+      CGContextSetShouldAntialias(ctx, antialiased);
       CGContextAddPath(ctx, path);
       CGContextSetRGBStrokeColor(ctx, stroke_color.r / 255.0, stroke_color.g / 255.0,
                                  stroke_color.b / 255.0, stroke_color.a / 255.0);
@@ -371,7 +376,16 @@ struct CanvasViewMacBridge {
   (void)dirtyRect;
   if (_canvasOwner && _drawCallback) {
     CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
-    CGFloat scale = self.window ? self.window.backingScaleFactor : 2.0;
+    CGFloat scale = 2.0;
+    if (self.window) {
+      scale = self.window.backingScaleFactor;
+    } else if (ctx) {
+      CGSize dev = CGContextConvertSizeToDeviceSpace(ctx, CGSizeMake(1.0, 1.0));
+      CGFloat detected = std::max(std::fabs(dev.width), std::fabs(dev.height));
+      if (detected >= 1.0) {
+        scale = detected;
+      }
+    }
     _drawCallback(_canvasOwner, ctx, self.bounds, scale);
   }
 }
@@ -403,8 +417,8 @@ void CanvasView::AttachNativeCanvas() {
       return;
     }
     auto* cache = static_cast<CanvasMacGradientCache*>(s->platform_data);
-    CanvasViewMacBridge::Draw(ctx, bounds, scale, s->commands, s->even_odd, s->fill_kind,
-                              s->fill_color, s->gradient_start, s->gradient_end,
+    CanvasViewMacBridge::Draw(ctx, bounds, scale, s->commands, s->even_odd, s->antialiased,
+                              s->fill_kind, s->fill_color, s->gradient_start, s->gradient_end,
                               s->gradient_center, s->gradient_start_radius, s->gradient_end_radius,
                               s->gradient_start_angle, s->gradient_end_angle, s->gradient_stops,
                               s->has_stroke, s->stroke_color, s->stroke_width, s->stroke_line_cap,
@@ -432,6 +446,15 @@ void CanvasView::InvalidateNativeCanvas() {
   if (impl.platform && impl.platform->view) {
     [impl.platform->view setNeedsDisplay:YES];
   }
+}
+
+bool CanvasView::IsAntialiasingControlSupported() {
+  return true;
+}
+
+bool CanvasView::IsNativeAntialiasingControlSupported() const {
+  const auto& impl = ViewInternal::Of(*this);
+  return impl.platform && [impl.platform->view isKindOfClass:[NativeApiCanvasView class]];
 }
 
 }  // namespace nativeapi

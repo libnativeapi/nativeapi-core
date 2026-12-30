@@ -15,6 +15,9 @@
 #include "../../window_manager.h"
 #include "../single_instance_posix.h"
 #include "application_quit_macos.h"
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+#include "../../system_colors_impl.h"
+#endif
 
 @interface NativeApplicationDelegate : NSObject <NSApplicationDelegate> {
  @public
@@ -440,6 +443,9 @@ class Application::Impl {
           break;  // nil = inherit from the system
       }
       NSApp.appearance = appearance;
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+      detail::NotifySystemColorsApplicationAppearanceChanged();
+#endif
       return true;
     }
     // Dark mode does not exist before 10.14, so only "light" and "system" are

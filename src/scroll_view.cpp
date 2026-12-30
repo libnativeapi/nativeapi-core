@@ -78,7 +78,9 @@ struct ScrollView::ScrollState {
 
 ScrollView::ScrollView()
     : View(detail::CreateNativeScrollView()), scroll_state_(std::make_unique<ScrollState>()) {
+  pimpl_->is_scroll_viewport = true;
   scroll_state_->content_view = std::make_shared<View>();
+  ViewInternal::Of(*scroll_state_->content_view).scroll_host = this;
   detail::AttachNativeScrollContent(ViewInternal::Of(*this),
                                     ViewInternal::Of(*scroll_state_->content_view));
   detail::ApplyNativeScrollPolicy(ViewInternal::Of(*this), scroll_state_->horizontal,
@@ -92,6 +94,7 @@ ScrollView::~ScrollView() {
       detail::HookNativeScrollView(ViewInternal::Of(*this), {});
     }
     if (scroll_state_->content_view) {
+      ViewInternal::Of(*scroll_state_->content_view).scroll_host = nullptr;
       detail::DetachNativeScrollContent(ViewInternal::Of(*this),
                                         ViewInternal::Of(*scroll_state_->content_view));
     }
@@ -105,8 +108,11 @@ std::shared_ptr<View> ScrollView::GetContentView() const {
 void ScrollView::SetContentSize(Size size) {
   const Size clamped{SanitizeNonNegative(size.width), SanitizeNonNegative(size.height)};
   scroll_state_->content_size = clamped;
-  detail::ApplyNativeScrollContentSize(ViewInternal::Of(*this),
-                                       ViewInternal::Of(*scroll_state_->content_view), clamped);
+  pimpl_->scroll_content_size = clamped;
+  auto& content_impl = ViewInternal::Of(*scroll_state_->content_view);
+  content_impl.requested_frame = Rectangle{0.0, 0.0, clamped.width, clamped.height};
+  content_impl.has_requested_frame = true;
+  detail::ApplyNativeScrollContentSize(ViewInternal::Of(*this), content_impl, clamped);
 }
 
 Size ScrollView::GetContentSize() const {

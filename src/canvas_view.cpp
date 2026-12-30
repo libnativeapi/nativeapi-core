@@ -280,6 +280,22 @@ void CanvasView::SetAngularGradient(Point center,
   InvalidateNativeCanvas();
 }
 
+bool CanvasView::SetAntialiased(bool is_antialiased) {
+  if (!state_ || !IsNativeAntialiasingControlSupported()) {
+    return false;
+  }
+  if (state_->antialiased == is_antialiased) {
+    return true;
+  }
+  state_->antialiased = is_antialiased;
+  InvalidateNativeCanvas();
+  return true;
+}
+
+bool CanvasView::IsAntialiased() const {
+  return state_ ? state_->antialiased : true;
+}
+
 void CanvasView::ClearDrawing() {
   state_->commands.clear();
   state_->even_odd = false;
