@@ -11,9 +11,27 @@
 #include "image_c.h"
 #include "../capture_source.h"
 #include "capture_source_c.h"
+#include "../view.h"
+#include "view_c.h"
 #include "../window.h"
 #include "window_c.h"
 #include "../screen_capturer.h"
+
+void native_view_capture_options_free(native_view_capture_options_t* value) {
+  if (!value) return;
+  nativeapi::HandleTable::GetInstance().Release(value->window_source); value->window_source = 0;
+  native_rectangle_free(&value->region);
+}
+
+void native_view_capture_result_free(native_view_capture_result_t* value) {
+  if (!value) return;
+  nativeapi::HandleTable::GetInstance().Release(value->image); value->image = 0;
+  native_size_free(&value->pixel_size);
+  native_rectangle_free(&value->logical_bounds);
+  native_rectangle_free(&value->pixel_bounds);
+  free_c_str(value->error_message);
+  value->error_message = nullptr;
+}
 
 void native_capture_source_selection_options_free(native_capture_source_selection_options_t* value) {
   if (!value) return;
@@ -120,5 +138,56 @@ void native_screen_capturer_capture(native_capture_source_t source, native_scree
     }
     nativeapi::ScreenCapturer::Capture(source_cpp, options_cpp, callback_cpp);
   });
+}
+
+bool native_screen_capturer_is_view_capture_supported(native_view_capture_method_t method) {
+  return nativeapi::capi::Call<bool>("native_screen_capturer_is_view_capture_supported", false, [&]() -> bool { return nativeapi::ScreenCapturer::IsViewCaptureSupported(to_cpp_view_capture_method(method)); });
+}
+
+bool native_screen_capturer_is_view_capture_supported_for_backend(native_view_backend_t backend, native_view_capture_method_t method) {
+  return nativeapi::capi::Call<bool>("native_screen_capturer_is_view_capture_supported_for_backend", false, [&]() -> bool { return nativeapi::ScreenCapturer::IsViewCaptureSupportedForBackend(to_cpp_view_backend(backend), to_cpp_view_capture_method(method)); });
+}
+
+native_view_capture_request_id_t native_screen_capturer_capture_view(native_view_t view, native_view_capture_options_t options, native_screen_capturer_capture_view_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
+  auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
+  return nativeapi::capi::Call<native_view_capture_request_id_t>("native_screen_capturer_capture_view", 0, [&]() -> native_view_capture_request_id_t {
+    auto view_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::View>(view);
+    nativeapi::ViewCaptureOptions options_cpp = {};
+    if (!try_to_cpp_view_capture_options(options, options_cpp)) {
+        return 0;
+    }
+    std::function<void(nativeapi::ViewCaptureResult)> callback_cpp;
+    if (callback) {
+      callback_cpp = [callback, holder = callback_holder](nativeapi::ViewCaptureResult arg0) {
+        if (holder->revoked()) return;
+        native_event_delivery_t delivery = 0;
+        try {
+          struct Payload {
+            native_view_capture_result_t arg0{};
+          };
+          auto payload = std::shared_ptr<Payload>(new Payload{}, [](Payload* value) {
+            native_view_capture_result_free(&value->arg0);
+            delete value;
+          });
+          payload->arg0 = to_c_view_capture_result(arg0);
+          auto context = std::make_shared<nativeapi::capi::EventDeliveryContext>(holder);
+          auto lease = std::make_shared<nativeapi::capi::EventDelivery>(context, payload, nullptr);
+          delivery = nativeapi::HandleTable::GetInstance().Insert(lease);
+          callback(&payload->arg0, delivery, holder->get());
+        } catch (...) {
+          if (delivery) native_event_delivery_complete(delivery, false);
+        }
+      };
+    }
+    return nativeapi::ScreenCapturer::CaptureView(view_cpp, options_cpp, callback_cpp);
+  });
+}
+
+bool native_screen_capturer_cancel_view_capture(native_view_capture_request_id_t request_id) {
+  return nativeapi::capi::Call<bool>("native_screen_capturer_cancel_view_capture", false, [&]() -> bool { return nativeapi::ScreenCapturer::CancelViewCapture(request_id); });
+}
+
+bool native_screen_capturer_is_view_capture_pending(native_view_capture_request_id_t request_id) {
+  return nativeapi::capi::Call<bool>("native_screen_capturer_is_view_capture_pending", false, [&]() -> bool { return nativeapi::ScreenCapturer::IsViewCapturePending(request_id); });
 }
 
