@@ -104,6 +104,7 @@ struct View::Impl::Platform {
   bool css_needs_resize = false;
   std::string label_text;
   int last_label_clamp_width = -1;
+  bool label_display_clamped = false;
   Color background_color{0, 0, 0, 0};
 
   // ImageView: unscaled pixbuf cached from `impl->image`. GtkImage shows a copy
@@ -138,8 +139,11 @@ struct View::Impl::Platform {
   /// into `width` x `height` (the unscaled one when either is zero).
   void ScaleImage(int width, int height);
   /// Label: re-synchronizes displayed text and Pango attributes against
-  /// `label_text`, `text_runs`, `line_limit`, and current frame width.
+  /// `label_text`, `text_runs`, `line_limit`, `truncation_mode`, and current frame width.
   void SyncLabelDisplay();
+  /// Label: keeps GTK/ATK accessible name aligned with explicit accessibility_label
+  /// or full original `label_text` when display text is clamped.
+  void SyncLabelAccessibility();
 };
 
 /// Maps cross-platform system UI font aliases (such as "Segoe UI" or "SF Pro")
@@ -230,6 +234,20 @@ inline GtkJustification ToGtkJustification(TextAlignment alignment) {
     case TextAlignment::Start:
     default:
       return GTK_JUSTIFY_LEFT;
+  }
+}
+
+inline PangoEllipsizeMode ToPangoEllipsizeMode(TextTruncationMode mode) {
+  switch (NormalizeTextTruncationMode(mode)) {
+    case TextTruncationMode::Head:
+      return PANGO_ELLIPSIZE_START;
+    case TextTruncationMode::Middle:
+      return PANGO_ELLIPSIZE_MIDDLE;
+    case TextTruncationMode::None:
+      return PANGO_ELLIPSIZE_NONE;
+    case TextTruncationMode::Tail:
+    default:
+      return PANGO_ELLIPSIZE_END;
   }
 }
 

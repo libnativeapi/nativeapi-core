@@ -116,6 +116,33 @@ void ReportFocus(NSTextField* field, bool focused) {
 
 @end
 
+@implementation NativeApiLabelField
+
+- (id)accessibilityValue {
+  if (self.fullText) {
+    return self.fullText;
+  }
+  return [super accessibilityValue];
+}
+
+- (void)setFrameSize:(NSSize)newSize {
+  const CGFloat prevWidth = self.frame.size.width;
+  [super setFrameSize:newSize];
+  if (!self.syncingDisplay && self.impl && self.impl->platform && self.impl->line_limit > 0 &&
+      std::fabs(static_cast<double>(newSize.width - prevWidth)) > 0.25) {
+    self.impl->platform->SyncLabelDisplay();
+  }
+}
+
+#if !__has_feature(objc_arc)
+- (void)dealloc {
+  [_fullText release];
+  [super dealloc];
+}
+#endif
+
+@end
+
 namespace {
 
 NSCursor* ToNSCursor(nativeapi::ViewCursor cursor) {
@@ -488,6 +515,20 @@ NSFont* ResolveMeasureFont(const TextMeasureOptions& options) {
   return font;
 }
 
+NSLineBreakMode ToMacTruncationLineBreakMode(TextTruncationMode mode) {
+  switch (NormalizeTextTruncationMode(mode)) {
+    case TextTruncationMode::Head:
+      return NSLineBreakByTruncatingHead;
+    case TextTruncationMode::Middle:
+      return NSLineBreakByTruncatingMiddle;
+    case TextTruncationMode::None:
+      return NSLineBreakByClipping;
+    case TextTruncationMode::Tail:
+    default:
+      return NSLineBreakByTruncatingTail;
+  }
+}
+
 }  // namespace
 
 Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
@@ -509,40 +550,100 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
     NSMutableDictionary* attrs = (__bridge NSMutableDictionary*)cache.attrs;
 
     NSFont* font = ResolveMeasureFont(options);
-    const NSLineBreakMode break_mode =
-        options.max_width > 0.0 ? NSLineBreakByWordWrapping : NSLineBreakByClipping;
-    paragraph.lineBreakMode = break_mode;
-    paragraph.lineSpacing = static_cast<CGFloat>(options.line_spacing);
+    const TextTruncationMode mode = NormalizeTextTruncationMode(options.truncation_mode);
+    const bool has_nl = TextContainsNewline(text);
 
-    [attrs removeAllObjects];
-    if (font) {
-      attrs[NSFontAttributeName] = font;
-    }
-    attrs[NSParagraphStyleAttributeName] = paragraph;
-    if (options.tracking != 0.0) {
-      attrs[NSKernAttributeName] = @(options.tracking);
-    }
-    if (options.italic && font &&
-        (font.fontDescriptor.symbolicTraits & NSFontDescriptorTraitItalic) == 0) {
-      attrs[NSObliquenessAttributeName] = @(0.2);
-    }
+    auto layout_with = [&](NSString* str, CGFloat width, NSUInteger max_lines,
+                           NSLineBreakMode break_mode) -> NSRect {
+      paragraph.lineBreakMode = break_mode;
+      paragraph.lineSpacing = static_cast<CGFloat>(options.line_spacing);
+      [attrs removeAllObjects];
+      if (font) {
+        attrs[NSFontAttributeName] = font;
+      }
+      attrs[NSParagraphStyleAttributeName] = paragraph;
+      if (options.tracking != 0.0) {
+        attrs[NSKernAttributeName] = @(options.tracking);
+      }
+      if (options.italic && font &&
+          (font.fontDescriptor.symbolicTraits & NSFontDescriptorTraitItalic) == 0) {
+        attrs[NSObliquenessAttributeName] = @(0.2);
+      }
+      container.containerSize = NSMakeSize(width, CGFLOAT_MAX);
+      container.maximumNumberOfLines = max_lines;
+      container.lineBreakMode = break_mode;
+
+      [storage beginEditing];
+      [storage replaceCharactersInRange:NSMakeRange(0, storage.length) withString:str];
+      [storage setAttributes:attrs range:NSMakeRange(0, storage.length)];
+      [storage endEditing];
+      [layout_manager ensureLayoutForTextContainer:container];
+      return [layout_manager usedRectForTextContainer:container];
+    };
 
     const CGFloat container_width =
         options.max_width > 0.0 ? static_cast<CGFloat>(options.max_width) : CGFLOAT_MAX;
-    container.containerSize = NSMakeSize(container_width, CGFLOAT_MAX);
-    container.maximumNumberOfLines =
-        options.line_limit > 0 ? static_cast<NSUInteger>(options.line_limit) : 0;
-    container.lineBreakMode = break_mode;
 
-    [storage beginEditing];
-    [storage replaceCharactersInRange:NSMakeRange(0, storage.length) withString:ns_text];
-    [storage setAttributes:attrs range:NSMakeRange(0, storage.length)];
-    [storage endEditing];
-    [layout_manager ensureLayoutForTextContainer:container];
+    if (options.line_limit <= 0) {
+      const NSLineBreakMode break_mode =
+          options.max_width > 0.0 ? NSLineBreakByWordWrapping : NSLineBreakByClipping;
+      const NSRect used = layout_with(ns_text, container_width, 0, break_mode);
+      return Size{std::max(0.0, static_cast<double>(used.size.width)),
+                  std::max(0.0, static_cast<double>(used.size.height))};
+    }
 
-    const NSRect used = [layout_manager usedRectForTextContainer:container];
-    return Size{std::max(0.0, static_cast<double>(used.size.width)),
-                std::max(0.0, static_cast<double>(used.size.height))};
+    if (options.line_limit == 1 && options.max_width > 0.0 && !has_nl) {
+      const NSLineBreakMode break_mode = ToMacTruncationLineBreakMode(mode);
+      const NSRect used = layout_with(ns_text, container_width, 1, break_mode);
+      double w = std::max(0.0, static_cast<double>(used.size.width));
+      if (w > options.max_width) w = options.max_width;
+      return Size{w, std::max(0.0, static_cast<double>(used.size.height))};
+    }
+
+    // Multi-line or explicit-newline with line_limit > 0: check whether the
+    // full text already fits within line_limit lines without overflowing.
+    const NSLineBreakMode wrap_mode =
+        options.max_width > 0.0 ? NSLineBreakByWordWrapping : NSLineBreakByClipping;
+    const NSRect full_used = layout_with(ns_text, container_width, 0, wrap_mode);
+    NSUInteger line_count = 0;
+    const NSUInteger glyph_count = layout_manager.numberOfGlyphs;
+    NSUInteger glyph_index = 0;
+    while (glyph_index < glyph_count) {
+      NSRange line_range = NSMakeRange(0, 0);
+      [layout_manager lineFragmentRectForGlyphAtIndex:glyph_index effectiveRange:&line_range];
+      ++line_count;
+      glyph_index = NSMaxRange(line_range);
+      if (line_count > static_cast<NSUInteger>(options.line_limit)) {
+        break;
+      }
+    }
+    if (line_count <= static_cast<NSUInteger>(options.line_limit)) {
+      return Size{std::max(0.0, static_cast<double>(full_used.size.width)),
+                  std::max(0.0, static_cast<double>(full_used.size.height))};
+    }
+
+    auto measure_single_line = [&](const std::string& candidate) -> double {
+      if (candidate.empty()) return 0.0;
+      NSString* s = [NSString stringWithUTF8String:candidate.c_str()];
+      if (!s || s.length == 0) return 0.0;
+      const NSRect r = layout_with(s, CGFLOAT_MAX, 0, NSLineBreakByClipping);
+      return std::max(0.0, static_cast<double>(r.size.width));
+    };
+    const auto truncated = TruncateMultilineUtf8(text, options.max_width, options.line_limit, mode,
+                                                 measure_single_line);
+    NSString* trunc_ns = [NSString stringWithUTF8String:truncated.text.c_str()] ?: @"";
+    if (trunc_ns.length == 0) {
+      const NSRect line_rect = layout_with(@" ", CGFLOAT_MAX, 1, NSLineBreakByClipping);
+      return Size{0.0, std::max(0.0, static_cast<double>(line_rect.size.height))};
+    }
+    const NSRect used =
+        layout_with(trunc_ns, container_width, static_cast<NSUInteger>(options.line_limit),
+                    options.line_limit == 1 ? NSLineBreakByClipping : wrap_mode);
+    double w = std::max(0.0, static_cast<double>(used.size.width));
+    if (options.max_width > 0.0 && w > options.max_width) {
+      w = options.max_width;
+    }
+    return Size{w, std::max(0.0, static_cast<double>(used.size.height))};
   }
 }
 
@@ -662,6 +763,9 @@ void RemoveFrameObserver(NSObject*& observer) {
 }  // namespace
 
 View::Impl::Platform::~Platform() {
+  if ([view isKindOfClass:[NativeApiLabelField class]]) {
+    ((NativeApiLabelField*)view).impl = nullptr;
+  }
   RemoveCursorTracking();
   RemoveInputMonitor();
   UnhookControl();
@@ -1276,6 +1380,21 @@ Size View::Impl::GetNativeIntrinsicSize() const {
   NSView* view = platform->view;
   if (!view || [view isKindOfClass:[NativeApiContainerView class]]) {
     return Size{0, 0};
+  }
+  if ([view isKindOfClass:[NativeApiLabelField class]]) {
+    NativeApiLabelField* label = (NativeApiLabelField*)view;
+    if (label.usesTruncatedDisplay && label.fullText) {
+      TextMeasureOptions opts;
+      opts.font_family = font_family.value_or("");
+      opts.font_size = font_size;
+      opts.font_weight = font_weight > 0 ? font_weight : 400;
+      opts.line_limit = line_limit;
+      opts.truncation_mode = truncation_mode;
+      opts.line_spacing = line_spacing;
+      opts.tracking = tracking;
+      const std::string full(label.fullText.UTF8String ?: "");
+      return MeasureNativeText(full, opts);
+    }
   }
   NSSize size = view.intrinsicContentSize;
   // That is the size of the alignment rect; a frame also covers the alignment

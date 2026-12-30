@@ -1703,23 +1703,93 @@ LRESULT CALLBACK LabelPaintSubclassProc(HWND hwnd,
   const COLORREF prev_fg = SetTextColor(hdc, default_fg);
   const int prev_extra = GetTextCharacterExtra(hdc);
 
-  // Fast path: plain single-line label with tail ellipsis (and optional tracking).
-  if (impl->text_runs.empty() && impl->line_spacing == 0.0 && impl->line_limit == 1) {
-    const std::wstring wide = WindowTextWide(hwnd);
-    HGDIOBJ prev_font = platform->font ? SelectObject(hdc, platform->font) : nullptr;
+  // Plain-text path: use exact GDI font + tracking measurement with UAX #29
+  // grapheme-safe wrapping and Head / Middle / Tail / None truncation while
+  // keeping the full original text on the HWND (GetText() & MSAA/UIA).
+  if (impl->text_runs.empty()) {
+    const std::string full_utf8 = WindowTextUtf8(hwnd);
+    HGDIOBJ prev_font =
+        SelectObject(hdc, platform->font ? platform->font : GetStockObject(DEFAULT_GUI_FONT));
     const int extra_px = impl->tracking != 0.0 ? ToPixels(impl->tracking, scale) : 0;
     if (extra_px != 0) {
       SetTextCharacterExtra(hdc, extra_px);
     }
-    UINT flags = DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX | DT_EXPANDTABS;
-    if (impl->text_alignment == TextAlignment::Center) {
-      flags |= DT_CENTER;
-    } else if (impl->text_alignment == TextAlignment::End) {
-      flags |= DT_RIGHT;
+    TEXTMETRICW tm = {};
+    const int line_h =
+        GetTextMetricsW(hdc, &tm)
+            ? (std::max)(1, static_cast<int>(tm.tmHeight + tm.tmExternalLeading))
+            : (std::max)(1, ToPixels(impl->font_size > 0.0 ? impl->font_size : 14.0, scale));
+    auto measure_px = [&](const std::string& candidate) -> double {
+      if (candidate.empty()) return 0.0;
+      const std::wstring w = StringToWString(candidate);
+      if (w.empty()) return 0.0;
+      SIZE sz = {0, 0};
+      GetTextExtentPoint32W(hdc, w.c_str(), static_cast<int>(w.size()), &sz);
+      return static_cast<double>(sz.cx);
+    };
+
+    const TextTruncationMode mode = NormalizeTextTruncationMode(impl->truncation_mode);
+    std::vector<std::string> draw_lines;
+    auto push_split_lines = [&](const std::string& text) {
+      size_t start = 0;
+      for (size_t i = 0; i <= text.size(); ++i) {
+        if (i == text.size() || text[i] == '\n') {
+          std::string piece = text.substr(start, i - start);
+          if (!piece.empty() && piece.back() == '\r') piece.pop_back();
+          draw_lines.push_back(std::move(piece));
+          start = i + 1;
+        }
+      }
+    };
+
+    if (impl->line_limit == 1) {
+      const auto res = TruncateMultilineUtf8(full_utf8, static_cast<double>(avail_w), 1, mode,
+                                             measure_px);
+      draw_lines.push_back(res.text);
+    } else if (impl->line_limit > 1) {
+      const auto res = TruncateMultilineUtf8(full_utf8, static_cast<double>(avail_w),
+                                             impl->line_limit, mode, measure_px);
+      if (res.truncated) {
+        push_split_lines(res.text);
+      } else {
+        // Fits within line_limit: wrap cleanly into lines within avail_w.
+        const auto wrapped = TruncateMultilineUtf8(full_utf8, static_cast<double>(avail_w),
+                                                   impl->line_limit + 1, TextTruncationMode::None,
+                                                   measure_px);
+        push_split_lines(wrapped.text);
+      }
     } else {
-      flags |= DT_LEFT;
+      // Unlimited lines (line_limit == 0) with custom spacing/tracking: wrap freely.
+      constexpr int kMaxPaintLines = 4096;
+      const auto wrapped = TruncateMultilineUtf8(full_utf8, static_cast<double>(avail_w),
+                                                 kMaxPaintLines, TextTruncationMode::None,
+                                                 measure_px);
+      push_split_lines(wrapped.text);
     }
-    DrawTextW(hdc, wide.c_str(), static_cast<int>(wide.size()), &rc, flags);
+
+    int y = rc.top;
+    const int spacing_px = impl->line_spacing != 0.0 ? ToPixels(impl->line_spacing, scale) : 0;
+    for (const auto& line_utf8 : draw_lines) {
+      const std::wstring wline = StringToWString(line_utf8);
+      int line_w = 0;
+      if (!wline.empty()) {
+        SIZE sz = {0, 0};
+        GetTextExtentPoint32W(hdc, wline.c_str(), static_cast<int>(wline.size()), &sz);
+        line_w = static_cast<int>(sz.cx);
+      }
+      int x = rc.left;
+      if (impl->text_alignment == TextAlignment::Center) {
+        x = rc.left + (std::max)(0, (avail_w - line_w) / 2);
+      } else if (impl->text_alignment == TextAlignment::End) {
+        x = rc.right - line_w;
+      }
+      if (!wline.empty()) {
+        ExtTextOutW(hdc, x, y, ETO_CLIPPED, &rc, wline.c_str(),
+                    static_cast<UINT>(wline.size()), nullptr);
+      }
+      y += line_h + spacing_px;
+    }
+
     SetTextCharacterExtra(hdc, prev_extra);
     if (prev_font) {
       SelectObject(hdc, prev_font);
@@ -1877,76 +1947,94 @@ LRESULT CALLBACK LabelPaintSubclassProc(HWND hwnd,
     ensure_line_metrics(dst, tok.run_idx);
   }
 
+  const TextTruncationMode rich_mode = NormalizeTextTruncationMode(impl->truncation_mode);
   bool truncated = false;
   if (impl->line_limit > 0 && lines.size() > static_cast<size_t>(impl->line_limit)) {
     lines.resize(static_cast<size_t>(impl->line_limit));
     truncated = true;
   }
-  if (!lines.empty() && (truncated || (impl->line_limit > 0 && lines.back().total_width > avail_w))) {
+  if (!lines.empty() &&
+      (truncated || (impl->line_limit > 0 && lines.back().total_width > avail_w))) {
     WrappedLine& last = lines.back();
     const size_t ell_run = last.spans.empty() ? 0 : last.spans.back().run_idx;
     if (ell_run < runs.size()) {
+      const bool add_ellipsis = rich_mode != TextTruncationMode::None;
       const std::wstring ell = L"\u2026";
-      const int ell_w = measure_piece(ell_run, ell);
-      const int budget = (std::max)(0, avail_w - ell_w);
-      // Drop whole spans that exceed the available width before binary searching the boundary span.
-      while (!last.spans.empty() && last.total_width > budget) {
-        auto& sp = last.spans.back();
-        const int prefix_w = last.total_width - sp.width;
-        if (sp.text.empty() || prefix_w >= budget) {
-          last.total_width = prefix_w;
-          last.spans.pop_back();
-          continue;
+      const int ell_w = add_ellipsis ? measure_piece(ell_run, ell) : 0;
+      if (rich_mode == TextTruncationMode::Head || rich_mode == TextTruncationMode::Middle) {
+        std::wstring combined_last;
+        for (const auto& sp : last.spans) {
+          combined_last += sp.text;
         }
-        // Binary search longest prefix of sp.text that fits in (budget - prefix_w).
-        const int span_budget = budget - prefix_w;
-        size_t lo = 0;
-        size_t hi = sp.text.size();
-        int best_w = 0;
-        while (lo < hi) {
-          const size_t mid = lo + (hi - lo + 1) / 2;
-          const int w = measure_piece(sp.run_idx, sp.text.substr(0, mid));
-          if (w <= span_budget) {
-            lo = mid;
-            best_w = w;
-          } else {
-            hi = mid - 1;
+        const std::string last_utf8 = WStringToString(combined_last);
+        const auto res = TruncateSingleLineUtf8(
+            last_utf8, static_cast<double>(avail_w), rich_mode,
+            /*force_ellipsis=*/truncated,
+            [&](const std::string& cand) -> double {
+              return static_cast<double>(measure_piece(ell_run, StringToWString(cand)));
+            });
+        const std::wstring wres = StringToWString(res.text);
+        const int wres_w = measure_piece(ell_run, wres);
+        last.spans.clear();
+        last.spans.push_back({ell_run, wres, wres_w});
+        last.total_width = wres_w;
+        ensure_line_metrics(last, ell_run);
+      } else {
+        const int budget = (std::max)(0, avail_w - ell_w);
+        while (!last.spans.empty() && last.total_width > budget) {
+          auto& sp = last.spans.back();
+          const int prefix_w = last.total_width - sp.width;
+          if (sp.text.empty() || prefix_w >= budget) {
+            last.total_width = prefix_w;
+            last.spans.pop_back();
+            continue;
           }
+          const int span_budget = budget - prefix_w;
+          const auto clusters = SegmentGraphemeClustersWide(sp.text);
+          const size_t n_clusters = clusters.size() > 0 ? clusters.size() - 1 : 0;
+          size_t lo = 0;
+          size_t hi = n_clusters;
+          int best_w = 0;
+          while (lo < hi) {
+            const size_t mid = lo + (hi - lo + 1) / 2;
+            const int w = measure_piece(sp.run_idx, sp.text.substr(0, clusters[mid]));
+            if (w <= span_budget) {
+              lo = mid;
+              best_w = w;
+            } else {
+              hi = mid - 1;
+            }
+          }
+          if (lo == 0) {
+            last.total_width = prefix_w;
+            last.spans.pop_back();
+          } else {
+            sp.text.resize(clusters[lo]);
+            sp.width = best_w;
+            last.total_width = prefix_w + best_w;
+          }
+          break;
         }
-        // Avoid splitting a UTF-16 surrogate pair.
-        if (lo > 0 && lo < sp.text.size() && sp.text[lo - 1] >= 0xD800 &&
-            sp.text[lo - 1] <= 0xDBFF) {
-          --lo;
-          best_w = lo > 0 ? measure_piece(sp.run_idx, sp.text.substr(0, lo)) : 0;
+        if (add_ellipsis) {
+          while (!last.spans.empty() && !last.spans.back().text.empty() &&
+                 last.spans.back().text.back() == L' ') {
+            auto& sp = last.spans.back();
+            last.total_width -= sp.width;
+            while (!sp.text.empty() && sp.text.back() == L' ') {
+              sp.text.pop_back();
+            }
+            if (sp.text.empty()) {
+              last.spans.pop_back();
+            } else {
+              sp.width = measure_piece(sp.run_idx, sp.text);
+              last.total_width += sp.width;
+            }
+          }
+          last.spans.push_back({ell_run, ell, ell_w});
+          last.total_width += ell_w;
+          ensure_line_metrics(last, ell_run);
         }
-        if (lo == 0) {
-          last.total_width = prefix_w;
-          last.spans.pop_back();
-        } else {
-          sp.text.resize(lo);
-          sp.width = best_w;
-          last.total_width = prefix_w + best_w;
-        }
-        break;
       }
-      // Trim trailing whitespace before the ellipsis in one measurement per affected span.
-      while (!last.spans.empty() && !last.spans.back().text.empty() &&
-             last.spans.back().text.back() == L' ') {
-        auto& sp = last.spans.back();
-        last.total_width -= sp.width;
-        while (!sp.text.empty() && sp.text.back() == L' ') {
-          sp.text.pop_back();
-        }
-        if (sp.text.empty()) {
-          last.spans.pop_back();
-        } else {
-          sp.width = measure_piece(sp.run_idx, sp.text);
-          last.total_width += sp.width;
-        }
-      }
-      last.spans.push_back({ell_run, ell, ell_w});
-      last.total_width += ell_w;
-      ensure_line_metrics(last, ell_run);
     }
   }
 
@@ -2697,34 +2785,66 @@ bool MeasureTextWithDirectWrite(const std::string& text,
   double height = static_cast<double>(metrics.height);
   UINT32 effective_lines = metrics.lineCount;
 
-  if (options.line_limit > 0 && metrics.lineCount > static_cast<UINT32>(options.line_limit)) {
-    std::vector<DWRITE_LINE_METRICS> line_metrics(metrics.lineCount);
-    UINT32 actual_count = 0;
-    if (SUCCEEDED(layout->GetLineMetrics(line_metrics.data(), metrics.lineCount, &actual_count)) &&
-        actual_count > 0) {
-      const UINT32 cap = (std::min)(actual_count, static_cast<UINT32>(options.line_limit));
-      effective_lines = cap;
-      double capped_height = 0.0;
-      UINT32 prefix_len = 0;
-      for (UINT32 i = 0; i < cap; ++i) {
-        capped_height += static_cast<double>(line_metrics[i].height);
-        prefix_len += line_metrics[i].length;
+  if (options.line_limit > 0 &&
+      (metrics.lineCount > static_cast<UINT32>(options.line_limit) ||
+       (options.max_width > 0.0 && width > options.max_width + 1e-3))) {
+    IDWriteTextFormat* nowrap_format =
+        GetCachedDWriteTextFormat(factory, family, font_size, options.font_weight, options.italic,
+                                  /*wrap=*/false);
+    auto measure_single_dw = [&](const std::string& candidate) -> double {
+      if (candidate.empty() || !nowrap_format) return 0.0;
+      const std::wstring w = StringToWString(candidate);
+      if (w.empty()) return 0.0;
+      IDWriteTextLayout* single = nullptr;
+      if (FAILED(factory->CreateTextLayout(w.c_str(), static_cast<UINT32>(w.size()), nowrap_format,
+                                           (std::numeric_limits<float>::max)(),
+                                           (std::numeric_limits<float>::max)(), &single)) ||
+          !single) {
+        return 0.0;
       }
-      if (cap > 0 && prefix_len >= line_metrics[cap - 1].newlineLength) {
-        prefix_len -= line_metrics[cap - 1].newlineLength;
-      }
-      height = capped_height;
-      if (prefix_len > 0 && prefix_len < wide.size()) {
-        if (IDWriteTextLayout* sub_layout = create_layout(wide.c_str(), prefix_len)) {
-          DWRITE_TEXT_METRICS sub_metrics = {};
-          if (SUCCEEDED(sub_layout->GetMetrics(&sub_metrics))) {
-            width = sub_metrics.width > 0.0f
-                        ? static_cast<double>(sub_metrics.width)
-                        : static_cast<double>(sub_metrics.widthIncludingTrailingWhitespace);
-          }
-          sub_layout->Release();
+      if (options.tracking != 0.0) {
+        IDWriteTextLayout1* single1 = nullptr;
+        if (SUCCEEDED(single->QueryInterface(__uuidof(IDWriteTextLayout1),
+                                             reinterpret_cast<void**>(&single1))) &&
+            single1) {
+          const DWRITE_TEXT_RANGE range{0, static_cast<UINT32>(w.size())};
+          single1->SetCharacterSpacing(0.0f, static_cast<FLOAT>(options.tracking), 0.0f, range);
+          single1->Release();
         }
       }
+      DWRITE_TEXT_METRICS sm = {};
+      double w_out = 0.0;
+      if (SUCCEEDED(single->GetMetrics(&sm))) {
+        w_out = sm.width > 0.0f ? static_cast<double>(sm.width)
+                                : static_cast<double>(sm.widthIncludingTrailingWhitespace);
+      }
+      single->Release();
+      return (std::max)(0.0, w_out);
+    };
+    const auto truncated = TruncateMultilineUtf8(
+        text, options.max_width, options.line_limit, options.truncation_mode, measure_single_dw);
+    const std::wstring trunc_wide = StringToWString(truncated.text);
+    if (trunc_wide.empty()) {
+      width = 0.0;
+      std::vector<DWRITE_LINE_METRICS> line_metrics(metrics.lineCount);
+      UINT32 actual_count = 0;
+      if (SUCCEEDED(layout->GetLineMetrics(line_metrics.data(), metrics.lineCount, &actual_count)) &&
+          actual_count > 0) {
+        height = static_cast<double>(line_metrics[0].height);
+      }
+      effective_lines = 1;
+    } else if (IDWriteTextLayout* trunc_layout =
+                   create_layout(trunc_wide.c_str(), static_cast<UINT32>(trunc_wide.size()))) {
+      DWRITE_TEXT_METRICS trunc_metrics = {};
+      if (SUCCEEDED(trunc_layout->GetMetrics(&trunc_metrics))) {
+        width = trunc_metrics.width > 0.0f
+                    ? static_cast<double>(trunc_metrics.width)
+                    : static_cast<double>(trunc_metrics.widthIncludingTrailingWhitespace);
+        height = static_cast<double>(trunc_metrics.height);
+        effective_lines = (std::min)(trunc_metrics.lineCount,
+                                     static_cast<UINT32>(options.line_limit));
+      }
+      trunc_layout->Release();
     }
   }
 
@@ -2837,12 +2957,50 @@ bool MeasureTextWithGdi(const std::string& text,
       GetTextMetricsW(hdc, &tm) ? (std::max)(1, static_cast<int>(tm.tmHeight + tm.tmExternalLeading))
                                 : (std::max)(1, ToPixels(options.font_size > 0.0 ? options.font_size : 13.0, scale));
 
-  // Match Win32 STATIC (SS_LEFT | SS_NOPREFIX | SS_EDITCONTROL) layout flags.
-  // DrawTextW uses Uniscribe which ignores SetTextCharacterExtra, so when
-  // tracking != 0 measure with GetTextExtentPoint32W (same source as ExtTextOutW).
+  // Match Win32 STATIC / LabelPaintSubclassProc layout and truncation semantics.
+  const double line_h_dips = static_cast<double>(line_h_px) / scale;
   double width = 0.0;
   double height = 0.0;
-  if (options.tracking != 0.0) {
+  int line_count = 1;
+
+  if (options.line_limit > 0 && (options.max_width > 0.0 || TextContainsNewline(text))) {
+    const int prev_extra = GetTextCharacterExtra(hdc);
+    const int extra_px = options.tracking != 0.0 ? ToPixels(options.tracking, scale) : 0;
+    if (extra_px != 0) {
+      SetTextCharacterExtra(hdc, extra_px);
+    }
+    auto measure_line_dips = [&](const std::string& candidate) -> double {
+      if (candidate.empty()) return 0.0;
+      const std::wstring w = StringToWString(candidate);
+      if (w.empty()) return 0.0;
+      SIZE ext = {0, 0};
+      GetTextExtentPoint32W(hdc, w.c_str(), static_cast<int>(w.size()), &ext);
+      return static_cast<double>(ext.cx) / scale;
+    };
+    const auto truncated = TruncateMultilineUtf8(
+        text, options.max_width, options.line_limit, options.truncation_mode, measure_line_dips);
+    std::string final_lines = truncated.text;
+    if (!truncated.truncated && options.max_width > 0.0 && options.line_limit > 1) {
+      final_lines =
+          TruncateMultilineUtf8(text, options.max_width, options.line_limit + 1,
+                                TextTruncationMode::None, measure_line_dips)
+              .text;
+    }
+    line_count = 0;
+    size_t start = 0;
+    for (size_t i = 0; i <= final_lines.size(); ++i) {
+      if (i == final_lines.size() || final_lines[i] == '\n') {
+        std::string piece = final_lines.substr(start, i - start);
+        if (!piece.empty() && piece.back() == '\r') piece.pop_back();
+        width = (std::max)(width, measure_line_dips(piece));
+        ++line_count;
+        start = i + 1;
+      }
+    }
+    line_count = (std::max)(1, (std::min)(line_count, options.line_limit));
+    height = static_cast<double>(line_count) * line_h_dips;
+    SetTextCharacterExtra(hdc, prev_extra);
+  } else if (options.tracking != 0.0) {
     const int prev_extra = GetTextCharacterExtra(hdc);
     const int extra_px = ToPixels(options.tracking, scale);
     SetTextCharacterExtra(hdc, extra_px);
@@ -2856,6 +3014,8 @@ bool MeasureTextWithGdi(const std::string& text,
       width = options.max_width;
       height = static_cast<double>(est_lines * line_h_px) / scale;
     }
+    line_count =
+        line_h_dips > 0.0 ? (std::max)(1, static_cast<int>(std::round(height / line_h_dips))) : 1;
   } else {
     RECT rc = {0, 0, 0, 0};
     UINT flags = DT_CALCRECT | DT_NOPREFIX | DT_EXPANDTABS;
@@ -2866,14 +3026,14 @@ bool MeasureTextWithGdi(const std::string& text,
     DrawTextW(hdc, wide.c_str(), static_cast<int>(wide.size()), &rc, flags);
     width = static_cast<double>(rc.right - rc.left) / scale;
     height = static_cast<double>(rc.bottom - rc.top) / scale;
+    line_count =
+        line_h_dips > 0.0 ? (std::max)(1, static_cast<int>(std::round(height / line_h_dips))) : 1;
   }
 
   if (prev_font) {
     SelectObject(hdc, prev_font);
   }
 
-  const double line_h_dips = static_cast<double>(line_h_px) / scale;
-  int line_count = line_h_dips > 0.0 ? (std::max)(1, static_cast<int>(std::round(height / line_h_dips))) : 1;
   if (options.line_limit > 0 && line_count > options.line_limit) {
     line_count = options.line_limit;
     height = static_cast<double>(line_count) * line_h_dips;
@@ -3119,6 +3279,14 @@ void View::Impl::SetNativeFrame(Rectangle frame) {
   if (platform->kind == ViewKind::ImageView &&
       (before.right - before.left != width || before.bottom - before.top != height)) {
     platform->RenderImage();
+  }
+  if (resized && platform->kind == ViewKind::Label && !BatchingViews() &&
+      (line_limit > 0 || !text_runs.empty() || tracking != 0.0 || line_spacing != 0.0)) {
+    if (background_color.a == 0) {
+      InvalidateOpaqueAncestor(hwnd);
+    } else {
+      InvalidateRect(hwnd, nullptr, TRUE);
+    }
   }
   if (resized && corner_radius > 0.0) {
     platform->UpdateCornerRegion();

@@ -46,6 +46,16 @@ class View;
 @property(nonatomic, strong) NSCursor* nativeCursor;
 @end
 
+/// Read-only label that keeps the full original text for GetText() and
+/// NSAccessibility even when multiline Head/Middle or explicit-newline
+/// truncation renders a display-clamped string, and re-syncs truncation on resize.
+@interface NativeApiLabelField : NSTextField
+@property(nonatomic, copy) NSString* fullText;
+@property(nonatomic, assign) BOOL usesTruncatedDisplay;
+@property(nonatomic, assign) BOOL syncingDisplay;
+@property(nonatomic, assign) nativeapi::ViewInternal::Impl* impl;
+@end
+
 /// Receives cursorUpdate: for views that are not custom subclasses (buttons,
 /// image views, or borrowed root NSViews).
 @interface NativeApiCursorTracker : NSObject
@@ -84,6 +94,7 @@ struct View::Impl::Platform {
   void RemoveTrackingArea();
   void ApplyTransform();
   void ApplyVisualProperties();
+  void SyncLabelDisplay();
 };
 
 /// Reads the CGFloat size AppKit reports as "no intrinsic metric" as 0.
