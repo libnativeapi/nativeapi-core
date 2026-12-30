@@ -330,7 +330,7 @@ int RunBackendSuite(ViewBackend requested_backend) {
   }
   check(picker_long_w > picker_short_w, "Picker with long option is wider than short options");
 
-  // Option change round-trip: adding a wide option widens Picker, removing shrinks it back.
+  // Compare adding a wide option with the same selection and with the new option selected.
   {
     ControlMeasureOptions opts{};
     opts.kind = ControlKind::Picker;
@@ -339,8 +339,20 @@ int RunBackendSuite(ViewBackend requested_backend) {
     const ControlMeasureResult expanded = View::MeasureControl(
         opts, {"One", "Two", "Extremely wide dropdown option for layout verification"}, window);
     const ControlMeasureResult after = View::MeasureControl(opts, {"One", "Two"}, window);
-    check(expanded.natural_size.width > before.natural_size.width,
-          "Picker widens when a longer option is added");
+    auto live = std::make_shared<Picker>();
+    live->SetItems({"One", "Two", "Extremely wide dropdown option for layout verification"});
+    live->SetSelectedIndex(0);
+    root->AddSubview(live);
+    const Size unselected = live->GetIntrinsicSize();
+    root->RemoveSubview(live);
+    // GtkDropDown can size to the selected item alone.
+    check(ApproxEqual(expanded.natural_size.width, unselected.width, kParityTol),
+          "Picker width matches live control when an unselected option grows");
+    opts.selected_index = 2;
+    const ControlMeasureResult selected = View::MeasureControl(
+        opts, {"One", "Two", "Extremely wide dropdown option for layout verification"}, window);
+    check(selected.natural_size.width > before.natural_size.width,
+          "Picker widens when a longer option is selected");
     check(ApproxEqual(after.natural_size.width, before.natural_size.width, 0.01) &&
               ApproxEqual(after.natural_size.height, before.natural_size.height, 0.01),
           "Picker shrinks back identically when longer option is removed");
@@ -413,6 +425,10 @@ int RunBackendSuite(ViewBackend requested_backend) {
       const Size live_large = live_btn->GetIntrinsicSize();
       root->RemoveSubview(live_btn);
 
+      std::cout << "GTK font change: small=" << small_sys.natural_size.width << "x"
+                << small_sys.natural_size.height << " large=" << large_sys.natural_size.width
+                << "x" << large_sys.natural_size.height << " live=" << live_large.width
+                << "x" << live_large.height << std::endl;
       if (orig_font) {
         g_object_set(settings, "gtk-font-name", orig_font, nullptr);
         g_free(orig_font);
