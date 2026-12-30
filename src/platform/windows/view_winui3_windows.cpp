@@ -1010,6 +1010,7 @@ struct XamlView::State {
   int cached_font_weight = 0;
   bool has_text_alignment_cache = false;
   TextAlignment cached_text_alignment = TextAlignment::Start;
+  TextVerticalAlignment text_vertical_alignment = TextVerticalAlignment::Top;
   bool bordered = true;
   bool secure = false;
   bool multiline = false;
@@ -1040,7 +1041,15 @@ struct XamlView::State {
   double line_height = 0.0;
   double EffectiveLineHeight() const {
     if (line_height == 0.0 && line_spacing == 0.0) return 0.0;
-    const double natural = (font_size > 0.0 ? font_size : 14.0) * 1.25;
+    double base_size = font_size > 0.0 ? font_size : 14.0;
+    if (line_height == 0.0 && has_text_runs && impl) {
+      for (const auto& run : impl->text_runs) {
+        if (run.font_size > base_size) {
+          base_size = run.font_size;
+        }
+      }
+    }
+    const double natural = base_size * 1.25;
     return (std::max)(1.0, (line_height > 0.0 ? line_height : natural) + line_spacing);
   }
   double line_spacing = 0.0;
@@ -1842,10 +1851,24 @@ struct XamlView::State {
     }
   }
 
-  void SyncLabelTextWidth() {
+  void SyncLabelTextLayout() {
     if (!label_text || !has_frame) return;
     const double inner_w = (std::max)(0.0, frame.width - 2.0 * cached_border_width);
+    const double inner_h = (std::max)(0.0, frame.height - 2.0 * cached_border_width);
     label_text.Width(inner_w);
+    double top_y = 0.0;
+    if (text_vertical_alignment != TextVerticalAlignment::Top && inner_h > 0.0) {
+      const float inf = std::numeric_limits<float>::infinity();
+      label_text.Measure(
+          winrt::Windows::Foundation::Size{static_cast<float>(inner_w), inf});
+      const double text_h = static_cast<double>(label_text.DesiredSize().Height);
+      if (text_vertical_alignment == TextVerticalAlignment::Center) {
+        top_y = (inner_h - text_h) * 0.5;
+      } else if (text_vertical_alignment == TextVerticalAlignment::Bottom) {
+        top_y = inner_h - text_h;
+      }
+    }
+    C::Canvas::SetTop(label_text, top_y);
   }
 
   void SyncLabelAccessibility() {
@@ -2569,6 +2592,7 @@ bool XamlView::MeasureTextLayout(const std::string& text,
     bool wrap = options.max_width > 0.0 && limit != 1;
     X::TextTrimming trimming = X::TextTrimming::None;
     float avail_w = wrap ? static_cast<float>(options.max_width) : inf;
+    bool computed_truncated = false;
 
     if (limit > 0) {
       const bool need_computed =
@@ -2582,6 +2606,7 @@ bool XamlView::MeasureTextLayout(const std::string& text,
         if (overflows) {
           const auto truncated = TruncateWinUI3Text(text, options, options.max_width);
           measured_text = truncated.text;
+          computed_truncated = truncated.truncated;
         }
         trimming = X::TextTrimming::Clip;
         avail_w = options.max_width > 0.0 ? static_cast<float>(options.max_width) : inf;
@@ -2592,8 +2617,17 @@ bool XamlView::MeasureTextLayout(const std::string& text,
       ConfigureMeasureTextBlock(cache, options, /*wrap=*/false, 1, X::TextTrimming::None);
       tb.Text(L" ");
       tb.Measure(winrt::Windows::Foundation::Size{inf, inf});
-      const double final_h = std::ceil(static_cast<double>(tb.DesiredSize().Height));
-      *out_size = Size{0.0, (std::max)(0.0, final_h)};
+      const double raw_h = (std::max)(0.0, static_cast<double>(tb.DesiredSize().Height));
+      const double final_h = std::ceil(raw_h);
+      *out_layout_size = Size{0.0, raw_h};
+      *out_measured_size = Size{0.0, (std::max)(0.0, final_h)};
+      if (out_first_baseline) {
+        const double bl = tb.BaselineOffset();
+        *out_first_baseline = (std::isfinite(bl) && bl > 0.0) ? bl : 0.0;
+      }
+      if (out_is_truncated) {
+        *out_is_truncated = computed_truncated;
+      }
       ok = true;
       return;
     }
@@ -2626,8 +2660,168 @@ bool XamlView::MeasureTextLayout(const std::string& text,
       *out_first_baseline = (std::isfinite(bl) && bl > 0.0) ? bl : 0.0;
     }
     if (out_is_truncated) {
-      *out_is_truncated = tb.IsTextTrimmed() || width_clamped;
+      *out_is_truncated = computed_truncated || tb.IsTextTrimmed() || width_clamped;
     }
+    ok = true;
+  });
+  return ok;
+}
+
+bool XamlView::MeasureTextLayout(const std::string& text,
+                                 const TextLayoutOptions& options,
+                                 TextLayoutMetrics* out_metrics) {
+  if (!out_metrics) return false;
+  if (View::GetDefaultBackend() != ViewBackend::WinUI3 || g_runtime_state != 1) {
+    return false;
+  }
+  std::vector<TextRun> runs;
+  if (!text.empty()) {
+    TextRun single;
+    single.text = text;
+    single.font_family = options.font_family;
+    single.font_size = options.font_size;
+    single.font_weight = options.font_weight;
+    single.italic = options.italic;
+    single.tracking = options.tracking;
+    runs.push_back(std::move(single));
+  }
+  return MeasureTextRunsLayout(runs, options, out_metrics);
+}
+
+bool XamlView::MeasureTextRunsLayout(const std::vector<TextRun>& runs,
+                                     const TextLayoutOptions& options,
+                                     TextLayoutMetrics* out_metrics) {
+  if (!out_metrics) return false;
+  if (View::GetDefaultBackend() != ViewBackend::WinUI3 || g_runtime_state != 1) {
+    return false;
+  }
+  bool ok = false;
+  Guard("MeasureTextRunsLayout", [&] {
+    if (!D::DispatcherQueue::GetForCurrentThread()) {
+      return;
+    }
+    const bool preserve_x = options.max_width > 0.0;
+    TextLayoutMetrics metrics = MeasureWindowsDirectWriteTextRunsLayout(
+        runs, options, ViewBackend::WinUI3, preserve_x);
+    if (!metrics.valid) {
+      return;
+    }
+    if (metrics.line_count == 0) {
+      *out_metrics = metrics;
+      ok = true;
+      return;
+    }
+
+    C::TextBlock tb;
+    tb.TextTrimming(X::TextTrimming::None);
+    tb.IsTextSelectionEnabled(false);
+    const double base_size = options.font_size > 0.0 ? options.font_size : 14.0;
+    if (!IsWindowsSystemUIFont(options.font_family)) {
+      tb.FontFamily(M::FontFamily(ResolveCustomWinUI3FontName(options.font_family)));
+    }
+    tb.FontSize(base_size);
+    const int base_weight =
+        options.font_weight > 0 ? (std::clamp)(options.font_weight, 100, 900) : 400;
+    tb.FontWeight(winrt::Windows::UI::Text::FontWeight{static_cast<uint16_t>(base_weight)});
+    if (options.italic) {
+      tb.FontStyle(winrt::Windows::UI::Text::FontStyle::Italic);
+    }
+    if (options.tracking != 0.0) {
+      tb.CharacterSpacing(static_cast<int32_t>(std::lround(options.tracking * 1000.0 / base_size)));
+    }
+    if (options.line_height > 0.0 || options.line_spacing != 0.0) {
+      double max_sz = base_size;
+      for (const auto& run : runs) {
+        if (run.font_size > max_sz) max_sz = run.font_size;
+      }
+      const double lh = (std::max)(
+          1.0, (options.line_height > 0.0 ? options.line_height : max_sz * 1.25) +
+                   options.line_spacing);
+      ApplyLineHeight(tb, lh);
+    }
+    const int limit = options.line_limit > 0 ? options.line_limit : 0;
+    tb.MaxLines(limit);
+    const bool wrap = options.max_width > 0.0 && limit != 1;
+    tb.TextWrapping(wrap ? X::TextWrapping::Wrap : X::TextWrapping::NoWrap);
+    if (wrap) {
+      tb.TextAlignment(ToXamlAlignment(options.text_alignment));
+    }
+
+    auto inlines = tb.Inlines();
+    for (const auto& run : runs) {
+      if (run.text.empty()) continue;
+      X::Documents::Run r;
+      r.Text(ToHString(run.text));
+      if (!run.font_family.empty() && !IsWindowsSystemUIFont(run.font_family)) {
+        r.FontFamily(M::FontFamily(ResolveCustomWinUI3FontName(run.font_family)));
+      }
+      if (run.font_size > 0.0) {
+        r.FontSize(run.font_size);
+      }
+      if (run.font_weight > 0) {
+        r.FontWeight(winrt::Windows::UI::Text::FontWeight{
+            static_cast<uint16_t>((std::clamp)(run.font_weight, 100, 900))});
+      }
+      if (run.italic || options.italic) {
+        r.FontStyle(winrt::Windows::UI::Text::FontStyle::Italic);
+      }
+      winrt::Windows::UI::Text::TextDecorations dec =
+          winrt::Windows::UI::Text::TextDecorations::None;
+      if (run.underline) dec |= winrt::Windows::UI::Text::TextDecorations::Underline;
+      if (run.strikethrough) dec |= winrt::Windows::UI::Text::TextDecorations::Strikethrough;
+      if (dec != winrt::Windows::UI::Text::TextDecorations::None) {
+        r.TextDecorations(dec);
+      }
+      const double eff_tracking = run.tracking != 0.0 ? run.tracking : options.tracking;
+      if (eff_tracking != 0.0) {
+        const double run_sz = run.font_size > 0.0 ? run.font_size : base_size;
+        r.CharacterSpacing(static_cast<int32_t>(std::lround(eff_tracking * 1000.0 / run_sz)));
+      }
+      inlines.Append(r);
+    }
+
+    const float inf = std::numeric_limits<float>::infinity();
+    const float avail_w = wrap ? static_cast<float>(options.max_width) : inf;
+    tb.Measure(winrt::Windows::Foundation::Size{avail_w, inf});
+    const auto desired = tb.DesiredSize();
+    if (desired.Width > 0.0f && desired.Height > 0.0f) {
+      const double xaml_w = static_cast<double>(desired.Width);
+      const double xaml_h = static_cast<double>(desired.Height);
+      const double prev_log_x = metrics.logical_bounds.x;
+      const double prev_log_w = metrics.logical_bounds.width;
+      const double baseline_span = metrics.last_baseline - metrics.first_baseline;
+      const double xaml_baseline = static_cast<double>(tb.BaselineOffset());
+      if (xaml_baseline > 0.0 && std::isfinite(xaml_baseline)) {
+        metrics.first_baseline = xaml_baseline;
+        metrics.last_baseline = xaml_baseline + baseline_span;
+      }
+      metrics.size = Size{xaml_w, xaml_h};
+      metrics.logical_bounds.width = xaml_w;
+      metrics.logical_bounds.height = xaml_h;
+      if (preserve_x && options.max_width > 0.0) {
+        if (options.text_alignment == TextAlignment::Center) {
+          metrics.logical_bounds.x = (options.max_width - xaml_w) * 0.5;
+        } else if (options.text_alignment == TextAlignment::End) {
+          metrics.logical_bounds.x = options.max_width - xaml_w;
+        } else {
+          metrics.logical_bounds.x = 0.0;
+        }
+      }
+      const double dx = metrics.logical_bounds.x - prev_log_x;
+      metrics.ink_bounds.x += dx;
+      if (xaml_w > prev_log_w && metrics.ink_bounds.width > 0.0) {
+        metrics.ink_bounds.width += (xaml_w - prev_log_w);
+      }
+      metrics.clip_margins = EdgeInsets{
+          (std::max)(0.0, metrics.logical_bounds.y - metrics.ink_bounds.y),
+          (std::max)(0.0, (metrics.ink_bounds.x + metrics.ink_bounds.width) -
+                              (metrics.logical_bounds.x + metrics.logical_bounds.width)),
+          (std::max)(0.0, (metrics.ink_bounds.y + metrics.ink_bounds.height) -
+                              (metrics.logical_bounds.y + metrics.logical_bounds.height)),
+          (std::max)(0.0, metrics.logical_bounds.x - metrics.ink_bounds.x),
+      };
+    }
+    *out_metrics = metrics;
     ok = true;
   });
   return ok;
@@ -3533,11 +3727,11 @@ void XamlView::SetFrame(Rectangle frame) {
       if (y_changed) C::Canvas::SetTop(s.element, frame.y);
       if (w_changed) s.element.Width((std::max)(0.0, frame.width));
       if (h_changed) s.element.Height((std::max)(0.0, frame.height));
-      if (w_changed && s.label_text) {
-        s.SyncLabelTextWidth();
-        if (s.line_limit > 0) {
+      if ((w_changed || h_changed) && s.label_text) {
+        if (w_changed && s.line_limit > 0) {
           s.SyncLabelDisplay();
         }
+        s.SyncLabelTextLayout();
       }
       if (size_changed && s.progress_ring) {
         const double ring_d = (std::max)(12.0, (std::min)(frame.width, frame.height));
@@ -4538,9 +4732,9 @@ void XamlView::SetEnabled(bool is_enabled) {
   if (s.window || s.enabled == is_enabled) return;
   s.enabled = is_enabled;
   if (!is_enabled) {
-    s.pointer_over = false;
-    s.pointer_pressed = false;
-    s.pointer_captured_for_press = false;
+    s.state_pointer_over = false;
+    s.state_is_pressed = false;
+    s.state_press_captured = false;
   }
   Guard("SetEnabled", [&] {
     for (auto& control : s.Controls()) control.IsEnabled(is_enabled);
@@ -4678,8 +4872,8 @@ void XamlView::SetBorder(Color color, double width) {
     apply_border(s.container_border);
     apply_border(s.label_border);
     if (s.label_text) {
-      s.SyncLabelTextWidth();
       if (s.line_limit > 0) s.SyncLabelDisplay();
+      s.SyncLabelTextLayout();
     }
     if (s.kind == ViewKind::Canvas) {
       if (auto grid = s.element.try_as<C::Grid>()) {
@@ -5662,6 +5856,7 @@ void XamlView::SetText(const std::string& text) {
       s.cached_text = text;
       s.has_cached_text = true;
       s.SyncLabelDisplay();
+      s.SyncLabelTextLayout();
       changed = true;
       s.MarkVisualDirty(/*affects_measure=*/true);
     } else if (s.button) {
@@ -5762,6 +5957,7 @@ void XamlView::SetFontSize(double size) {
       if (s.line_limit > 0) {
         s.SyncLabelDisplay();
       }
+      s.SyncLabelTextLayout();
     }
     for (auto& control : s.Controls()) apply(control, C::Control::FontSizeProperty());
     s.MarkVisualDirty(/*affects_measure=*/true);
@@ -5786,6 +5982,7 @@ void XamlView::SetFontFamily(const std::optional<std::string>& family) {
     if (s.label_text) {
       apply(s.label_text, C::TextBlock::FontFamilyProperty());
       if (s.line_limit > 0) s.SyncLabelDisplay();
+      s.SyncLabelTextLayout();
     }
     for (auto& control : s.Controls()) apply(control, C::Control::FontFamilyProperty());
     s.MarkVisualDirty(/*affects_measure=*/true);
@@ -5808,6 +6005,7 @@ void XamlView::SetFontWeight(int weight) {
     if (s.label_text) {
       apply(s.label_text, C::TextBlock::FontWeightProperty());
       if (s.line_limit > 0) s.SyncLabelDisplay();
+      s.SyncLabelTextLayout();
     }
     for (auto& control : s.Controls()) apply(control, C::Control::FontWeightProperty());
     s.MarkVisualDirty(/*affects_measure=*/true);
@@ -5822,11 +6020,171 @@ void XamlView::SetTextAlignment(TextAlignment alignment) {
   s.has_text_alignment_cache = true;
   s.cached_text_alignment = alignment;
   Guard("SetTextAlignment", [&] {
-    if (s.label_text) s.label_text.TextAlignment(ToXamlAlignment(alignment));
+    if (s.label_text) {
+      s.label_text.TextAlignment(ToXamlAlignment(alignment));
+      s.SyncLabelTextLayout();
+    }
     if (s.text_box) s.text_box.TextAlignment(ToXamlAlignment(alignment));
     // PasswordBox has no alignment of its own.
     s.MarkVisualDirty();
   });
+}
+
+void XamlView::SetTextVerticalAlignment(TextVerticalAlignment alignment) {
+  auto& s = *state_;
+  if (s.text_vertical_alignment == alignment) {
+    return;
+  }
+  s.text_vertical_alignment = alignment;
+  Guard("SetTextVerticalAlignment", [&] {
+    if (s.label_text) {
+      s.SyncLabelTextLayout();
+      s.MarkVisualDirty();
+    }
+  });
+}
+
+TextLayoutMetrics XamlView::GetLabelTextLayoutMetrics() const {
+  auto& s = *state_;
+  if (!s.label_text || !s.impl) {
+    return TextLayoutMetrics{};
+  }
+  TextLayoutMetrics result{};
+  Guard("GetLabelTextLayoutMetrics", [&] {
+    double scale = 0.0;
+    if (auto xr = s.label_text.XamlRoot()) {
+      scale = xr.RasterizationScale();
+    }
+    if (scale <= 0.0) {
+      if (auto* root = s.FindRootState(); root && root->window) {
+        scale = ScaleFor(root->window);
+      } else {
+        const HMONITOR primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        scale = primary ? GetScaleFactorForMonitor(primary) : ScaleFor(nullptr);
+      }
+    }
+    if (scale <= 0.0) scale = 1.0;
+
+    const EdgeInsets insets = EdgeInsets::All(s.cached_border_width);
+    const Rectangle cur = GetFrame();
+    const bool has_width = s.has_frame && cur.width > 0.0;
+    const bool has_height = s.has_frame && cur.height > 0.0;
+    const double inner_w = (std::max)(0.0, cur.width - insets.left - insets.right);
+    const double inner_h = (std::max)(0.0, cur.height - insets.top - insets.bottom);
+
+    TextLayoutOptions opts{};
+    opts.font_family = s.impl->font_family.value_or("");
+    opts.font_size = s.impl->font_size;
+    opts.font_weight = s.impl->font_weight > 0 ? s.impl->font_weight : 400;
+    opts.italic = false;
+    opts.max_width = has_width ? inner_w : 0.0;
+    opts.line_limit = s.impl->line_limit;
+    opts.line_height = s.impl->line_height;
+    opts.line_spacing = s.impl->line_spacing;
+    opts.tracking = s.impl->tracking;
+    opts.scale_factor = scale;
+    opts.text_alignment = s.impl->text_alignment;
+
+    std::vector<TextRun> runs_input;
+    if (!s.impl->text_runs.empty()) {
+      runs_input = s.impl->text_runs;
+    } else {
+      const std::string plain = GetText();
+      if (!plain.empty()) {
+        TextRun single;
+        single.text = plain;
+        single.font_family = opts.font_family;
+        single.font_size = opts.font_size;
+        single.font_weight = opts.font_weight;
+        single.tracking = opts.tracking;
+        runs_input.push_back(std::move(single));
+      }
+    }
+
+    TextLayoutMetrics metrics = MeasureWindowsDirectWriteTextRunsLayout(
+        runs_input, opts, ViewBackend::WinUI3, has_width);
+    if (!metrics.valid) {
+      return;
+    }
+    metrics.content_insets = insets;
+
+    if (metrics.line_count > 0) {
+      const float inf = std::numeric_limits<float>::infinity();
+      const bool wrap = has_width && opts.line_limit != 1;
+      const double saved_w = s.label_text.Width();
+      s.label_text.ClearValue(X::FrameworkElement::WidthProperty());
+      s.label_text.Measure(winrt::Windows::Foundation::Size{
+          wrap ? static_cast<float>(inner_w) : inf, inf});
+      const auto desired = s.label_text.DesiredSize();
+      const double live_baseline = static_cast<double>(s.label_text.BaselineOffset());
+      if (!std::isnan(saved_w)) {
+        s.label_text.Width(saved_w);
+      }
+
+      if (desired.Width > 0.0f && desired.Height > 0.0f) {
+        const double xaml_w = static_cast<double>(desired.Width);
+        const double xaml_h = static_cast<double>(desired.Height);
+        const double prev_log_x = metrics.logical_bounds.x;
+        const double prev_log_w = metrics.logical_bounds.width;
+        const double span = metrics.last_baseline - metrics.first_baseline;
+        if (live_baseline > 0.0 && std::isfinite(live_baseline)) {
+          metrics.first_baseline = live_baseline;
+          metrics.last_baseline = live_baseline + span;
+        }
+        metrics.size = Size{xaml_w, xaml_h};
+        metrics.logical_bounds.width = xaml_w;
+        metrics.logical_bounds.height = xaml_h;
+        if (has_width) {
+          if (s.impl->text_alignment == TextAlignment::Center) {
+            metrics.logical_bounds.x = (inner_w - xaml_w) * 0.5;
+          } else if (s.impl->text_alignment == TextAlignment::End) {
+            metrics.logical_bounds.x = inner_w - xaml_w;
+          } else {
+            metrics.logical_bounds.x = 0.0;
+          }
+        }
+        const double dx = metrics.logical_bounds.x - prev_log_x;
+        metrics.ink_bounds.x += dx;
+        if (xaml_w > prev_log_w && metrics.ink_bounds.width > 0.0) {
+          metrics.ink_bounds.width += (xaml_w - prev_log_w);
+        }
+        metrics.clip_margins = EdgeInsets{
+            (std::max)(0.0, metrics.logical_bounds.y - metrics.ink_bounds.y),
+            (std::max)(0.0, (metrics.ink_bounds.x + metrics.ink_bounds.width) -
+                                (metrics.logical_bounds.x + metrics.logical_bounds.width)),
+            (std::max)(0.0, (metrics.ink_bounds.y + metrics.ink_bounds.height) -
+                                (metrics.logical_bounds.y + metrics.logical_bounds.height)),
+            (std::max)(0.0, metrics.logical_bounds.x - metrics.ink_bounds.x),
+        };
+      }
+    }
+
+    double top_y = 0.0;
+    if (has_height && metrics.line_count > 0) {
+      if (s.text_vertical_alignment == TextVerticalAlignment::Center) {
+        top_y = (inner_h - metrics.size.height) * 0.5;
+      } else if (s.text_vertical_alignment == TextVerticalAlignment::Bottom) {
+        top_y = inner_h - metrics.size.height;
+      }
+    }
+    const double offset_x = insets.left;
+    const double offset_y = insets.top + top_y;
+    metrics.logical_bounds.x += offset_x;
+    metrics.logical_bounds.y += offset_y;
+    if (metrics.line_count > 0) {
+      metrics.first_baseline += offset_y;
+      metrics.last_baseline += offset_y;
+    }
+    if (metrics.ink_bounds.width > 0.0 || metrics.ink_bounds.height > 0.0) {
+      metrics.ink_bounds.x += offset_x;
+      metrics.ink_bounds.y += offset_y;
+    } else {
+      metrics.ink_bounds.x = metrics.logical_bounds.x;
+      metrics.ink_bounds.y = metrics.logical_bounds.y;
+    }
+    result = metrics;
+  });
+  return result;
 }
 
 void XamlView::SetLineLimit(int limit) {
@@ -5837,6 +6195,7 @@ void XamlView::SetLineLimit(int limit) {
   Guard("SetLineLimit", [&] {
     if (s.label_text) {
       s.SyncLabelDisplay();
+      s.SyncLabelTextLayout();
       s.MarkVisualDirty(/*affects_measure=*/true);
     }
   });
@@ -5850,6 +6209,7 @@ void XamlView::SetTruncationMode(TextTruncationMode mode) {
   Guard("SetTruncationMode", [&] {
     if (s.label_text) {
       s.SyncLabelDisplay();
+      s.SyncLabelTextLayout();
       s.MarkVisualDirty(/*affects_measure=*/true);
     }
   });
@@ -5896,6 +6256,7 @@ void XamlView::SetLineHeight(double height) {
     if (!s.label_text) return;
     ApplyLineHeight(s.label_text, s.EffectiveLineHeight());
     if (s.line_limit > 0) s.SyncLabelDisplay();
+    s.SyncLabelTextLayout();
     s.MarkVisualDirty(/*affects_measure=*/true);
   });
 }
@@ -5908,6 +6269,7 @@ void XamlView::SetLineSpacing(double spacing) {
     if (!s.label_text) return;
     ApplyLineHeight(s.label_text, s.EffectiveLineHeight());
     if (s.line_limit > 0) s.SyncLabelDisplay();
+    s.SyncLabelTextLayout();
     s.MarkVisualDirty(/*affects_measure=*/true);
   });
 }
@@ -5921,6 +6283,7 @@ void XamlView::SetTracking(double tracking) {
     const double base_size = s.font_size > 0.0 ? s.font_size : 14.0;
     s.label_text.CharacterSpacing(static_cast<int32_t>(std::lround(tracking * 1000.0 / base_size)));
     if (s.line_limit > 0) s.SyncLabelDisplay();
+    s.SyncLabelTextLayout();
     s.MarkVisualDirty(/*affects_measure=*/true);
   });
 }
@@ -5938,7 +6301,11 @@ void XamlView::SetTextRuns(const std::vector<TextRun>& runs) {
     if (runs.empty()) {
       s.label_text.Inlines().Clear();
     }
+    if (s.line_spacing != 0.0 || s.line_height != 0.0) {
+      ApplyLineHeight(s.label_text, s.EffectiveLineHeight());
+    }
     s.SyncLabelDisplay();
+    s.SyncLabelTextLayout();
     s.MarkVisualDirty(/*affects_measure=*/true);
   });
   s.impl->InvalidateIntrinsicSize();
@@ -5954,7 +6321,11 @@ void XamlView::ClearTextRuns() {
     s.has_text_runs = false;
     s.cached_text = s.full_label_text;
     s.has_cached_text = true;
+    if (s.line_spacing != 0.0 || s.line_height != 0.0) {
+      ApplyLineHeight(s.label_text, s.EffectiveLineHeight());
+    }
     s.SyncLabelDisplay();
+    s.SyncLabelTextLayout();
     s.MarkVisualDirty(/*affects_measure=*/true);
   });
   s.impl->InvalidateIntrinsicSize();

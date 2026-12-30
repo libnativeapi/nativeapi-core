@@ -91,6 +91,32 @@ enum class TextAlignment {
 };
 
 /**
+ * @brief Vertical placement of text inside a Label's content box.
+ *
+ * The vertical alignment reference box is the Label's inner content rectangle
+ * (its frame inset by `TextLayoutMetrics::content_insets`), in logical points
+ * with the origin at the Label's top-left corner and y growing downwards.
+ */
+enum class TextVerticalAlignment {
+  /**
+   * Aligns the top of the laid-out text block with the top of the content box.
+   * The default.
+   */
+  Top,
+
+  /**
+   * Centres the laid-out text block vertically within the content box.
+   */
+  Center,
+
+  /**
+   * Aligns the bottom of the laid-out text block with the bottom of the
+   * content box.
+   */
+  Bottom
+};
+
+/**
  * @brief Where an ellipsis is inserted when a Label or measured text overflows
  * its available line limit and width.
  *
@@ -321,6 +347,109 @@ enum class ViewBackend {
    * GetNativeObject() of a control returns its XAML element as an IInspectable*.
    */
   WinUI3
+};
+
+/**
+ * @brief Options for backend-consistent text layout measurement with
+ * View::MeasureTextLayout() and View::MeasureTextRunsLayout().
+ *
+ * Units and defaults:
+ * - All spatial values (`font_size`, `max_width`, `line_height`, `line_spacing`,
+ *   `tracking`) are in logical points (pt on macOS, DIPs at 96 DPI on Windows,
+ *   logical pixels on Linux).
+ * - Non-positive or non-finite values for `font_size`, `font_weight`,
+ *   `max_width`, `line_limit`, `line_height`, or `scale_factor` select
+ *   platform defaults or unconstrained layout.
+ * - When passed to View::MeasureTextRunsLayout(), `font_family`, `font_size`,
+ *   `font_weight`, `italic`, and `tracking` provide the inherited base style
+ *   for any TextRun field left empty or non-positive, matching
+ *   Label::SetTextRuns().
+ */
+struct TextLayoutOptions {
+  /** Base font family name; empty string selects the platform default system font. */
+  std::string font_family;
+  /** Base font size in logical points; values <= 0 use the platform default size. */
+  double font_size = 0.0;
+  /** Base numeric font weight (100-900); values <= 0 use normal weight (400). */
+  int font_weight = 400;
+  /** Base italic or oblique slant applied when a run does not override it. */
+  bool italic = false;
+  /** Maximum wrapping width in logical points; values <= 0 disable wrapping. */
+  double max_width = 0.0;
+  /** Maximum number of lines; values <= 0 allow unlimited lines. */
+  int line_limit = 0;
+  /** Fixed line height in logical points before `line_spacing`; values <= 0 use natural height. */
+  double line_height = 0.0;
+  /** Additional vertical spacing between lines in logical points. */
+  double line_spacing = 0.0;
+  /** Base additional horizontal character spacing (tracking) in logical points. */
+  double tracking = 0.0;
+  /**
+   * Target window backing scale factor (for example 1.0, 1.25, 1.5, or 2.0)
+   * used by scale-sensitive backends (such as classic Win32/GDI HFONT hinting
+   * and WinUI 3 layout rounding); values <= 0 use the primary display scale.
+   */
+  double scale_factor = 0.0;
+  /** Horizontal text alignment applied when `max_width` is positive. */
+  TextAlignment text_alignment = TextAlignment::Start;
+};
+
+/**
+ * @brief Backend-consistent text layout, baseline, and ink overhang metrics
+ * returned by View::MeasureTextLayout(), View::MeasureTextRunsLayout(), and
+ * Label::GetTextLayoutMetrics().
+ *
+ * Units, coordinate origin, rounding, and failure semantics:
+ * - **Units**: Every spatial field (`size`, `first_baseline`, `last_baseline`,
+ *   `logical_bounds`, `ink_bounds`, `content_insets`, `clip_margins`) is in
+ *   logical points (pt on macOS, DIPs at 96 DPI on Windows, logical pixels on
+ *   Linux).
+ * - **Coordinate origin**: Top-left corner with x growing right and y growing
+ *   downwards. For static View::MeasureTextLayout() and
+ *   View::MeasureTextRunsLayout(), `(0, 0)` is the top-left of the laid-out
+ *   text block (`content_insets` is zero). For Label::GetTextLayoutMetrics(),
+ *   `(0, 0)` is the top-left of the Label's frame, so `logical_bounds`,
+ *   `ink_bounds`, `first_baseline`, and `last_baseline` include
+ *   `content_insets`, horizontal `TextAlignment`, and `TextVerticalAlignment`.
+ * - **Rounding**: Values reflect the actual rendering backend's coordinate
+ *   grid without synthetic inflation — unrounded floating-point logical points
+ *   on macOS (CoreText / TextKit) and Linux (Pango / `PANGO_SCALE`), exact
+ *   device-pixel metrics divided by `scale_factor` on classic Win32/GDI, and
+ *   WinUI 3 TextBlock / DirectWrite DIPs on WinUI 3.
+ * - **Clipping margins**: `clip_margins` reports the non-negative distance
+ *   (>= 0) on each edge by which actual glyph ink (`ink_bounds`) extends beyond
+ *   `logical_bounds` (for example italic slant, tall accents, fallback glyph
+ *   descenders, or GDI overhang). Normal upright text at natural line height
+ *   has zero bottom descender clipping within `logical_bounds`.
+ * - **Failure behavior**: Never throws. On unsupported backends (Android, iOS,
+ *   OpenHarmony) or when native layout resolution fails, `valid` is `false` and
+ *   all numeric fields are zeroed; fallback heuristics are never substituted as
+ *   valid native metrics. For empty text on a supported backend, `valid` is
+ *   `true`, `line_count` is `0`, and `size` / baselines are `0.0`.
+ */
+struct TextLayoutMetrics {
+  /** Whether native layout metrics were resolved by the actual rendering backend. */
+  bool valid = false;
+  /** Actual rendering backend that produced these metrics. */
+  ViewBackend backend = ViewBackend::Native;
+  /** Effective backing scale factor used during layout (> 0 when valid). */
+  double scale_factor = 1.0;
+  /** Natural logical layout size (width, height) of the text block in logical points. */
+  Size size{0.0, 0.0};
+  /** Number of laid-out lines (0 when text is empty or invalid). */
+  int line_count = 0;
+  /** Y coordinate of the first line's baseline from origin (y down) in logical points. */
+  double first_baseline = 0.0;
+  /** Y coordinate of the last line's baseline from origin (y down) in logical points. */
+  double last_baseline = 0.0;
+  /** Logical bounding rectangle of the laid-out text block in query coordinates. */
+  Rectangle logical_bounds{0.0, 0.0, 0.0, 0.0};
+  /** Tight painted glyph ink bounding rectangle in query coordinates. */
+  Rectangle ink_bounds{0.0, 0.0, 0.0, 0.0};
+  /** Control-internal insets between the frame and the text alignment reference box. */
+  EdgeInsets content_insets{0.0, 0.0, 0.0, 0.0};
+  /** Non-negative per-edge overhang of glyph ink beyond `logical_bounds` in logical points. */
+  EdgeInsets clip_margins{0.0, 0.0, 0.0, 0.0};
 };
 
 /**
@@ -1723,6 +1852,65 @@ class View : public EventEmitter<ViewEvent>,
   static FontMetrics MeasureFontMetrics(const FontMetricsOptions& options);
 
   /**
+   * @brief Measures plain text layout baselines, line count, logical bounds,
+   * glyph ink bounds, and clipping margins using the active rendering backend.
+   *
+   * Uses the same native rendering engine, font selection, and backing scale
+   * factor as Label controls created under the current default backend
+   * (View::GetDefaultBackend()). All coordinates are in logical points with
+   * origin `(0, 0)` at the top-left of the laid-out text block and y growing
+   * downwards. See TextLayoutMetrics for rounding and failure semantics.
+   *
+   * @param text UTF-8 text to lay out and measure.
+   * @param options Font, wrapping, line height/spacing, tracking, alignment,
+   *        and scale options.
+   * @return Native layout metrics (`valid == false` on unsupported backends or
+   *         native engine failure; never estimated with fallback heuristics).
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - AppKit TextKit (NSLayoutManager) and CoreText glyph bounds
+   * - Windows: ✅ Fully supported - Classic Win32/GDI HFONT/GetGlyphOutlineW when
+   *   ViewBackend::Native is active; WinUI 3 TextBlock and DirectWrite when
+   *   ViewBackend::WinUI3 is active
+   * - Linux: ✅ Fully supported - Pango PangoLayout / PangoLayoutIter ink and logical extents
+   * - Android: ❌ Not implemented - Returns invalid TextLayoutMetrics (`valid == false`)
+   * - iOS: ❌ Not implemented - Returns invalid TextLayoutMetrics (`valid == false`)
+   * - OpenHarmony: ❌ Not implemented - Returns invalid TextLayoutMetrics (`valid == false`)
+   */
+  static TextLayoutMetrics MeasureTextLayout(const std::string& text,
+                                             const TextLayoutOptions& options);
+
+  /**
+   * @brief Measures rich multi-styled text runs using the exact same TextRun
+   * input schema as Label::SetTextRuns().
+   *
+   * Evaluates every run's font family, size, weight, italic slant, tracking,
+   * fallback glyphs, and line wrapping through the active rendering backend
+   * rather than estimating from a single base font. Run fields left empty or
+   * non-positive inherit from @p options. All coordinates are in logical points
+   * with origin `(0, 0)` at the top-left of the laid-out text block and y
+   * growing downwards. See TextLayoutMetrics for rounding and failure semantics.
+   *
+   * @param runs Styled text segments in display order (same input as Label::SetTextRuns()).
+   * @param options Base inherited font style, wrapping width, line limit,
+   *        line height/spacing, tracking, alignment, and scale options.
+   * @return Native rich-text layout metrics (`valid == false` on unsupported
+   *         backends or native engine failure).
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - NSAttributedString on TextKit / CoreText
+   * - Windows: ✅ Fully supported - Per-run GDI HFONT layout on ViewBackend::Native;
+   *   WinUI 3 TextBlock.Inlines() and DirectWrite per-run IDWriteTextLayout on
+   *   ViewBackend::WinUI3
+   * - Linux: ✅ Fully supported - PangoAttrList on PangoLayout
+   * - Android: ❌ Not implemented - Returns invalid TextLayoutMetrics (`valid == false`)
+   * - iOS: ❌ Not implemented - Returns invalid TextLayoutMetrics (`valid == false`)
+   * - OpenHarmony: ❌ Not implemented - Returns invalid TextLayoutMetrics (`valid == false`)
+   */
+  static TextLayoutMetrics MeasureTextRunsLayout(const std::vector<TextRun>& runs,
+                                                 const TextLayoutOptions& options);
+
+  /**
    * @brief Queries native layout metrics for a control without requiring the
    * caller to create or attach a temporary control instance.
    *
@@ -2905,6 +3093,65 @@ class Label : public View {
    * @return The alignment set by SetTextAlignment().
    */
   TextAlignment GetTextAlignment() const;
+
+  /**
+   * @brief Sets the vertical placement of the text within the label's content box.
+   *
+   * The vertical alignment reference box is the label's frame inset by
+   * `GetTextLayoutMetrics().content_insets` (origin at the label's top-left
+   * corner, y growing downwards). Vertical offset is computed once for the
+   * entire laid-out text block without per-line cumulative drift, and normal
+   * line height preserves full descender clearance without clipping.
+   *
+   * @param alignment TextVerticalAlignment::Top by default.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Custom NSTextFieldCell drawing rect alignment
+   * - Windows: ✅ Fully supported - WinUI 3 TextBlock placement inside its host
+   *   Canvas; classic Win32/GDI custom label paint path
+   * - Linux: ✅ Fully supported - GtkLabel yalign (0.0 / 0.5 / 1.0)
+   * - Android: ⚠️ Stored only - Views are unsupported
+   * - iOS: ⚠️ Stored only - Views are unsupported
+   * - OpenHarmony: ⚠️ Stored only - Native vertical alignment is not applied
+   */
+  void SetTextVerticalAlignment(TextVerticalAlignment alignment);
+
+  /**
+   * @brief Gets the vertical placement of the text.
+   *
+   * @return The vertical alignment set by SetTextVerticalAlignment();
+   *         TextVerticalAlignment::Top by default.
+   * @see SetTextVerticalAlignment() for platform availability.
+   */
+  TextVerticalAlignment GetTextVerticalAlignment() const;
+
+  /**
+   * @brief Queries the actual rendered text layout, baselines, ink bounds,
+   * content insets, and clipping margins of this label.
+   *
+   * Evaluates the label's current text or TextRun list, font, wrapping width,
+   * line limit, line height, line spacing, tracking, horizontal alignment,
+   * vertical alignment, border/control insets, rendering backend
+   * (GetBackend()), and owning window scale factor.
+   *
+   * All returned coordinates are in logical points relative to the label's
+   * frame top-left corner `(0, 0)` with y growing downwards. When the label
+   * has not yet been given a positive frame width, layout is measured
+   * unconstrained. See TextLayoutMetrics for rounding and failure semantics.
+   *
+   * @return Control-relative native layout metrics (`valid == false` on
+   *         unsupported backends or when the native handle is unavailable).
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - AppKit TextKit / CoreText matching NativeApiLabelCell
+   * - Windows: ✅ Fully supported - Classic Win32/GDI layout at window DPI for
+   *   ViewBackend::Native; WinUI 3 TextBlock + DirectWrite for ViewBackend::WinUI3
+   * - Linux: ✅ Fully supported - GtkLabel PangoLayout extents and layout offsets
+   * - Android: ❌ Not implemented - Returns invalid TextLayoutMetrics (`valid == false`)
+   * - iOS: ❌ Not implemented - Returns invalid TextLayoutMetrics (`valid == false`)
+   * - OpenHarmony: ❌ Not implemented - Returns invalid TextLayoutMetrics (`valid == false`)
+   */
+  TextLayoutMetrics GetTextLayoutMetrics() const;
 
   /**
    * @brief Sets the maximum number of lines displayed.

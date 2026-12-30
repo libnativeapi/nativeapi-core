@@ -705,6 +705,7 @@ TextMetrics View::Impl::MeasureNativeTextMetrics(const std::string& text,
 
   const bool manual_truncate =
       options.line_limit > 0 && (has_nl || (options.max_width > 0.0 && mode == TextTruncationMode::None));
+  bool manually_truncated = false;
   std::string measured_text = text;
   if (manual_truncate) {
     auto measure_single = [&](const std::string& candidate) -> double {
@@ -729,6 +730,7 @@ TextMetrics View::Impl::MeasureNativeTextMetrics(const std::string& text,
     const auto truncated =
         TruncateMultilineUtf8(text, options.max_width, options.line_limit, mode, measure_single);
     measured_text = truncated.text;
+    manually_truncated = truncated.truncated;
   }
 
   if (width_pango != cache.last_width) {
@@ -755,7 +757,7 @@ TextMetrics View::Impl::MeasureNativeTextMetrics(const std::string& text,
   const int total_lines = pango_layout_get_line_count(layout);
   const int max_lines =
       options.line_limit > 0 ? std::min(total_lines, options.line_limit) : total_lines;
-  const bool truncated = (options.line_limit > 0 && total_lines > options.line_limit) ||
+  const bool truncated = manually_truncated || (options.line_limit > 0 && total_lines > options.line_limit) ||
                          (pango_layout_is_ellipsized(layout) != FALSE);
 
   PangoLayoutIter* iter = pango_layout_get_iter(layout);
@@ -956,6 +958,254 @@ FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions& optio
   g_object_unref(font);
   pango_font_description_free(desc);
   return metrics;
+}
+
+TextLayoutMetrics MeasurePangoTextRunsLayout(PangoContext* context,
+                                             const std::vector<TextRun>& runs,
+                                             const TextLayoutOptions& options,
+                                             bool preserve_horizontal_origin) {
+  TextLayoutMetrics out{};
+  MeasureTextCache& cache = GetMeasureTextCache();
+  cache.SyncFontEpoch();
+  if (!context) {
+#if NATIVEAPI_GTK4
+    if (gtk_is_initialized()) {
+      static GtkWidget* probe_label = nullptr;
+      if (!probe_label) {
+        probe_label = gtk_label_new(nullptr);
+        g_object_ref_sink(probe_label);
+      }
+      context = gtk_widget_get_pango_context(probe_label);
+    }
+#endif
+    if (!context) {
+      if (!cache.fallback_context) {
+        PangoFontMap* font_map = pango_cairo_font_map_get_default();
+        cache.fallback_context = font_map ? pango_font_map_create_context(font_map) : nullptr;
+      }
+      context = cache.fallback_context;
+    }
+  }
+  if (!context) {
+    return out;
+  }
+
+  out.valid = true;
+  out.backend = ViewBackend::Native;
+  out.scale_factor = options.scale_factor > 0.0 ? options.scale_factor : 1.0;
+
+  std::string combined;
+  for (const auto& run : runs) {
+    combined += run.text;
+  }
+  if (combined.empty()) {
+    return out;
+  }
+
+  PangoLayout* layout = pango_layout_new(context);
+  if (!layout) {
+    return TextLayoutMetrics{};
+  }
+
+  EnsureBaseFontDescription(cache);
+  const PangoFontDescription* ctx_desc = pango_context_get_font_description(context);
+  PangoFontDescription* base_desc =
+      ctx_desc ? pango_font_description_copy(ctx_desc) : pango_font_description_copy(cache.base_desc);
+  const std::string base_family = NormalizeLinuxFontFamily(options.font_family);
+  if (!base_family.empty()) {
+    pango_font_description_set_family(base_desc, base_family.c_str());
+  }
+  if (options.font_size > 0.0) {
+    pango_font_description_set_absolute_size(
+        base_desc, static_cast<gint>(std::lround(options.font_size * PANGO_SCALE)));
+  }
+  pango_font_description_set_weight(base_desc, static_cast<PangoWeight>(options.font_weight));
+  pango_font_description_set_style(base_desc,
+                                   options.italic ? PANGO_STYLE_ITALIC : PANGO_STYLE_NORMAL);
+  pango_layout_set_font_description(layout, base_desc);
+  pango_font_description_free(base_desc);
+
+  pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
+  const bool has_width = options.max_width > 0.0;
+  pango_layout_set_width(
+      layout, has_width ? static_cast<int>(std::lround(options.max_width * PANGO_SCALE)) : -1);
+  pango_layout_set_height(layout, -1);
+  pango_layout_set_alignment(
+      layout, has_width ? ToPangoAlignment(options.text_alignment) : PANGO_ALIGN_LEFT);
+  const int spacing_units = static_cast<int>(std::lround(std::clamp(
+      options.line_spacing * PANGO_SCALE, static_cast<double>(std::numeric_limits<int>::min()),
+      static_cast<double>(std::numeric_limits<int>::max()))));
+  pango_layout_set_spacing(layout, spacing_units);
+
+  PangoAttrList* attrs = pango_attr_list_new();
+  guint offset = 0;
+  for (const auto& run : runs) {
+    const guint start = offset;
+    offset += static_cast<guint>(run.text.size());
+    const guint end = offset;
+    if (start == end) {
+      continue;
+    }
+    auto attach = [&](PangoAttribute* attr) {
+      if (!attr) return;
+      attr->start_index = start;
+      attr->end_index = end;
+      pango_attr_list_insert(attrs, attr);
+    };
+    const std::string run_family = NormalizeLinuxFontFamily(run.font_family);
+    if (!run_family.empty()) {
+      attach(pango_attr_family_new(run_family.c_str()));
+    }
+    if (run.font_size > 0.0) {
+      attach(pango_attr_size_new_absolute(
+          static_cast<int>(std::lround(run.font_size * PANGO_SCALE))));
+    }
+    if (run.font_weight > 0) {
+      attach(pango_attr_weight_new(
+          static_cast<PangoWeight>(std::clamp(run.font_weight, 100, 900))));
+    }
+    if (run.italic || options.italic) {
+      attach(pango_attr_style_new(PANGO_STYLE_ITALIC));
+    }
+    if (run.underline) {
+      attach(pango_attr_underline_new(PANGO_UNDERLINE_SINGLE));
+    }
+    if (run.strikethrough) {
+      attach(pango_attr_strikethrough_new(TRUE));
+    }
+    const double eff_tracking = run.tracking != 0.0 ? run.tracking : options.tracking;
+    if (eff_tracking != 0.0) {
+      attach(pango_attr_letter_spacing_new(
+          static_cast<int>(std::lround(eff_tracking * PANGO_SCALE))));
+    }
+  }
+#if PANGO_VERSION_CHECK(1, 50, 0)
+  if (options.line_height > 0.0) {
+    const int lh_units =
+        std::max(1, static_cast<int>(std::lround(options.line_height * PANGO_SCALE)));
+    pango_attr_list_insert(attrs, pango_attr_line_height_new_absolute(lh_units));
+  }
+#endif
+  pango_layout_set_attributes(layout, attrs);
+  pango_attr_list_unref(attrs);
+
+  pango_layout_set_text(layout, combined.c_str(), static_cast<int>(combined.size()));
+
+  const int total_lines = pango_layout_get_line_count(layout);
+  const int max_lines =
+      (options.line_limit > 0 && total_lines > options.line_limit) ? options.line_limit : total_lines;
+  if (max_lines <= 0) {
+    g_object_unref(layout);
+    return out;
+  }
+
+  PangoLayoutIter* iter = pango_layout_get_iter(layout);
+  if (!iter) {
+    g_object_unref(layout);
+    return TextLayoutMetrics{};
+  }
+
+  int count = 0;
+  int first_baseline_u = 0;
+  int last_baseline_u = 0;
+  bool has_log = false;
+  int log_x0 = 0, log_y0 = 0, log_x1 = 0, log_y1 = 0;
+  bool has_ink = false;
+  int ink_x0 = 0, ink_y0 = 0, ink_x1 = 0, ink_y1 = 0;
+
+  do {
+    PangoRectangle ink_rect{};
+    PangoRectangle log_rect{};
+    pango_layout_iter_get_line_extents(iter, &ink_rect, &log_rect);
+    const int baseline_u = pango_layout_iter_get_baseline(iter);
+    if (count == 0) {
+      first_baseline_u = baseline_u;
+    }
+    last_baseline_u = baseline_u;
+    if (!has_log) {
+      log_x0 = log_rect.x;
+      log_y0 = log_rect.y;
+      log_x1 = log_rect.x + log_rect.width;
+      log_y1 = log_rect.y + log_rect.height;
+      has_log = true;
+    } else {
+      log_x0 = std::min(log_x0, log_rect.x);
+      log_y0 = std::min(log_y0, log_rect.y);
+      log_x1 = std::max(log_x1, log_rect.x + log_rect.width);
+      log_y1 = std::max(log_y1, log_rect.y + log_rect.height);
+    }
+    if (ink_rect.width > 0 && ink_rect.height > 0) {
+      if (!has_ink) {
+        ink_x0 = ink_rect.x;
+        ink_y0 = ink_rect.y;
+        ink_x1 = ink_rect.x + ink_rect.width;
+        ink_y1 = ink_rect.y + ink_rect.height;
+        has_ink = true;
+      } else {
+        ink_x0 = std::min(ink_x0, ink_rect.x);
+        ink_y0 = std::min(ink_y0, ink_rect.y);
+        ink_x1 = std::max(ink_x1, ink_rect.x + ink_rect.width);
+        ink_y1 = std::max(ink_y1, ink_rect.y + ink_rect.height);
+      }
+    }
+    ++count;
+  } while (count < max_lines && pango_layout_iter_next_line(iter));
+
+  pango_layout_iter_free(iter);
+  g_object_unref(layout);
+
+  constexpr double kPangoScale = static_cast<double>(PANGO_SCALE);
+  const double lx0 = static_cast<double>(log_x0) / kPangoScale;
+  const double ly0 = static_cast<double>(log_y0) / kPangoScale;
+  const double lx1 = static_cast<double>(log_x1) / kPangoScale;
+  const double ly1 = static_cast<double>(log_y1) / kPangoScale;
+  const double shift_x = preserve_horizontal_origin ? 0.0 : lx0;
+  const double shift_y = ly0;
+
+  out.line_count = count;
+  out.size = Size{std::max(0.0, lx1 - lx0), std::max(0.0, ly1 - ly0)};
+  out.logical_bounds = Rectangle{lx0 - shift_x, 0.0, out.size.width, out.size.height};
+  out.first_baseline = static_cast<double>(first_baseline_u) / kPangoScale - shift_y;
+  out.last_baseline = static_cast<double>(last_baseline_u) / kPangoScale - shift_y;
+  if (has_ink) {
+    const double ix0 = static_cast<double>(ink_x0) / kPangoScale - shift_x;
+    const double iy0 = static_cast<double>(ink_y0) / kPangoScale - shift_y;
+    const double ix1 = static_cast<double>(ink_x1) / kPangoScale - shift_x;
+    const double iy1 = static_cast<double>(ink_y1) / kPangoScale - shift_y;
+    out.ink_bounds = Rectangle{ix0, iy0, std::max(0.0, ix1 - ix0), std::max(0.0, iy1 - iy0)};
+    out.clip_margins = EdgeInsets{
+        std::max(0.0, out.logical_bounds.y - out.ink_bounds.y),
+        std::max(0.0, (out.ink_bounds.x + out.ink_bounds.width) -
+                          (out.logical_bounds.x + out.logical_bounds.width)),
+        std::max(0.0, (out.ink_bounds.y + out.ink_bounds.height) -
+                          (out.logical_bounds.y + out.logical_bounds.height)),
+        std::max(0.0, out.logical_bounds.x - out.ink_bounds.x),
+    };
+  } else {
+    out.ink_bounds = Rectangle{out.logical_bounds.x, out.logical_bounds.y, 0.0, 0.0};
+    out.clip_margins = EdgeInsets{0.0, 0.0, 0.0, 0.0};
+  }
+  return out;
+}
+
+TextLayoutMetrics View::Impl::MeasureNativeTextLayout(const std::string& text,
+                                                      const TextLayoutOptions& options) {
+  if (text.empty()) {
+    return MeasurePangoTextRunsLayout(nullptr, {}, options, false);
+  }
+  TextRun run;
+  run.text = text;
+  run.font_family = options.font_family;
+  run.font_size = options.font_size;
+  run.font_weight = options.font_weight;
+  run.italic = options.italic;
+  run.tracking = options.tracking;
+  return MeasurePangoTextRunsLayout(nullptr, {run}, options, options.max_width > 0.0);
+}
+
+TextLayoutMetrics View::Impl::MeasureNativeTextRunsLayout(const std::vector<TextRun>& runs,
+                                                          const TextLayoutOptions& options) {
+  return MeasurePangoTextRunsLayout(nullptr, runs, options, options.max_width > 0.0);
 }
 
 namespace {
@@ -3822,7 +4072,7 @@ ViewDiagnostics View::Impl::GetNativeDiagnostics() const {
 
     const char* shown_text = gtk_label_get_text(GTK_LABEL(widget));
     const std::string shown_str = shown_text ? shown_text : "";
-    const bool multipara_clamped =
+    const bool multipara_clamped = platform->label_display_clamped ||
         (line_limit > 0 && !platform->label_text.empty() && shown_str != platform->label_text);
 
     if (gtk_widget_get_realized(widget) && IsAllocated(widget) && !platform->css_dirty) {
@@ -3853,7 +4103,8 @@ ViewDiagnostics View::Impl::GetNativeDiagnostics() const {
         }
         if (line_limit > 0) {
           pango_layout_set_height(tmp, -line_limit);
-          pango_layout_set_ellipsize(tmp, PANGO_ELLIPSIZE_END);
+          pango_layout_set_ellipsize(tmp, multipara_clamped ? PANGO_ELLIPSIZE_NONE
+                                                           : ToPangoEllipsizeMode(truncation_mode));
         }
         if (line_spacing != 0.0) {
           pango_layout_set_spacing(tmp, static_cast<int>(std::lround(line_spacing * PANGO_SCALE)));
@@ -3862,7 +4113,11 @@ ViewDiagnostics View::Impl::GetNativeDiagnostics() const {
           pango_layout_set_attributes(tmp, attrs);
         }
         pango_layout_set_text(tmp, shown_str.c_str(), static_cast<int>(shown_str.size()));
-        InspectPangoLayout(tmp, 0.0, 0.0, diag.actual_frame.width, diag.actual_frame.height,
+        int layout_height = 0;
+        pango_layout_get_pixel_size(tmp, nullptr, &layout_height);
+        const double off_y = std::max(0.0, diag.actual_frame.height - layout_height) *
+                             ToGtkYAlign(text_vertical_alignment);
+        InspectPangoLayout(tmp, 0.0, off_y, diag.actual_frame.width, diag.actual_frame.height,
                            font_family, multipara_clamped, diag.text, diag);
         g_object_unref(tmp);
       }

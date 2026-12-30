@@ -39,6 +39,15 @@ struct MacFrameFenceState;
 - (void)reapplyNativeTransform;
 @end
 
+/// Label cell supporting Top / Center / Bottom vertical alignment inside the
+/// label's content box with zero horizontal fragment padding so layout matches
+/// TextKit measurement exactly.
+@interface NativeApiLabelCell : NSTextFieldCell
+@property(nonatomic, assign) nativeapi::TextVerticalAlignment verticalAlignment;
+@property(nonatomic, assign) CGFloat contentBorderInset;
+@property(nonatomic, assign) NSInteger labelMaxLines;
+@end
+
 /// Text fields that report focus themselves. The delegate's begin / end editing
 /// callbacks only come once the user types; focus arrives earlier, when the
 /// field becomes first responder, and leaves when its field editor ends.
@@ -55,6 +64,8 @@ struct MacFrameFenceState;
 /// NSAccessibility even when multiline Head/Middle or explicit-newline
 /// truncation renders a display-clamped string, and re-syncs truncation on resize.
 @interface NativeApiLabelField : NSTextField
+@property(nonatomic, assign) BOOL hitTestVisible;
+@property(nonatomic, strong) NSCursor* nativeCursor;
 @property(nonatomic, copy) NSString* fullText;
 @property(nonatomic, assign) BOOL usesTruncatedDisplay;
 @property(nonatomic, assign) BOOL syncingDisplay;
@@ -178,5 +189,27 @@ inline TextAlignment FromNSTextAlignment(NSTextAlignment alignment) {
       return TextAlignment::Start;
   }
 }
+
+/// Resolves an AppKit NSFont consistently across Label rendering and
+/// View::MeasureText / MeasureTextLayout / MeasureTextRunsLayout.
+NSFont* ResolveMacFont(const std::string& family,
+                       double font_size,
+                       int font_weight,
+                       bool italic);
+
+/// Builds an autoreleased NSAttributedString for rich runs with inherited base
+/// options, matching Label::SetTextRuns().
+NSAttributedString* BuildMacRunsAttributedString(const std::vector<TextRun>& runs,
+                                                 const TextLayoutOptions& options,
+                                                 NSColor* default_color,
+                                                 bool allow_alignment);
+
+/// Measures baselines, line count, logical bounds, tight CoreText glyph ink
+/// bounds, and clipping margins for @p attr_str.
+TextLayoutMetrics MeasureMacAttributedStringLayout(NSAttributedString* attr_str,
+                                                   double max_width,
+                                                   int line_limit,
+                                                   double scale_factor,
+                                                   bool preserve_horizontal_origin);
 
 }  // namespace nativeapi

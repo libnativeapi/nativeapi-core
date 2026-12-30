@@ -41,6 +41,20 @@ FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions&) {
   return FontMetrics{};
 }
 
+TextLayoutMetrics View::Impl::MeasureNativeTextLayout(const std::string&,
+                                                      const TextLayoutOptions&) {
+  return TextLayoutMetrics{};
+}
+
+TextLayoutMetrics View::Impl::MeasureNativeTextRunsLayout(const std::vector<TextRun>&,
+                                                          const TextLayoutOptions&) {
+  return TextLayoutMetrics{};
+}
+
+TextLayoutMetrics View::Impl::GetNativeLabelTextLayoutMetrics() const {
+  return TextLayoutMetrics{};
+}
+
 uint64_t View::Impl::GetNativeFeatureContextToken(ViewBackend) {
   return 0;
 }
@@ -152,6 +166,7 @@ void View::Impl::ObserveNativeResize(bool) {}
 void View::Impl::ApplyNativeTextColor() {}
 void View::Impl::ApplyNativeFont() {}
 void View::Impl::ApplyNativeTextAlignment() {}
+void View::Impl::ApplyNativeTextVerticalAlignment() {}
 void View::Impl::ApplyNativeLabelTypography(double) {}
 
 bool View::IsSupported() {

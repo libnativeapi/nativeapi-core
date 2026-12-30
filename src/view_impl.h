@@ -286,6 +286,7 @@ class View::Impl {
   double tracking = 0.0;
   std::vector<TextRun> text_runs;
   TextAlignment text_alignment = TextAlignment::Start;
+  TextVerticalAlignment text_vertical_alignment = TextVerticalAlignment::Top;
   std::optional<std::string> placeholder;
   bool editable = true;
   bool secure = false;
@@ -315,6 +316,11 @@ class View::Impl {
   static TextMetrics MeasureNativeTextMetrics(const std::string& text,
                                               const TextMeasureOptions& options);
   static FontMetrics MeasureNativeFontMetrics(const FontMetricsOptions& options);
+  static TextLayoutMetrics MeasureNativeTextLayout(const std::string& text,
+                                                   const TextLayoutOptions& options);
+  static TextLayoutMetrics MeasureNativeTextRunsLayout(const std::vector<TextRun>& runs,
+                                                       const TextLayoutOptions& options);
+  TextLayoutMetrics GetNativeLabelTextLayoutMetrics() const;
   /// Returns a token encoding live host/runtime state for backend capability
   /// queries; a token change automatically invalidates cached entries.
   static uint64_t GetNativeFeatureContextToken(ViewBackend backend);
@@ -384,6 +390,7 @@ class View::Impl {
   void ApplyNativeTextColor();
   void ApplyNativeFont();
   void ApplyNativeTextAlignment();
+  void ApplyNativeTextVerticalAlignment();
   void ApplyNativeLabelTypography(double prev_line_spacing);
 
   struct Platform;

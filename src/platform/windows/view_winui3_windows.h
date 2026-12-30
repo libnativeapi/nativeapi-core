@@ -91,9 +91,6 @@ class XamlView {
   /// per-window overrides.
   static void SyncAllWindowBrightnesses();
 
-  /// Returns true if `window` (HWND) currently hosts a WinUI 3 root XAML Island.
-  static bool HasRootForWindow(void* window);
-
   /// Same-source text measurement using a reusable WinUI 3 TextBlock on the
   /// active XAML UI thread so composite font fallback (XamlAutoFontFamily) and
   /// synthetic weight advances match live TextBlock layout exactly. Returns
@@ -103,6 +100,16 @@ class XamlView {
                           const TextMeasureOptions& options,
                           Size* out_size);
 
+  /// Measures plain text layout metrics using WinUI 3 TextBlock and DirectWrite.
+  static bool MeasureTextLayout(const std::string& text,
+                                const TextLayoutOptions& options,
+                                TextLayoutMetrics* out_metrics);
+
+  /// Measures rich TextRun layout metrics using WinUI 3 TextBlock.Inlines() and
+  /// DirectWrite per-run layout.
+  static bool MeasureTextRunsLayout(const std::vector<TextRun>& runs,
+                                    const TextLayoutOptions& options,
+                                    TextLayoutMetrics* out_metrics);
   /// Measures a reusable WinUI 3 TextBlock's unrounded layout box, rounded
   /// MeasureText() size, baseline offset (when available), and truncation flag
   /// independently from Win32/GDI.
@@ -187,6 +194,8 @@ class XamlView {
   void SetFontFamily(const std::optional<std::string>& family);
   void SetFontWeight(int weight);
   void SetTextAlignment(TextAlignment alignment);
+  void SetTextVerticalAlignment(TextVerticalAlignment alignment);
+  TextLayoutMetrics GetLabelTextLayoutMetrics() const;
   void SetLineLimit(int limit);
   void SetTruncationMode(TextTruncationMode mode);
   void SetLineHeight(double height);

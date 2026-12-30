@@ -1135,6 +1135,46 @@ void NormalizeFontSizeAndWeight(double& font_size, int& font_weight) {
   font_weight = font_weight <= 0 ? 400 : std::clamp(font_weight, 100, 900);
 }
 
+TextLayoutOptions NormalizeTextLayoutOptions(const TextLayoutOptions& options) {
+  TextLayoutOptions normalized = options;
+  NormalizeFontSizeAndWeight(normalized.font_size, normalized.font_weight);
+  if (!std::isfinite(normalized.max_width) || normalized.max_width <= 0.0) {
+    normalized.max_width = 0.0;
+  }
+  if (normalized.line_limit < 0) normalized.line_limit = 0;
+  if (!std::isfinite(normalized.line_height) || normalized.line_height <= 0.0) {
+    normalized.line_height = 0.0;
+  }
+  if (!std::isfinite(normalized.line_spacing)) normalized.line_spacing = 0.0;
+  if (!std::isfinite(normalized.tracking)) normalized.tracking = 0.0;
+  if (!std::isfinite(normalized.scale_factor) || normalized.scale_factor <= 0.0) {
+    normalized.scale_factor = 0.0;
+  }
+  if (normalized.text_alignment != TextAlignment::Start &&
+      normalized.text_alignment != TextAlignment::Center &&
+      normalized.text_alignment != TextAlignment::End) {
+    normalized.text_alignment = TextAlignment::Start;
+  }
+  return normalized;
+}
+
+std::vector<TextRun> NormalizeTextRuns(const std::vector<TextRun>& runs) {
+  std::vector<TextRun> normalized;
+  normalized.reserve(runs.size());
+  for (const auto& run : runs) {
+    TextRun copy = run;
+    if (!std::isfinite(copy.font_size) || copy.font_size < 0.0) copy.font_size = 0.0;
+    if (copy.font_weight < 0) {
+      copy.font_weight = 0;
+    } else if (copy.font_weight > 0) {
+      copy.font_weight = std::clamp(copy.font_weight, 100, 900);
+    }
+    if (!std::isfinite(copy.tracking)) copy.tracking = 0.0;
+    normalized.push_back(std::move(copy));
+  }
+  return normalized;
+}
+
 TextMeasureOptions NormalizeTextMeasureOptions(const TextMeasureOptions& options) {
   TextMeasureOptions normalized = options;
   NormalizeFontSizeAndWeight(normalized.font_size, normalized.font_weight);
@@ -1291,6 +1331,17 @@ FontMetrics View::MeasureFontMetrics(const FontMetricsOptions& options) {
     FontMetricsCache().Put(key, result);
   }
   return result;
+}
+
+TextLayoutMetrics View::MeasureTextLayout(const std::string& text,
+                                          const TextLayoutOptions& options) {
+  return Impl::MeasureNativeTextLayout(text, NormalizeTextLayoutOptions(options));
+}
+
+TextLayoutMetrics View::MeasureTextRunsLayout(const std::vector<TextRun>& runs,
+                                              const TextLayoutOptions& options) {
+  return Impl::MeasureNativeTextRunsLayout(NormalizeTextRuns(runs),
+                                           NormalizeTextLayoutOptions(options));
 }
 
 ControlMeasureResult View::MeasureControl(const ControlMeasureOptions& options,
@@ -2458,6 +2509,21 @@ void Label::SetFontWeight(int weight) { pimpl_->SetControlFontWeight(weight); }
 int Label::GetFontWeight() const { return pimpl_->font_weight; }
 void Label::SetTextAlignment(TextAlignment alignment) { pimpl_->SetControlTextAlignment(alignment); }
 TextAlignment Label::GetTextAlignment() const { return pimpl_->text_alignment; }
+void Label::SetTextVerticalAlignment(TextVerticalAlignment alignment) {
+  if (alignment != TextVerticalAlignment::Top && alignment != TextVerticalAlignment::Center &&
+      alignment != TextVerticalAlignment::Bottom) {
+    return;
+  }
+  if (pimpl_->text_vertical_alignment == alignment) return;
+  pimpl_->text_vertical_alignment = alignment;
+  pimpl_->ApplyNativeTextVerticalAlignment();
+}
+TextVerticalAlignment Label::GetTextVerticalAlignment() const {
+  return pimpl_->text_vertical_alignment;
+}
+TextLayoutMetrics Label::GetTextLayoutMetrics() const {
+  return pimpl_->GetNativeLabelTextLayoutMetrics();
+}
 void Label::SetLineLimit(int limit) {
   const int normalized = limit > 0 ? limit : 0;
   if (pimpl_->line_limit == normalized) return;

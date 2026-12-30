@@ -293,4 +293,36 @@ inline TextAlignment FromGtkJustification(GtkJustification justification) {
   }
 }
 
+inline gfloat ToGtkYAlign(TextVerticalAlignment alignment) {
+  switch (alignment) {
+    case TextVerticalAlignment::Center:
+      return 0.5f;
+    case TextVerticalAlignment::Bottom:
+      return 1.0f;
+    case TextVerticalAlignment::Top:
+    default:
+      return 0.0f;
+  }
+}
+
+inline PangoAlignment ToPangoAlignment(TextAlignment alignment) {
+  switch (alignment) {
+    case TextAlignment::Center:
+      return PANGO_ALIGN_CENTER;
+    case TextAlignment::End:
+      return PANGO_ALIGN_RIGHT;
+    case TextAlignment::Start:
+    default:
+      return PANGO_ALIGN_LEFT;
+  }
+}
+
+/// Measures Pango layout baselines, line count, logical bounds, ink bounds, and
+/// clipping margins for styled text runs using @p context (or the default
+/// shared PangoContext when nullptr).
+TextLayoutMetrics MeasurePangoTextRunsLayout(PangoContext* context,
+                                             const std::vector<TextRun>& runs,
+                                             const TextLayoutOptions& options,
+                                             bool preserve_horizontal_origin);
+
 }  // namespace nativeapi

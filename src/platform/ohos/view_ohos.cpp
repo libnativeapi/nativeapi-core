@@ -690,6 +690,20 @@ FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions&) {
   return FontMetrics{};
 }
 
+TextLayoutMetrics View::Impl::MeasureNativeTextLayout(const std::string&,
+                                                      const TextLayoutOptions&) {
+  return TextLayoutMetrics{};
+}
+
+TextLayoutMetrics View::Impl::MeasureNativeTextRunsLayout(const std::vector<TextRun>&,
+                                                          const TextLayoutOptions&) {
+  return TextLayoutMetrics{};
+}
+
+TextLayoutMetrics View::Impl::GetNativeLabelTextLayoutMetrics() const {
+  return TextLayoutMetrics{};
+}
+
 ControlMeasureResult View::Impl::MeasureNativeControl(const ControlMeasureOptions&,
                                                       const std::vector<std::string>&,
                                                       const std::shared_ptr<Window>&) {
@@ -697,6 +711,7 @@ ControlMeasureResult View::Impl::MeasureNativeControl(const ControlMeasureOption
 }
 
 void View::Impl::ReleaseNativeControlMeasureResources() {}
+
 Size View::Impl::GetNativeIntrinsicSize() const {
   if (!Main() || !native)
     return {};
@@ -1080,6 +1095,7 @@ void View::Impl::ApplyNativeFont() {
 void View::Impl::ApplyNativeTextAlignment() {
   if (Main() && native) NodeInt(Node(*this), NODE_TEXT_ALIGN, static_cast<int>(text_alignment));
 }
+void View::Impl::ApplyNativeTextVerticalAlignment() {}
 void View::Impl::ApplyNativeLabelTypography(double) {
   if (!Main() || !native) return;
   if (line_limit > 0) {
