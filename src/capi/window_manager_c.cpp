@@ -23,6 +23,18 @@ native_window_t native_window_manager_get_current(void) {
   return nativeapi::capi::Call<native_window_t>("native_window_manager_get_current", 0, [&]() -> native_window_t { return nativeapi::capi::Insert(nativeapi::WindowManager::GetInstance().GetCurrent()); });
 }
 
+native_window_t native_window_manager_get_focused(void) {
+  return nativeapi::capi::Call<native_window_t>("native_window_manager_get_focused", 0, [&]() -> native_window_t { return nativeapi::capi::Insert(nativeapi::WindowManager::GetInstance().GetFocused()); });
+}
+
+native_window_t native_window_manager_get_key_window(void) {
+  return nativeapi::capi::Call<native_window_t>("native_window_manager_get_key_window", 0, [&]() -> native_window_t { return nativeapi::capi::Insert(nativeapi::WindowManager::GetInstance().GetKeyWindow()); });
+}
+
+native_window_t native_window_manager_get_main_window(void) {
+  return nativeapi::capi::Call<native_window_t>("native_window_manager_get_main_window", 0, [&]() -> native_window_t { return nativeapi::capi::Insert(nativeapi::WindowManager::GetInstance().GetMainWindow()); });
+}
+
 native_window_t native_window_manager_get_window_at_point(native_point_t point, native_window_id_t excluded_window_id) {
   return nativeapi::capi::Call<native_window_t>("native_window_manager_get_window_at_point", 0, [&]() -> native_window_t {
     nativeapi::Point point_cpp = {};
