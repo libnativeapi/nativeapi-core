@@ -21,6 +21,46 @@ bool View::Impl::RequestNativeUpdate() { return PostUpdate(); }
 
 void View::Impl::BeginNativeUpdates() {}
 void View::Impl::EndNativeUpdates(bool) {}
+
+ViewFrameStage View::Impl::GetGuaranteedNativeFrameStage() const {
+  return View::IsSupported() ? ViewFrameStage::LayoutCommitted : ViewFrameStage::None;
+}
+
+ViewFrameNotificationStatus View::Impl::QueryNativeFrameWindowState() const {
+  if (!View::IsSupported() || !native) {
+    return ViewFrameNotificationStatus::Unsupported;
+  }
+  auto w = owner ? owner->GetWindow() : nullptr;
+  auto state = w ? ohos::FindWindowState(w->GetNativeObject()) : nullptr;
+  if (!w || !state || !state->alive || state->destroying) {
+    return ViewFrameNotificationStatus::WindowClosed;
+  }
+  if (w->IsMinimized()) {
+    return ViewFrameNotificationStatus::WindowMinimized;
+  }
+  if (!w->IsVisible()) {
+    return ViewFrameNotificationStatus::WindowHidden;
+  }
+  return ViewFrameNotificationStatus::Completed;
+}
+
+void View::Impl::BeginNativeFrameFence(uint64_t fence_token, ViewFrameStage requested_stage) {
+  const ViewFrameNotificationStatus state = QueryNativeFrameWindowState();
+  if (state != ViewFrameNotificationStatus::Completed) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::None, state);
+    return;
+  }
+  if (requested_stage == ViewFrameStage::LayoutCommitted) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::LayoutCommitted,
+                             ViewFrameNotificationStatus::Completed);
+    return;
+  }
+  // ArkUI C NDK does not expose a public paint/presentation completion signal.
+  CompleteNativeFrameFence(fence_token, ViewFrameStage::LayoutCommitted,
+                           ViewFrameNotificationStatus::Unsupported);
+}
+
+void View::Impl::CancelNativeFrameFence() {}
 namespace {
 using Impl = ViewInternal::Impl;
 using ohos::NodeApi;

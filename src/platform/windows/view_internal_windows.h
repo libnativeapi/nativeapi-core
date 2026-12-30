@@ -8,6 +8,7 @@
 #include <windows.h>
 #include <commctrl.h>
 // clang-format on
+#include <atomic>
 #include <cmath>
 #include <memory>
 #include <optional>
@@ -95,6 +96,10 @@ struct View::Impl::Platform {
   HWND hooked_parent = nullptr;
   /// Root views only: the WM_SIZE / WM_DPICHANGED handler on the window.
   int resize_handler_id = 0;
+  /// Active native frame notification window-lifecycle handler on root HWND.
+  int frame_window_handler_id = 0;
+  /// Cancellation token for an in-flight off-thread DwmFlush() wait.
+  std::shared_ptr<std::atomic<bool>> frame_dwm_cancel;
   /// Whether the Enter-key subclass is installed on an EDIT control.
   bool subclassed = false;
   /// Whether the custom GDI paint subclass is installed on a STATIC Label.
