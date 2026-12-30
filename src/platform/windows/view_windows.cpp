@@ -4177,6 +4177,31 @@ void XamlView::ReleaseControlMeasureResources() {}
 void* XamlView::CreateControl(ViewKind, const std::string&) {
   return nullptr;
 }
+bool XamlView::IsMountedForCapture() const {
+  return false;
+}
+ViewCaptureStatus XamlView::ResolveCaptureInfo(const ViewCaptureOptions&,
+                                               bool,
+                                               WinUI3ViewCaptureInfo&,
+                                               std::string& out_error) const {
+  out_error = "WinUI 3 backend is not enabled in this build";
+  return ViewCaptureStatus::Unsupported;
+}
+void XamlView::CaptureDirectSnapshot(
+    const ViewCaptureOptions&,
+    bool,
+    std::shared_ptr<std::atomic<bool>>,
+    std::function<void(std::function<void()>)>,
+    std::function<void(ViewCaptureResult)> finish) {
+  if (finish) {
+    ViewCaptureResult result;
+    result.status = ViewCaptureStatus::Unsupported;
+    result.method = ViewCaptureMethod::DirectSnapshot;
+    result.view_backend = ViewBackend::WinUI3;
+    result.error_message = "WinUI 3 backend is not enabled in this build";
+    finish(std::move(result));
+  }
+}
 XamlView::~XamlView() = default;
 #endif
 

@@ -223,6 +223,19 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NA
   target_link_libraries(view_cursor_test PRIVATE nativeapi)
   add_test(NAME view_cursor_test COMMAND view_cursor_test)
   set_tests_properties(view_cursor_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
+
+  if(APPLE)
+    set_source_files_properties(view_capture_test.cpp PROPERTIES LANGUAGE OBJCXX)
+  endif()
+  add_executable(view_capture_test view_capture_test.cpp)
+  target_link_libraries(view_capture_test PRIVATE nativeapi)
+  if(WIN32 AND NATIVEAPI_ENABLE_WINUI3)
+    target_sources(view_capture_test PRIVATE "../cmake/winui3-example.manifest")
+    target_compile_definitions(view_capture_test PRIVATE NATIVEAPI_TEST_WINUI3)
+    nativeapi_deploy_winui3(view_capture_test)
+  endif()
+  add_test(NAME view_capture_test COMMAND view_capture_test)
+  set_tests_properties(view_capture_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
 endif()
 
 # Plain arithmetic behind the Windows screen coordinates; runs everywhere.

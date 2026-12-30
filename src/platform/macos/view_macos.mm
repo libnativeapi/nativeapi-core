@@ -53,16 +53,76 @@ void ReportFocus(NSTextField* field, bool focused) {
   }
 }
 
+CATransform3D MakeViewLayerTransform(NSView* view,
+                                     double scale_x,
+                                     double scale_y,
+                                     double rotation_degrees) {
+  if (!view || (scale_x == 1.0 && scale_y == 1.0 && rotation_degrees == 0.0)) {
+    return CATransform3DIdentity;
+  }
+  const CGPoint anchor = view.layer ? view.layer.anchorPoint : CGPointZero;
+  const CGFloat cx = view.bounds.size.width * (0.5 - anchor.x);
+  const CGFloat cy = view.bounds.size.height * (0.5 - anchor.y);
+  const CGFloat radians = static_cast<CGFloat>(rotation_degrees * M_PI / 180.0);
+  CATransform3D t = CATransform3DMakeTranslation(cx, cy, 0.0);
+  t = CATransform3DRotate(t, radians, 0.0, 0.0, 1.0);
+  t = CATransform3DScale(t, static_cast<CGFloat>(scale_x),
+                         static_cast<CGFloat>(scale_y), 1.0);
+  t = CATransform3DTranslate(t, -cx, -cy, 0.0);
+  return t;
+}
+
 }  // namespace
 
 @implementation NativeApiContainerView
 
 - (instancetype)initWithFrame:(NSRect)frameRect {
-  if ((self = [super initWithFrame:frameRect])) _hitTestVisible = YES;
+  if ((self = [super initWithFrame:frameRect])) {
+    _hitTestVisible = YES;
+    _transformScaleX = 1.0;
+    _transformScaleY = 1.0;
+    _transformRotationDegrees = 0.0;
+  }
   return self;
 }
 - (BOOL)isFlipped { return YES; }
 - (NSView*)hitTest:(NSPoint)point { return self.hitTestVisible ? [super hitTest:point] : nil; }
+- (void)reapplyNativeTransform {
+  if (self.transformScaleX == 1.0 && self.transformScaleY == 1.0 &&
+      self.transformRotationDegrees == 0.0) {
+    if (self.layer) {
+      self.layer.transform = CATransform3DIdentity;
+    }
+    return;
+  }
+  self.wantsLayer = YES;
+  if (self.layer) {
+    self.layer.transform = MakeViewLayerTransform(
+        self, self.transformScaleX, self.transformScaleY, self.transformRotationDegrees);
+  }
+}
+- (void)viewWillDraw {
+  [super viewWillDraw];
+  // AppKit can reset the transform when committing the first backing layer.
+  if (self.transformScaleX != 1.0 || self.transformScaleY != 1.0 ||
+      self.transformRotationDegrees != 0.0) {
+    [self reapplyNativeTransform];
+  }
+}
+- (void)layout {
+  [super layout];
+  if (self.transformScaleX != 1.0 || self.transformScaleY != 1.0 ||
+      self.transformRotationDegrees != 0.0) {
+    [self reapplyNativeTransform];
+  }
+}
+- (void)viewDidMoveToWindow {
+  [super viewDidMoveToWindow];
+  if (self.transformScaleX != 1.0 || self.transformScaleY != 1.0 ||
+      self.transformRotationDegrees != 0.0) {
+    [self reapplyNativeTransform];
+  }
+}
 - (void)resetCursorRects {
   [super resetCursorRects];
   ApplyNativeCursorRect(self, self.nativeCursor, self.hitTestVisible);
@@ -1328,6 +1388,12 @@ void View::Impl::Platform::ApplyTransform() {
   if (!view) {
     return;
   }
+  if ([view isKindOfClass:[NativeApiContainerView class]]) {
+    NativeApiContainerView* container = (NativeApiContainerView*)view;
+    container.transformScaleX = impl->scale_x;
+    container.transformScaleY = impl->scale_y;
+    container.transformRotationDegrees = impl->rotation_degrees;
+  }
   if (impl->scale_x == 1.0 && impl->scale_y == 1.0 && impl->rotation_degrees == 0.0) {
     if (view.layer) {
       view.layer.transform = CATransform3DIdentity;
@@ -1335,15 +1401,10 @@ void View::Impl::Platform::ApplyTransform() {
     return;
   }
   view.wantsLayer = YES;
-  const CGFloat cx = view.bounds.size.width * 0.5;
-  const CGFloat cy = view.bounds.size.height * 0.5;
-  const CGFloat radians = static_cast<CGFloat>(impl->rotation_degrees * M_PI / 180.0);
-  CATransform3D t = CATransform3DMakeTranslation(cx, cy, 0.0);
-  t = CATransform3DRotate(t, radians, 0.0, 0.0, 1.0);
-  t = CATransform3DScale(t, static_cast<CGFloat>(impl->scale_x),
-                         static_cast<CGFloat>(impl->scale_y), 1.0);
-  t = CATransform3DTranslate(t, -cx, -cy, 0.0);
-  view.layer.transform = t;
+  if (view.layer) {
+    view.layer.transform = MakeViewLayerTransform(
+        view, impl->scale_x, impl->scale_y, impl->rotation_degrees);
+  }
 }
 
 void View::Impl::Platform::ApplyVisualProperties() {
@@ -1588,6 +1649,10 @@ void View::Impl::AddNativeSubview(Impl& child, size_t index) {
     [view addSubview:child_view positioned:NSWindowBelow relativeTo:subviews[1]->pimpl_->platform->view];
   } else {
     [view addSubview:child_view];
+  }
+  // AppKit can replace a view's backing layer on attachment.
+  if (child.scale_x != 1.0 || child.scale_y != 1.0 || child.rotation_degrees != 0.0) {
+    child.platform->ApplyTransform();
   }
   if (child.cursor != ViewCursor::Inherit) {
     InvalidateWindowCursorRects(child_view.window, child_view);
