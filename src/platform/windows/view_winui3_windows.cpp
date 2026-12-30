@@ -14,6 +14,7 @@
 
 #pragma comment(lib, "d3d11.lib")
 
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -46,6 +47,7 @@
 #include <winrt/Windows.UI.Text.h>
 #include <winrt/Windows.UI.h>
 
+#include "../../foundation/dispatcher.h"
 #include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
 #include "../../screen_capture_backend.h"
@@ -780,6 +782,15 @@ struct XamlView::State {
   X::FrameworkElement::Loaded_revoker text_box_loaded;
   X::FrameworkElement::Loaded_revoker password_box_loaded;
 
+  // Independent WinUI 3 frame notification fence state (never driven by Win32 WM_PAINT).
+  uint64_t frame_fence_token = 0;
+  ViewFrameStage frame_fence_requested = ViewFrameStage::None;
+  int frame_window_handler_id = 0;
+  int frame_render_ticks = 0;
+  X::FrameworkElement::Loaded_revoker frame_loaded_revoker;
+  winrt::event_token frame_rendering_token{};
+  std::shared_ptr<std::atomic<bool>> frame_dwm_cancel;
+
   // Composition DropShadow state (no Translation.Z perspective shift).
   bool has_shadow = false;
   Color shadow_color{0, 0, 0, 0};
@@ -1222,6 +1233,9 @@ struct XamlView::State {
   }
 
   void CloseIsland() {
+    if (frame_fence_token != 0 && impl) {
+      impl->AbortNativeFrameFence(ViewFrameNotificationStatus::WindowClosed);
+    }
     bool removed_root = false;
     if (registered_root) {
       registered_root = false;
@@ -2508,6 +2522,7 @@ XamlView::~XamlView() {
   s.has_image_source = false;
   StopListening();
   ObserveResize(false);
+  CancelFrameFence();
   s.CloseIsland();
   Guard("destroying a view", [&] {
     s.text_context_requested.revoke();
@@ -4220,6 +4235,266 @@ void XamlView::ObserveResize(bool observe) {
     dispatcher.UnregisterHandler(s.resize_handler_id);
     s.resize_handler_id = 0;
   }
+}
+
+namespace {
+
+struct WinUI3DwmFlushTask {
+  std::weak_ptr<View> root_view;
+  uint64_t fence_token = 0;
+  D::DispatcherQueue dispatcher{nullptr};
+  std::shared_ptr<std::atomic<bool>> cancelled;
+};
+
+VOID CALLBACK WinUI3DwmFlushCallback(PTP_CALLBACK_INSTANCE, PVOID context) {
+  std::unique_ptr<WinUI3DwmFlushTask> task(static_cast<WinUI3DwmFlushTask*>(context));
+  if (!task || !task->cancelled || task->cancelled->load(std::memory_order_acquire)) {
+    return;
+  }
+  BOOL dwm_enabled = FALSE;
+  const bool presented =
+      SUCCEEDED(DwmIsCompositionEnabled(&dwm_enabled)) && dwm_enabled && SUCCEEDED(DwmFlush());
+  if (task->cancelled->load(std::memory_order_acquire)) {
+    return;
+  }
+  auto weak_root = std::move(task->root_view);
+  const uint64_t token = task->fence_token;
+  auto cancel = std::move(task->cancelled);
+  auto finish = [weak_root, token, cancel, presented]() {
+    if (cancel->load(std::memory_order_acquire)) {
+      return;
+    }
+    if (auto root = weak_root.lock()) {
+      ViewInternal::Of(*root).CompleteNativeFrameFence(
+          token, presented ? ViewFrameStage::Capturable : ViewFrameStage::Painted,
+          presented ? ViewFrameNotificationStatus::Completed
+                    : ViewFrameNotificationStatus::Unavailable);
+    }
+  };
+  bool enqueued = false;
+  if (task->dispatcher) {
+    try {
+      enqueued = task->dispatcher.TryEnqueue(D::DispatcherQueueHandler(finish));
+    } catch (...) {
+      enqueued = false;
+    }
+  }
+  if (!enqueued) {
+    RunOnMainThread(std::move(finish));
+  }
+}
+
+}  // namespace
+
+ViewFrameStage XamlView::GetGuaranteedFrameStage() const {
+  const auto& s = *state_;
+  if (s.window && !s.source) {
+    return ViewFrameStage::None;
+  }
+  BOOL dwm_enabled = FALSE;
+  const bool dwm_ok = SUCCEEDED(DwmIsCompositionEnabled(&dwm_enabled)) && dwm_enabled;
+  return dwm_ok ? ViewFrameStage::Capturable : ViewFrameStage::Painted;
+}
+
+ViewFrameNotificationStatus XamlView::QueryFrameWindowState() const {
+  const auto& s = *state_;
+  if (!s.source || !s.window || !IsWindow(s.window)) {
+    return ViewFrameNotificationStatus::WindowClosed;
+  }
+  if (IsIconic(s.window)) {
+    return ViewFrameNotificationStatus::WindowMinimized;
+  }
+  if (!IsWindowVisible(s.window)) {
+    return ViewFrameNotificationStatus::WindowHidden;
+  }
+  return ViewFrameNotificationStatus::Completed;
+}
+
+void XamlView::CancelFrameFence() {
+  auto& s = *state_;
+  s.frame_fence_token = 0;
+  s.frame_fence_requested = ViewFrameStage::None;
+  s.frame_render_ticks = 0;
+  s.frame_loaded_revoker.revoke();
+  if (s.frame_rendering_token.value != 0) {
+    const auto token = s.frame_rendering_token;
+    s.frame_rendering_token = {};
+    Guard("FrameFence.RevokeRendering", [token] { M::CompositionTarget::Rendering(token); });
+  }
+  if (s.frame_window_handler_id) {
+    WindowMessageDispatcher::GetInstance().UnregisterHandler(s.frame_window_handler_id);
+    s.frame_window_handler_id = 0;
+  }
+  if (s.frame_dwm_cancel) {
+    s.frame_dwm_cancel->store(true, std::memory_order_release);
+    s.frame_dwm_cancel.reset();
+  }
+}
+
+void XamlView::BeginFrameFence(uint64_t fence_token, ViewFrameStage requested_stage) {
+  auto& s = *state_;
+  CancelFrameFence();
+  const ViewFrameNotificationStatus initial = QueryFrameWindowState();
+  if (initial != ViewFrameNotificationStatus::Completed) {
+    s.impl->CompleteNativeFrameFence(fence_token, ViewFrameStage::None, initial);
+    return;
+  }
+
+  auto weak_root = s.impl->owner->weak_from_this();
+  s.frame_fence_token = fence_token;
+  s.frame_fence_requested = requested_stage;
+
+  // Monitor native window visibility/minimize/destroy transitions independently
+  // of XAML rendering so hidden/minimized/closed windows terminate waits immediately.
+  s.frame_window_handler_id = WindowMessageDispatcher::GetInstance().RegisterHandler(
+      s.window, {WM_SHOWWINDOW, WM_SIZE, WM_DESTROY, WM_NCDESTROY},
+      [weak_root](HWND target, UINT msg, WPARAM wp, LPARAM) -> std::optional<LRESULT> {
+        auto root = weak_root.lock();
+        if (!root) {
+          return std::nullopt;
+        }
+        if (msg == WM_SHOWWINDOW && wp == FALSE) {
+          ViewInternal::Of(*root).AbortNativeFrameFence(
+              IsIconic(target) ? ViewFrameNotificationStatus::WindowMinimized
+                               : ViewFrameNotificationStatus::WindowHidden);
+        } else if (msg == WM_SIZE && (wp == SIZE_MINIMIZED || IsIconic(target))) {
+          ViewInternal::Of(*root).AbortNativeFrameFence(
+              ViewFrameNotificationStatus::WindowMinimized);
+        } else if (msg == WM_DESTROY || msg == WM_NCDESTROY) {
+          ViewInternal::Of(*root).AbortNativeFrameFence(
+              ViewFrameNotificationStatus::WindowClosed);
+        }
+        return std::nullopt;
+      });
+
+  auto start_xaml_commit = [weak_root, fence_token, requested_stage]() {
+    auto root = weak_root.lock();
+    if (!root) {
+      return;
+    }
+    auto& root_impl = ViewInternal::Of(*root);
+    if (!root_impl.platform || !root_impl.platform->xaml) {
+      return;
+    }
+    auto& st = *root_impl.platform->xaml->state_;
+    if (st.frame_fence_token != fence_token) {
+      return;
+    }
+    st.frame_loaded_revoker.revoke();
+    const ViewFrameNotificationStatus cur_state = root_impl.platform->xaml->QueryFrameWindowState();
+    if (cur_state != ViewFrameNotificationStatus::Completed) {
+      root_impl.CompleteNativeFrameFence(fence_token, ViewFrameStage::None, cur_state);
+      return;
+    }
+
+    // Step 1: Flush pending WinUI 3 canvases and commit XAML Measure/Arrange.
+#ifndef NATIVEAPI_EXCLUDE_CANVAS_VIEW
+    FlushPendingWinUI3Canvases();
+#endif
+    st.layout_dirty = false;
+    bool layout_ok = false;
+    Guard("FrameFence.UpdateLayout", [&] {
+      if (st.root_grid) {
+        st.root_grid.UpdateLayout();
+        layout_ok = true;
+      }
+    });
+    if (!layout_ok) {
+      root_impl.CompleteNativeFrameFence(fence_token, ViewFrameStage::None,
+                                         ViewFrameNotificationStatus::Unavailable);
+      return;
+    }
+    if (requested_stage == ViewFrameStage::LayoutCommitted) {
+      root_impl.CompleteNativeFrameFence(fence_token, ViewFrameStage::LayoutCommitted,
+                                         ViewFrameNotificationStatus::Completed);
+      return;
+    }
+
+    // Step 2: Wait for two WinUI 3 CompositionTarget::Rendering frames.
+    // Tick 1 executes XAML's render pass for the updated layout and submits it
+    // to Microsoft.UI.Composition; Tick 2 confirms that submission finished.
+    // Classic Win32 WM_PAINT never triggers or advances this WinUI 3 path.
+    st.frame_render_ticks = 0;
+    bool subscribed = false;
+    Guard("FrameFence.SubscribeRendering", [&st, &subscribed, weak_root, fence_token, requested_stage] {
+      st.frame_rendering_token = M::CompositionTarget::Rendering(
+          [weak_root, fence_token, requested_stage](auto&&, auto&&) {
+            auto live_root = weak_root.lock();
+            if (!live_root) {
+              return;
+            }
+            auto& live_impl = ViewInternal::Of(*live_root);
+            if (!live_impl.platform || !live_impl.platform->xaml) {
+              return;
+            }
+            auto& cur = *live_impl.platform->xaml->state_;
+            if (cur.frame_fence_token != fence_token) {
+              return;
+            }
+            if (++cur.frame_render_ticks < 2) {
+              return;
+            }
+            if (cur.frame_rendering_token.value != 0) {
+              const auto tok = cur.frame_rendering_token;
+              cur.frame_rendering_token = {};
+              Guard("FrameFence.UnsubscribeRendering",
+                    [tok] { M::CompositionTarget::Rendering(tok); });
+            }
+            const ViewFrameNotificationStatus win_state =
+                live_impl.platform->xaml->QueryFrameWindowState();
+            if (win_state != ViewFrameNotificationStatus::Completed) {
+              live_impl.CompleteNativeFrameFence(fence_token, ViewFrameStage::None, win_state);
+              return;
+            }
+            if (requested_stage == ViewFrameStage::Painted) {
+              live_impl.CompleteNativeFrameFence(fence_token, ViewFrameStage::Painted,
+                                                 ViewFrameNotificationStatus::Completed);
+              return;
+            }
+
+            // Step 3: Confirm DWM composed the DirectComposition frame off-thread.
+            BOOL dwm_enabled = FALSE;
+            if (FAILED(DwmIsCompositionEnabled(&dwm_enabled)) || !dwm_enabled) {
+              live_impl.CompleteNativeFrameFence(fence_token, ViewFrameStage::Painted,
+                                                 ViewFrameNotificationStatus::Unavailable);
+              return;
+            }
+            auto dispatcher = D::DispatcherQueue::GetForCurrentThread();
+            auto cancel_flag = std::make_shared<std::atomic<bool>>(false);
+            cur.frame_dwm_cancel = cancel_flag;
+            auto* task =
+                new WinUI3DwmFlushTask{weak_root, fence_token, std::move(dispatcher), cancel_flag};
+            if (!TrySubmitThreadpoolCallback(&WinUI3DwmFlushCallback, task, nullptr)) {
+              delete task;
+              live_impl.CompleteNativeFrameFence(fence_token, ViewFrameStage::Painted,
+                                                 ViewFrameNotificationStatus::Unavailable);
+            }
+          });
+      subscribed = (st.frame_rendering_token.value != 0);
+    });
+    if (!subscribed) {
+      root_impl.CompleteNativeFrameFence(fence_token, ViewFrameStage::LayoutCommitted,
+                                         ViewFrameNotificationStatus::Unavailable);
+    }
+  };
+
+  bool is_loaded = false;
+  Guard("FrameFence.CheckLoaded", [&] { is_loaded = s.canvas && s.canvas.IsLoaded(); });
+  if (!is_loaded) {
+    if (!s.canvas) {
+      s.impl->CompleteNativeFrameFence(fence_token, ViewFrameStage::None,
+                                       ViewFrameNotificationStatus::Unavailable);
+      return;
+    }
+    Guard("FrameFence.WaitLoaded", [&] {
+      s.frame_loaded_revoker =
+          s.canvas.Loaded(winrt::auto_revoke, [start_xaml_commit](auto&&, auto&&) {
+            start_xaml_commit();
+          });
+    });
+    return;
+  }
+  start_xaml_commit();
 }
 
 // ---------------------------------------------------------------------------

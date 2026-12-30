@@ -3,6 +3,7 @@
 // clang-format off
 #include <windows.h>
 #include <commctrl.h>
+#include <dwmapi.h>
 #include <dwrite_1.h>
 #include <objidl.h>
 #include <oleacc.h>
@@ -20,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "../../foundation/dispatcher.h"
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
@@ -1173,6 +1175,14 @@ View::Impl::Platform::~Platform() {
     WindowMessageDispatcher::GetInstance().UnregisterHandler(resize_handler_id);
     resize_handler_id = 0;
   }
+  if (frame_window_handler_id) {
+    WindowMessageDispatcher::GetInstance().UnregisterHandler(frame_window_handler_id);
+    frame_window_handler_id = 0;
+  }
+  if (frame_dwm_cancel) {
+    frame_dwm_cancel->store(true, std::memory_order_release);
+    frame_dwm_cancel.reset();
+  }
   DestroyTooltip();
   if (hwnd && IsWindow(hwnd)) {
     RemovePropW(hwnd, kViewImplProperty);
@@ -2066,6 +2076,14 @@ void View::Impl::Platform::ReplaceHwnd(HWND replacement) {
     WindowMessageDispatcher::GetInstance().UnregisterHandler(resize_handler_id);
     resize_handler_id = 0;
   }
+  if (frame_window_handler_id) {
+    WindowMessageDispatcher::GetInstance().UnregisterHandler(frame_window_handler_id);
+    frame_window_handler_id = 0;
+  }
+  if (frame_dwm_cancel) {
+    frame_dwm_cancel->store(true, std::memory_order_release);
+    frame_dwm_cancel.reset();
+  }
   UnhookParent();
   Unsubclass();
   RemoveLabelPaintSubclass();
@@ -2339,6 +2357,154 @@ void View::Impl::BeginNativeUpdates() {
 bool View::Impl::RequestNativeUpdate() {
   return (backend == ViewBackend::Native || is_root) &&
          detail::ScheduleViewUpdate(owner->weak_from_this().lock());
+}
+
+namespace {
+
+struct Win32DwmFlushTask {
+  std::weak_ptr<View> root_view;
+  uint64_t fence_token = 0;
+  std::shared_ptr<std::atomic<bool>> cancelled;
+};
+
+VOID CALLBACK Win32DwmFlushCallback(PTP_CALLBACK_INSTANCE, PVOID context) {
+  std::unique_ptr<Win32DwmFlushTask> task(static_cast<Win32DwmFlushTask*>(context));
+  if (!task || !task->cancelled || task->cancelled->load(std::memory_order_acquire)) {
+    return;
+  }
+  BOOL dwm_enabled = FALSE;
+  const bool presented =
+      SUCCEEDED(DwmIsCompositionEnabled(&dwm_enabled)) && dwm_enabled && SUCCEEDED(DwmFlush());
+  if (task->cancelled->load(std::memory_order_acquire)) {
+    return;
+  }
+  auto weak_root = std::move(task->root_view);
+  const uint64_t token = task->fence_token;
+  auto cancel = std::move(task->cancelled);
+  RunOnMainThread([weak_root, token, cancel, presented]() {
+    if (cancel->load(std::memory_order_acquire)) {
+      return;
+    }
+    if (auto root = weak_root.lock()) {
+      ViewInternal::Of(*root).CompleteNativeFrameFence(
+          token, presented ? ViewFrameStage::Capturable : ViewFrameStage::Painted,
+          presented ? ViewFrameNotificationStatus::Completed
+                    : ViewFrameNotificationStatus::Unavailable);
+    }
+  });
+}
+
+}  // namespace
+
+ViewFrameStage View::Impl::GetGuaranteedNativeFrameStage() const {
+  NATIVEAPI_VIEW_XAML(*this, GetGuaranteedFrameStage())
+  BOOL dwm_enabled = FALSE;
+  const bool dwm_ok = SUCCEEDED(DwmIsCompositionEnabled(&dwm_enabled)) && dwm_enabled;
+  return dwm_ok ? ViewFrameStage::Capturable : ViewFrameStage::Painted;
+}
+
+ViewFrameNotificationStatus View::Impl::QueryNativeFrameWindowState() const {
+  NATIVEAPI_VIEW_XAML(*this, QueryFrameWindowState())
+  HWND hwnd = platform ? platform->hwnd : nullptr;
+  if (!hwnd || !IsWindow(hwnd)) {
+    return ViewFrameNotificationStatus::WindowClosed;
+  }
+  if (IsIconic(hwnd)) {
+    return ViewFrameNotificationStatus::WindowMinimized;
+  }
+  if (!IsWindowVisible(hwnd)) {
+    return ViewFrameNotificationStatus::WindowHidden;
+  }
+  return ViewFrameNotificationStatus::Completed;
+}
+
+void View::Impl::CancelNativeFrameFence() {
+  NATIVEAPI_VIEW_XAML(*this, CancelFrameFence())
+  if (!platform) {
+    return;
+  }
+  if (platform->frame_window_handler_id) {
+    WindowMessageDispatcher::GetInstance().UnregisterHandler(platform->frame_window_handler_id);
+    platform->frame_window_handler_id = 0;
+  }
+  if (platform->frame_dwm_cancel) {
+    platform->frame_dwm_cancel->store(true, std::memory_order_release);
+    platform->frame_dwm_cancel.reset();
+  }
+}
+
+void View::Impl::BeginNativeFrameFence(uint64_t fence_token, ViewFrameStage requested_stage) {
+  NATIVEAPI_VIEW_XAML(*this, BeginFrameFence(fence_token, requested_stage))
+  CancelNativeFrameFence();
+  const ViewFrameNotificationStatus initial = QueryNativeFrameWindowState();
+  if (initial != ViewFrameNotificationStatus::Completed) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::None, initial);
+    return;
+  }
+  if (requested_stage == ViewFrameStage::LayoutCommitted) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::LayoutCommitted,
+                             ViewFrameNotificationStatus::Completed);
+    return;
+  }
+
+  HWND hwnd = platform->hwnd;
+  // Step 1: Synchronously drain pending Win32 WM_PAINT for this window and its
+  // child HWNDs, then flush the GDI command batch into the redirection surface.
+  RedrawWindow(hwnd, nullptr, nullptr, RDW_UPDATENOW | RDW_ALLCHILDREN);
+  GdiFlush();
+
+  const ViewFrameNotificationStatus post_paint = QueryNativeFrameWindowState();
+  if (post_paint != ViewFrameNotificationStatus::Completed) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::None, post_paint);
+    return;
+  }
+  if (requested_stage == ViewFrameStage::Painted) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::Painted,
+                             ViewFrameNotificationStatus::Completed);
+    return;
+  }
+
+  // Step 2: Confirm DWM composition off the UI thread via DwmFlush() so the
+  // UI thread is never blocked while waiting for the next DWM compose frame.
+  BOOL dwm_enabled = FALSE;
+  if (FAILED(DwmIsCompositionEnabled(&dwm_enabled)) || !dwm_enabled) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::Painted,
+                             ViewFrameNotificationStatus::Unavailable);
+    return;
+  }
+
+  auto weak_root = owner->weak_from_this();
+  platform->frame_window_handler_id = WindowMessageDispatcher::GetInstance().RegisterHandler(
+      hwnd, {WM_SHOWWINDOW, WM_SIZE, WM_DESTROY, WM_NCDESTROY},
+      [weak_root](HWND target, UINT msg, WPARAM wp, LPARAM) -> std::optional<LRESULT> {
+        auto root = weak_root.lock();
+        if (!root) {
+          return std::nullopt;
+        }
+        if (msg == WM_SHOWWINDOW && wp == FALSE) {
+          ViewInternal::Of(*root).AbortNativeFrameFence(
+              IsIconic(target) ? ViewFrameNotificationStatus::WindowMinimized
+                               : ViewFrameNotificationStatus::WindowHidden);
+        } else if (msg == WM_SIZE && (wp == SIZE_MINIMIZED || IsIconic(target))) {
+          ViewInternal::Of(*root).AbortNativeFrameFence(
+              ViewFrameNotificationStatus::WindowMinimized);
+        } else if (msg == WM_DESTROY || msg == WM_NCDESTROY) {
+          ViewInternal::Of(*root).AbortNativeFrameFence(
+              ViewFrameNotificationStatus::WindowClosed);
+        }
+        return std::nullopt;
+      });
+
+  auto cancel_flag = std::make_shared<std::atomic<bool>>(false);
+  platform->frame_dwm_cancel = cancel_flag;
+  auto* task = new Win32DwmFlushTask{weak_root, fence_token, cancel_flag};
+  if (!TrySubmitThreadpoolCallback(&Win32DwmFlushCallback, task, nullptr)) {
+    delete task;
+    CancelNativeFrameFence();
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::Painted,
+                             ViewFrameNotificationStatus::Unavailable);
+    return;
+  }
 }
 
 namespace {
