@@ -394,6 +394,154 @@ void ScalePremultipliedBgraAlpha(uint8_t* pixels, size_t pixel_count, double alp
   }
 }
 
+bool DecomposeAffine2D(double a,
+                       double b,
+                       double c,
+                       double d,
+                       double tx,
+                       double ty,
+                       DecomposedAffine2D& out) {
+  out = DecomposedAffine2D{};
+  if (!std::isfinite(a) || !std::isfinite(b) || !std::isfinite(c) || !std::isfinite(d) ||
+      !std::isfinite(tx) || !std::isfinite(ty)) {
+    return false;
+  }
+  const double det = a * d - b * c;
+  if (!std::isfinite(det) || std::abs(det) <= 1e-12) {
+    return false;
+  }
+
+  constexpr double kEps = 1e-6;
+  constexpr double kAngleEpsDeg = 1e-4;
+  constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
+
+  out.tx = tx;
+  out.ty = ty;
+  out.has_translate = (std::abs(tx) > kEps || std::abs(ty) > kEps);
+
+  const double col_dot = a * c + b * d;
+  const double frob_sq = a * a + b * b + c * c + d * d;
+
+  if (std::abs(b) <= kEps && std::abs(c) <= kEps) {
+    // Axis-aligned scale / identity / axis reflection.
+    out.pre_rotate_deg = 0.0;
+    out.scale_x = a;
+    out.scale_y = d;
+    out.post_rotate_deg = 0.0;
+  } else if (std::abs(col_dot) <= kEps * std::max(1.0, frob_sq)) {
+    // Orthogonal columns: pure R(theta) * S(sx, sy) with zero shear.
+    const double sx = std::hypot(a, b);
+    const double sy = (det >= 0.0 ? 1.0 : -1.0) * std::hypot(c, d);
+    if (sx <= kEps || std::abs(sy) <= kEps) {
+      return false;
+    }
+    out.pre_rotate_deg = std::atan2(b, a) * kRadToDeg;
+    out.scale_x = sx;
+    out.scale_y = sy;
+    out.post_rotate_deg = 0.0;
+  } else {
+    // General 2x2 SVD: A = R(theta) * diag(s1, s2) * R(phi).
+    const double e = 0.5 * (a + d);
+    const double f = 0.5 * (a - d);
+    const double g = 0.5 * (b + c);
+    const double h = 0.5 * (b - c);
+    const double q = std::hypot(e, h);
+    const double r = std::hypot(f, g);
+    const double s1 = q + r;
+    const double s2 = q - r;
+    if (std::abs(s1) <= kEps || std::abs(s2) <= kEps) {
+      return false;
+    }
+    if (r <= kEps * std::max(1.0, q)) {
+      out.pre_rotate_deg = std::atan2(h, e) * kRadToDeg;
+      out.scale_x = q;
+      out.scale_y = q;
+      out.post_rotate_deg = 0.0;
+    } else if (q <= kEps * std::max(1.0, r)) {
+      out.pre_rotate_deg = std::atan2(g, f) * kRadToDeg;
+      out.scale_x = r;
+      out.scale_y = -r;
+      out.post_rotate_deg = 0.0;
+    } else {
+      const double a1 = std::atan2(g, f);
+      const double a2 = std::atan2(h, e);
+      out.pre_rotate_deg = 0.5 * (a2 + a1) * kRadToDeg;
+      out.post_rotate_deg = 0.5 * (a2 - a1) * kRadToDeg;
+      out.scale_x = s1;
+      out.scale_y = s2;
+    }
+  }
+
+  if (std::abs(out.pre_rotate_deg) <= kAngleEpsDeg) {
+    out.pre_rotate_deg = 0.0;
+  }
+  if (std::abs(out.post_rotate_deg) <= kAngleEpsDeg) {
+    out.post_rotate_deg = 0.0;
+  }
+  out.has_pre_rotate = std::abs(out.pre_rotate_deg) > kAngleEpsDeg;
+  out.has_post_rotate = std::abs(out.post_rotate_deg) > kAngleEpsDeg;
+  out.has_scale = (std::abs(out.scale_x - 1.0) > kEps || std::abs(out.scale_y - 1.0) > kEps);
+  return true;
+}
+
+bool ValidateSnapshotPixelBuffer(int pixel_width,
+                                 int pixel_height,
+                                 const void* pixel_data,
+                                 size_t byte_length,
+                                 size_t& out_expected_bytes,
+                                 std::string& out_error) {
+  out_expected_bytes = 0;
+  if (pixel_width <= 0 || pixel_height <= 0 || pixel_width > kMaxDimension ||
+      pixel_height > kMaxDimension) {
+    out_error = "RenderTargetBitmap produced invalid pixel dimensions (" +
+                std::to_string(pixel_width) + "x" + std::to_string(pixel_height) + ")";
+    return false;
+  }
+  const uint64_t expected_u64 =
+      static_cast<uint64_t>(pixel_width) * static_cast<uint64_t>(pixel_height) * 4ull;
+  if (expected_u64 > std::numeric_limits<size_t>::max()) {
+    out_error = "RenderTargetBitmap pixel buffer size overflow";
+    return false;
+  }
+  out_expected_bytes = static_cast<size_t>(expected_u64);
+  if (byte_length < out_expected_bytes) {
+    out_error = "RenderTargetBitmap returned truncated pixels (got " +
+                std::to_string(byte_length) + " bytes, expected " +
+                std::to_string(out_expected_bytes) + " for " + std::to_string(pixel_width) +
+                "x" + std::to_string(pixel_height) + ")";
+    return false;
+  }
+  if (!pixel_data) {
+    out_error = "RenderTargetBitmap returned a null pixel buffer";
+    return false;
+  }
+  return true;
+}
+
+double ResolveEffectiveSnapshotScale(int actual_pixel_width,
+                                     int actual_pixel_height,
+                                     double logical_width,
+                                     double logical_height,
+                                     double expected_scale) {
+  if (!std::isfinite(expected_scale) || expected_scale <= 0.0) {
+    if (actual_pixel_width > 0 && std::isfinite(logical_width) && logical_width > 0.0) {
+      return static_cast<double>(actual_pixel_width) / logical_width;
+    }
+    return 1.0;
+  }
+  if (actual_pixel_width <= 0 || actual_pixel_height <= 0 || !std::isfinite(logical_width) ||
+      !std::isfinite(logical_height) || logical_width <= 0.0 || logical_height <= 0.0) {
+    return expected_scale;
+  }
+  const double expected_w = logical_width * expected_scale;
+  const double expected_h = logical_height * expected_scale;
+  if (std::abs(static_cast<double>(actual_pixel_width) - expected_w) <= 1.0 &&
+      std::abs(static_cast<double>(actual_pixel_height) - expected_h) <= 1.0) {
+    return expected_scale;
+  }
+  return static_cast<double>(actual_pixel_width) / logical_width;
+}
+
 CaptureOutputFile::~CaptureOutputFile() { std::string ignored; Discard(ignored); }
 bool CaptureOutputFile::Create(const std::string& destination, std::string& error) {
   if (!temporary_.empty() || !ValidRecordingPath(destination)) {
