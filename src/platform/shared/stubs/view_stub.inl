@@ -22,6 +22,18 @@ FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions&) {
   return FontMetrics{};
 }
 
+uint64_t View::Impl::GetNativeFeatureContextToken(ViewBackend) {
+  return 0;
+}
+
+ViewFeatureSupport View::Impl::QueryNativeBackendFeatureSupport(ViewBackend, ViewFeature) {
+  return ViewFeatureSupport::Unavailable;
+}
+
+ViewFeatureSupport View::Impl::QueryNativeFeatureSupport(ViewFeature) const {
+  return ViewFeatureSupport::Unavailable;
+}
+
 struct View::Impl::Platform {};
 
 View::Impl::Impl(View* owner, void* native, bool owned)

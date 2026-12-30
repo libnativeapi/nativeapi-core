@@ -146,6 +146,7 @@ class View::Impl {
   void* native = nullptr;
   bool owned = false;
   bool is_root = false;
+  bool is_canvas = false;
   /// Set by the platform in the constructor; views of one tree share it.
   ViewBackend backend = ViewBackend::Native;
   ViewId id = IdAllocator::kInvalidId;
@@ -223,6 +224,15 @@ class View::Impl {
   /// Measures formatted UTF-8 text with the platform's native text engine.
   static Size MeasureNativeText(const std::string& text, const TextMeasureOptions& options);
   static FontMetrics MeasureNativeFontMetrics(const FontMetricsOptions& options);
+  /// Returns a token encoding live host/runtime state for backend capability
+  /// queries; a token change automatically invalidates cached entries.
+  static uint64_t GetNativeFeatureContextToken(ViewBackend backend);
+  /// Evaluates backend-level support without mutating global backend state or
+  /// starting WinUI 3 lazily.
+  static ViewFeatureSupport QueryNativeBackendFeatureSupport(ViewBackend backend,
+                                                             ViewFeature feature);
+  /// Evaluates instance-level support on this live view/control.
+  ViewFeatureSupport QueryNativeFeatureSupport(ViewFeature feature) const;
 
   /// Creates the native container for a plain View.
   static void* CreateNativeContainer();

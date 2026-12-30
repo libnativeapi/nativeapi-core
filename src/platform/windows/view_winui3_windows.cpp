@@ -47,6 +47,9 @@
 
 #include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
+#if !defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURER) && !defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURE)
+#include "../../screen_capturer.h"
+#endif
 #include "application_theme_windows.h"
 #include "view_internal_windows.h"
 #include "view_winui3_windows.h"
@@ -59,6 +62,7 @@ namespace nativeapi {
 namespace detail {
 void RefreshWindowFocusPolicy(HWND hwnd);
 void InvalidateViewTextMetricsCache();
+void InvalidateViewFeatureSupportCache();
 }  // namespace detail
 
 namespace {
@@ -1593,12 +1597,93 @@ bool XamlView::IsActive() {
                                  "thread use Win32 controls");
       g_runtime_state = -1;
     }
+    detail::InvalidateViewFeatureSupportCache();
   }
   return g_runtime_state == 1;
 }
 
 bool XamlView::HasStartupFailed() {
   return g_runtime_state < 0;
+}
+
+int XamlView::GetRuntimeState() {
+  return g_runtime_state;
+}
+
+namespace {
+
+ViewFeatureSupport QueryWinUI3PartialCaptureSupport() {
+#if defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURER) || defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURE)
+  return ViewFeatureSupport::Unavailable;
+#else
+  // Backend support is intentionally independent of ScreenCapturer::HasPermission().
+  return ScreenCapturer::IsSupported() ? ViewFeatureSupport::Native
+                                       : ViewFeatureSupport::Unavailable;
+#endif
+}
+
+}  // namespace
+
+ViewFeatureSupport XamlView::QueryBackendFeatureSupport(ViewFeature feature) {
+  if (g_runtime_state == 0) {
+    // WinUI 3 runtime startup has not been attempted on this thread yet;
+    // do not force startup or assume availability.
+    return ViewFeatureSupport::Unknown;
+  }
+  if (g_runtime_state < 0) {
+    // Startup failed on this thread and views fall back to classic Win32.
+    return ViewFeatureSupport::Unavailable;
+  }
+  switch (feature) {
+    case ViewFeature::FixedLineHeight:
+      return ViewFeatureSupport::Approximate;
+    case ViewFeature::TextTruncation:
+      return ViewFeatureSupport::Native;
+    case ViewFeature::FontWeightResolution:
+      return ViewFeatureSupport::Native;
+    case ViewFeature::RoundedCornerClipping:
+      return ViewFeatureSupport::Approximate;
+    case ViewFeature::Antialiasing:
+      return ViewFeatureSupport::Native;
+    case ViewFeature::PartialCapture:
+      return QueryWinUI3PartialCaptureSupport();
+    case ViewFeature::FrameNotification:
+      return ViewFeatureSupport::Approximate;
+  }
+  return ViewFeatureSupport::Unknown;
+}
+
+ViewFeatureSupport XamlView::QueryFeatureSupport(ViewFeature feature) const {
+  if (feature == ViewFeature::PartialCapture) {
+    return QueryWinUI3PartialCaptureSupport();
+  }
+  if (!state_) {
+    return feature == ViewFeature::FrameNotification ? ViewFeatureSupport::Unavailable
+                                                     : ViewFeatureSupport::Unknown;
+  }
+  const auto& s = *state_;
+  if (!s.owned) {
+    if (!s.window || !IsWindow(s.window) || !s.source) {
+      return feature == ViewFeature::FrameNotification ? ViewFeatureSupport::Unavailable
+                                                       : ViewFeatureSupport::Unknown;
+    }
+  } else if (!s.element) {
+    return feature == ViewFeature::FrameNotification ? ViewFeatureSupport::Unavailable
+                                                     : ViewFeatureSupport::Unknown;
+  }
+  if (feature == ViewFeature::FixedLineHeight && s.impl && s.impl->editor != nullptr) {
+    // WinUI 3 TextBox editor stores line_height without applying it to layout.
+    return ViewFeatureSupport::StoredOnly;
+  }
+  if (feature == ViewFeature::FrameNotification) {
+    // RequestNativeUpdate() only schedules root views on WinUI 3 (via HWND).
+    if (!s.window || !IsWindow(s.window) ||
+        GetWindowThreadProcessId(s.window, nullptr) != GetCurrentThreadId()) {
+      return ViewFeatureSupport::Unavailable;
+    }
+    return ViewFeatureSupport::Approximate;
+  }
+  return QueryBackendFeatureSupport(feature);
 }
 
 bool XamlView::MeasureText(const std::string& text,
