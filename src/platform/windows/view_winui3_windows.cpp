@@ -62,6 +62,7 @@
 #include "window_message_dispatcher.h"
 #include "winui3_perf_windows.h"
 #include "winui3_runtime_windows.h"
+#include "winui3_textfield_theme_helper.h"
 
 namespace nativeapi {
 
@@ -294,6 +295,175 @@ M::SolidColorBrush Brush(Color color) {
   M::SolidColorBrush brush(winrt::Windows::UI::Color{color.a, color.r, color.g, color.b});
   cache.entries.emplace(key, brush);
   return brush;
+}
+
+bool IsWinUI3HighContrastActive() {
+  HIGHCONTRASTW hc{};
+  hc.cbSize = sizeof(hc);
+  if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) != FALSE) {
+    return (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+  }
+  return false;
+}
+
+bool ExtractWinUI3ResourceColor(IInspectable const& obj, Color& out_color) {
+  if (!obj) {
+    return false;
+  }
+  if (auto brush = obj.try_as<M::SolidColorBrush>()) {
+    const auto c = brush.Color();
+    const double clamped = (std::clamp)(brush.Opacity(), 0.0, 1.0);
+    const long alpha = std::lround(static_cast<double>(c.A) * clamped);
+    out_color = Color::FromRGBA(
+        c.R, c.G, c.B, static_cast<unsigned char>((std::clamp)(alpha, 0L, 255L)));
+    return true;
+  }
+  if (auto raw = obj.try_as<winrt::Windows::UI::Color>()) {
+    out_color = Color::FromRGBA(raw->R, raw->G, raw->B, raw->A);
+    return true;
+  }
+  return false;
+}
+
+bool LookupWinUI3ThemeResourceColor(X::ResourceDictionary const& dict,
+                                    winrt::hstring const& theme_key,
+                                    winrt::hstring const& resource_key,
+                                    Color& out_color,
+                                    int depth = 0) {
+  if (!dict || depth > 8) {
+    return false;
+  }
+  if (auto themes = dict.ThemeDictionaries()) {
+    if (auto theme_obj = themes.TryLookup(winrt::box_value(theme_key))) {
+      if (auto theme_dict = theme_obj.try_as<X::ResourceDictionary>()) {
+        if (auto found = theme_dict.TryLookup(winrt::box_value(resource_key))) {
+          if (ExtractWinUI3ResourceColor(found, out_color)) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  if (auto merged = dict.MergedDictionaries()) {
+    const uint32_t count = merged.Size();
+    for (uint32_t i = count; i > 0; --i) {
+      if (LookupWinUI3ThemeResourceColor(merged.GetAt(i - 1), theme_key, resource_key, out_color,
+                                         depth + 1)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+std::optional<Color> LookupAppPlaceholderColor(X::ResourceDictionary const& app_resources,
+                                               bool is_dark,
+                                               const wchar_t* const* keys,
+                                               size_t key_count) {
+  if (!app_resources) {
+    return std::nullopt;
+  }
+  const winrt::hstring primary_theme(is_dark ? L"Dark" : L"Light");
+  const winrt::hstring secondary_theme(is_dark ? L"Default" : L"");
+  for (size_t i = 0; i < key_count; ++i) {
+    const winrt::hstring key(keys[i]);
+    Color resolved{};
+    if (LookupWinUI3ThemeResourceColor(app_resources, primary_theme, key, resolved)) {
+      return resolved;
+    }
+    if (!secondary_theme.empty() &&
+        LookupWinUI3ThemeResourceColor(app_resources, secondary_theme, key, resolved)) {
+      return resolved;
+    }
+  }
+  return std::nullopt;
+}
+
+winui3_textfield_theme::PlaceholderPalette ResolveWinUI3PlaceholderPalette(bool is_dark) {
+  X::ResourceDictionary app_resources{nullptr};
+  if (auto app = X::Application::Current()) {
+    app_resources = app.Resources();
+  }
+  static const wchar_t* const kNormalKeys[] = {
+      L"TextControlPlaceholderForeground",
+      L"TextFillColorSecondaryBrush",
+      L"TextFillColorSecondary",
+  };
+  static const wchar_t* const kPointerOverKeys[] = {
+      L"TextControlPlaceholderForegroundPointerOver",
+      L"TextControlPlaceholderForeground",
+      L"TextFillColorSecondaryBrush",
+      L"TextFillColorSecondary",
+  };
+  static const wchar_t* const kFocusedKeys[] = {
+      L"TextControlPlaceholderForegroundFocused",
+      L"TextFillColorTertiaryBrush",
+      L"TextFillColorTertiary",
+  };
+  static const wchar_t* const kDisabledKeys[] = {
+      L"TextControlPlaceholderForegroundDisabled",
+      L"TextFillColorDisabledBrush",
+      L"TextFillColorDisabled",
+  };
+  return winui3_textfield_theme::ResolvePlaceholderPalette(
+      is_dark,
+      LookupAppPlaceholderColor(app_resources, is_dark, kNormalKeys, std::size(kNormalKeys)),
+      LookupAppPlaceholderColor(app_resources, is_dark, kPointerOverKeys,
+                                std::size(kPointerOverKeys)),
+      LookupAppPlaceholderColor(app_resources, is_dark, kFocusedKeys, std::size(kFocusedKeys)),
+      LookupAppPlaceholderColor(app_resources, is_dark, kDisabledKeys, std::size(kDisabledKeys)));
+}
+
+void InstallControlPlaceholderThemeDictionaries(C::Control const& control) {
+  if (!control) {
+    return;
+  }
+  auto res = control.Resources();
+  if (!res) {
+    return;
+  }
+  auto themes = res.ThemeDictionaries();
+  if (!themes) {
+    return;
+  }
+  const auto dark_palette = ResolveWinUI3PlaceholderPalette(/*is_dark=*/true);
+  const auto light_palette = ResolveWinUI3PlaceholderPalette(/*is_dark=*/false);
+  auto make_dict = [](const winui3_textfield_theme::PlaceholderPalette& p) {
+    X::ResourceDictionary dict;
+    dict.Insert(winrt::box_value(winrt::hstring(L"TextControlPlaceholderForeground")),
+                Brush(p.normal));
+    dict.Insert(winrt::box_value(winrt::hstring(L"TextControlPlaceholderForegroundPointerOver")),
+                Brush(p.pointer_over));
+    dict.Insert(winrt::box_value(winrt::hstring(L"TextControlPlaceholderForegroundFocused")),
+                Brush(p.focused));
+    dict.Insert(winrt::box_value(winrt::hstring(L"TextControlPlaceholderForegroundDisabled")),
+                Brush(p.disabled));
+    return dict;
+  };
+  // Populate only "Dark" and "Light" (never "Default") so Windows High Contrast
+  // mode continues to fall through cleanly to Application.Resources "HighContrast".
+  themes.Insert(winrt::box_value(winrt::hstring(L"Dark")), make_dict(dark_palette));
+  themes.Insert(winrt::box_value(winrt::hstring(L"Light")), make_dict(light_palette));
+}
+
+void RemoveControlPlaceholderThemeDictionaries(C::Control const& control) {
+  if (!control) {
+    return;
+  }
+  auto res = control.Resources();
+  if (!res) {
+    return;
+  }
+  auto themes = res.ThemeDictionaries();
+  if (!themes) {
+    return;
+  }
+  for (const wchar_t* key : {L"Dark", L"Light"}) {
+    auto boxed = winrt::box_value(winrt::hstring(key));
+    if (themes.HasKey(boxed)) {
+      themes.Remove(boxed);
+    }
+  }
 }
 
 struct CachedImageBitmap {
@@ -944,6 +1114,9 @@ struct XamlView::State {
   X::FrameworkElement::Loaded_revoker shadow_when_loaded;
   X::FrameworkElement::Loaded_revoker text_box_loaded;
   X::FrameworkElement::Loaded_revoker password_box_loaded;
+  X::FrameworkElement::ActualThemeChanged_revoker text_box_theme_changed;
+  X::FrameworkElement::ActualThemeChanged_revoker password_box_theme_changed;
+  bool placeholder_theme_dicts_installed = false;
 
   // Independent WinUI 3 frame notification fence state (never driven by Win32 WM_PAINT).
   uint64_t frame_fence_token = 0;
@@ -1244,6 +1417,7 @@ struct XamlView::State {
     }
     if (root_grid) root_grid.RequestedTheme(theme);
     if (canvas) canvas.RequestedTheme(theme);
+    SyncTextFieldPlaceholdersInSubtree();
   }
 
   void ApplyRootTransparency(bool transparent) {
@@ -1359,10 +1533,187 @@ struct XamlView::State {
     }
   }
 
+  bool ResolveTextFieldIsDark(C::Control const& control) const {
+    using winui3_textfield_theme::ThemeHint;
+    auto to_hint = [](X::ElementTheme t) {
+      if (t == X::ElementTheme::Dark) return ThemeHint::Dark;
+      if (t == X::ElementTheme::Light) return ThemeHint::Light;
+      return ThemeHint::Default;
+    };
+    ThemeHint root_hint = ThemeHint::Default;
+    HWND ref_hwnd = nullptr;
+    // During construction the logical View is not attached to its Impl yet.
+    // Match only mounted XAML roots, never walk a partially constructed View.
+    State* root = nullptr;
+    if (auto xr = control.XamlRoot()) {
+      for (auto* candidate : g_root_views) {
+        if (candidate && candidate->root_grid && candidate->root_grid.XamlRoot() == xr) {
+          root = candidate;
+          break;
+        }
+      }
+    }
+    if (root) {
+      ref_hwnd = root->window;
+      if (root->root_grid) {
+        root_hint = to_hint(root->root_grid.RequestedTheme());
+      } else if (root->canvas) {
+        root_hint = to_hint(root->canvas.RequestedTheme());
+      }
+    }
+    std::optional<ThemeHint> actual_hint;
+    if (control && control.IsLoaded()) {
+      actual_hint = to_hint(control.ActualTheme());
+    }
+    Brightness eff = ref_hwnd ? GetWindowBrightnessOverride(ref_hwnd) : Brightness::System;
+    if (eff == Brightness::System) {
+      eff = application_brightness.load();
+    }
+    const bool fallback_dark =
+        (eff == Brightness::Dark) ||
+        (eff == Brightness::System && SystemPrefersDarkWindows());
+    return winui3_textfield_theme::ResolveTextFieldIsDark(root_hint, actual_hint, fallback_dark);
+  }
+
+  void EnsureTextFieldPlaceholderThemeDictionaries() {
+    if (kind != ViewKind::TextField) {
+      return;
+    }
+    if (IsWinUI3HighContrastActive()) {
+      if (placeholder_theme_dicts_installed) {
+        RemoveControlPlaceholderThemeDictionaries(text_box);
+        RemoveControlPlaceholderThemeDictionaries(password_box);
+        placeholder_theme_dicts_installed = false;
+      }
+      return;
+    }
+    if (placeholder_theme_dicts_installed) {
+      return;
+    }
+    InstallControlPlaceholderThemeDictionaries(text_box);
+    InstallControlPlaceholderThemeDictionaries(password_box);
+    placeholder_theme_dicts_installed = true;
+  }
+
+  void ApplyControlPlaceholderAppearance(C::Control const& control, bool is_text_box) {
+    if (!control) {
+      return;
+    }
+    // TextView (InstallEditor) manages its own explicit placeholder_color.
+    if (is_text_box && impl && impl->editor) {
+      return;
+    }
+    EnsureTextFieldPlaceholderThemeDictionaries();
+    if (IsWinUI3HighContrastActive()) {
+      if (is_text_box) {
+        if (auto tb = control.try_as<C::TextBox>()) {
+          tb.ClearValue(C::TextBox::PlaceholderForegroundProperty());
+        }
+      } else if (auto placeholder =
+                     FindDescendantByName(control, L"PlaceholderTextContentPresenter")) {
+        if (auto ptb = placeholder.try_as<C::TextBlock>()) {
+          ptb.ClearValue(C::TextBlock::ForegroundProperty());
+        } else if (auto pcp = placeholder.try_as<C::ContentPresenter>()) {
+          pcp.ClearValue(C::ContentPresenter::ForegroundProperty());
+        }
+      }
+      return;
+    }
+
+    const bool is_dark = ResolveTextFieldIsDark(control);
+    const auto palette = ResolveWinUI3PlaceholderPalette(is_dark);
+    const bool ctrl_enabled = control.IsEnabled();
+    const auto active_brush = Brush(ctrl_enabled ? palette.normal : palette.disabled);
+
+    if (is_text_box) {
+      // WinUI 3's default TextBox template binds PlaceholderTextContentPresenter
+      // to PlaceholderForeground with TargetNullValue={ThemeResource
+      // TextControlPlaceholderForeground}, which does not re-evaluate on
+      // RequestedTheme changes (keeping Light #9E000000 over Dark surfaces).
+      // Setting PlaceholderForeground explicitly bypasses TargetNullValue while
+      // leaving TextControlForeground (non-empty text) untouched.
+      if (auto tb = control.try_as<C::TextBox>()) {
+        tb.PlaceholderForeground(active_brush);
+      }
+    } else {
+      // PasswordBox has no PlaceholderForeground property; update its template
+      // PlaceholderTextContentPresenter directly alongside ThemeDictionaries.
+      if (auto placeholder = FindDescendantByName(control, L"PlaceholderTextContentPresenter")) {
+        if (auto ptb = placeholder.try_as<C::TextBlock>()) {
+          ptb.Foreground(active_brush);
+        } else if (auto pcp = placeholder.try_as<C::ContentPresenter>()) {
+          pcp.Foreground(active_brush);
+        }
+      }
+    }
+
+    // Re-trigger Disabled VisualState when already disabled (e.g., disabled while
+    // detached before entering a Dark root, or after a live Light <-> Dark switch)
+    // so its Storyboard resolves TextControlPlaceholderForegroundDisabled against
+    // the active ThemeDictionary.
+    if (!ctrl_enabled && control.IsLoaded()) {
+      X::VisualStateManager::GoToState(control, L"Normal", false);
+      X::VisualStateManager::GoToState(control, L"Disabled", false);
+    }
+  }
+
+  void SyncTextFieldPlaceholderAppearance() {
+    if (kind != ViewKind::TextField) {
+      return;
+    }
+    ApplyControlPlaceholderAppearance(text_box, /*is_text_box=*/true);
+    ApplyControlPlaceholderAppearance(password_box, /*is_text_box=*/false);
+  }
+
+  void SyncTextFieldPlaceholdersInSubtree() {
+    if (kind == ViewKind::TextField) {
+      SyncTextFieldPlaceholderAppearance();
+      MarkVisualDirty();
+    }
+    if (!impl) {
+      return;
+    }
+    for (const auto& sub : impl->subviews) {
+      if (!sub) continue;
+      auto& sub_impl = ViewInternal::Of(*sub);
+      if (sub_impl.platform && sub_impl.platform->xaml) {
+        sub_impl.platform->xaml->state_->SyncTextFieldPlaceholdersInSubtree();
+      }
+    }
+  }
+
+  void HookTextFieldThemeChanged() {
+    text_box_theme_changed.revoke();
+    password_box_theme_changed.revoke();
+    State* state = this;
+    if (text_box) {
+      text_box_theme_changed = text_box.ActualThemeChanged(
+          winrt::auto_revoke, [state](auto&&, auto&&) {
+            if (!state || !state->impl || state->impl->destroying) return;
+            Guard("TextBox.ActualThemeChanged", [state] {
+              state->ApplyControlPlaceholderAppearance(state->text_box, /*is_text_box=*/true);
+              state->MarkVisualDirty();
+            });
+          });
+    }
+    if (password_box) {
+      password_box_theme_changed = password_box.ActualThemeChanged(
+          winrt::auto_revoke, [state](auto&&, auto&&) {
+            if (!state || !state->impl || state->impl->destroying) return;
+            Guard("PasswordBox.ActualThemeChanged", [state] {
+              state->ApplyControlPlaceholderAppearance(state->password_box, /*is_text_box=*/false);
+              state->MarkVisualDirty();
+            });
+          });
+    }
+  }
+
   void ApplyControlTemplateParts(C::Control const& control,
                                  const wchar_t* action_button_name,
-                                 bool is_single_line) {
+                                 bool is_single_line,
+                                 bool is_text_box) {
     if (!control) return;
+    EnsureTextFieldPlaceholderThemeDictionaries();
     control.ApplyTemplate();
     if (action_button_name) {
       if (auto action = FindDescendantByName(control, action_button_name)) {
@@ -1415,11 +1766,13 @@ struct XamlView::State {
       placeholder.VerticalAlignment(is_single_line ? X::VerticalAlignment::Center
                                                    : X::VerticalAlignment::Top);
     }
+    ApplyControlPlaceholderAppearance(control, is_text_box);
   }
 
   void ApplyTextFieldTemplateParts() {
-    ApplyControlTemplateParts(text_box, L"DeleteButton", !multiline);
-    ApplyControlTemplateParts(password_box, L"RevealButton", /*is_single_line=*/true);
+    ApplyControlTemplateParts(text_box, L"DeleteButton", !multiline, /*is_text_box=*/true);
+    ApplyControlTemplateParts(password_box, L"RevealButton", /*is_single_line=*/true,
+                              /*is_text_box=*/false);
   }
 
   void EnsureTextFieldTemplatePartsOnLoad() {
@@ -3611,6 +3964,8 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
         s.text_box.VerticalContentAlignment(X::VerticalAlignment::Center);
         s.password_box.VerticalContentAlignment(X::VerticalAlignment::Center);
         s.InstallTextFieldContextMenus();
+        s.EnsureTextFieldPlaceholderThemeDictionaries();
+        s.HookTextFieldThemeChanged();
         s.EnsureTextFieldTemplatePartsOnLoad();
         break;
       case ViewKind::ImageView:
@@ -3661,6 +4016,8 @@ XamlView::~XamlView() {
     s.text_context_requested.revoke();
     s.password_context_requested.revoke();
     s.focus_when_loaded.revoke();
+    s.text_box_theme_changed.revoke();
+    s.password_box_theme_changed.revoke();
     s.shadow_when_loaded.revoke();
     s.text_box_loaded.revoke();
     s.password_box_loaded.revoke();
@@ -4685,6 +5042,7 @@ void XamlView::AddSubview(XamlView* child, size_t index) {
     const auto count = children.Size();
     children.InsertAt(static_cast<uint32_t>((std::min)(index, static_cast<size_t>(count))),
                       child->state_->element);
+    child->state_->SyncTextFieldPlaceholdersInSubtree();
     const bool loaded = s.canvas.IsLoaded();
     if (loaded && child->state_->element) {
       child->state_->element.InvalidateMeasure();
@@ -4738,6 +5096,7 @@ void XamlView::SetEnabled(bool is_enabled) {
   }
   Guard("SetEnabled", [&] {
     for (auto& control : s.Controls()) control.IsEnabled(is_enabled);
+    if (s.kind == ViewKind::TextField) s.SyncTextFieldPlaceholderAppearance();
     if (s.container_host) s.SyncContainerAccessibility(s.impl->accessibility_label);
     if (s.label_text) s.label_text.Opacity(is_enabled ? 1.0 : 0.5);
     s.MarkVisualDirty();
@@ -4771,6 +5130,7 @@ void XamlView::SetBackgroundColor(Color color) {
         const auto theme = is_dark ? X::ElementTheme::Dark : X::ElementTheme::Light;
         if (s.root_grid) s.root_grid.RequestedTheme(theme);
         s.canvas.RequestedTheme(theme);
+        s.SyncTextFieldPlaceholdersInSubtree();
         const BOOL dark_mode = is_dark ? TRUE : FALSE;
         constexpr DWORD kDwmUseImmersiveDarkMode = 20;
         constexpr DWORD kDwmUseImmersiveDarkModeLegacy = 19;
@@ -6338,6 +6698,8 @@ void XamlView::SetPlaceholder(const std::optional<std::string>& placeholder) {
     const auto value = placeholder ? ToHString(*placeholder) : winrt::hstring();
     s.text_box.PlaceholderText(value);
     s.password_box.PlaceholderText(value);
+    s.SyncTextFieldPlaceholderAppearance();
+    s.MarkVisualDirty();
   });
 }
 
@@ -6349,6 +6711,8 @@ void XamlView::SetEditable(bool is_editable) {
     // PasswordBox has no read-only mode: a read-only secure field refuses input
     // by being disabled.
     s.password_box.IsEnabled(is_editable && s.enabled);
+    s.SyncTextFieldPlaceholderAppearance();
+    s.MarkVisualDirty();
   });
 }
 

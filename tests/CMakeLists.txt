@@ -411,6 +411,10 @@ add_executable(screen_layout_test screen_layout_test.cpp)
 target_link_libraries(screen_layout_test PRIVATE nativeapi)
 add_test(NAME screen_layout_test COMMAND screen_layout_test)
 
+add_executable(winui3_textfield_theme_helper_test winui3_textfield_theme_helper_test.cpp)
+target_link_libraries(winui3_textfield_theme_helper_test PRIVATE nativeapi)
+add_test(NAME winui3_textfield_theme_helper_test COMMAND winui3_textfield_theme_helper_test)
+
 # window_manager#412 / #572 (#75): Maximize() before the first show.
 if(WIN32)
   add_executable(window_cross_thread_dialog_windows_test window_cross_thread_dialog_windows_test.cpp)
@@ -816,6 +820,19 @@ if(WIN32 AND NATIVEAPI_ENABLE_WINUI3)
   add_test(NAME view_clipping_bounds_winui3_windows_test
            COMMAND view_clipping_bounds_winui3_windows_test)
   set_tests_properties(view_clipping_bounds_winui3_windows_test
+                       PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+  add_executable(winui3_textfield_placeholder_windows_test
+                 winui3_textfield_placeholder_windows_test.cpp ../cmake/winui3-example.manifest)
+  add_dependencies(winui3_textfield_placeholder_windows_test nativeapi_winui3_projection)
+  target_include_directories(winui3_textfield_placeholder_windows_test PRIVATE
+                             "${CMAKE_BINARY_DIR}/src/winui3-projection"
+                             "${NATIVEAPI_WINAPPSDK_DIR}/include")
+  target_compile_definitions(winui3_textfield_placeholder_windows_test PRIVATE NOMINMAX)
+  target_link_libraries(winui3_textfield_placeholder_windows_test PRIVATE nativeapi windowsapp)
+  nativeapi_deploy_winui3(winui3_textfield_placeholder_windows_test)
+  add_test(NAME winui3_textfield_placeholder_windows_test
+           COMMAND winui3_textfield_placeholder_windows_test)
+  set_tests_properties(winui3_textfield_placeholder_windows_test
                        PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
 endif()
 
