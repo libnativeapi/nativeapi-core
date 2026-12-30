@@ -64,6 +64,17 @@ class XamlView {
                           const TextMeasureOptions& options,
                           Size* out_size);
 
+  /// Measures plain text layout metrics using WinUI 3 TextBlock and DirectWrite.
+  static bool MeasureTextLayout(const std::string& text,
+                                const TextLayoutOptions& options,
+                                TextLayoutMetrics* out_metrics);
+
+  /// Measures rich TextRun layout metrics using WinUI 3 TextBlock.Inlines() and
+  /// DirectWrite per-run layout.
+  static bool MeasureTextRunsLayout(const std::vector<TextRun>& runs,
+                                    const TextLayoutOptions& options,
+                                    TextLayoutMetrics* out_metrics);
+
   /// A new XAML control of `kind` showing `text` (ignored for ImageView), as an
   /// IInspectable* carrying one reference for View(NativeControl) to take over.
   /// nullptr if it could not be created.
@@ -115,6 +126,8 @@ class XamlView {
   void SetFontFamily(const std::optional<std::string>& family);
   void SetFontWeight(int weight);
   void SetTextAlignment(TextAlignment alignment);
+  void SetTextVerticalAlignment(TextVerticalAlignment alignment);
+  TextLayoutMetrics GetLabelTextLayoutMetrics() const;
   void SetLineLimit(int limit);
   void SetLineHeight(double height);
   void SetLineSpacing(double spacing);

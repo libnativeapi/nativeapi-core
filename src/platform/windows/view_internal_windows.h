@@ -228,4 +228,20 @@ void SetWindowTextUtf8(HWND hwnd, const std::string& text);
 /// Ensures comctl32 has registered the classes the views use.
 void EnsureCommonControls();
 
+/// Measures multi-run text layout using DirectWrite (per-run font family,
+/// size, weight, italic, tracking, line metrics, and overhang ink bounds).
+TextLayoutMetrics MeasureWindowsDirectWriteTextRunsLayout(
+    const std::vector<TextRun>& runs,
+    const TextLayoutOptions& options,
+    ViewBackend report_backend,
+    bool preserve_horizontal_origin);
+
+/// Measures multi-run text layout using classic Win32 GDI (HFONT, TEXTMETRICW,
+/// GetTextExtentPoint32W, GetGlyphOutlineW / GetCharABCWidthsW), matching
+/// LabelPaintSubclassProc pixel-for-pixel at the target scale factor.
+TextLayoutMetrics MeasureWin32GdiTextRunsLayout(HDC hdc_opt,
+                                                const std::vector<TextRun>& runs,
+                                                const TextLayoutOptions& options,
+                                                bool preserve_horizontal_origin);
+
 }  // namespace nativeapi

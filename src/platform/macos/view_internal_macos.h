@@ -34,6 +34,21 @@ class View;
 @property(nonatomic, strong) NSCursor* nativeCursor;
 @end
 
+/// Label cell supporting Top / Center / Bottom vertical alignment inside the
+/// label's content box with zero horizontal fragment padding so layout matches
+/// TextKit measurement exactly.
+@interface NativeApiLabelCell : NSTextFieldCell
+@property(nonatomic, assign) nativeapi::TextVerticalAlignment verticalAlignment;
+@property(nonatomic, assign) CGFloat contentBorderInset;
+@property(nonatomic, assign) NSInteger labelMaxLines;
+@end
+
+/// Non-editable label field backed by NativeApiLabelCell.
+@interface NativeApiLabelField : NSTextField
+@property(nonatomic, assign) BOOL hitTestVisible;
+@property(nonatomic, strong) NSCursor* nativeCursor;
+@end
+
 /// Text fields that report focus themselves. The delegate's begin / end editing
 /// callbacks only come once the user types; focus arrives earlier, when the
 /// field becomes first responder, and leaves when its field editor ends.
@@ -120,5 +135,27 @@ inline TextAlignment FromNSTextAlignment(NSTextAlignment alignment) {
       return TextAlignment::Start;
   }
 }
+
+/// Resolves an AppKit NSFont consistently across Label rendering and
+/// View::MeasureText / MeasureTextLayout / MeasureTextRunsLayout.
+NSFont* ResolveMacFont(const std::string& family,
+                       double font_size,
+                       int font_weight,
+                       bool italic);
+
+/// Builds an autoreleased NSAttributedString for rich runs with inherited base
+/// options, matching Label::SetTextRuns().
+NSAttributedString* BuildMacRunsAttributedString(const std::vector<TextRun>& runs,
+                                                 const TextLayoutOptions& options,
+                                                 NSColor* default_color,
+                                                 bool allow_alignment);
+
+/// Measures baselines, line count, logical bounds, tight CoreText glyph ink
+/// bounds, and clipping margins for @p attr_str.
+TextLayoutMetrics MeasureMacAttributedStringLayout(NSAttributedString* attr_str,
+                                                   double max_width,
+                                                   int line_limit,
+                                                   double scale_factor,
+                                                   bool preserve_horizontal_origin);
 
 }  // namespace nativeapi

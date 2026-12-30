@@ -70,6 +70,129 @@ void ReportFocus(NSTextField* field, bool focused) {
 
 @end
 
+@implementation NativeApiLabelCell
+
+- (instancetype)initTextCell:(NSString*)string {
+  if ((self = [super initTextCell:string])) {
+    _verticalAlignment = nativeapi::TextVerticalAlignment::Top;
+    _contentBorderInset = 0.0;
+    _labelMaxLines = 0;
+  }
+  return self;
+}
+
+- (void)drawInteriorWithFrame:(NSRect)cellFrame inView:(NSView*)controlView {
+  const CGFloat inset = MAX(0.0, self.contentBorderInset);
+  const NSRect contentRect = NSInsetRect(cellFrame, inset, inset);
+  if (contentRect.size.width <= 0.0 || contentRect.size.height <= 0.0) {
+    return;
+  }
+  NSAttributedString* attrStr = self.attributedStringValue;
+  if (!attrStr || attrStr.length == 0) {
+    return;
+  }
+  NSInteger maxLines = self.labelMaxLines;
+  if ([controlView isKindOfClass:[NSTextField class]]) {
+    maxLines = ((NSTextField*)controlView).maximumNumberOfLines;
+  }
+  NSTextStorage* storage = [[NSTextStorage alloc] initWithAttributedString:attrStr];
+  NSLayoutManager* lm = [[NSLayoutManager alloc] init];
+  NSTextContainer* tc = [[NSTextContainer alloc]
+      initWithContainerSize:NSMakeSize(contentRect.size.width, CGFLOAT_MAX)];
+  tc.lineFragmentPadding = 0.0;
+  tc.maximumNumberOfLines = maxLines > 0 ? static_cast<NSUInteger>(maxLines) : 0;
+  tc.lineBreakMode = self.lineBreakMode;
+  [lm addTextContainer:tc];
+  [storage addLayoutManager:lm];
+  [lm ensureLayoutForTextContainer:tc];
+
+  const NSRange glyphRange = [lm glyphRangeForTextContainer:tc];
+  if (glyphRange.length > 0) {
+    const NSRect used = [lm usedRectForTextContainer:tc];
+    CGFloat dy = 0.0;
+    switch (self.verticalAlignment) {
+      case nativeapi::TextVerticalAlignment::Center:
+        dy = (contentRect.size.height - used.size.height) * 0.5;
+        break;
+      case nativeapi::TextVerticalAlignment::Bottom:
+        dy = contentRect.size.height - used.size.height;
+        break;
+      case nativeapi::TextVerticalAlignment::Top:
+      default:
+        dy = 0.0;
+        break;
+    }
+    const NSPoint drawOrigin = NSMakePoint(contentRect.origin.x, contentRect.origin.y + dy);
+    [lm drawBackgroundForGlyphRange:glyphRange atPoint:drawOrigin];
+    [lm drawGlyphsForGlyphRange:glyphRange atPoint:drawOrigin];
+  }
+#if !__has_feature(objc_arc)
+  [tc release];
+  [lm release];
+  [storage release];
+#endif
+}
+
+- (NSSize)cellSizeForBounds:(NSRect)rect {
+  const CGFloat inset = MAX(0.0, self.contentBorderInset);
+  NSAttributedString* attrStr = self.attributedStringValue;
+  if (!attrStr || attrStr.length == 0) {
+    return NSMakeSize(inset * 2.0, inset * 2.0);
+  }
+  const CGFloat availW = (rect.size.width > 0.0 && rect.size.width < 1e6)
+                             ? MAX(0.0, rect.size.width - inset * 2.0)
+                             : CGFLOAT_MAX;
+  NSTextStorage* storage = [[NSTextStorage alloc] initWithAttributedString:attrStr];
+  NSLayoutManager* lm = [[NSLayoutManager alloc] init];
+  NSTextContainer* tc =
+      [[NSTextContainer alloc] initWithContainerSize:NSMakeSize(availW, CGFLOAT_MAX)];
+  tc.lineFragmentPadding = 0.0;
+  tc.maximumNumberOfLines =
+      self.labelMaxLines > 0 ? static_cast<NSUInteger>(self.labelMaxLines) : 0;
+  tc.lineBreakMode = self.lineBreakMode;
+  [lm addTextContainer:tc];
+  [storage addLayoutManager:lm];
+  [lm ensureLayoutForTextContainer:tc];
+  const NSRect used = [lm usedRectForTextContainer:tc];
+#if !__has_feature(objc_arc)
+  [tc release];
+  [lm release];
+  [storage release];
+#endif
+  return NSMakeSize(ceil(MAX(0.0, used.size.width)) + inset * 2.0,
+                    ceil(MAX(0.0, used.size.height)) + inset * 2.0);
+}
+
+@end
+
+@implementation NativeApiLabelField
+
++ (Class)cellClass {
+  return [NativeApiLabelCell class];
+}
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  if ((self = [super initWithFrame:frameRect])) {
+    _hitTestVisible = YES;
+  }
+  return self;
+}
+
+- (NSEdgeInsets)alignmentRectInsets {
+  return NSEdgeInsetsZero;
+}
+
+- (NSView*)hitTest:(NSPoint)point {
+  return self.hitTestVisible ? [super hitTest:point] : nil;
+}
+
+- (void)resetCursorRects {
+  [super resetCursorRects];
+  ApplyNativeCursorRect(self, self.nativeCursor, self.hitTestVisible);
+}
+
+@end
+
 @implementation NativeApiTextField
 
 - (instancetype)initWithFrame:(NSRect)frameRect {
@@ -411,24 +534,34 @@ NSFontWeight MeasureNSFontWeight(int weight) {
 }
 
 NSFont* ResolveMeasureFont(const TextMeasureOptions& options) {
-  const CGFloat size = options.font_size > 0.0 ? static_cast<CGFloat>(options.font_size)
-                                               : [NSFont systemFontSize];
+  return ResolveMacFont(options.font_family, options.font_size, options.font_weight,
+                        options.italic);
+}
+
+}  // namespace
+
+NSFont* ResolveMacFont(const std::string& family,
+                       double font_size,
+                       int font_weight,
+                       bool italic) {
+  const CGFloat size =
+      font_size > 0.0 ? static_cast<CGFloat>(font_size) : [NSFont systemFontSize];
+  const int norm_weight = font_weight > 0 ? std::clamp(font_weight, 100, 900) : 400;
   auto& cache = ThreadMacTextKitCache();
-  MacFontKey key{options.font_family, static_cast<int64_t>(std::llround(size * 1000.0)),
-                 options.font_weight, options.italic};
+  MacFontKey key{family, static_cast<int64_t>(std::llround(size * 1000.0)), norm_weight, italic};
   if (auto it = cache.fonts.find(key); it != cache.fonts.end()) {
     return (__bridge NSFont*)it->second;
   }
 
-  const NSFontWeight ns_weight = MeasureNSFontWeight(options.font_weight);
+  const NSFontWeight ns_weight = MeasureNSFontWeight(norm_weight);
   NSFont* font = nil;
 
-  if (options.font_family.empty() || options.font_family == "system-ui" ||
-      options.font_family == "sans-serif") {
+  if (family.empty() || family == "system-ui" || family == "sans-serif" ||
+      family == "ui-sans-serif") {
     font = [NSFont systemFontOfSize:size weight:ns_weight];
-  } else if (options.font_family == "monospace" || options.font_family == "ui-monospace") {
+  } else if (family == "monospace" || family == "ui-monospace") {
     font = [NSFont monospacedSystemFontOfSize:size weight:ns_weight];
-  } else if (options.font_family == "serif" || options.font_family == "ui-serif") {
+  } else if (family == "serif" || family == "ui-serif") {
     if (@available(macOS 10.15, *)) {
       NSFont* base = [NSFont systemFontOfSize:size weight:ns_weight];
       NSFontDescriptor* serif_desc =
@@ -445,7 +578,7 @@ NSFont* ResolveMeasureFont(const TextMeasureOptions& options) {
       font = [NSFont fontWithDescriptor:desc size:size];
     }
   } else {
-    NSString* family_name = [NSString stringWithUTF8String:options.font_family.c_str()];
+    NSString* family_name = [NSString stringWithUTF8String:family.c_str()];
     if (family_name) {
       NSFontDescriptor* desc = [NSFontDescriptor fontDescriptorWithFontAttributes:@{
         NSFontFamilyAttribute : family_name,
@@ -459,7 +592,7 @@ NSFont* ResolveMeasureFont(const TextMeasureOptions& options) {
     font = [NSFont systemFontOfSize:size weight:ns_weight];
   }
 
-  if (options.italic && font) {
+  if (italic && font) {
     NSFont* italic_font =
         [[NSFontManager sharedFontManager] convertFont:font toHaveTrait:NSItalicFontMask];
     if (italic_font &&
@@ -488,7 +621,267 @@ NSFont* ResolveMeasureFont(const TextMeasureOptions& options) {
   return font;
 }
 
-}  // namespace
+NSAttributedString* BuildMacRunsAttributedString(const std::vector<TextRun>& runs,
+                                                 const TextLayoutOptions& options,
+                                                 NSColor* default_color,
+                                                 bool allow_alignment) {
+  NSMutableParagraphStyle* paragraph = [[NSMutableParagraphStyle alloc] init];
+  paragraph.alignment =
+      allow_alignment ? ToNSTextAlignment(options.text_alignment) : NSTextAlignmentLeft;
+  paragraph.lineBreakMode =
+      (options.line_limit == 1 && options.max_width > 0.0)
+          ? NSLineBreakByTruncatingTail
+          : (options.max_width > 0.0 ? NSLineBreakByWordWrapping : NSLineBreakByClipping);
+  paragraph.lineSpacing = static_cast<CGFloat>(options.line_spacing);
+  if (options.line_height > 0.0) {
+    paragraph.minimumLineHeight = static_cast<CGFloat>(options.line_height);
+    paragraph.maximumLineHeight = static_cast<CGFloat>(options.line_height);
+  }
+
+  NSMutableAttributedString* full = [[NSMutableAttributedString alloc] init];
+  for (const auto& run : runs) {
+    if (run.text.empty()) {
+      continue;
+    }
+    NSString* ns_text = [NSString stringWithUTF8String:run.text.c_str()];
+    if (!ns_text || ns_text.length == 0) {
+      continue;
+    }
+    const std::string& eff_family =
+        !run.font_family.empty() ? run.font_family : options.font_family;
+    const double eff_size = run.font_size > 0.0 ? run.font_size : options.font_size;
+    const int eff_weight = run.font_weight > 0 ? run.font_weight : options.font_weight;
+    const bool eff_italic = run.italic || options.italic;
+    NSFont* run_font = ResolveMacFont(eff_family, eff_size, eff_weight, eff_italic);
+
+    NSMutableDictionary* attrs = [NSMutableDictionary dictionaryWithCapacity:7];
+    if (run_font) {
+      attrs[NSFontAttributeName] = run_font;
+    }
+    if (run.has_foreground) {
+      attrs[NSForegroundColorAttributeName] = ToNSColor(run.foreground);
+    } else if (default_color) {
+      attrs[NSForegroundColorAttributeName] = default_color;
+    }
+    attrs[NSParagraphStyleAttributeName] = paragraph;
+    if (run.underline) {
+      attrs[NSUnderlineStyleAttributeName] = @(NSUnderlineStyleSingle);
+    }
+    if (run.strikethrough) {
+      attrs[NSStrikethroughStyleAttributeName] = @(NSUnderlineStyleSingle);
+    }
+    const double eff_tracking = run.tracking != 0.0 ? run.tracking : options.tracking;
+    if (eff_tracking != 0.0) {
+      attrs[NSKernAttributeName] = @(eff_tracking);
+    }
+    if (eff_italic && run_font &&
+        (run_font.fontDescriptor.symbolicTraits & NSFontDescriptorTraitItalic) == 0) {
+      attrs[NSObliquenessAttributeName] = @(0.2);
+    }
+    NSAttributedString* piece =
+        [[NSAttributedString alloc] initWithString:ns_text attributes:attrs];
+    [full appendAttributedString:piece];
+#if !__has_feature(objc_arc)
+    [piece release];
+#endif
+  }
+#if !__has_feature(objc_arc)
+  [paragraph release];
+  [full autorelease];
+#endif
+  return full;
+}
+
+TextLayoutMetrics MeasureMacAttributedStringLayout(NSAttributedString* attr_str,
+                                                   double max_width,
+                                                   int line_limit,
+                                                   double scale_factor,
+                                                   bool preserve_horizontal_origin) {
+  TextLayoutMetrics out{};
+  out.valid = true;
+  out.backend = ViewBackend::Native;
+  double eff_scale = scale_factor;
+  if (eff_scale <= 0.0) {
+    NSScreen* screen = [NSScreen mainScreen];
+    eff_scale = screen ? static_cast<double>(screen.backingScaleFactor) : 1.0;
+  }
+  out.scale_factor = eff_scale > 0.0 ? eff_scale : 1.0;
+
+  if (!attr_str || attr_str.length == 0) {
+    return out;
+  }
+
+  NSTextStorage* storage = [[NSTextStorage alloc] initWithAttributedString:attr_str];
+  NSLayoutManager* lm = [[NSLayoutManager alloc] init];
+  const CGFloat container_width =
+      max_width > 0.0 ? static_cast<CGFloat>(max_width) : CGFLOAT_MAX;
+  NSTextContainer* tc =
+      [[NSTextContainer alloc] initWithContainerSize:NSMakeSize(container_width, CGFLOAT_MAX)];
+  tc.lineFragmentPadding = 0.0;
+  tc.maximumNumberOfLines = line_limit > 0 ? static_cast<NSUInteger>(line_limit) : 0;
+  tc.lineBreakMode =
+      (line_limit == 1 && max_width > 0.0)
+          ? NSLineBreakByTruncatingTail
+          : (max_width > 0.0 ? NSLineBreakByWordWrapping : NSLineBreakByClipping);
+  [lm addTextContainer:tc];
+  [storage addLayoutManager:lm];
+  [lm ensureLayoutForTextContainer:tc];
+
+  const NSRange glyphRange = [lm glyphRangeForTextContainer:tc];
+  if (glyphRange.length == 0) {
+#if !__has_feature(objc_arc)
+    [tc release];
+    [lm release];
+    [storage release];
+#endif
+    return out;
+  }
+
+  __block int line_count = 0;
+  __block double first_baseline = 0.0;
+  __block double last_baseline = 0.0;
+  __block bool has_ink = false;
+  __block double ink_min_x = 0.0;
+  __block double ink_min_y = 0.0;
+  __block double ink_max_x = 0.0;
+  __block double ink_max_y = 0.0;
+
+  [lm enumerateLineFragmentsForGlyphRange:glyphRange
+                               usingBlock:^(NSRect rect, NSRect usedRect, NSTextContainer*,
+                                            NSRange lineGlyphRange, BOOL*) {
+                                 if (lineGlyphRange.length == 0) {
+                                   return;
+                                 }
+                                 const NSPoint glyphLoc =
+                                     [lm locationForGlyphAtIndex:lineGlyphRange.location];
+                                 const double baseline_y = static_cast<double>(rect.origin.y) +
+                                                           static_cast<double>(glyphLoc.y);
+                                 if (line_count == 0) {
+                                   first_baseline = baseline_y;
+                                 }
+                                 last_baseline = baseline_y;
+                                 ++line_count;
+
+                                 NSRange charRange =
+                                     [lm characterRangeForGlyphRange:lineGlyphRange
+                                                    actualGlyphRange:NULL];
+                                 NSString* raw = storage.string;
+                                 while (charRange.length > 0) {
+                                   const unichar ch =
+                                       [raw characterAtIndex:charRange.location + charRange.length - 1];
+                                   if (ch == '\n' || ch == '\r') {
+                                     --charRange.length;
+                                   } else {
+                                     break;
+                                   }
+                                 }
+                                 if (charRange.length > 0) {
+                                   NSAttributedString* lineSub =
+                                       [storage attributedSubstringFromRange:charRange];
+                                   CTLineRef ctLine = CTLineCreateWithAttributedString(
+                                       (__bridge CFAttributedStringRef)lineSub);
+                                   if (ctLine) {
+                                     const CGRect pathBounds = CTLineGetBoundsWithOptions(
+                                         ctLine, kCTLineBoundsUseGlyphPathBounds);
+                                     CFRelease(ctLine);
+                                     if (!CGRectIsEmpty(pathBounds) && pathBounds.size.width > 0.0 &&
+                                         pathBounds.size.height > 0.0) {
+                                       const double ix0 = static_cast<double>(usedRect.origin.x) +
+                                                          static_cast<double>(pathBounds.origin.x);
+                                       const double ix1 =
+                                           ix0 + static_cast<double>(pathBounds.size.width);
+                                       const double iy0 =
+                                           baseline_y -
+                                           static_cast<double>(pathBounds.origin.y +
+                                                               pathBounds.size.height);
+                                       const double iy1 =
+                                           baseline_y - static_cast<double>(pathBounds.origin.y);
+                                       if (!has_ink) {
+                                         ink_min_x = ix0;
+                                         ink_max_x = ix1;
+                                         ink_min_y = iy0;
+                                         ink_max_y = iy1;
+                                         has_ink = true;
+                                       } else {
+                                         ink_min_x = std::min(ink_min_x, ix0);
+                                         ink_max_x = std::max(ink_max_x, ix1);
+                                         ink_min_y = std::min(ink_min_y, iy0);
+                                         ink_max_y = std::max(ink_max_y, iy1);
+                                       }
+                                     }
+                                   }
+                                 }
+                               }];
+
+  const NSRect totalUsed = [lm usedRectForTextContainer:tc];
+  const double shift_x =
+      preserve_horizontal_origin ? 0.0 : static_cast<double>(totalUsed.origin.x);
+  const double shift_y = static_cast<double>(totalUsed.origin.y);
+
+  out.line_count = line_count;
+  out.size = Size{std::max(0.0, static_cast<double>(totalUsed.size.width)),
+                  std::max(0.0, static_cast<double>(totalUsed.size.height))};
+  out.logical_bounds = Rectangle{static_cast<double>(totalUsed.origin.x) - shift_x, 0.0,
+                                 out.size.width, out.size.height};
+  out.first_baseline = line_count > 0 ? (first_baseline - shift_y) : 0.0;
+  out.last_baseline = line_count > 0 ? (last_baseline - shift_y) : 0.0;
+  if (has_ink) {
+    out.ink_bounds = Rectangle{ink_min_x - shift_x, ink_min_y - shift_y,
+                               std::max(0.0, ink_max_x - ink_min_x),
+                               std::max(0.0, ink_max_y - ink_min_y)};
+    out.clip_margins = EdgeInsets{
+        std::max(0.0, out.logical_bounds.y - out.ink_bounds.y),
+        std::max(0.0, (out.ink_bounds.x + out.ink_bounds.width) -
+                          (out.logical_bounds.x + out.logical_bounds.width)),
+        std::max(0.0, (out.ink_bounds.y + out.ink_bounds.height) -
+                          (out.logical_bounds.y + out.logical_bounds.height)),
+        std::max(0.0, out.logical_bounds.x - out.ink_bounds.x),
+    };
+  } else {
+    out.ink_bounds = Rectangle{out.logical_bounds.x, out.logical_bounds.y, 0.0, 0.0};
+    out.clip_margins = EdgeInsets{0.0, 0.0, 0.0, 0.0};
+  }
+
+#if !__has_feature(objc_arc)
+  [tc release];
+  [lm release];
+  [storage release];
+#endif
+  return out;
+}
+
+TextLayoutMetrics View::Impl::MeasureNativeTextLayout(const std::string& text,
+                                                      const TextLayoutOptions& options) {
+  @autoreleasepool {
+    if (text.empty()) {
+      return MeasureMacAttributedStringLayout(nil, options.max_width, options.line_limit,
+                                              options.scale_factor, false);
+    }
+    TextRun run;
+    run.text = text;
+    run.font_family = options.font_family;
+    run.font_size = options.font_size;
+    run.font_weight = options.font_weight;
+    run.italic = options.italic;
+    run.tracking = options.tracking;
+    const bool align_in_width = options.max_width > 0.0;
+    NSAttributedString* attr =
+        BuildMacRunsAttributedString({run}, options, nil, align_in_width);
+    return MeasureMacAttributedStringLayout(attr, options.max_width, options.line_limit,
+                                            options.scale_factor, align_in_width);
+  }
+}
+
+TextLayoutMetrics View::Impl::MeasureNativeTextRunsLayout(const std::vector<TextRun>& runs,
+                                                          const TextLayoutOptions& options) {
+  @autoreleasepool {
+    const bool align_in_width = options.max_width > 0.0;
+    NSAttributedString* attr =
+        BuildMacRunsAttributedString(runs, options, nil, align_in_width);
+    return MeasureMacAttributedStringLayout(attr, options.max_width, options.line_limit,
+                                            options.scale_factor, align_in_width);
+  }
+}
 
 Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
   @autoreleasepool {
@@ -1391,6 +1784,13 @@ void View::Impl::SetNativeBorder(Color color, double width) {
   const bool visible_border = width > 0.0 && color.a > 0;
   view.layer.borderWidth = visible_border ? static_cast<CGFloat>(width) : 0.0;
   view.layer.borderColor = visible_border ? ToNSColor(color).CGColor : nil;
+  if ([view isKindOfClass:[NativeApiLabelField class]]) {
+    NativeApiLabelCell* cell = (NativeApiLabelCell*)((NSTextField*)view).cell;
+    if ([cell isKindOfClass:[NativeApiLabelCell class]]) {
+      cell.contentBorderInset = visible_border ? static_cast<CGFloat>(width) : 0.0;
+      view.needsDisplay = YES;
+    }
+  }
 }
 
 void View::Impl::SetNativeCornerRadius(double radius) {
@@ -1426,6 +1826,8 @@ void View::Impl::SetNativeHitTestVisible(bool is_hit_test_visible) {
   }
   if ([view isKindOfClass:[NativeApiContainerView class]]) {
     ((NativeApiContainerView*)view).hitTestVisible = is_hit_test_visible ? YES : NO;
+  } else if ([view isKindOfClass:[NativeApiLabelField class]]) {
+    ((NativeApiLabelField*)view).hitTestVisible = is_hit_test_visible ? YES : NO;
   } else if ([view isKindOfClass:[NativeApiTextField class]]) {
     ((NativeApiTextField*)view).hitTestVisible = is_hit_test_visible ? YES : NO;
   } else if ([view isKindOfClass:[NativeApiSecureTextField class]]) {
@@ -1444,6 +1846,8 @@ void View::Impl::SetNativeCursor(ViewCursor cursor) {
   NSCursor* ns_cursor = ToNSCursor(cursor);
   if ([view isKindOfClass:[NativeApiContainerView class]]) {
     ((NativeApiContainerView*)view).nativeCursor = ns_cursor;
+  } else if ([view isKindOfClass:[NativeApiLabelField class]]) {
+    ((NativeApiLabelField*)view).nativeCursor = ns_cursor;
   } else if ([view isKindOfClass:[NativeApiTextField class]]) {
     ((NativeApiTextField*)view).nativeCursor = ns_cursor;
   } else if ([view isKindOfClass:[NativeApiSecureTextField class]]) {

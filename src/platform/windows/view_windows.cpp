@@ -1636,6 +1636,467 @@ void View::Impl::Platform::RemoveInputSubclass() {
 
 namespace {
 
+bool IsWin32BreakableWideChar(wchar_t c) {
+  return (c >= 0x2E80 && c <= 0xA4CF) || (c >= 0xAC00 && c <= 0xD7A3) ||
+         (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE30 && c <= 0xFE4F) ||
+         (c >= 0xFF00 && c <= 0xFFEF);
+}
+
+struct Win32GdiStyledRun {
+  std::wstring text;
+  HFONT hfont = nullptr;
+  COLORREF fg = 0;
+  int extra_px = 0;
+  int ascent = 1;
+  int descent = 0;
+  int external_leading = 0;
+  int overhang = 0;
+};
+
+struct Win32GdiLineSpan {
+  size_t run_idx = 0;
+  std::wstring text;
+  int width = 0;
+};
+
+struct Win32GdiWrappedLine {
+  std::vector<Win32GdiLineSpan> spans;
+  int x = 0;
+  int top_y = 0;
+  int baseline_y = 0;
+  int total_width = 0;
+  int max_ascent = 0;
+  int max_descent = 0;
+  int max_leading = 0;
+  int box_height = 0;
+};
+
+struct Win32GdiLayoutResult {
+  std::vector<Win32GdiStyledRun> runs;
+  std::vector<Win32GdiWrappedLine> lines;
+  int max_line_width_px = 0;
+  int min_line_x_px = 0;
+  int max_line_right_px = 0;
+  int total_height_px = 0;
+  int first_baseline_px = 0;
+  int last_baseline_px = 0;
+  bool has_ink = false;
+  int ink_x0 = 0;
+  int ink_y0 = 0;
+  int ink_x1 = 0;
+  int ink_y1 = 0;
+};
+
+Win32GdiLayoutResult BuildWin32GdiLayout(HDC hdc,
+                                         double scale,
+                                         const std::vector<TextRun>& input_runs,
+                                         const TextLayoutOptions& options,
+                                         HFONT fallback_hfont,
+                                         COLORREF default_fg,
+                                         COLORREF bg,
+                                         int avail_w_px,
+                                         bool apply_ellipsis,
+                                         bool compute_ink) {
+  Win32GdiLayoutResult result;
+  if (!hdc) {
+    return result;
+  }
+  const double safe_scale = scale > 0.0 ? scale : 1.0;
+  auto& gdi_cache = ThreadGdiCache();
+  HGDIOBJ initial_font = GetCurrentObject(hdc, OBJ_FONT);
+  const int prev_extra = GetTextCharacterExtra(hdc);
+
+  auto populate_run_metrics = [&](Win32GdiStyledRun& sr) {
+    if (sr.hfont) {
+      SelectObject(hdc, sr.hfont);
+    }
+    TEXTMETRICW tm = {};
+    if (GetTextMetricsW(hdc, &tm)) {
+      sr.ascent = (std::max)(1, static_cast<int>(tm.tmAscent));
+      sr.descent = (std::max)(0, static_cast<int>(tm.tmDescent));
+      sr.external_leading = (std::max)(0, static_cast<int>(tm.tmExternalLeading));
+      sr.overhang = (std::max)(0, static_cast<int>(tm.tmOverhang));
+    } else {
+      sr.ascent = (std::max)(1, ToPixels(11.0, safe_scale));
+      sr.descent = (std::max)(0, ToPixels(3.0, safe_scale));
+      sr.external_leading = 0;
+      sr.overhang = 0;
+    }
+  };
+
+  result.runs.reserve(input_runs.size());
+  bool any_text = false;
+  for (const auto& tr : input_runs) {
+    Win32GdiStyledRun sr;
+    sr.text = StringToWString(tr.text);
+    if (!sr.text.empty()) {
+      any_text = true;
+    }
+    const std::string& fam_str = !tr.font_family.empty() ? tr.font_family : options.font_family;
+    const std::optional<std::string> fam =
+        fam_str.empty() ? std::nullopt : std::optional<std::string>(fam_str);
+    const double sz = tr.font_size > 0.0 ? tr.font_size : options.font_size;
+    const int wt = tr.font_weight > 0 ? tr.font_weight : options.font_weight;
+    const bool it = tr.italic || options.italic;
+    const LOGFONTW lf =
+        BuildWindowsLogFont(fam, sz, wt, it, safe_scale, tr.underline, tr.strikethrough);
+    sr.hfont = gdi_cache.GetOrCreateFont(lf);
+    if (!sr.hfont) {
+      sr.hfont = fallback_hfont;
+    }
+    sr.fg = tr.has_foreground ? BlendColorOver(tr.foreground, bg) : default_fg;
+    const double eff_tracking = tr.tracking != 0.0 ? tr.tracking : options.tracking;
+    sr.extra_px = eff_tracking != 0.0 ? ToPixels(eff_tracking, safe_scale) : 0;
+    populate_run_metrics(sr);
+    result.runs.push_back(std::move(sr));
+  }
+
+  if (!any_text || result.runs.empty()) {
+    SetTextCharacterExtra(hdc, prev_extra);
+    if (initial_font) {
+      SelectObject(hdc, initial_font);
+    }
+    return result;
+  }
+
+  auto measure_piece = [&](size_t run_idx, const std::wstring& s) -> int {
+    if (s.empty()) {
+      return 0;
+    }
+    const auto& r = result.runs[run_idx];
+    if (r.hfont) {
+      SelectObject(hdc, r.hfont);
+    }
+    SetTextCharacterExtra(hdc, r.extra_px);
+    SIZE sz = {0, 0};
+    GetTextExtentPoint32W(hdc, s.c_str(), static_cast<int>(s.size()), &sz);
+    return static_cast<int>(sz.cx);
+  };
+
+  struct Token {
+    size_t run_idx = 0;
+    std::wstring text;
+    bool is_newline = false;
+    bool is_space = false;
+  };
+  std::vector<Token> tokens;
+  for (size_t ri = 0; ri < result.runs.size(); ++ri) {
+    const std::wstring& txt = result.runs[ri].text;
+    size_t i = 0;
+    while (i < txt.size()) {
+      if (txt[i] == L'\r') {
+        ++i;
+        continue;
+      }
+      if (txt[i] == L'\n') {
+        tokens.push_back({ri, L"", true, false});
+        ++i;
+        continue;
+      }
+      if (txt[i] == L' ' || txt[i] == L'\t') {
+        size_t j = i + 1;
+        while (j < txt.size() && (txt[j] == L' ' || txt[j] == L'\t')) {
+          ++j;
+        }
+        tokens.push_back({ri, txt.substr(i, j - i), false, true});
+        i = j;
+        continue;
+      }
+      if (IsWin32BreakableWideChar(txt[i])) {
+        tokens.push_back({ri, txt.substr(i, 1), false, false});
+        ++i;
+        continue;
+      }
+      size_t j = i + 1;
+      while (j < txt.size() && txt[j] != L'\r' && txt[j] != L'\n' && txt[j] != L' ' &&
+             txt[j] != L'\t' && !IsWin32BreakableWideChar(txt[j])) {
+        ++j;
+      }
+      tokens.push_back({ri, txt.substr(i, j - i), false, false});
+      i = j;
+    }
+  }
+
+  auto& lines = result.lines;
+  lines.emplace_back();
+
+  auto ensure_line_metrics = [&](Win32GdiWrappedLine& line, size_t run_idx) {
+    const auto& r = result.runs[run_idx];
+    line.max_ascent = (std::max)(line.max_ascent, r.ascent);
+    line.max_descent = (std::max)(line.max_descent, r.descent);
+    line.max_leading = (std::max)(line.max_leading, r.external_leading);
+  };
+
+  const bool wrap = avail_w_px > 0 && options.line_limit != 1;
+
+  for (const auto& tok : tokens) {
+    if (tok.is_newline) {
+      ensure_line_metrics(lines.back(), tok.run_idx);
+      lines.emplace_back();
+      continue;
+    }
+    std::wstring remaining = tok.text;
+    while (!remaining.empty()) {
+      const int tok_w = measure_piece(tok.run_idx, remaining);
+      Win32GdiWrappedLine& cur = lines.back();
+      if (wrap && !cur.spans.empty() && !tok.is_space && cur.total_width + tok_w > avail_w_px) {
+        lines.emplace_back();
+      }
+      Win32GdiWrappedLine& dst = lines.back();
+      if (dst.spans.empty() && tok.is_space && lines.size() > 1) {
+        break;
+      }
+      if (wrap && dst.spans.empty() && !tok.is_space && tok_w > avail_w_px &&
+          remaining.size() > 1) {
+        size_t lo = 1;
+        size_t hi = remaining.size();
+        int best_w = measure_piece(tok.run_idx, remaining.substr(0, 1));
+        while (lo < hi) {
+          const size_t mid = lo + (hi - lo + 1) / 2;
+          const int w = measure_piece(tok.run_idx, remaining.substr(0, mid));
+          if (w <= avail_w_px) {
+            lo = mid;
+            best_w = w;
+          } else {
+            hi = mid - 1;
+          }
+        }
+        if (lo > 1 && lo < remaining.size() && remaining[lo - 1] >= 0xD800 &&
+            remaining[lo - 1] <= 0xDBFF) {
+          --lo;
+          best_w = measure_piece(tok.run_idx, remaining.substr(0, lo));
+        } else if (lo == 1 && remaining.size() >= 2 && remaining[0] >= 0xD800 &&
+                   remaining[0] <= 0xDBFF) {
+          lo = 2;
+          best_w = measure_piece(tok.run_idx, remaining.substr(0, lo));
+        }
+        dst.spans.push_back({tok.run_idx, remaining.substr(0, lo), best_w});
+        dst.total_width += best_w;
+        ensure_line_metrics(dst, tok.run_idx);
+        remaining.erase(0, lo);
+        if (!remaining.empty()) {
+          lines.emplace_back();
+        }
+        continue;
+      }
+      dst.spans.push_back({tok.run_idx, remaining, tok_w});
+      dst.total_width += tok_w;
+      ensure_line_metrics(dst, tok.run_idx);
+      break;
+    }
+  }
+
+  for (auto& line : lines) {
+    if (line.max_ascent == 0 && !result.runs.empty()) {
+      ensure_line_metrics(line, 0);
+    }
+  }
+
+  bool truncated = false;
+  if (options.line_limit > 0 && lines.size() > static_cast<size_t>(options.line_limit)) {
+    lines.resize(static_cast<size_t>(options.line_limit));
+    truncated = true;
+  }
+  if (apply_ellipsis && avail_w_px > 0 && !lines.empty() &&
+      (truncated || (options.line_limit > 0 && lines.back().total_width > avail_w_px))) {
+    Win32GdiWrappedLine& last = lines.back();
+    const size_t ell_run = last.spans.empty() ? 0 : last.spans.back().run_idx;
+    if (ell_run < result.runs.size()) {
+      const std::wstring ell = L"\u2026";
+      const int ell_w = measure_piece(ell_run, ell);
+      const int budget = (std::max)(0, avail_w_px - ell_w);
+      while (!last.spans.empty() && last.total_width > budget) {
+        auto& sp = last.spans.back();
+        const int prefix_w = last.total_width - sp.width;
+        if (sp.text.empty() || prefix_w >= budget) {
+          last.total_width = prefix_w;
+          last.spans.pop_back();
+          continue;
+        }
+        const int span_budget = budget - prefix_w;
+        size_t lo = 0;
+        size_t hi = sp.text.size();
+        int best_w = 0;
+        while (lo < hi) {
+          const size_t mid = lo + (hi - lo + 1) / 2;
+          const int w = measure_piece(sp.run_idx, sp.text.substr(0, mid));
+          if (w <= span_budget) {
+            lo = mid;
+            best_w = w;
+          } else {
+            hi = mid - 1;
+          }
+        }
+        if (lo > 0 && lo < sp.text.size() && sp.text[lo - 1] >= 0xD800 &&
+            sp.text[lo - 1] <= 0xDBFF) {
+          --lo;
+          best_w = lo > 0 ? measure_piece(sp.run_idx, sp.text.substr(0, lo)) : 0;
+        }
+        if (lo == 0) {
+          last.total_width = prefix_w;
+          last.spans.pop_back();
+        } else {
+          sp.text.resize(lo);
+          sp.width = best_w;
+          last.total_width = prefix_w + best_w;
+        }
+        break;
+      }
+      while (!last.spans.empty() && !last.spans.back().text.empty() &&
+             last.spans.back().text.back() == L' ') {
+        auto& sp = last.spans.back();
+        last.total_width -= sp.width;
+        while (!sp.text.empty() && sp.text.back() == L' ') {
+          sp.text.pop_back();
+        }
+        if (sp.text.empty()) {
+          last.spans.pop_back();
+        } else {
+          sp.width = measure_piece(sp.run_idx, sp.text);
+          last.total_width += sp.width;
+        }
+      }
+      last.spans.push_back({ell_run, ell, ell_w});
+      last.total_width += ell_w;
+      ensure_line_metrics(last, ell_run);
+    }
+  }
+
+  const int fixed_lh_px = options.line_height > 0.0 ? (std::max)(1, ToPixels(options.line_height, safe_scale)) : 0;
+  const int spacing_px = options.line_spacing != 0.0 ? ToPixels(options.line_spacing, safe_scale) : 0;
+
+  int max_w = 0;
+  for (const auto& line : lines) {
+    max_w = (std::max)(max_w, line.total_width);
+  }
+  result.max_line_width_px = max_w;
+  const int ref_w = avail_w_px > 0 ? avail_w_px : max_w;
+
+  int cur_y = 0;
+  bool has_x = false;
+  for (size_t i = 0; i < lines.size(); ++i) {
+    auto& line = lines[i];
+    const int natural_h = (std::max)(1, line.max_ascent + line.max_descent);
+    if (fixed_lh_px > 0) {
+      line.box_height = fixed_lh_px;
+      const int top_pad = (fixed_lh_px - natural_h) / 2;
+      line.top_y = cur_y;
+      line.baseline_y = cur_y + top_pad + line.max_ascent;
+    } else {
+      line.box_height = natural_h;
+      line.top_y = cur_y;
+      line.baseline_y = cur_y + line.max_ascent;
+    }
+    if (options.text_alignment == TextAlignment::Center) {
+      line.x = (ref_w - line.total_width) / 2;
+    } else if (options.text_alignment == TextAlignment::End) {
+      line.x = ref_w - line.total_width;
+    } else {
+      line.x = 0;
+    }
+    if (!has_x) {
+      result.min_line_x_px = line.x;
+      result.max_line_right_px = line.x + line.total_width;
+      has_x = true;
+    } else {
+      result.min_line_x_px = (std::min)(result.min_line_x_px, line.x);
+      result.max_line_right_px = (std::max)(result.max_line_right_px, line.x + line.total_width);
+    }
+    const int inter_leading = (fixed_lh_px > 0) ? 0 : line.max_leading;
+    if (i + 1 < lines.size()) {
+      cur_y += line.box_height + inter_leading + spacing_px;
+    } else {
+      cur_y += line.box_height;
+    }
+  }
+  result.total_height_px = (std::max)(0, cur_y);
+  result.first_baseline_px = lines.empty() ? 0 : lines.front().baseline_y;
+  result.last_baseline_px = lines.empty() ? 0 : lines.back().baseline_y;
+
+  if (compute_ink) {
+    MAT2 identity{};
+    identity.eM11.value = 1;
+    identity.eM22.value = 1;
+    auto union_ink = [&](int x0, int y0, int x1, int y1) {
+      if (x1 <= x0 || y1 <= y0) return;
+      if (!result.has_ink) {
+        result.ink_x0 = x0;
+        result.ink_y0 = y0;
+        result.ink_x1 = x1;
+        result.ink_y1 = y1;
+        result.has_ink = true;
+      } else {
+        result.ink_x0 = (std::min)(result.ink_x0, x0);
+        result.ink_y0 = (std::min)(result.ink_y0, y0);
+        result.ink_x1 = (std::max)(result.ink_x1, x1);
+        result.ink_y1 = (std::max)(result.ink_y1, y1);
+      }
+    };
+
+    for (const auto& line : lines) {
+      int span_x = line.x;
+      for (const auto& sp : line.spans) {
+        const auto& r = result.runs[sp.run_idx];
+        if (r.hfont) {
+          SelectObject(hdc, r.hfont);
+        }
+        SetTextCharacterExtra(hdc, r.extra_px);
+        int pen_x = span_x;
+        for (size_t ci = 0; ci < sp.text.size(); ++ci) {
+          const wchar_t ch = sp.text[ci];
+          size_t step_len = 1;
+          if (ch >= 0xD800 && ch <= 0xDBFF && ci + 1 < sp.text.size() &&
+              sp.text[ci + 1] >= 0xDC00 && sp.text[ci + 1] <= 0xDFFF) {
+            step_len = 2;
+          }
+          SIZE adv = {0, 0};
+          GetTextExtentPoint32W(hdc, &sp.text[ci], static_cast<int>(step_len), &adv);
+          if (ch != L' ' && ch != L'\t') {
+            GLYPHMETRICS gm = {};
+            const DWORD ggo =
+                step_len == 1
+                    ? GetGlyphOutlineW(hdc, static_cast<UINT>(ch), GGO_METRICS, &gm, 0, nullptr,
+                                       &identity)
+                    : GDI_ERROR;
+            if (ggo != GDI_ERROR && (gm.gmBlackBoxX > 0 || gm.gmBlackBoxY > 0)) {
+              const int gx0 = pen_x + gm.gmptGlyphOrigin.x;
+              const int gx1 = gx0 + static_cast<int>(gm.gmBlackBoxX);
+              const int gy0 = line.baseline_y - gm.gmptGlyphOrigin.y;
+              const int gy1 = gy0 + static_cast<int>(gm.gmBlackBoxY);
+              union_ink(gx0, gy0, gx1, gy1);
+            } else {
+              int left_over = 0;
+              int right_over = r.overhang;
+              ABC abc = {};
+              if (step_len == 1 && GetCharABCWidthsW(hdc, static_cast<UINT>(ch),
+                                                     static_cast<UINT>(ch), &abc)) {
+                if (abc.abcA < 0) left_over = -abc.abcA;
+                if (abc.abcC < 0) right_over = (std::max)(right_over, -abc.abcC);
+              }
+              const int gx0 = pen_x - left_over;
+              const int gx1 = pen_x + static_cast<int>(adv.cx) + right_over;
+              const int gy0 = line.baseline_y - r.ascent;
+              const int gy1 = line.baseline_y + r.descent;
+              union_ink(gx0, gy0, gx1, gy1);
+            }
+          }
+          pen_x += static_cast<int>(adv.cx);
+          if (step_len == 2) {
+            ++ci;
+          }
+        }
+        span_x += sp.width;
+      }
+    }
+  }
+
+  SetTextCharacterExtra(hdc, prev_extra);
+  if (initial_font) {
+    SelectObject(hdc, initial_font);
+  }
+  return result;
+}
+
 LRESULT CALLBACK LabelPaintSubclassProc(HWND hwnd,
                                         UINT msg,
                                         WPARAM wparam,
@@ -1648,7 +2109,9 @@ LRESULT CALLBACK LabelPaintSubclassProc(HWND hwnd,
   }
   auto* platform = impl->platform.get();
   const bool needs_custom = !impl->text_runs.empty() || impl->tracking != 0.0 ||
-                            impl->line_spacing != 0.0 || impl->line_limit > 0;
+                            impl->line_height > 0.0 || impl->line_spacing != 0.0 ||
+                            impl->line_limit > 0 ||
+                            impl->text_vertical_alignment != TextVerticalAlignment::Top;
   if (!needs_custom) {
     return DefSubclassProc(hwnd, msg, wparam, lparam);
   }
@@ -1702,285 +2165,72 @@ LRESULT CALLBACK LabelPaintSubclassProc(HWND hwnd,
   const int prev_bk = SetBkMode(hdc, TRANSPARENT);
   const COLORREF prev_fg = SetTextColor(hdc, default_fg);
   const int prev_extra = GetTextCharacterExtra(hdc);
-
-  // Fast path: plain single-line label with tail ellipsis (and optional tracking).
-  if (impl->text_runs.empty() && impl->line_spacing == 0.0 && impl->line_limit == 1) {
-    const std::wstring wide = WindowTextWide(hwnd);
-    HGDIOBJ prev_font = platform->font ? SelectObject(hdc, platform->font) : nullptr;
-    const int extra_px = impl->tracking != 0.0 ? ToPixels(impl->tracking, scale) : 0;
-    if (extra_px != 0) {
-      SetTextCharacterExtra(hdc, extra_px);
-    }
-    UINT flags = DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX | DT_EXPANDTABS;
-    if (impl->text_alignment == TextAlignment::Center) {
-      flags |= DT_CENTER;
-    } else if (impl->text_alignment == TextAlignment::End) {
-      flags |= DT_RIGHT;
-    } else {
-      flags |= DT_LEFT;
-    }
-    DrawTextW(hdc, wide.c_str(), static_cast<int>(wide.size()), &rc, flags);
-    SetTextCharacterExtra(hdc, prev_extra);
-    if (prev_font) {
-      SelectObject(hdc, prev_font);
-    }
-    SetTextColor(hdc, prev_fg);
-    SetBkMode(hdc, prev_bk);
-    EndPaint(hwnd, &ps);
-    return 0;
-  }
-
-  struct StyledRun {
-    std::wstring text;
-    HFONT hfont = nullptr;
-    bool owns_font = false;
-    COLORREF fg = 0;
-    int extra_px = 0;
-    int ascent = 0;
-    int height = 1;
-  };
-  std::vector<StyledRun> runs;
   HGDIOBJ initial_font = GetCurrentObject(hdc, OBJ_FONT);
 
-  auto populate_metrics = [&](StyledRun& r) {
-    if (r.hfont) {
-      SelectObject(hdc, r.hfont);
-    }
-    TEXTMETRICW tm = {};
-    if (GetTextMetricsW(hdc, &tm)) {
-      r.ascent = tm.tmAscent;
-      r.height = (std::max)(1, static_cast<int>(tm.tmHeight + tm.tmExternalLeading));
-    } else {
-      r.ascent = (std::max)(1, ToPixels(11.0, scale));
-      r.height = (std::max)(1, ToPixels(14.0, scale));
-    }
-  };
+  TextLayoutOptions opts{};
+  opts.font_family = impl->font_family.value_or("");
+  opts.font_size = impl->font_size;
+  opts.font_weight = impl->font_weight > 0 ? impl->font_weight : 400;
+  opts.italic = false;
+  opts.max_width = static_cast<double>(avail_w) / scale;
+  opts.line_limit = impl->line_limit;
+  opts.line_height = impl->line_height;
+  opts.line_spacing = impl->line_spacing;
+  opts.tracking = impl->tracking;
+  opts.scale_factor = scale;
+  opts.text_alignment = impl->text_alignment;
 
+  std::vector<TextRun> runs_input;
   if (!impl->text_runs.empty()) {
-    auto& gdi_cache = ThreadGdiCache();
-    runs.reserve(impl->text_runs.size());
-    for (const auto& tr : impl->text_runs) {
-      StyledRun sr;
-      sr.text = StringToWString(tr.text);
-      const std::optional<std::string> fam =
-          !tr.font_family.empty() ? std::optional<std::string>(tr.font_family) : impl->font_family;
-      const double sz = tr.font_size > 0.0 ? tr.font_size : impl->font_size;
-      const int wt = tr.font_weight > 0 ? tr.font_weight : impl->font_weight;
-      const LOGFONTW lf =
-          BuildWindowsLogFont(fam, sz, wt, tr.italic, scale, tr.underline, tr.strikethrough);
-      sr.hfont = gdi_cache.GetOrCreateFont(lf);
-      sr.owns_font = false;
-      if (!sr.hfont) {
-        sr.hfont = platform->font;
-      }
-      sr.fg = tr.has_foreground ? BlendColorOver(tr.foreground, bg) : default_fg;
-      const double eff_tracking = tr.tracking != 0.0 ? tr.tracking : impl->tracking;
-      sr.extra_px = eff_tracking != 0.0 ? ToPixels(eff_tracking, scale) : 0;
-      populate_metrics(sr);
-      runs.push_back(std::move(sr));
-    }
+    runs_input = impl->text_runs;
   } else {
-    StyledRun sr;
-    sr.text = WindowTextWide(hwnd);
-    sr.hfont = platform->font;
-    sr.owns_font = false;
-    sr.fg = default_fg;
-    sr.extra_px = impl->tracking != 0.0 ? ToPixels(impl->tracking, scale) : 0;
-    populate_metrics(sr);
-    runs.push_back(std::move(sr));
+    TextRun single;
+    single.text = WindowTextUtf8(hwnd);
+    single.font_family = opts.font_family;
+    single.font_size = opts.font_size;
+    single.font_weight = opts.font_weight;
+    single.tracking = opts.tracking;
+    runs_input.push_back(std::move(single));
   }
 
-  auto measure_piece = [&](size_t run_idx, const std::wstring& s) -> int {
-    if (s.empty()) {
-      return 0;
-    }
-    const auto& r = runs[run_idx];
-    if (r.hfont) {
-      SelectObject(hdc, r.hfont);
-    }
-    SetTextCharacterExtra(hdc, r.extra_px);
-    SIZE sz = {0, 0};
-    GetTextExtentPoint32W(hdc, s.c_str(), static_cast<int>(s.size()), &sz);
-    return static_cast<int>(sz.cx);
-  };
+  const Win32GdiLayoutResult layout = BuildWin32GdiLayout(
+      hdc, scale, runs_input, opts, platform->font, default_fg, bg, avail_w,
+      /*apply_ellipsis=*/true, /*compute_ink=*/false);
 
-  struct Token {
-    size_t run_idx = 0;
-    std::wstring text;
-    bool is_newline = false;
-    bool is_space = false;
-  };
-  std::vector<Token> tokens;
-  for (size_t ri = 0; ri < runs.size(); ++ri) {
-    const std::wstring& txt = runs[ri].text;
-    size_t i = 0;
-    while (i < txt.size()) {
-      if (txt[i] == L'\r') {
-        ++i;
-        continue;
-      }
-      if (txt[i] == L'\n') {
-        tokens.push_back({ri, L"", true, false});
-        ++i;
-        continue;
-      }
-      const bool sp = (txt[i] == L' ' || txt[i] == L'\t');
-      size_t j = i + 1;
-      while (j < txt.size() && txt[j] != L'\r' && txt[j] != L'\n' &&
-             ((txt[j] == L' ' || txt[j] == L'\t') == sp)) {
-        ++j;
-      }
-      tokens.push_back({ri, txt.substr(i, j - i), false, sp});
-      i = j;
-    }
-  }
-
-  struct LineSpan {
-    size_t run_idx = 0;
-    std::wstring text;
-    int width = 0;
-  };
-  struct WrappedLine {
-    std::vector<LineSpan> spans;
-    int total_width = 0;
-    int max_ascent = 0;
-    int max_height = 0;
-  };
-  std::vector<WrappedLine> lines;
-  lines.emplace_back();
-
-  auto ensure_line_metrics = [&](WrappedLine& line, size_t run_idx) {
-    line.max_ascent = (std::max)(line.max_ascent, runs[run_idx].ascent);
-    line.max_height = (std::max)(line.max_height, runs[run_idx].height);
-  };
-
-  for (const auto& tok : tokens) {
-    if (tok.is_newline) {
-      ensure_line_metrics(lines.back(), tok.run_idx);
-      lines.emplace_back();
-      continue;
-    }
-    const int tok_w = measure_piece(tok.run_idx, tok.text);
-    WrappedLine& cur = lines.back();
-    if (!cur.spans.empty() && !tok.is_space && cur.total_width + tok_w > avail_w) {
-      lines.emplace_back();
-    }
-    WrappedLine& dst = lines.back();
-    if (dst.spans.empty() && tok.is_space) {
-      // Preserve explicit leading spaces on the first line only; drop after wrap.
-      if (lines.size() > 1) {
-        continue;
-      }
-    }
-    dst.spans.push_back({tok.run_idx, tok.text, tok_w});
-    dst.total_width += tok_w;
-    ensure_line_metrics(dst, tok.run_idx);
-  }
-
-  bool truncated = false;
-  if (impl->line_limit > 0 && lines.size() > static_cast<size_t>(impl->line_limit)) {
-    lines.resize(static_cast<size_t>(impl->line_limit));
-    truncated = true;
-  }
-  if (!lines.empty() && (truncated || (impl->line_limit > 0 && lines.back().total_width > avail_w))) {
-    WrappedLine& last = lines.back();
-    const size_t ell_run = last.spans.empty() ? 0 : last.spans.back().run_idx;
-    if (ell_run < runs.size()) {
-      const std::wstring ell = L"\u2026";
-      const int ell_w = measure_piece(ell_run, ell);
-      const int budget = (std::max)(0, avail_w - ell_w);
-      // Drop whole spans that exceed the available width before binary searching the boundary span.
-      while (!last.spans.empty() && last.total_width > budget) {
-        auto& sp = last.spans.back();
-        const int prefix_w = last.total_width - sp.width;
-        if (sp.text.empty() || prefix_w >= budget) {
-          last.total_width = prefix_w;
-          last.spans.pop_back();
-          continue;
-        }
-        // Binary search longest prefix of sp.text that fits in (budget - prefix_w).
-        const int span_budget = budget - prefix_w;
-        size_t lo = 0;
-        size_t hi = sp.text.size();
-        int best_w = 0;
-        while (lo < hi) {
-          const size_t mid = lo + (hi - lo + 1) / 2;
-          const int w = measure_piece(sp.run_idx, sp.text.substr(0, mid));
-          if (w <= span_budget) {
-            lo = mid;
-            best_w = w;
-          } else {
-            hi = mid - 1;
-          }
-        }
-        // Avoid splitting a UTF-16 surrogate pair.
-        if (lo > 0 && lo < sp.text.size() && sp.text[lo - 1] >= 0xD800 &&
-            sp.text[lo - 1] <= 0xDBFF) {
-          --lo;
-          best_w = lo > 0 ? measure_piece(sp.run_idx, sp.text.substr(0, lo)) : 0;
-        }
-        if (lo == 0) {
-          last.total_width = prefix_w;
-          last.spans.pop_back();
-        } else {
-          sp.text.resize(lo);
-          sp.width = best_w;
-          last.total_width = prefix_w + best_w;
-        }
+  int origin_y = rc.top;
+  if (!layout.lines.empty()) {
+    switch (impl->text_vertical_alignment) {
+      case TextVerticalAlignment::Center:
+        origin_y = rc.top + (avail_h - layout.total_height_px) / 2;
         break;
-      }
-      // Trim trailing whitespace before the ellipsis in one measurement per affected span.
-      while (!last.spans.empty() && !last.spans.back().text.empty() &&
-             last.spans.back().text.back() == L' ') {
-        auto& sp = last.spans.back();
-        last.total_width -= sp.width;
-        while (!sp.text.empty() && sp.text.back() == L' ') {
-          sp.text.pop_back();
-        }
-        if (sp.text.empty()) {
-          last.spans.pop_back();
-        } else {
-          sp.width = measure_piece(sp.run_idx, sp.text);
-          last.total_width += sp.width;
-        }
-      }
-      last.spans.push_back({ell_run, ell, ell_w});
-      last.total_width += ell_w;
-      ensure_line_metrics(last, ell_run);
+      case TextVerticalAlignment::Bottom:
+        origin_y = rc.top + (avail_h - layout.total_height_px);
+        break;
+      case TextVerticalAlignment::Top:
+      default:
+        origin_y = rc.top;
+        break;
     }
   }
 
-  int y = rc.top;
-  const int spacing_px = impl->line_spacing != 0.0 ? ToPixels(impl->line_spacing, scale) : 0;
-  for (const auto& line : lines) {
-    int x = rc.left;
-    if (impl->text_alignment == TextAlignment::Center) {
-      x = rc.left + (std::max)(0, (avail_w - line.total_width) / 2);
-    } else if (impl->text_alignment == TextAlignment::End) {
-      x = rc.right - line.total_width;
-    }
+  for (const auto& line : layout.lines) {
+    int x = rc.left + line.x;
     for (const auto& sp : line.spans) {
-      const auto& r = runs[sp.run_idx];
+      const auto& r = layout.runs[sp.run_idx];
       if (r.hfont) {
         SelectObject(hdc, r.hfont);
       }
       SetTextColor(hdc, r.fg);
       SetTextCharacterExtra(hdc, r.extra_px);
-      const int draw_y = y + (line.max_ascent - r.ascent);
+      const int draw_y = origin_y + line.baseline_y - r.ascent;
       ExtTextOutW(hdc, x, draw_y, ETO_CLIPPED, &rc, sp.text.c_str(),
                   static_cast<UINT>(sp.text.size()), nullptr);
       x += sp.width;
     }
-    y += (line.max_height > 0 ? line.max_height : runs.front().height) + spacing_px;
   }
 
   if (initial_font) {
     SelectObject(hdc, initial_font);
-  }
-  for (auto& r : runs) {
-    if (r.owns_font && r.hfont) {
-      DeleteObject(r.hfont);
-    }
   }
   SetTextCharacterExtra(hdc, prev_extra);
   SetTextColor(hdc, prev_fg);
@@ -1994,7 +2244,9 @@ LRESULT CALLBACK LabelPaintSubclassProc(HWND hwnd,
 void View::Impl::Platform::UpdateLabelPaintSubclass() {
   const bool need = hwnd && IsWindow(hwnd) && kind == ViewKind::Label &&
                     (!impl->text_runs.empty() || impl->tracking != 0.0 ||
-                     impl->line_spacing != 0.0 || impl->line_limit > 0);
+                     impl->line_height > 0.0 || impl->line_spacing != 0.0 ||
+                     impl->line_limit > 0 ||
+                     impl->text_vertical_alignment != TextVerticalAlignment::Top);
   if (need && !label_paint_subclassed) {
     label_paint_subclassed = SetWindowSubclass(hwnd, LabelPaintSubclassProc, kLabelPaintSubclassId,
                                                reinterpret_cast<DWORD_PTR>(impl)) != FALSE;
@@ -3020,6 +3272,390 @@ FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions& optio
   return metrics;
 }
 
+TextLayoutMetrics MeasureWin32GdiTextRunsLayout(HDC hdc_opt,
+                                                const std::vector<TextRun>& runs,
+                                                const TextLayoutOptions& options,
+                                                bool preserve_horizontal_origin) {
+  TextLayoutMetrics out{};
+  auto& gdi_cache = ThreadGdiCache();
+  HDC hdc = hdc_opt ? hdc_opt : gdi_cache.GetMemoryDc();
+  if (!hdc) {
+    return out;
+  }
+  double scale = options.scale_factor;
+  if (scale <= 0.0) {
+    const HMONITOR primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    const double monitor_scale = primary ? GetScaleFactorForMonitor(primary) : 0.0;
+    scale = monitor_scale > 0.0 ? monitor_scale : ScaleFor(nullptr);
+  }
+  if (scale <= 0.0) scale = 1.0;
+
+  out.valid = true;
+  out.backend = ViewBackend::Native;
+  out.scale_factor = scale;
+
+  bool any_text = false;
+  for (const auto& run : runs) {
+    if (!run.text.empty()) {
+      any_text = true;
+      break;
+    }
+  }
+  if (!any_text) {
+    return out;
+  }
+
+  const int avail_w_px =
+      options.max_width > 0.0 ? (std::max)(1, ToPixels(options.max_width, scale)) : 0;
+  const Win32GdiLayoutResult layout = BuildWin32GdiLayout(
+      hdc, scale, runs, options, nullptr, RGB(0, 0, 0), RGB(255, 255, 255), avail_w_px,
+      /*apply_ellipsis=*/false, /*compute_ink=*/true);
+  if (layout.lines.empty()) {
+    return out;
+  }
+
+  const double shift_x_px =
+      preserve_horizontal_origin ? 0.0 : static_cast<double>(layout.min_line_x_px);
+  out.line_count = static_cast<int>(layout.lines.size());
+  out.size = Size{static_cast<double>(layout.max_line_width_px) / scale,
+                  static_cast<double>(layout.total_height_px) / scale};
+  out.logical_bounds = Rectangle{
+      (static_cast<double>(layout.min_line_x_px) - shift_x_px) / scale, 0.0,
+      static_cast<double>((std::max)(0, layout.max_line_right_px - layout.min_line_x_px)) / scale,
+      out.size.height};
+  out.first_baseline = static_cast<double>(layout.first_baseline_px) / scale;
+  out.last_baseline = static_cast<double>(layout.last_baseline_px) / scale;
+
+  if (layout.has_ink) {
+    const double ix0 = (static_cast<double>(layout.ink_x0) - shift_x_px) / scale;
+    const double iy0 = static_cast<double>(layout.ink_y0) / scale;
+    const double ix1 = (static_cast<double>(layout.ink_x1) - shift_x_px) / scale;
+    const double iy1 = static_cast<double>(layout.ink_y1) / scale;
+    out.ink_bounds = Rectangle{ix0, iy0, (std::max)(0.0, ix1 - ix0), (std::max)(0.0, iy1 - iy0)};
+    out.clip_margins = EdgeInsets{
+        (std::max)(0.0, out.logical_bounds.y - out.ink_bounds.y),
+        (std::max)(0.0, (out.ink_bounds.x + out.ink_bounds.width) -
+                            (out.logical_bounds.x + out.logical_bounds.width)),
+        (std::max)(0.0, (out.ink_bounds.y + out.ink_bounds.height) -
+                            (out.logical_bounds.y + out.logical_bounds.height)),
+        (std::max)(0.0, out.logical_bounds.x - out.ink_bounds.x),
+    };
+  } else {
+    out.ink_bounds = Rectangle{out.logical_bounds.x, out.logical_bounds.y, 0.0, 0.0};
+    out.clip_margins = EdgeInsets{0.0, 0.0, 0.0, 0.0};
+  }
+  return out;
+}
+
+TextLayoutMetrics MeasureWindowsDirectWriteTextRunsLayout(
+    const std::vector<TextRun>& runs,
+    const TextLayoutOptions& options,
+    ViewBackend report_backend,
+    bool preserve_horizontal_origin) {
+  TextLayoutMetrics out{};
+  IDWriteFactory* factory = GetDirectWriteFactory();
+  if (!factory) {
+    return out;
+  }
+
+  double scale = options.scale_factor;
+  if (scale <= 0.0) {
+    const HMONITOR primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    const double monitor_scale = primary ? GetScaleFactorForMonitor(primary) : 0.0;
+    scale = monitor_scale > 0.0 ? monitor_scale : ScaleFor(nullptr);
+  }
+  if (scale <= 0.0) scale = 1.0;
+
+  out.valid = true;
+  out.backend = report_backend;
+  out.scale_factor = scale;
+
+  struct WideSpan {
+    UINT32 start = 0;
+    UINT32 length = 0;
+    const TextRun* run = nullptr;
+  };
+  std::wstring combined;
+  std::vector<WideSpan> spans;
+  spans.reserve(runs.size());
+  for (const auto& run : runs) {
+    if (run.text.empty()) {
+      continue;
+    }
+    const std::wstring w = StringToWString(run.text);
+    if (w.empty()) {
+      continue;
+    }
+    const UINT32 start = static_cast<UINT32>(combined.size());
+    combined += w;
+    spans.push_back(WideSpan{start, static_cast<UINT32>(w.size()), &run});
+  }
+  if (combined.empty()) {
+    return out;
+  }
+
+  const std::wstring base_family = ResolveWindowsFontFamily(options.font_family);
+  const FLOAT base_size = ResolveWindowsFontSizeDips(options.font_size);
+  const bool wrap = options.max_width > 0.0 && options.line_limit != 1;
+  const FLOAT max_w =
+      wrap ? static_cast<FLOAT>(options.max_width) : (std::numeric_limits<float>::max)();
+  const FLOAT max_h = (std::numeric_limits<float>::max)();
+
+  IDWriteTextFormat* format = nullptr;
+  const HRESULT fmt_hr = factory->CreateTextFormat(
+      base_family.c_str(), nullptr, static_cast<DWRITE_FONT_WEIGHT>(options.font_weight),
+      options.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
+      DWRITE_FONT_STRETCH_NORMAL, base_size, UserDefaultLocaleNameCached().c_str(), &format);
+  if (FAILED(fmt_hr) || !format) {
+    return TextLayoutMetrics{};
+  }
+  format->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+  if (wrap) {
+    DWRITE_TEXT_ALIGNMENT dw_align = DWRITE_TEXT_ALIGNMENT_LEADING;
+    if (options.text_alignment == TextAlignment::Center) {
+      dw_align = DWRITE_TEXT_ALIGNMENT_CENTER;
+    } else if (options.text_alignment == TextAlignment::End) {
+      dw_align = DWRITE_TEXT_ALIGNMENT_TRAILING;
+    }
+    format->SetTextAlignment(dw_align);
+  }
+
+  auto build_layout = [&](UINT32 char_len) -> IDWriteTextLayout* {
+    IDWriteTextLayout* layout = nullptr;
+    if (FAILED(factory->CreateTextLayout(combined.c_str(), char_len, format, max_w, max_h,
+                                         &layout)) ||
+        !layout) {
+      return nullptr;
+    }
+    IDWriteTextLayout1* layout1 = nullptr;
+    (void)layout->QueryInterface(__uuidof(IDWriteTextLayout1),
+                                 reinterpret_cast<void**>(&layout1));
+    for (const auto& sp : spans) {
+      if (sp.start >= char_len) {
+        break;
+      }
+      const UINT32 clipped_len = (std::min)(sp.length, char_len - sp.start);
+      if (clipped_len == 0) {
+        continue;
+      }
+      const DWRITE_TEXT_RANGE range{sp.start, clipped_len};
+      const TextRun& tr = *sp.run;
+      if (!tr.font_family.empty()) {
+        const std::wstring run_family = ResolveWindowsFontFamily(tr.font_family);
+        layout->SetFontFamilyName(run_family.c_str(), range);
+      }
+      if (tr.font_size > 0.0) {
+        layout->SetFontSize(static_cast<FLOAT>(tr.font_size), range);
+      }
+      if (tr.font_weight > 0) {
+        layout->SetFontWeight(
+            static_cast<DWRITE_FONT_WEIGHT>((std::clamp)(tr.font_weight, 100, 900)), range);
+      }
+      if (tr.italic || options.italic) {
+        layout->SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range);
+      }
+      if (tr.underline) {
+        layout->SetUnderline(TRUE, range);
+      }
+      if (tr.strikethrough) {
+        layout->SetStrikethrough(TRUE, range);
+      }
+      const double eff_tracking = tr.tracking != 0.0 ? tr.tracking : options.tracking;
+      if (layout1 && eff_tracking != 0.0) {
+        layout1->SetCharacterSpacing(0.0f, static_cast<FLOAT>(eff_tracking), 0.0f, range);
+      }
+    }
+    if (layout1) {
+      layout1->Release();
+    }
+    return layout;
+  };
+
+  IDWriteTextLayout* layout = build_layout(static_cast<UINT32>(combined.size()));
+  if (!layout) {
+    format->Release();
+    return TextLayoutMetrics{};
+  }
+
+  DWRITE_TEXT_METRICS dw_metrics = {};
+  if (FAILED(layout->GetMetrics(&dw_metrics)) || dw_metrics.lineCount == 0) {
+    layout->Release();
+    format->Release();
+    return TextLayoutMetrics{};
+  }
+
+  std::vector<DWRITE_LINE_METRICS> line_metrics(dw_metrics.lineCount);
+  UINT32 actual_count = 0;
+  if (FAILED(layout->GetLineMetrics(line_metrics.data(), dw_metrics.lineCount, &actual_count)) ||
+      actual_count == 0) {
+    layout->Release();
+    format->Release();
+    return TextLayoutMetrics{};
+  }
+
+  const UINT32 effective_lines =
+      (options.line_limit > 0 && actual_count > static_cast<UINT32>(options.line_limit))
+          ? static_cast<UINT32>(options.line_limit)
+          : actual_count;
+
+  if (effective_lines < actual_count) {
+    UINT32 prefix_len = 0;
+    for (UINT32 i = 0; i < effective_lines; ++i) {
+      prefix_len += line_metrics[i].length;
+    }
+    if (effective_lines > 0 && prefix_len >= line_metrics[effective_lines - 1].newlineLength) {
+      prefix_len -= line_metrics[effective_lines - 1].newlineLength;
+    }
+    if (prefix_len > 0 && prefix_len < combined.size()) {
+      if (IDWriteTextLayout* sub = build_layout(prefix_len)) {
+        DWRITE_TEXT_METRICS sub_metrics = {};
+        if (SUCCEEDED(sub->GetMetrics(&sub_metrics))) {
+          layout->Release();
+          layout = sub;
+          dw_metrics = sub_metrics;
+        } else {
+          sub->Release();
+        }
+      }
+    }
+  }
+
+  const double width = dw_metrics.width > 0.0f
+                           ? static_cast<double>(dw_metrics.width)
+                           : static_cast<double>(dw_metrics.widthIncludingTrailingWhitespace);
+  double first_baseline = static_cast<double>(line_metrics[0].baseline);
+  double last_baseline = first_baseline;
+  double total_height = 0.0;
+
+  if (options.line_height > 0.0) {
+    const double step = (std::max)(1.0, options.line_height + options.line_spacing);
+    const double first_h = static_cast<double>(line_metrics[0].height);
+    if (effective_lines == 1) {
+      total_height = (std::max)(first_h, options.line_height);
+      last_baseline = first_baseline;
+    } else {
+      last_baseline = first_baseline + static_cast<double>(effective_lines - 1) * step;
+      total_height = first_h + static_cast<double>(effective_lines - 1) * step;
+    }
+  } else {
+    double cur_top = 0.0;
+    for (UINT32 i = 0; i < effective_lines; ++i) {
+      const double lh = static_cast<double>(line_metrics[i].height);
+      const double bl = static_cast<double>(line_metrics[i].baseline);
+      if (i == 0) {
+        first_baseline = cur_top + bl;
+      }
+      last_baseline = cur_top + bl;
+      if (i + 1 < effective_lines) {
+        cur_top += (std::max)(1.0, lh + options.line_spacing);
+      } else {
+        cur_top += lh;
+      }
+    }
+    total_height = cur_top;
+  }
+
+  const double box_w = wrap ? options.max_width : (std::max)(1.0, width);
+  const double raw_dw_h = (std::max)(1.0, static_cast<double>(dw_metrics.height));
+  layout->SetMaxWidth(static_cast<FLOAT>(box_w));
+  layout->SetMaxHeight(static_cast<FLOAT>(raw_dw_h));
+  DWRITE_OVERHANG_METRICS overhang = {};
+  const bool has_overhang = SUCCEEDED(layout->GetOverhangMetrics(&overhang));
+
+  const double logical_left = static_cast<double>(dw_metrics.left);
+  double aligned_x = preserve_horizontal_origin ? logical_left : 0.0;
+  if (preserve_horizontal_origin && !wrap && options.max_width > 0.0) {
+    if (options.text_alignment == TextAlignment::Center) {
+      aligned_x = (options.max_width - width) * 0.5;
+    } else if (options.text_alignment == TextAlignment::End) {
+      aligned_x = options.max_width - width;
+    } else {
+      aligned_x = 0.0;
+    }
+  }
+  const double shift_x = logical_left - aligned_x;
+
+  out.line_count = static_cast<int>(effective_lines);
+  out.size = Size{(std::max)(0.0, width), (std::max)(0.0, total_height)};
+  out.logical_bounds = Rectangle{aligned_x, 0.0, out.size.width, out.size.height};
+  out.first_baseline = first_baseline;
+  out.last_baseline = last_baseline;
+
+  if (has_overhang) {
+    const double ink_left = -static_cast<double>(overhang.left) - shift_x;
+    const double ink_top = -static_cast<double>(overhang.top);
+    const double ink_right = box_w + static_cast<double>(overhang.right) - shift_x;
+    const double extra_h = total_height - raw_dw_h;
+    const double ink_bottom = raw_dw_h + static_cast<double>(overhang.bottom) + extra_h;
+    out.ink_bounds = Rectangle{ink_left, ink_top, (std::max)(0.0, ink_right - ink_left),
+                               (std::max)(0.0, ink_bottom - ink_top)};
+    out.clip_margins = EdgeInsets{
+        (std::max)(0.0, out.logical_bounds.y - out.ink_bounds.y),
+        (std::max)(0.0, (out.ink_bounds.x + out.ink_bounds.width) -
+                            (out.logical_bounds.x + out.logical_bounds.width)),
+        (std::max)(0.0, (out.ink_bounds.y + out.ink_bounds.height) -
+                            (out.logical_bounds.y + out.logical_bounds.height)),
+        (std::max)(0.0, out.logical_bounds.x - out.ink_bounds.x),
+    };
+  } else {
+    out.ink_bounds = out.logical_bounds;
+    out.clip_margins = EdgeInsets{0.0, 0.0, 0.0, 0.0};
+  }
+
+  layout->Release();
+  format->Release();
+  return out;
+}
+
+TextLayoutMetrics View::Impl::MeasureNativeTextLayout(const std::string& text,
+                                                      const TextLayoutOptions& options) {
+  bool use_gdi = View::GetDefaultBackend() == ViewBackend::Native;
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  use_gdi = use_gdi || XamlView::HasStartupFailed();
+  if (!use_gdi) {
+    TextLayoutMetrics xaml_metrics{};
+    if (XamlView::MeasureTextLayout(text, options, &xaml_metrics)) {
+      return xaml_metrics;
+    }
+  }
+#endif
+  std::vector<TextRun> runs;
+  if (!text.empty()) {
+    TextRun single;
+    single.text = text;
+    single.font_family = options.font_family;
+    single.font_size = options.font_size;
+    single.font_weight = options.font_weight;
+    single.italic = options.italic;
+    single.tracking = options.tracking;
+    runs.push_back(std::move(single));
+  }
+  if (use_gdi) {
+    return MeasureWin32GdiTextRunsLayout(nullptr, runs, options, options.max_width > 0.0);
+  }
+  return MeasureWindowsDirectWriteTextRunsLayout(runs, options, ViewBackend::WinUI3,
+                                                 options.max_width > 0.0);
+}
+
+TextLayoutMetrics View::Impl::MeasureNativeTextRunsLayout(const std::vector<TextRun>& runs,
+                                                          const TextLayoutOptions& options) {
+  bool use_gdi = View::GetDefaultBackend() == ViewBackend::Native;
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  use_gdi = use_gdi || XamlView::HasStartupFailed();
+  if (!use_gdi) {
+    TextLayoutMetrics xaml_metrics{};
+    if (XamlView::MeasureTextRunsLayout(runs, options, &xaml_metrics)) {
+      return xaml_metrics;
+    }
+  }
+#endif
+  if (use_gdi) {
+    return MeasureWin32GdiTextRunsLayout(nullptr, runs, options, options.max_width > 0.0);
+  }
+  return MeasureWindowsDirectWriteTextRunsLayout(runs, options, ViewBackend::WinUI3,
+                                                 options.max_width > 0.0);
+}
+
 void View::Impl::EndNativeUpdates(bool redraw) {
   // A transaction must not send synchronous erase/paint work to other windows
   // while publishing geometry. Leave it to the final invalidation boundary.
@@ -3196,6 +3832,36 @@ Size View::Impl::GetNativeIntrinsicSize() const {
   const double scale = ScaleFor(hwnd);
   switch (platform->kind) {
     case ViewKind::Label: {
+      if (!text_runs.empty() || tracking != 0.0 || line_height > 0.0 || line_spacing != 0.0 ||
+          line_limit > 0) {
+        TextLayoutOptions opts{};
+        opts.font_family = font_family.value_or("");
+        opts.font_size = font_size;
+        opts.font_weight = font_weight > 0 ? font_weight : 400;
+        opts.line_limit = line_limit;
+        opts.line_height = line_height;
+        opts.line_spacing = line_spacing;
+        opts.tracking = tracking;
+        opts.scale_factor = scale;
+        std::vector<TextRun> runs_input;
+        if (!text_runs.empty()) {
+          runs_input = text_runs;
+        } else {
+          TextRun single;
+          single.text = WindowTextUtf8(hwnd);
+          single.font_family = opts.font_family;
+          single.font_size = opts.font_size;
+          single.font_weight = opts.font_weight;
+          single.tracking = opts.tracking;
+          runs_input.push_back(std::move(single));
+        }
+        const TextLayoutMetrics m =
+            MeasureWin32GdiTextRunsLayout(nullptr, runs_input, opts, false);
+        if (m.valid && m.line_count > 0) {
+          return Size{m.size.width + m.clip_margins.left + m.clip_margins.right + 4.0 / scale,
+                      m.size.height + m.clip_margins.top + m.clip_margins.bottom + 2.0 / scale};
+        }
+      }
       const SIZE text = MeasureControlText(hwnd, platform->font, WindowTextWide(hwnd));
       // A little room so glyph overhang is not clipped at the edges.
       return Size{(text.cx + 4) / scale, (text.cy + 2) / scale};

@@ -208,6 +208,7 @@ class View::Impl {
   double tracking = 0.0;
   std::vector<TextRun> text_runs;
   TextAlignment text_alignment = TextAlignment::Start;
+  TextVerticalAlignment text_vertical_alignment = TextVerticalAlignment::Top;
   std::optional<std::string> placeholder;
   bool editable = true;
   bool secure = false;
@@ -223,6 +224,11 @@ class View::Impl {
   /// Measures formatted UTF-8 text with the platform's native text engine.
   static Size MeasureNativeText(const std::string& text, const TextMeasureOptions& options);
   static FontMetrics MeasureNativeFontMetrics(const FontMetricsOptions& options);
+  static TextLayoutMetrics MeasureNativeTextLayout(const std::string& text,
+                                                   const TextLayoutOptions& options);
+  static TextLayoutMetrics MeasureNativeTextRunsLayout(const std::vector<TextRun>& runs,
+                                                       const TextLayoutOptions& options);
+  TextLayoutMetrics GetNativeLabelTextLayoutMetrics() const;
 
   /// Creates the native container for a plain View.
   static void* CreateNativeContainer();
@@ -271,6 +277,7 @@ class View::Impl {
   void ApplyNativeTextColor();
   void ApplyNativeFont();
   void ApplyNativeTextAlignment();
+  void ApplyNativeTextVerticalAlignment();
   void ApplyNativeLabelTypography(double prev_line_spacing);
 
   struct Platform;

@@ -73,7 +73,7 @@ GtkWidget* MakeLabel(const std::string& text) {
   gtk_label_set_line_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
 #endif
   gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
-  gtk_label_set_yalign(GTK_LABEL(label), 0.5f);
+  gtk_label_set_yalign(GTK_LABEL(label), 0.0f);
   return label;
 }
 
@@ -546,6 +546,103 @@ void View::Impl::ApplyNativeTextAlignment() {
   }
 }
 
+void View::Impl::ApplyNativeTextVerticalAlignment() {
+  GtkWidget* widget = platform->widget;
+  if (widget && GTK_IS_LABEL(widget)) {
+    gtk_label_set_yalign(GTK_LABEL(widget), ToGtkYAlign(text_vertical_alignment));
+    gtk_widget_queue_draw(widget);
+  }
+}
+
+TextLayoutMetrics View::Impl::GetNativeLabelTextLayoutMetrics() const {
+  GtkWidget* widget = platform ? platform->widget : nullptr;
+  if (!widget || !GTK_IS_LABEL(widget)) {
+    return TextLayoutMetrics{};
+  }
+  if (platform->css_dirty) {
+    platform->FlushCss();
+  }
+
+  const bool visible_border = border_width > 0.0 && border_color.a != 0;
+  EdgeInsets insets = EdgeInsets::All(visible_border ? border_width : 0.0);
+#if !NATIVEAPI_GTK4
+  if (GtkStyleContext* sc = gtk_widget_get_style_context(widget)) {
+    GtkBorder pad{};
+    GtkBorder bdr{};
+    const GtkStateFlags state = gtk_style_context_get_state(sc);
+    gtk_style_context_get_padding(sc, state, &pad);
+    gtk_style_context_get_border(sc, state, &bdr);
+    insets.top = std::max(insets.top, static_cast<double>(pad.top + bdr.top));
+    insets.right = std::max(insets.right, static_cast<double>(pad.right + bdr.right));
+    insets.bottom = std::max(insets.bottom, static_cast<double>(pad.bottom + bdr.bottom));
+    insets.left = std::max(insets.left, static_cast<double>(pad.left + bdr.left));
+  }
+#endif
+
+  const int raw_scale = gtk_widget_get_scale_factor(widget);
+  const double scale = raw_scale > 0 ? static_cast<double>(raw_scale) : 1.0;
+
+  const Rectangle current_frame = has_frame ? frame : GetNativeFrame();
+  const bool has_width = current_frame.width > 0.0;
+  const bool has_height = current_frame.height > 0.0;
+  const double content_w = std::max(0.0, current_frame.width - insets.left - insets.right);
+  const double content_h = std::max(0.0, current_frame.height - insets.top - insets.bottom);
+
+  TextLayoutOptions opts{};
+  opts.font_family = font_family.value_or("");
+  opts.font_size = font_size;
+  opts.font_weight = font_weight > 0 ? font_weight : 400;
+  opts.italic = false;
+  opts.max_width = has_width ? content_w : 0.0;
+  opts.line_limit = line_limit;
+  opts.line_height = line_height;
+  opts.line_spacing = line_spacing;
+  opts.tracking = tracking;
+  opts.scale_factor = scale;
+  opts.text_alignment = text_alignment;
+
+  std::vector<TextRun> runs_input;
+  if (!text_runs.empty()) {
+    runs_input = text_runs;
+  } else if (!platform->label_text.empty()) {
+    TextRun single;
+    single.text = platform->label_text;
+    single.font_family = opts.font_family;
+    single.font_size = opts.font_size;
+    single.font_weight = opts.font_weight;
+    single.tracking = opts.tracking;
+    runs_input.push_back(std::move(single));
+  }
+
+  TextLayoutMetrics metrics = MeasurePangoTextRunsLayout(
+      gtk_widget_get_pango_context(widget), runs_input, opts, has_width);
+  if (!metrics.valid) {
+    return metrics;
+  }
+  metrics.content_insets = insets;
+
+  double offset_y = insets.top;
+  if (has_height && metrics.line_count > 0) {
+    const double yalign = static_cast<double>(ToGtkYAlign(text_vertical_alignment));
+    offset_y = insets.top + yalign * (content_h - metrics.size.height);
+  }
+  const double offset_x = insets.left;
+  metrics.logical_bounds.x += offset_x;
+  metrics.logical_bounds.y += offset_y;
+  if (metrics.line_count > 0) {
+    metrics.first_baseline += offset_y;
+    metrics.last_baseline += offset_y;
+  }
+  if (metrics.ink_bounds.width > 0.0 || metrics.ink_bounds.height > 0.0) {
+    metrics.ink_bounds.x += offset_x;
+    metrics.ink_bounds.y += offset_y;
+  } else {
+    metrics.ink_bounds.x = metrics.logical_bounds.x;
+    metrics.ink_bounds.y = metrics.logical_bounds.y;
+  }
+  return metrics;
+}
+
 void View::Impl::ApplyNativeLabelTypography(double prev_line_spacing) {
   GtkWidget* widget = platform->widget;
   if (prev_line_spacing != line_spacing) {
@@ -567,7 +664,7 @@ void View::Impl::ApplyNativeLabelTypography(double prev_line_spacing) {
     gtk_label_set_lines(GTK_LABEL(widget), line_limit > 0 ? line_limit : -1);
     gtk_label_set_ellipsize(GTK_LABEL(widget),
                             line_limit > 0 ? PANGO_ELLIPSIZE_END : PANGO_ELLIPSIZE_NONE);
-    gtk_label_set_yalign(GTK_LABEL(widget), line_limit > 1 ? 0.0f : 0.5f);
+    gtk_label_set_yalign(GTK_LABEL(widget), ToGtkYAlign(text_vertical_alignment));
 #if NATIVEAPI_GTK4
     gtk_widget_set_overflow(widget, (line_limit > 0 || clip_to_bounds) ? GTK_OVERFLOW_HIDDEN
                                                                        : GTK_OVERFLOW_VISIBLE);
