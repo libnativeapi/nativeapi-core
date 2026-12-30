@@ -3689,6 +3689,11 @@ bool XamlView::IsActive() {
 }
 void XamlView::FlushRoots() {}
 void XamlView::SyncWindowBackground(void*, Color) {}
+void XamlView::SyncWindowBrightness(void*) {}
+void XamlView::SyncAllWindowBrightnesses() {}
+bool XamlView::HasRootForWindow(void*) {
+  return false;
+}
 void* XamlView::CreateControl(ViewKind, const std::string&) {
   return nullptr;
 }

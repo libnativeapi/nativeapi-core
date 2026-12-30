@@ -33,6 +33,9 @@
 #include "window_message_dispatcher.h"
 #include "../../window_property_dispatch.h"
 #include "window_shape_shadow_windows.h"
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+#include "../../system_colors_impl.h"
+#endif
 
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "ole32.lib")
@@ -3277,7 +3280,16 @@ bool Window::SetBrightness(Brightness brightness) {
   if (!pimpl_ || !pimpl_->hwnd_) {
     return false;
   }
-  return SetWindowBrightnessOverride(pimpl_->hwnd_, brightness);
+  const bool ok = SetWindowBrightnessOverride(pimpl_->hwnd_, brightness);
+  if (ok) {
+#if defined(NATIVEAPI_ENABLE_WINUI3) && !defined(NATIVEAPI_EXCLUDE_VIEW)
+    XamlView::SyncWindowBrightness(pimpl_->hwnd_);
+#endif
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+    detail::NotifySystemColorsWindowAppearanceChanged(GetId());
+#endif
+  }
+  return ok;
 }
 
 Brightness Window::GetBrightness() const {

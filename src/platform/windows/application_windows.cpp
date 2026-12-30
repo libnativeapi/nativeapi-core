@@ -24,6 +24,13 @@
 #include "string_utils_windows.h"
 #include "window_identity_windows.h"
 #include "window_taskbar_windows.h"
+#if defined(NATIVEAPI_ENABLE_WINUI3) && !defined(NATIVEAPI_EXCLUDE_VIEW)
+#include "../../view.h"
+#include "view_winui3_windows.h"
+#endif
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+#include "../../system_colors_impl.h"
+#endif
 
 #pragma comment(lib, "dwmapi.lib")
 
@@ -458,6 +465,12 @@ class Application::Impl {
           return TRUE;
         },
         reinterpret_cast<LPARAM>(&update));
+#if defined(NATIVEAPI_ENABLE_WINUI3) && !defined(NATIVEAPI_EXCLUDE_VIEW)
+    XamlView::SyncAllWindowBrightnesses();
+#endif
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+    detail::NotifySystemColorsApplicationAppearanceChanged();
+#endif
     return update.ok;
   }
 

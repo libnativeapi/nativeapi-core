@@ -1006,8 +1006,13 @@ struct XamlView::State {
   }
 
   void ApplyRootThemeFromBrightness() {
+    Brightness effective =
+        window ? GetWindowBrightnessOverride(window) : Brightness::System;
+    if (effective == Brightness::System) {
+      effective = application_brightness.load();
+    }
     X::ElementTheme theme = X::ElementTheme::Default;
-    switch (application_brightness.load()) {
+    switch (effective) {
       case Brightness::Light:
         theme = X::ElementTheme::Light;
         break;
@@ -1744,6 +1749,57 @@ void XamlView::SyncWindowBackground(void* window, Color color) {
   });
 }
 
+void XamlView::SyncWindowBrightness(void* window) {
+  HWND hwnd = static_cast<HWND>(window);
+  if (!hwnd || g_root_views.empty()) {
+    return;
+  }
+  Guard("SyncWindowBrightness", [hwnd] {
+    for (XamlView::State* s : g_root_views) {
+      if (!s || s->window != hwnd) {
+        continue;
+      }
+      s->ApplyRootThemeFromBrightness();
+      s->layout_dirty = true;
+      XamlView::FlushRoots();
+      break;
+    }
+  });
+}
+
+void XamlView::SyncAllWindowBrightnesses() {
+  if (g_root_views.empty()) {
+    return;
+  }
+  Guard("SyncAllWindowBrightnesses", [] {
+    bool any_dirty = false;
+    for (XamlView::State* s : g_root_views) {
+      if (!s) {
+        continue;
+      }
+      s->ApplyRootThemeFromBrightness();
+      s->layout_dirty = true;
+      any_dirty = true;
+    }
+    if (any_dirty) {
+      XamlView::FlushRoots();
+    }
+  });
+}
+
+bool XamlView::HasRootForWindow(void* window) {
+  HWND hwnd = static_cast<HWND>(window);
+  if (!hwnd || !IsWindow(hwnd) || g_root_views.empty()) {
+    return false;
+  }
+  for (XamlView::State* s : g_root_views) {
+    if (s && s->window == hwnd) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void XamlView::FlushRoots() {
   if (g_flush_pending || g_root_views.empty()) {
     return;
@@ -1889,20 +1945,7 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
       s.shadow_receiver.IsHitTestVisible(false);
       s.canvas = C::Canvas();
       s.canvas.Background(Brush(Color{0, 0, 0, 0}));  // hit-testable, invisible
-      X::ElementTheme initial_theme = X::ElementTheme::Default;
-      switch (application_brightness.load()) {
-        case Brightness::Light:
-          initial_theme = X::ElementTheme::Light;
-          break;
-        case Brightness::Dark:
-          initial_theme = X::ElementTheme::Dark;
-          break;
-        case Brightness::System:
-          initial_theme = X::ElementTheme::Default;
-          break;
-      }
-      s.root_grid.RequestedTheme(initial_theme);
-      s.canvas.RequestedTheme(initial_theme);
+      s.ApplyRootThemeFromBrightness();
       s.root_grid.Children().Append(s.shadow_receiver);
       s.root_grid.Children().Append(s.canvas);
       s.element = s.canvas;

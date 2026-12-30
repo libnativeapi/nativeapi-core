@@ -18,9 +18,23 @@
 #include "../single_instance_posix.h"
 #include "application_system_events_linux.h"
 #include "gtk_x11_compat_linux.h"
+#include <atomic>
 #include <fstream>
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+#include "../../system_colors_impl.h"
+#endif
 
 namespace nativeapi {
+
+namespace {
+std::atomic<Brightness> g_linux_application_brightness{Brightness::System};
+}  // namespace
+
+namespace detail {
+Brightness GetLinuxApplicationBrightnessOverride() {
+  return g_linux_application_brightness.load(std::memory_order_acquire);
+}
+}  // namespace detail
 
 class Application::Impl {
  public:
@@ -239,6 +253,12 @@ class Application::Impl {
 
   bool SetBrightness(Brightness brightness) {
     brightness_override_ = brightness;
+    g_linux_application_brightness.store(brightness, std::memory_order_release);
+    auto notify = []() {
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+      detail::NotifySystemColorsApplicationAppearanceChanged();
+#endif
+    };
 #if NATIVEAPI_GTK4
     linux_gtk::TryInitLibadwaita();
     if (linux_gtk::HasLibadwaita()) {
@@ -252,12 +272,14 @@ class Application::Impl {
       if (linux_gtk::SetLibadwaitaColorScheme(adw_scheme)) {
         // Libadwaita owns theme color-scheme; also setting
         // gtk-application-prefer-dark-theme triggers Adwaita-WARNING.
+        notify();
         return true;
       }
     }
 
     GtkSettings* settings = gtk_settings_get_default();
     if (!settings) {
+      notify();
       return false;
     }
 
@@ -271,6 +293,7 @@ class Application::Impl {
         g_object_set(settings, "gtk-theme-name", original_theme_name_.c_str(), nullptr);
         original_theme_name_.clear();
       }
+      notify();
       return true;
     }
 
@@ -307,10 +330,12 @@ class Application::Impl {
     g_object_set(settings, "gtk-application-prefer-dark-theme",
                  static_cast<gboolean>(want_dark ? TRUE : FALSE), nullptr);
 #endif
+    notify();
     return true;
 #else
     GtkSettings* settings = gtk_settings_get_default();
     if (!settings) {
+      notify();
       return false;
     }
 
@@ -320,6 +345,7 @@ class Application::Impl {
         g_object_set(settings, "gtk-theme-name", original_theme_name_.c_str(), nullptr);
         original_theme_name_.clear();
       }
+      notify();
       return true;
     }
 
@@ -342,6 +368,7 @@ class Application::Impl {
       }
       g_free(theme_name);
     }
+    notify();
     return true;
 #endif
   }

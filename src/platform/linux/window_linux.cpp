@@ -27,6 +27,9 @@
 
 // Native shadow rendering is independent of Flutter and other content renderers.
 #include "window_shadow_linux.h"
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+#include "../../system_colors_impl.h"
+#endif
 
 namespace nativeapi {
 
@@ -3235,6 +3238,9 @@ bool Window::SetBrightness(Brightness brightness) {
       gtk_style_context_add_class(ctx, "nativeapi-brightness-dark");
     }
   }
+#endif
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+  detail::NotifySystemColorsWindowAppearanceChanged(GetId());
 #endif
   return true;
 }
