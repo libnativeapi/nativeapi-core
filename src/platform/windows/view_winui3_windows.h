@@ -91,9 +91,6 @@ class XamlView {
   /// per-window overrides.
   static void SyncAllWindowBrightnesses();
 
-  /// Returns true if `window` (HWND) currently hosts a WinUI 3 root XAML Island.
-  static bool HasRootForWindow(void* window);
-
   /// Same-source text measurement using a reusable WinUI 3 TextBlock on the
   /// active XAML UI thread so composite font fallback (XamlAutoFontFamily) and
   /// synthetic weight advances match live TextBlock layout exactly. Returns
@@ -200,7 +197,13 @@ class XamlView {
   void SetTextVerticalAlignment(TextVerticalAlignment alignment);
   TextLayoutMetrics GetLabelTextLayoutMetrics() const;
   void SetLineLimit(int limit);
+  void SetTruncationMode(TextTruncationMode mode);
   void SetLineHeight(double height);
+  /// Internal inspection helpers for tests: returns the visible TextBlock.Text(),
+  /// AutomationProperties.Name, and TextTrimming enum value.
+  std::string GetDisplayedLabelText() const;
+  std::string GetLabelAccessibleName() const;
+  int GetLabelNativeTextTrimming() const;
   void SetLineSpacing(double spacing);
   void SetTracking(double tracking);
   void SetTextRuns(const std::vector<TextRun>& runs);

@@ -93,6 +93,7 @@ struct MeasureTextCache {
   int last_width = -1;
   int last_height = -1;
   int last_spacing = 0;
+  PangoEllipsizeMode last_ellipsize = PANGO_ELLIPSIZE_NONE;
   bool has_attrs = false;
   int last_tracking = 0;
 
@@ -137,6 +138,7 @@ struct MeasureTextCache {
     last_width = -1;
     last_height = -1;
     last_spacing = 0;
+    last_ellipsize = PANGO_ELLIPSIZE_NONE;
     has_attrs = false;
     last_tracking = 0;
   }
@@ -673,17 +675,10 @@ TextMetrics View::Impl::MeasureNativeTextMetrics(const std::string& text,
     cache.last_desc = desc;
   }
 
+  const TextTruncationMode mode = NormalizeTextTruncationMode(options.truncation_mode);
+  const bool has_nl = TextContainsNewline(text);
   const int width_pango =
       options.max_width > 0.0 ? static_cast<int>(std::lround(options.max_width * PANGO_SCALE)) : -1;
-  if (width_pango != cache.last_width) {
-    pango_layout_set_width(layout, width_pango);
-    cache.last_width = width_pango;
-  }
-  const int height_pango = options.line_limit > 0 ? -options.line_limit : -1;
-  if (height_pango != cache.last_height) {
-    pango_layout_set_height(layout, height_pango);
-    cache.last_height = height_pango;
-  }
   const int spacing_pango =
       options.line_spacing != 0.0
           ? static_cast<int>(std::lround(options.line_spacing * PANGO_SCALE))
@@ -708,12 +703,61 @@ TextMetrics View::Impl::MeasureNativeTextMetrics(const std::string& text,
     cache.last_tracking = 0;
   }
 
-  pango_layout_set_text(layout, text.c_str(), static_cast<int>(text.size()));
+  const bool manual_truncate =
+      options.line_limit > 0 && (has_nl || (options.max_width > 0.0 && mode == TextTruncationMode::None));
+  bool manually_truncated = false;
+  std::string measured_text = text;
+  if (manual_truncate) {
+    auto measure_single = [&](const std::string& candidate) -> double {
+      if (candidate.empty()) return 0.0;
+      if (cache.last_width != -1) {
+        pango_layout_set_width(layout, -1);
+        cache.last_width = -1;
+      }
+      if (cache.last_height != -1) {
+        pango_layout_set_height(layout, -1);
+        cache.last_height = -1;
+      }
+      if (cache.last_ellipsize != PANGO_ELLIPSIZE_NONE) {
+        pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_NONE);
+        cache.last_ellipsize = PANGO_ELLIPSIZE_NONE;
+      }
+      pango_layout_set_text(layout, candidate.c_str(), static_cast<int>(candidate.size()));
+      PangoRectangle logical = {};
+      pango_layout_get_extents(layout, nullptr, &logical);
+      return std::max(0.0, static_cast<double>(logical.width) / PANGO_SCALE);
+    };
+    const auto truncated =
+        TruncateMultilineUtf8(text, options.max_width, options.line_limit, mode, measure_single);
+    measured_text = truncated.text;
+    manually_truncated = truncated.truncated;
+  }
+
+  if (width_pango != cache.last_width) {
+    pango_layout_set_width(layout, width_pango);
+    cache.last_width = width_pango;
+  }
+  const PangoEllipsizeMode ellipsize_mode =
+      (!manual_truncate && options.line_limit > 0 && options.max_width > 0.0)
+          ? ToPangoEllipsizeMode(mode)
+          : PANGO_ELLIPSIZE_NONE;
+  if (ellipsize_mode != cache.last_ellipsize) {
+    pango_layout_set_ellipsize(layout, ellipsize_mode);
+    cache.last_ellipsize = ellipsize_mode;
+  }
+  const int height_pango =
+      (!manual_truncate && options.line_limit > 0) ? -options.line_limit : -1;
+  if (height_pango != cache.last_height) {
+    pango_layout_set_height(layout, height_pango);
+    cache.last_height = height_pango;
+  }
+
+  pango_layout_set_text(layout, measured_text.c_str(), static_cast<int>(measured_text.size()));
 
   const int total_lines = pango_layout_get_line_count(layout);
   const int max_lines =
       options.line_limit > 0 ? std::min(total_lines, options.line_limit) : total_lines;
-  const bool truncated = (options.line_limit > 0 && total_lines > options.line_limit) ||
+  const bool truncated = manually_truncated || (options.line_limit > 0 && total_lines > options.line_limit) ||
                          (pango_layout_is_ellipsized(layout) != FALSE);
 
   PangoLayoutIter* iter = pango_layout_get_iter(layout);
@@ -922,6 +966,7 @@ TextLayoutMetrics MeasurePangoTextRunsLayout(PangoContext* context,
                                              bool preserve_horizontal_origin) {
   TextLayoutMetrics out{};
   MeasureTextCache& cache = GetMeasureTextCache();
+  cache.SyncFontEpoch();
   if (!context) {
 #if NATIVEAPI_GTK4
     if (gtk_is_initialized()) {
@@ -4027,7 +4072,7 @@ ViewDiagnostics View::Impl::GetNativeDiagnostics() const {
 
     const char* shown_text = gtk_label_get_text(GTK_LABEL(widget));
     const std::string shown_str = shown_text ? shown_text : "";
-    const bool multipara_clamped =
+    const bool multipara_clamped = platform->label_display_clamped ||
         (line_limit > 0 && !platform->label_text.empty() && shown_str != platform->label_text);
 
     if (gtk_widget_get_realized(widget) && IsAllocated(widget) && !platform->css_dirty) {
@@ -4058,7 +4103,8 @@ ViewDiagnostics View::Impl::GetNativeDiagnostics() const {
         }
         if (line_limit > 0) {
           pango_layout_set_height(tmp, -line_limit);
-          pango_layout_set_ellipsize(tmp, PANGO_ELLIPSIZE_END);
+          pango_layout_set_ellipsize(tmp, multipara_clamped ? PANGO_ELLIPSIZE_NONE
+                                                           : ToPangoEllipsizeMode(truncation_mode));
         }
         if (line_spacing != 0.0) {
           pango_layout_set_spacing(tmp, static_cast<int>(std::lround(line_spacing * PANGO_SCALE)));
@@ -4067,7 +4113,11 @@ ViewDiagnostics View::Impl::GetNativeDiagnostics() const {
           pango_layout_set_attributes(tmp, attrs);
         }
         pango_layout_set_text(tmp, shown_str.c_str(), static_cast<int>(shown_str.size()));
-        InspectPangoLayout(tmp, 0.0, 0.0, diag.actual_frame.width, diag.actual_frame.height,
+        int layout_height = 0;
+        pango_layout_get_pixel_size(tmp, nullptr, &layout_height);
+        const double off_y = std::max(0.0, diag.actual_frame.height - layout_height) *
+                             ToGtkYAlign(text_vertical_alignment);
+        InspectPangoLayout(tmp, 0.0, off_y, diag.actual_frame.width, diag.actual_frame.height,
                            font_family, multipara_clamped, diag.text, diag);
         g_object_unref(tmp);
       }
@@ -4205,6 +4255,17 @@ Size View::Impl::GetNativeIntrinsicSize() const {
   }
   if (platform->css_dirty && platform->css_needs_resize) {
     platform->FlushCss();
+  }
+  if (GTK_IS_LABEL(widget) && platform->label_display_clamped) {
+    TextMeasureOptions opts;
+    opts.font_family = font_family.value_or("");
+    opts.font_size = font_size;
+    opts.font_weight = font_weight > 0 ? font_weight : 400;
+    opts.line_limit = line_limit;
+    opts.truncation_mode = truncation_mode;
+    opts.line_spacing = line_spacing;
+    opts.tracking = tracking;
+    return MeasureNativeText(platform->label_text, opts);
   }
   // GTK resolves inherited font styles on a frame clock. A reused label can
   // still have its previous font when measured synchronously. For standard
@@ -4978,12 +5039,20 @@ void View::Impl::SetNativeAccessibilityLabel(const std::optional<std::string>& l
   if (!target) {
     return;
   }
+  if (GTK_IS_LABEL(target)) {
+    platform->SyncLabelAccessibility();
+    return;
+  }
 #if NATIVEAPI_GTK4
-  gtk_accessible_update_property(GTK_ACCESSIBLE(target), GTK_ACCESSIBLE_PROPERTY_LABEL,
-                                 label ? label->c_str() : "", -1);
+  if (label) {
+    gtk_accessible_update_property(GTK_ACCESSIBLE(target), GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   label->c_str(), -1);
+  } else {
+    gtk_accessible_reset_property(GTK_ACCESSIBLE(target), GTK_ACCESSIBLE_PROPERTY_LABEL);
+  }
 #else
   if (AtkObject* accessible = gtk_widget_get_accessible(target)) {
-    atk_object_set_name(accessible, label ? label->c_str() : "");
+    atk_object_set_name(accessible, label ? label->c_str() : nullptr);
   }
 #endif
 }

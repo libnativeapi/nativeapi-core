@@ -279,6 +279,7 @@ void View::Impl::ApplyNativeLabelTypography(double) {
 #ifdef NATIVEAPI_ENABLE_WINUI3
   if (platform && platform->xaml) {
     platform->xaml->SetLineLimit(line_limit);
+    platform->xaml->SetTruncationMode(truncation_mode);
     platform->xaml->SetLineHeight(line_height);
     platform->xaml->SetLineSpacing(line_spacing);
     platform->xaml->SetTracking(tracking);

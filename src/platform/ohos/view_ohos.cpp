@@ -1098,8 +1098,27 @@ void View::Impl::ApplyNativeTextAlignment() {
 void View::Impl::ApplyNativeTextVerticalAlignment() {}
 void View::Impl::ApplyNativeLabelTypography(double) {
   if (!Main() || !native) return;
-  if (line_limit > 0) NodeInt(Node(*this), NODE_TEXT_MAX_LINES, line_limit);
-  else NodeApi()->resetAttribute(Node(*this), NODE_TEXT_MAX_LINES);
+  if (line_limit > 0) {
+    NodeInt(Node(*this), NODE_TEXT_MAX_LINES, line_limit);
+    const TextTruncationMode mode = NormalizeTextTruncationMode(truncation_mode);
+    if (mode == TextTruncationMode::None) {
+      NodeInt(Node(*this), NODE_TEXT_OVERFLOW, ARKUI_TEXT_OVERFLOW_CLIP);
+      NodeApi()->resetAttribute(Node(*this), NODE_TEXT_ELLIPSIS_MODE);
+    } else {
+      NodeInt(Node(*this), NODE_TEXT_OVERFLOW, ARKUI_TEXT_OVERFLOW_ELLIPSIS);
+      int32_t ellipsis_mode = ARKUI_ELLIPSIS_MODE_END;
+      if (mode == TextTruncationMode::Head) {
+        ellipsis_mode = ARKUI_ELLIPSIS_MODE_START;
+      } else if (mode == TextTruncationMode::Middle) {
+        ellipsis_mode = ARKUI_ELLIPSIS_MODE_CENTER;
+      }
+      NodeInt(Node(*this), NODE_TEXT_ELLIPSIS_MODE, ellipsis_mode);
+    }
+  } else {
+    NodeApi()->resetAttribute(Node(*this), NODE_TEXT_MAX_LINES);
+    NodeApi()->resetAttribute(Node(*this), NODE_TEXT_OVERFLOW);
+    NodeApi()->resetAttribute(Node(*this), NODE_TEXT_ELLIPSIS_MODE);
+  }
   if (tracking != 0.0)
     NodeFloat(Node(*this), NODE_TEXT_LETTER_SPACING, static_cast<float>(tracking));
   else

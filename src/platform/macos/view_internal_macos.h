@@ -48,12 +48,6 @@ struct MacFrameFenceState;
 @property(nonatomic, assign) NSInteger labelMaxLines;
 @end
 
-/// Non-editable label field backed by NativeApiLabelCell.
-@interface NativeApiLabelField : NSTextField
-@property(nonatomic, assign) BOOL hitTestVisible;
-@property(nonatomic, strong) NSCursor* nativeCursor;
-@end
-
 /// Text fields that report focus themselves. The delegate's begin / end editing
 /// callbacks only come once the user types; focus arrives earlier, when the
 /// field becomes first responder, and leaves when its field editor ends.
@@ -64,6 +58,18 @@ struct MacFrameFenceState;
 @interface NativeApiSecureTextField : NSSecureTextField
 @property(nonatomic, assign) BOOL hitTestVisible;
 @property(nonatomic, strong) NSCursor* nativeCursor;
+@end
+
+/// Read-only label that keeps the full original text for GetText() and
+/// NSAccessibility even when multiline Head/Middle or explicit-newline
+/// truncation renders a display-clamped string, and re-syncs truncation on resize.
+@interface NativeApiLabelField : NSTextField
+@property(nonatomic, assign) BOOL hitTestVisible;
+@property(nonatomic, strong) NSCursor* nativeCursor;
+@property(nonatomic, copy) NSString* fullText;
+@property(nonatomic, assign) BOOL usesTruncatedDisplay;
+@property(nonatomic, assign) BOOL syncingDisplay;
+@property(nonatomic, assign) nativeapi::ViewInternal::Impl* impl;
 @end
 
 /// Receives cursorUpdate: for views that are not custom subclasses (buttons,
@@ -146,6 +152,7 @@ struct View::Impl::Platform {
   void RemoveTrackingArea();
   void ApplyTransform();
   void ApplyVisualProperties();
+  void SyncLabelDisplay();
 };
 
 /// Reads the CGFloat size AppKit reports as "no intrinsic metric" as 0.

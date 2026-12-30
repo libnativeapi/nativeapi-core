@@ -1849,6 +1849,12 @@ void BuildGdiLabelRuns(HWND hwnd,
                        std::vector<GdiTextRunSpec>* out_specs,
                        std::vector<GdiPaintedRun>* out_painted) {
   auto* platform = impl->platform.get();
+  HFONT base_font = platform->font
+                        ? platform->font
+                        : reinterpret_cast<HFONT>(SendMessageW(hwnd, WM_GETFONT, 0, 0));
+  if (!base_font) {
+    base_font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+  }
   auto populate_metrics = [&](HFONT hfont, GdiTextRunSpec& spec, GdiPaintedRun& pr) {
     if (hfont) {
       SelectObject(hdc, hfont);
@@ -1884,7 +1890,7 @@ void BuildGdiLabelRuns(HWND hwnd,
           BuildWindowsLogFont(fam, sz, wt, tr.italic, scale, tr.underline, tr.strikethrough);
       HFONT hfont = gdi_cache.GetOrCreateFont(lf);
       if (!hfont) {
-        hfont = platform->font;
+        hfont = base_font;
       }
       const double eff_tracking = tr.tracking != 0.0 ? tr.tracking : impl->tracking;
       spec.extra_px = GdiSignedDeltaToPixels(eff_tracking, scale);
@@ -1904,14 +1910,195 @@ void BuildGdiLabelRuns(HWND hwnd,
     spec.extra_px = GdiSignedDeltaToPixels(impl->tracking, scale);
 
     GdiPaintedRun pr;
-    pr.hfont = platform->font;
+    pr.hfont = base_font;
     pr.fg = default_fg;
     pr.extra_px = spec.extra_px;
-    populate_metrics(platform->font, spec, pr);
+    populate_metrics(base_font, spec, pr);
 
     out_specs->push_back(std::move(spec));
     out_painted->push_back(pr);
   }
+}
+
+template <typename MeasurePieceFn>
+GdiTextLayoutResult LayoutGdiTextWithTruncation(const std::vector<GdiTextRunSpec>& specs,
+                                                const GdiTextLayoutOptions& base_opts,
+                                                TextTruncationMode truncation_mode,
+                                                bool apply_truncation,
+                                                MeasurePieceFn&& measure_piece) {
+  auto trailing_overhang_for = [&](size_t run_idx) -> int {
+    return (run_idx < specs.size() && specs[run_idx].extra_px < 0) ? -specs[run_idx].extra_px : 0;
+  };
+
+  const TextTruncationMode mode = NormalizeTextTruncationMode(truncation_mode);
+
+  // Plain-text path with line limit: apply UAX #29 grapheme-safe wrapping and
+  // Head / Middle / Tail / None truncation first, then feed the resulting lines
+  // through LayoutGdiText so line spacing, negative tracking overhang, and
+  // pixel metrics stay strictly same-source between paint and measurement.
+  if (apply_truncation && base_opts.line_limit > 0 && specs.size() == 1) {
+    const auto& spec = specs[0];
+    if (spec.text.empty()) {
+      return GdiTextLayoutResult{};
+    }
+    const int overhang_px = trailing_overhang_for(0);
+    const std::string full_utf8 = WStringToString(spec.text);
+    const double max_w_d =
+        base_opts.max_width_px > 0 ? static_cast<double>(base_opts.max_width_px) : 0.0;
+    auto measure_visual_px = [&](const std::string& candidate) -> double {
+      if (candidate.empty()) return 0.0;
+      const std::wstring w = StringToWString(candidate);
+      if (w.empty()) return 0.0;
+      return static_cast<double>(measure_piece(0, w) + overhang_px);
+    };
+    const TextTruncationResult trunc_res =
+        TruncateMultilineUtf8(full_utf8, max_w_d, base_opts.line_limit, mode, measure_visual_px);
+    if (trunc_res.truncated) {
+      std::vector<GdiTextRunSpec> trunc_specs(1, spec);
+      trunc_specs[0].text = StringToWString(trunc_res.text);
+      GdiTextLayoutOptions no_wrap_opts = base_opts;
+      no_wrap_opts.max_width_px = 0;
+      no_wrap_opts.append_ellipsis = false;
+      GdiTextLayoutResult layout = LayoutGdiText(trunc_specs, no_wrap_opts, measure_piece);
+      if (layout.lines.empty()) {
+        layout.height_px = (std::max)(1, spec.line_height_px);
+      }
+      layout.truncated = true;
+      return layout;
+    }
+  }
+
+  GdiTextLayoutOptions lay_opts = base_opts;
+  lay_opts.append_ellipsis = false;
+  GdiTextLayoutResult layout = LayoutGdiText(specs, lay_opts, measure_piece);
+
+  if (!apply_truncation || base_opts.line_limit <= 0 || layout.lines.empty()) {
+    return layout;
+  }
+
+  auto& last = layout.lines.back();
+  const int last_overhang =
+      last.spans.empty() ? 0 : trailing_overhang_for(last.spans.back().run_idx);
+  const bool needs_truncate =
+      layout.truncated ||
+      (base_opts.max_width_px > 0 && last.total_width_px + last_overhang > base_opts.max_width_px);
+  if (!needs_truncate) {
+    return layout;
+  }
+
+  const size_t ell_run = last.spans.empty() ? 0 : last.spans.back().run_idx;
+  if (ell_run < specs.size()) {
+    if (mode == TextTruncationMode::Head || mode == TextTruncationMode::Middle) {
+      std::wstring combined_last;
+      for (const auto& sp : last.spans) {
+        combined_last += sp.text;
+      }
+      const int ell_overhang = trailing_overhang_for(ell_run);
+      const std::string last_utf8 = WStringToString(combined_last);
+      const double max_w_d =
+          base_opts.max_width_px > 0 ? static_cast<double>(base_opts.max_width_px) : 0.0;
+      const auto res = TruncateSingleLineUtf8(
+          last_utf8, max_w_d, mode,
+          /*force_ellipsis=*/layout.truncated,
+          [&](const std::string& cand) -> double {
+            if (cand.empty()) return 0.0;
+            const std::wstring w = StringToWString(cand);
+            if (w.empty()) return 0.0;
+            return static_cast<double>(measure_piece(ell_run, w) + ell_overhang);
+          });
+      const std::wstring wres = StringToWString(res.text);
+      const int wres_w = wres.empty() ? 0 : measure_piece(ell_run, wres);
+      last.spans.clear();
+      if (!wres.empty()) {
+        last.spans.push_back({ell_run, wres, wres_w});
+      }
+      last.total_width_px = wres_w;
+      last.visual_width_px = wres.empty() ? 0 : (std::max)(0, wres_w + ell_overhang);
+      last.max_ascent_px = (std::max)(last.max_ascent_px, specs[ell_run].ascent_px);
+      last.max_descent_px = (std::max)(last.max_descent_px, specs[ell_run].descent_px);
+      last.max_height_px = (std::max)(last.max_height_px, specs[ell_run].line_height_px);
+    } else {
+      const bool add_ellipsis = (mode != TextTruncationMode::None);
+      const std::wstring ell = L"\u2026";
+      const int ell_w = add_ellipsis ? measure_piece(ell_run, ell) : 0;
+      const int ell_cost = add_ellipsis ? (ell_w + trailing_overhang_for(ell_run)) : 0;
+      if (base_opts.max_width_px > 0) {
+        const int budget = (std::max)(0, base_opts.max_width_px - ell_cost);
+        while (!last.spans.empty() &&
+               last.total_width_px +
+                       (add_ellipsis ? 0 : trailing_overhang_for(last.spans.back().run_idx)) >
+                   budget) {
+          auto& sp = last.spans.back();
+          const int prefix_w = last.total_width_px - sp.width_px;
+          const int sp_overhang = add_ellipsis ? 0 : trailing_overhang_for(sp.run_idx);
+          if (sp.text.empty() || prefix_w + sp_overhang >= budget) {
+            last.total_width_px = prefix_w;
+            last.spans.pop_back();
+            continue;
+          }
+          const int span_budget = budget - prefix_w;
+          const auto clusters = SegmentGraphemeClustersWide(sp.text);
+          const size_t n_clusters = clusters.size() > 0 ? clusters.size() - 1 : 0;
+          size_t lo = 0;
+          size_t hi = n_clusters;
+          int best_w = 0;
+          while (lo < hi) {
+            const size_t mid = lo + (hi - lo + 1) / 2;
+            const int w = measure_piece(sp.run_idx, sp.text.substr(0, clusters[mid]));
+            if (w + sp_overhang <= span_budget) {
+              lo = mid;
+              best_w = w;
+            } else {
+              hi = mid - 1;
+            }
+          }
+          if (lo == 0) {
+            last.total_width_px = prefix_w;
+            last.spans.pop_back();
+          } else {
+            sp.text.resize(clusters[lo]);
+            sp.width_px = best_w;
+            last.total_width_px = prefix_w + best_w;
+          }
+          break;
+        }
+      }
+      if (add_ellipsis) {
+        while (!last.spans.empty() && !last.spans.back().text.empty() &&
+               (last.spans.back().text.back() == L' ' || last.spans.back().text.back() == L'\t')) {
+          auto& sp = last.spans.back();
+          last.total_width_px -= sp.width_px;
+          while (!sp.text.empty() && (sp.text.back() == L' ' || sp.text.back() == L'\t')) {
+            sp.text.pop_back();
+          }
+          if (sp.text.empty()) {
+            last.spans.pop_back();
+          } else {
+            sp.width_px = measure_piece(sp.run_idx, sp.text);
+            last.total_width_px += sp.width_px;
+          }
+        }
+        last.spans.push_back({ell_run, ell, ell_w});
+        last.total_width_px += ell_w;
+        last.max_ascent_px = (std::max)(last.max_ascent_px, specs[ell_run].ascent_px);
+        last.max_descent_px = (std::max)(last.max_descent_px, specs[ell_run].descent_px);
+        last.max_height_px = (std::max)(last.max_height_px, specs[ell_run].line_height_px);
+      }
+      const int final_overhang =
+          last.spans.empty() ? 0 : trailing_overhang_for(last.spans.back().run_idx);
+      last.visual_width_px = (std::max)(0, last.total_width_px + final_overhang);
+    }
+  }
+
+  int max_visual_w = 0;
+  for (const auto& ln : layout.lines) {
+    if (ln.visual_width_px > max_visual_w) {
+      max_visual_w = ln.visual_width_px;
+    }
+  }
+  layout.width_px = max_visual_w;
+  layout.truncated = true;
+  return layout;
 }
 
 void PaintCustomLabel(HWND hwnd, HDC hdc, const RECT& rc, ViewInternal::Impl* impl) {
@@ -1963,9 +2150,11 @@ void PaintCustomLabel(HWND hwnd, HDC hdc, const RECT& rc, ViewInternal::Impl* im
   layout_opts.max_width_px = avail_w;
   layout_opts.line_limit = impl->line_limit;
   layout_opts.line_spacing_px = GdiSignedDeltaToPixels(impl->line_spacing, scale);
-  layout_opts.append_ellipsis = true;
+  layout_opts.append_ellipsis = false;
 
-  const GdiTextLayoutResult layout = LayoutGdiText(specs, layout_opts, measure_piece);
+  const GdiTextLayoutResult layout = LayoutGdiTextWithTruncation(
+      specs, layout_opts, impl->truncation_mode, /*apply_truncation=*/impl->line_limit > 0,
+      measure_piece);
   const int fixed_lh_px =
       impl->line_height > 0.0 ? (std::max)(1, GdiLengthToPixels(impl->line_height, scale)) : 0;
   const GdiVerticalLayoutSummary geom = ResolveGdiLineGeometry(
@@ -2050,7 +2239,9 @@ Size MeasureCustomLabelIntrinsic(HWND hwnd, const ViewInternal::Impl* impl, doub
   layout_opts.line_spacing_px = GdiSignedDeltaToPixels(impl->line_spacing, scale);
   layout_opts.append_ellipsis = false;
 
-  const GdiTextLayoutResult layout = LayoutGdiText(specs, layout_opts, measure_piece);
+  const GdiTextLayoutResult layout = LayoutGdiTextWithTruncation(
+      specs, layout_opts, impl->truncation_mode, /*apply_truncation=*/impl->line_limit > 0,
+      measure_piece);
   if (initial_font) {
     SelectObject(hdc, initial_font);
   }
@@ -2999,34 +3190,66 @@ bool MeasureTextWithDirectWrite(const std::string& text,
   double height = static_cast<double>(metrics.height);
   UINT32 effective_lines = metrics.lineCount;
 
-  if (options.line_limit > 0 && metrics.lineCount > static_cast<UINT32>(options.line_limit)) {
-    std::vector<DWRITE_LINE_METRICS> line_metrics(metrics.lineCount);
-    UINT32 actual_count = 0;
-    if (SUCCEEDED(layout->GetLineMetrics(line_metrics.data(), metrics.lineCount, &actual_count)) &&
-        actual_count > 0) {
-      const UINT32 cap = (std::min)(actual_count, static_cast<UINT32>(options.line_limit));
-      effective_lines = cap;
-      double capped_height = 0.0;
-      UINT32 prefix_len = 0;
-      for (UINT32 i = 0; i < cap; ++i) {
-        capped_height += static_cast<double>(line_metrics[i].height);
-        prefix_len += line_metrics[i].length;
+  if (options.line_limit > 0 &&
+      (metrics.lineCount > static_cast<UINT32>(options.line_limit) ||
+       (options.max_width > 0.0 && width > options.max_width + 1e-3))) {
+    IDWriteTextFormat* nowrap_format =
+        GetCachedDWriteTextFormat(factory, family, font_size, options.font_weight, options.italic,
+                                  /*wrap=*/false);
+    auto measure_single_dw = [&](const std::string& candidate) -> double {
+      if (candidate.empty() || !nowrap_format) return 0.0;
+      const std::wstring w = StringToWString(candidate);
+      if (w.empty()) return 0.0;
+      IDWriteTextLayout* single = nullptr;
+      if (FAILED(factory->CreateTextLayout(w.c_str(), static_cast<UINT32>(w.size()), nowrap_format,
+                                           (std::numeric_limits<float>::max)(),
+                                           (std::numeric_limits<float>::max)(), &single)) ||
+          !single) {
+        return 0.0;
       }
-      if (cap > 0 && prefix_len >= line_metrics[cap - 1].newlineLength) {
-        prefix_len -= line_metrics[cap - 1].newlineLength;
-      }
-      height = capped_height;
-      if (prefix_len > 0 && prefix_len < wide.size()) {
-        if (IDWriteTextLayout* sub_layout = create_layout(wide.c_str(), prefix_len)) {
-          DWRITE_TEXT_METRICS sub_metrics = {};
-          if (SUCCEEDED(sub_layout->GetMetrics(&sub_metrics))) {
-            width = sub_metrics.width > 0.0f
-                        ? static_cast<double>(sub_metrics.width)
-                        : static_cast<double>(sub_metrics.widthIncludingTrailingWhitespace);
-          }
-          sub_layout->Release();
+      if (options.tracking != 0.0) {
+        IDWriteTextLayout1* single1 = nullptr;
+        if (SUCCEEDED(single->QueryInterface(__uuidof(IDWriteTextLayout1),
+                                             reinterpret_cast<void**>(&single1))) &&
+            single1) {
+          const DWRITE_TEXT_RANGE range{0, static_cast<UINT32>(w.size())};
+          single1->SetCharacterSpacing(0.0f, static_cast<FLOAT>(options.tracking), 0.0f, range);
+          single1->Release();
         }
       }
+      DWRITE_TEXT_METRICS sm = {};
+      double w_out = 0.0;
+      if (SUCCEEDED(single->GetMetrics(&sm))) {
+        w_out = sm.width > 0.0f ? static_cast<double>(sm.width)
+                                : static_cast<double>(sm.widthIncludingTrailingWhitespace);
+      }
+      single->Release();
+      return (std::max)(0.0, w_out);
+    };
+    const auto truncated = TruncateMultilineUtf8(
+        text, options.max_width, options.line_limit, options.truncation_mode, measure_single_dw);
+    const std::wstring trunc_wide = StringToWString(truncated.text);
+    if (trunc_wide.empty()) {
+      width = 0.0;
+      std::vector<DWRITE_LINE_METRICS> line_metrics(metrics.lineCount);
+      UINT32 actual_count = 0;
+      if (SUCCEEDED(layout->GetLineMetrics(line_metrics.data(), metrics.lineCount, &actual_count)) &&
+          actual_count > 0) {
+        height = static_cast<double>(line_metrics[0].height);
+      }
+      effective_lines = 1;
+    } else if (IDWriteTextLayout* trunc_layout =
+                   create_layout(trunc_wide.c_str(), static_cast<UINT32>(trunc_wide.size()))) {
+      DWRITE_TEXT_METRICS trunc_metrics = {};
+      if (SUCCEEDED(trunc_layout->GetMetrics(&trunc_metrics))) {
+        width = trunc_metrics.width > 0.0f
+                    ? static_cast<double>(trunc_metrics.width)
+                    : static_cast<double>(trunc_metrics.widthIncludingTrailingWhitespace);
+        height = static_cast<double>(trunc_metrics.height);
+        effective_lines = (std::min)(trunc_metrics.lineCount,
+                                     static_cast<UINT32>(options.line_limit));
+      }
+      trunc_layout->Release();
     }
   }
 
@@ -3152,10 +3375,11 @@ bool MeasureTextWithGdi(const std::string& text,
 
   // Same-source measurement:
   // - Whenever tracking, line spacing, or line limit is active, classic Win32
-  //   Labels paint through PaintCustomLabel + LayoutGdiText (GetTextExtentPoint32W
-  //   / ExtTextOutW with SetTextCharacterExtra), because DrawTextW uses Uniscribe
-  //   and ignores SetTextCharacterExtra. Share LayoutGdiText here so line breaks,
-  //   explicit newlines, CRLF, empty lines, and pixel rounding match exactly.
+  //   Labels paint through PaintCustomLabel + LayoutGdiTextWithTruncation
+  //   (GetTextExtentPoint32W / ExtTextOutW with SetTextCharacterExtra), because
+  //   DrawTextW uses Uniscribe and ignores SetTextCharacterExtra. Share
+  //   LayoutGdiTextWithTruncation here so line breaks, explicit newlines, CRLF,
+  //   empty lines, truncation modes, and pixel rounding match exactly.
   // - Otherwise, classic Win32 STATIC paints directly with DrawTextW flags
   //   (SS_LEFT | SS_NOPREFIX | SS_EDITCONTROL), so measure with DrawTextW.
   int width_px = 0;
@@ -3181,8 +3405,10 @@ bool MeasureTextWithGdi(const std::string& text,
     layout_opts.line_spacing_px = GdiSignedDeltaToPixels(options.line_spacing, scale);
     layout_opts.append_ellipsis = false;
 
-    const GdiTextLayoutResult layout =
-        LayoutGdiText(specs, layout_opts, [&](size_t, const std::wstring& piece) -> int {
+    const GdiTextLayoutResult layout = LayoutGdiTextWithTruncation(
+        specs, layout_opts, options.truncation_mode,
+        /*apply_truncation=*/options.line_limit > 0,
+        [&](size_t, const std::wstring& piece) -> int {
           if (piece.empty()) {
             return 0;
           }
@@ -5335,6 +5561,14 @@ void View::Impl::SetNativeFrame(Rectangle frame) {
   if (platform->kind == ViewKind::ImageView &&
       (before.right - before.left != width || before.bottom - before.top != height)) {
     platform->RenderImage();
+  }
+  if (resized && platform->kind == ViewKind::Label && !BatchingViews() &&
+      (line_limit > 0 || !text_runs.empty() || tracking != 0.0 || line_spacing != 0.0)) {
+    if (background_color.a == 0) {
+      InvalidateOpaqueAncestor(hwnd);
+    } else {
+      InvalidateRect(hwnd, nullptr, TRUE);
+    }
   }
   if (resized && corner_radius > 0.0) {
     platform->UpdateCornerRegion();
