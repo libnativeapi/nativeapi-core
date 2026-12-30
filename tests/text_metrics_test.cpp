@@ -14,6 +14,7 @@
 #import <AppKit/AppKit.h>
 #import <CoreText/CoreText.h>
 #define NATIVEAPI_TEST_MACOS_PIXELS 1
+#include "../src/platform/macos/font_resolution_macos.h"
 #endif
 #elif defined(__linux__) && !defined(__ANDROID__)
 #include <cairo.h>
@@ -59,54 +60,11 @@ bool ZeroInsets(const EdgeInsets& e) {
 
 #if defined(NATIVEAPI_TEST_MACOS_PIXELS)
 
-NSFontWeight TestMacWeight(int weight) {
-  if (weight <= 150) return NSFontWeightUltraLight;
-  if (weight <= 250) return NSFontWeightThin;
-  if (weight <= 350) return NSFontWeightLight;
-  if (weight <= 450) return NSFontWeightRegular;
-  if (weight <= 550) return NSFontWeightMedium;
-  if (weight <= 650) return NSFontWeightSemibold;
-  if (weight <= 750) return NSFontWeightBold;
-  if (weight <= 850) return NSFontWeightHeavy;
-  return NSFontWeightBlack;
-}
-
+// Use the same native face as Label. The independent TextKit drawing and
+// pixel scan below must measure that face, including its optical-size axis.
 NSFont* TestResolveMacFont(const TextMeasureOptions& opts) {
-  const CGFloat size = opts.font_size > 0.0 ? static_cast<CGFloat>(opts.font_size)
-                                            : [NSFont systemFontSize];
-  const NSFontWeight w = TestMacWeight(opts.font_weight > 0 ? opts.font_weight : 400);
-  NSFont* font = nil;
-  if (opts.font_family.empty() || opts.font_family == "system-ui" ||
-      opts.font_family == "sans-serif") {
-    font = [NSFont systemFontOfSize:size weight:w];
-  } else if (opts.font_family == "monospace" || opts.font_family == "ui-monospace") {
-    font = [NSFont monospacedSystemFontOfSize:size weight:w];
-  } else {
-    NSString* name = [NSString stringWithUTF8String:opts.font_family.c_str()];
-    if (name) {
-      NSFontDescriptor* desc = [NSFontDescriptor fontDescriptorWithFontAttributes:@{
-        NSFontFamilyAttribute : name,
-        NSFontTraitsAttribute : @{NSFontWeightTrait : @(w)},
-      }];
-      font = [NSFont fontWithDescriptor:desc size:size];
-    }
-  }
-  if (!font) {
-    font = [NSFont systemFontOfSize:size weight:w];
-  }
-  if (opts.italic && font) {
-    NSFont* it = [[NSFontManager sharedFontManager] convertFont:font toHaveTrait:NSItalicFontMask];
-    if (it && (it.fontDescriptor.symbolicTraits & NSFontDescriptorTraitItalic) != 0) {
-      font = it;
-    } else {
-      NSFontDescriptor* d = [font.fontDescriptor
-          fontDescriptorWithSymbolicTraits:(font.fontDescriptor.symbolicTraits |
-                                            NSFontDescriptorTraitItalic)];
-      NSFont* df = d ? [NSFont fontWithDescriptor:d size:size] : nil;
-      if (df) font = df;
-    }
-  }
-  return font;
+  return nativeapi::macos_font::ResolveMacFont(opts.font_family, opts.font_size,
+                                               opts.font_weight, opts.italic).font;
 }
 
 PixelScanResult MeasureRenderedPixelsMacOS(const std::string& text,
