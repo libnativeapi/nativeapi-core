@@ -2253,6 +2253,28 @@ Size View::Impl::GetNativeIntrinsicSize() const {
   if (platform->css_dirty && platform->css_needs_resize) {
     platform->FlushCss();
   }
+  // GTK resolves inherited font styles on a frame clock. A reused label can
+  // still have its previous font when measured synchronously. For standard
+  // text buttons, resolve a fresh native label against the same CSS provider
+  // in the hidden probe host. Never move or resize the live button.
+  GtkWidget* probe_button = nullptr;
+  if (G_OBJECT_TYPE(widget) == GTK_TYPE_BUTTON) {
+    const char* title = gtk_button_get_label(GTK_BUTTON(widget));
+    if (title) {
+      probe_button = gtk_button_new_with_label(title);
+      g_object_ref_sink(probe_button);
+      gtk_widget_set_name(probe_button, gtk_widget_get_name(widget));
+      gtk_widget_set_direction(probe_button, gtk_widget_get_direction(widget));
+      if (platform->css_provider) {
+        G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+        gtk_style_context_add_provider(gtk_widget_get_style_context(probe_button),
+                                       GTK_STYLE_PROVIDER(platform->css_provider),
+                                       GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+        G_GNUC_END_IGNORE_DEPRECATIONS
+      }
+      widget = probe_button;
+    }
+  }
   // The size request set by SetNativeFrame() is folded into every preferred
   // size GTK reports; lift it for the measurement so a frame given earlier
   // does not pass for the control's own wish.
@@ -2319,6 +2341,7 @@ Size View::Impl::GetNativeIntrinsicSize() const {
   if (has_request) {
     gtk_widget_set_size_request(widget, request_width, request_height);
   }
+  if (probe_button) g_object_unref(probe_button);
   return Size{static_cast<double>(std::max({0, minimum.width, natural.width})),
               static_cast<double>(std::max({0, minimum.height, natural.height}))};
 }

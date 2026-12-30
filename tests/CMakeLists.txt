@@ -958,6 +958,16 @@ if(_NATIVEAPI_LINUX_GTK3)
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(button_intrinsic_size_linux_test button_intrinsic_size_linux_test.cpp)
+  target_link_libraries(button_intrinsic_size_linux_test PRIVATE nativeapi)
+  add_test(NAME button_intrinsic_size_linux_test COMMAND button_intrinsic_size_linux_test)
+  set_tests_properties(button_intrinsic_size_linux_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
+
+  add_executable(button_intrinsic_linux_test button_intrinsic_linux_test.cpp)
+  target_link_libraries(button_intrinsic_linux_test PRIVATE nativeapi)
+  add_test(NAME button_intrinsic_linux_test COMMAND button_intrinsic_linux_test)
+  set_tests_properties(button_intrinsic_linux_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+
   # Private display integration; never sends synthetic input. Skip without GTK.
   add_executable(tray_context_menu_linux_test tray_context_menu_linux_test.cpp)
   target_link_libraries(tray_context_menu_linux_test PRIVATE nativeapi)
