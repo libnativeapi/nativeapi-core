@@ -138,7 +138,7 @@ void RunBackendSuite(const char* suite_name, ViewBackend expected_backend, int& 
     check(label->GetTextVerticalAlignment() == TextVerticalAlignment::Top,
           "Label vertical alignment defaults to Top");
     label->SetFontSize(13.0);
-    label->SetFrame(Rectangle{0.0, 0.0, 200.0, 48.0});
+    label->SetFrame(nativeapi::Rectangle{0.0, 0.0, 200.0, 48.0});
 
     label->SetTextVerticalAlignment(TextVerticalAlignment::Top);
     const TextLayoutMetrics m_top = label->GetTextLayoutMetrics();
@@ -191,13 +191,13 @@ void RunBackendSuite(const char* suite_name, ViewBackend expected_backend, int& 
 
     // Varying container height and font weight: verify exact shift without cumulative drift.
     label->SetFontWeight(700);
-    label->SetFrame(Rectangle{0.0, 0.0, 200.0, 48.0});
+    label->SetFrame(nativeapi::Rectangle{0.0, 0.0, 200.0, 48.0});
     label->SetTextVerticalAlignment(TextVerticalAlignment::Center);
     const TextLayoutMetrics c48 = label->GetTextLayoutMetrics();
     label->SetTextVerticalAlignment(TextVerticalAlignment::Bottom);
     const TextLayoutMetrics b48 = label->GetTextLayoutMetrics();
 
-    label->SetFrame(Rectangle{0.0, 0.0, 200.0, 80.0});
+    label->SetFrame(nativeapi::Rectangle{0.0, 0.0, 200.0, 80.0});
     label->SetTextVerticalAlignment(TextVerticalAlignment::Center);
     const TextLayoutMetrics c80 = label->GetTextLayoutMetrics();
     label->SetTextVerticalAlignment(TextVerticalAlignment::Bottom);
@@ -295,7 +295,7 @@ void RunBackendSuite(const char* suite_name, ViewBackend expected_backend, int& 
     rich_label->SetFontSize(11.0);
     rich_label->SetFontWeight(400);
     rich_label->SetTextRuns(runs);
-    rich_label->SetFrame(Rectangle{0.0, 0.0, 420.0, 120.0});
+    rich_label->SetFrame(nativeapi::Rectangle{0.0, 0.0, 420.0, 120.0});
 
     rich_label->SetTextVerticalAlignment(TextVerticalAlignment::Top);
     const TextLayoutMetrics rl_top = rich_label->GetTextLayoutMetrics();
@@ -325,7 +325,7 @@ void RunBackendSuite(const char* suite_name, ViewBackend expected_backend, int& 
   {
     auto bordered = std::make_shared<Label>("Hgx 18");
     bordered->SetFontSize(13.0);
-    bordered->SetFrame(Rectangle{0.0, 0.0, 180.0, 44.0});
+    bordered->SetFrame(nativeapi::Rectangle{0.0, 0.0, 180.0, 44.0});
     const TextLayoutMetrics no_border = bordered->GetTextLayoutMetrics();
     bordered->SetBorder(Color::FromRGBA(40, 40, 40, 255), 3.0);
     const TextLayoutMetrics with_border = bordered->GetTextLayoutMetrics();
