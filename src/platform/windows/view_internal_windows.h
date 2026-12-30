@@ -97,6 +97,10 @@ struct View::Impl::Platform {
   HWND hooked_parent = nullptr;
   /// Root views only: the WM_SIZE / WM_DPICHANGED handler on the window.
   int resize_handler_id = 0;
+  /// Top-level window activation handler for clearing transient hover/press and
+  /// observing window_focused transitions.
+  HWND observed_root_window = nullptr;
+  int window_activate_handler_id = 0;
   /// Active native frame notification window-lifecycle handler on root HWND.
   int frame_window_handler_id = 0;
   /// Cancellation token for an in-flight off-thread DwmFlush() wait.
@@ -109,6 +113,7 @@ struct View::Impl::Platform {
   bool input_subclassed = false;
   bool pointer_inside = false;
   bool pointer_captured = false;
+  bool suppress_stale_transient = false;
   bool suppress_next_char = false;
   ULONGLONG last_click_time = 0;
   double last_click_x = 0.0;
@@ -152,6 +157,9 @@ struct View::Impl::Platform {
   /// Installs / removes the raw input and hit-test subclass on `hwnd`.
   void UpdateInputSubclass();
   void RemoveInputSubclass();
+  /// Installs / removes top-level WM_ACTIVATE observation on the root HWND.
+  void UpdateWindowActivateHook();
+  void RemoveWindowActivateHook();
   /// Updates the rounded-corner window region on a NativeApiView container.
   void UpdateCornerRegion();
   /// (Re)creates `font` for the control's current DPI and sends WM_SETFONT.
