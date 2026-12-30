@@ -124,6 +124,30 @@ struct CanvasViewMacBridge {
                                                stops.size());
   }
 
+  static CGLineCap ToCGLineCap(StrokeLineCap cap) {
+    switch (cap) {
+      case StrokeLineCap::Round:
+        return kCGLineCapRound;
+      case StrokeLineCap::Square:
+        return kCGLineCapSquare;
+      case StrokeLineCap::Butt:
+      default:
+        return kCGLineCapButt;
+    }
+  }
+
+  static CGLineJoin ToCGLineJoin(StrokeLineJoin join) {
+    switch (join) {
+      case StrokeLineJoin::Round:
+        return kCGLineJoinRound;
+      case StrokeLineJoin::Bevel:
+        return kCGLineJoinBevel;
+      case StrokeLineJoin::Miter:
+      default:
+        return kCGLineJoinMiter;
+    }
+  }
+
   static void Draw(CGContextRef ctx,
                    CGRect bounds,
                    CGFloat scale,
@@ -142,6 +166,11 @@ struct CanvasViewMacBridge {
                    bool has_stroke,
                    Color stroke_color,
                    double stroke_width,
+                   StrokeLineCap stroke_line_cap,
+                   StrokeLineJoin stroke_line_join,
+                   double stroke_miter_limit,
+                   double stroke_dash_phase,
+                   const std::vector<double>& stroke_dashes,
                    void (*lut_fn)(const std::vector<GradientStop>&, double, bool, uint32_t*),
                    size_t lut_size,
                    double (*angular_fn)(double, double, double, double),
@@ -287,6 +316,20 @@ struct CanvasViewMacBridge {
       CGContextSetRGBStrokeColor(ctx, stroke_color.r / 255.0, stroke_color.g / 255.0,
                                  stroke_color.b / 255.0, stroke_color.a / 255.0);
       CGContextSetLineWidth(ctx, static_cast<CGFloat>(stroke_width));
+      CGContextSetLineCap(ctx, ToCGLineCap(stroke_line_cap));
+      CGContextSetLineJoin(ctx, ToCGLineJoin(stroke_line_join));
+      CGContextSetMiterLimit(ctx, static_cast<CGFloat>(stroke_miter_limit));
+      if (!stroke_dashes.empty()) {
+        std::vector<CGFloat> cg_dashes;
+        cg_dashes.reserve(stroke_dashes.size());
+        for (double len : stroke_dashes) {
+          cg_dashes.push_back(static_cast<CGFloat>(len));
+        }
+        CGContextSetLineDash(ctx, static_cast<CGFloat>(stroke_dash_phase), cg_dashes.data(),
+                             cg_dashes.size());
+      } else {
+        CGContextSetLineDash(ctx, 0.0, nullptr, 0);
+      }
       CGContextStrokePath(ctx);
       CGContextRestoreGState(ctx);
     }
@@ -364,8 +407,9 @@ void CanvasView::AttachNativeCanvas() {
                               s->fill_color, s->gradient_start, s->gradient_end,
                               s->gradient_center, s->gradient_start_radius, s->gradient_end_radius,
                               s->gradient_start_angle, s->gradient_end_angle, s->gradient_stops,
-                              s->has_stroke, s->stroke_color, s->stroke_width,
-                              &CanvasView::BuildPremultipliedGradientLut,
+                              s->has_stroke, s->stroke_color, s->stroke_width, s->stroke_line_cap,
+                              s->stroke_line_join, s->stroke_miter_limit, s->stroke_dash_phase,
+                              s->stroke_dashes, &CanvasView::BuildPremultipliedGradientLut,
                               CanvasView::kGradientLutSize, &CanvasView::AngularFraction, cache);
   };
 }

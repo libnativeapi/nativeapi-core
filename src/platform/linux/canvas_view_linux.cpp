@@ -79,6 +79,30 @@ gboolean OnDrawGtk3(GtkWidget* widget, cairo_t* cr, gpointer user_data) {
 }
 #endif
 
+cairo_line_cap_t ToCairoLineCap(StrokeLineCap cap) {
+  switch (cap) {
+    case StrokeLineCap::Round:
+      return CAIRO_LINE_CAP_ROUND;
+    case StrokeLineCap::Square:
+      return CAIRO_LINE_CAP_SQUARE;
+    case StrokeLineCap::Butt:
+    default:
+      return CAIRO_LINE_CAP_BUTT;
+  }
+}
+
+cairo_line_join_t ToCairoLineJoin(StrokeLineJoin join) {
+  switch (join) {
+    case StrokeLineJoin::Round:
+      return CAIRO_LINE_JOIN_ROUND;
+    case StrokeLineJoin::Bevel:
+      return CAIRO_LINE_JOIN_BEVEL;
+    case StrokeLineJoin::Miter:
+    default:
+      return CAIRO_LINE_JOIN_MITER;
+  }
+}
+
 void BuildCairoPath(cairo_t* cr,
                     const std::vector<PathCommand>& commands,
                     int width,
@@ -236,10 +260,21 @@ void CanvasView::AttachNativeCanvas() {
     }
 
     if (s.has_stroke && s.stroke_width > 0.0 && s.stroke_color.a > 0) {
+      cairo_save(cr);
       cairo_set_source_rgba(cr, s.stroke_color.r / 255.0, s.stroke_color.g / 255.0,
                             s.stroke_color.b / 255.0, s.stroke_color.a / 255.0);
       cairo_set_line_width(cr, s.stroke_width);
+      cairo_set_line_cap(cr, ToCairoLineCap(s.stroke_line_cap));
+      cairo_set_line_join(cr, ToCairoLineJoin(s.stroke_line_join));
+      cairo_set_miter_limit(cr, s.stroke_miter_limit);
+      if (!s.stroke_dashes.empty()) {
+        cairo_set_dash(cr, s.stroke_dashes.data(), static_cast<int>(s.stroke_dashes.size()),
+                       s.stroke_dash_phase);
+      } else {
+        cairo_set_dash(cr, nullptr, 0, 0.0);
+      }
       cairo_stroke(cr);
+      cairo_restore(cr);
     } else {
       cairo_new_path(cr);
     }
