@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "../../foundation/font_runtime_state.h"
 #include "../../foundation/dispatcher.h"
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/keyboard.h"
@@ -70,6 +71,7 @@ struct FontDescKeyHash {
 constexpr size_t kMaxFontDescCacheEntries = 128;
 
 struct MeasureTextCache {
+  uint64_t font_epoch = 0;
   GtkSettings* settings = nullptr;
   gulong font_notify_id = 0;
   bool settings_checked = false;
@@ -79,6 +81,7 @@ struct MeasureTextCache {
   PangoFontMap* cached_families_map = nullptr;
   std::unordered_set<std::string> cached_family_names_lower;
 
+  PangoFontMap* owned_fallback_map = nullptr;
   PangoContext* fallback_context = nullptr;
   PangoLayout* layout = nullptr;
   PangoContext* layout_context = nullptr;
@@ -88,6 +91,32 @@ struct MeasureTextCache {
   int last_spacing = 0;
   bool has_attrs = false;
   int last_tracking = 0;
+
+  void SyncFontEpoch() {
+    const uint64_t current = detail::GetFontCacheEpoch();
+    if (font_epoch == current) {
+      return;
+    }
+    font_epoch = current;
+    base_font_dirty = true;
+    ClearFontCache();
+    cached_families_map = nullptr;
+    cached_family_names_lower.clear();
+    if (layout) {
+      g_object_unref(layout);
+      layout = nullptr;
+      layout_context = nullptr;
+      ResetLayoutTracking();
+    }
+    if (fallback_context) {
+      g_object_unref(fallback_context);
+      fallback_context = nullptr;
+    }
+    if (owned_fallback_map) {
+      g_object_unref(owned_fallback_map);
+      owned_fallback_map = nullptr;
+    }
+  }
 
   void ClearFontCache() {
     for (auto& entry : font_cache) {
@@ -531,6 +560,7 @@ void View::Impl::BeginNativeFrameFence(uint64_t fence_token, ViewFrameStage requ
 
 Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
   MeasureTextCache& cache = GetMeasureTextCache();
+  cache.SyncFontEpoch();
   PangoContext* context = nullptr;
 #if NATIVEAPI_GTK4
   if (gtk_is_initialized()) {
@@ -547,7 +577,9 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
 #endif
   if (!context) {
     if (!cache.fallback_context) {
-      PangoFontMap* font_map = pango_cairo_font_map_get_default();
+      cache.owned_fallback_map = pango_cairo_font_map_new();
+      PangoFontMap* font_map =
+          cache.owned_fallback_map ? cache.owned_fallback_map : pango_cairo_font_map_get_default();
       cache.fallback_context = font_map ? pango_font_map_create_context(font_map) : nullptr;
     }
     context = cache.fallback_context;
@@ -574,8 +606,20 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
 
   EnsureBaseFontDescription(cache);
 
+  PangoFontMap* font_map = pango_context_get_font_map(context);
+  if (!font_map) {
+    font_map = pango_cairo_font_map_get_default();
+  }
+  std::string resolved_family = NormalizeLinuxFontFamily(options.font_family);
+  if (!linux_font::IsLinuxGenericFamily(options.font_family) && !resolved_family.empty() &&
+      font_map && !FontMapHasFamilyCached(cache, font_map, resolved_family)) {
+    // Missing explicit family falls back to the GTK theme default font,
+    // matching MeasureNativeFontMetrics() and FontManager::ResolveFont().
+    resolved_family.clear();
+  }
+
   FontDescKey key;
-  key.family = NormalizeLinuxFontFamily(options.font_family);
+  key.family = std::move(resolved_family);
   key.size_pango =
       options.font_size > 0.0 ? static_cast<int>(std::lround(options.font_size * PANGO_SCALE)) : -1;
   key.weight = options.font_weight;
@@ -687,6 +731,7 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
 FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions& options) {
   FontMetrics metrics{};
   MeasureTextCache& cache = GetMeasureTextCache();
+  cache.SyncFontEpoch();
   PangoContext* context = nullptr;
 #if NATIVEAPI_GTK4
   if (gtk_is_initialized()) {
@@ -700,7 +745,9 @@ FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions& optio
 #endif
   if (!context) {
     if (!cache.fallback_context) {
-      PangoFontMap* default_map = pango_cairo_font_map_get_default();
+      cache.owned_fallback_map = pango_cairo_font_map_new();
+      PangoFontMap* default_map =
+          cache.owned_fallback_map ? cache.owned_fallback_map : pango_cairo_font_map_get_default();
       cache.fallback_context = default_map ? pango_font_map_create_context(default_map) : nullptr;
     }
     context = cache.fallback_context;
@@ -719,11 +766,7 @@ FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions& optio
 
   EnsureBaseFontDescription(cache);
 
-  const bool is_generic =
-      options.font_family.empty() || options.font_family == "system-ui" ||
-      options.font_family == "sans-serif" || options.font_family == "sans" ||
-      options.font_family == "monospace" || options.font_family == "ui-monospace" ||
-      options.font_family == "serif" || options.font_family == "ui-serif";
+  const bool is_generic = linux_font::IsLinuxGenericFamily(options.font_family);
 
   bool is_fallback = false;
   const std::string normalized_family = NormalizeLinuxFontFamily(options.font_family);
@@ -1933,9 +1976,19 @@ void View::Impl::Platform::ApplyCssNow() {
           normalized_family == "serif") {
         font_declarations += "font-family: " + normalized_family + "; ";
       } else {
-        font_declarations += "font-family: \"";
-        AppendEscapedCssString(font_declarations, normalized_family);
-        font_declarations += "\"; ";
+        MeasureTextCache& cache = GetMeasureTextCache();
+        cache.SyncFontEpoch();
+        PangoContext* pctx = gtk_widget_get_pango_context(target);
+        PangoFontMap* pmap = pctx ? pango_context_get_font_map(pctx) : nullptr;
+        if (!pmap) pmap = pango_cairo_font_map_get_default();
+        // Omit CSS family override when an explicit font is not installed so
+        // GTK rendering falls back to the theme default font consistently with
+        // MeasureText(), MeasureFontMetrics(), and FontManager::ResolveFont().
+        if (!pmap || FontMapHasFamilyCached(cache, pmap, normalized_family)) {
+          font_declarations += "font-family: \"";
+          AppendEscapedCssString(font_declarations, normalized_family);
+          font_declarations += "\"; ";
+        }
       }
     }
   }
