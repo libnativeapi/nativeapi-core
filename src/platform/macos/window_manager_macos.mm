@@ -176,7 +176,8 @@ static void NativeAPIInstallNSWindowWillHideSwizzleOnce() {
 
 - (void)handleWindowNotification:(NSNotification*)notification {
   NSWindow* window = [notification object];
-  if (!_impl || !window || !nativeapi::g_window_event_trampoline) {
+  // Frameworks may reuse AppKit notification names for their own window objects.
+  if (!_impl || ![window isKindOfClass:[NSWindow class]] || !nativeapi::g_window_event_trampoline) {
     return;
   }
   NSNotificationName name = [notification name];
