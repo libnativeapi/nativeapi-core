@@ -65,6 +65,13 @@ class XamlView {
   /// Querying text metrics alone must not initialize the XAML runtime.
   static bool HasStartupFailed();
 
+  /// Thread-local WinUI 3 runtime state: 0 = not attempted yet, 1 = active,
+  /// -1 = failed (fell back to Win32) or unavailable in this build.
+  static int GetRuntimeState();
+
+  /// Evaluates WinUI 3 backend-level support without starting the runtime.
+  static ViewFeatureSupport QueryBackendFeatureSupport(ViewFeature feature);
+
   /// Coalesced visual/layout flush for every loaded root XAML Island on this
   /// thread. Called at the end of a view update transaction so mutations made
   /// outside WinUI 3's DispatcherQueue (e.g. Win32 WM_TIMER / libdispatch
@@ -96,6 +103,15 @@ class XamlView {
                           const TextMeasureOptions& options,
                           Size* out_size);
 
+  /// Measures a reusable WinUI 3 TextBlock's unrounded layout box, rounded
+  /// MeasureText() size, baseline offset (when available), and truncation flag
+  /// independently from Win32/GDI.
+  static bool MeasureTextLayout(const std::string& text,
+                                const TextMeasureOptions& options,
+                                Size* out_layout_size,
+                                Size* out_measured_size,
+                                double* out_first_baseline,
+                                bool* out_is_truncated);
   /// Returns true when `window` (an HWND) already hosts a live WinUI 3 root
   /// XAML Island on this thread, without creating or mutating any view.
   static bool HasRootForWindow(void* window);
@@ -151,6 +167,9 @@ class XamlView {
   void Focus();
   void Blur();
   bool IsFocused() const;
+  ViewInteractionState GetInteractionState() const;
+  void ResetTransientInteractionState();
+  void SyncWindowObservation();
   void StartListening();
   void StopListening();
   void ObserveResize(bool observe);
@@ -190,6 +209,7 @@ class XamlView {
   TextRange GetSelection() const;
   bool IsComposing() const;
   void SetImage(const std::shared_ptr<Image>& image);
+  ViewFeatureSupport QueryFeatureSupport(ViewFeature feature) const;
 
   // Independent WinUI 3 view-capture seam (used by screen_capture_windows.cpp).
   bool IsMountedForCapture() const;

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <map>
 #include <set>
+#include "../../foundation/dispatcher.h"
 #include "../../foundation/dispatcher_common.h"
 #include "../../foundation/log.h"
 #include "../../image.h"
@@ -225,6 +226,7 @@ struct View::Impl::Platform {
         if (impl->platform->tooltip_hovered) impl->platform->ShowTooltip(*impl);
         else impl->platform->HideTooltip();
       } catch (...) { impl->platform->tooltip_hovered = false; }
+      if (impl->platform->listening) impl->NotifyInteractionStateChanged();
       return;
     }
     if (target == 7 || target == 8) {
@@ -253,9 +255,11 @@ struct View::Impl::Platform {
     switch (target) {
       case 1:
         impl->Emit(ViewFocusedEvent(impl->id));
+        impl->NotifyInteractionStateChanged();
         break;
       case 2:
         impl->Emit(ViewBlurredEvent(impl->id));
+        impl->NotifyInteractionStateChanged();
         break;
       case 3:
         impl->Emit(ButtonClickedEvent(impl->id));
@@ -614,6 +618,74 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
   return MeasureTextFallback(text, options);
 }
 
+TextMetrics View::Impl::MeasureNativeTextMetrics(const std::string& text,
+                                                 const TextMeasureOptions& options) {
+  TextMetrics metrics{};
+  metrics.backend = ViewBackend::Native;
+  metrics.ink_source = TextInkMetricsSource::Unavailable;
+  if (!Main() || text.find('\0') != text.npos ||
+      options.font_family.find('\0') != options.font_family.npos) {
+    return metrics;
+  }
+  if (text.empty()) {
+    metrics.valid = true;
+    FinalizeTextMetrics(metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
+    return metrics;
+  }
+  auto host = WindowManager::GetInstance().GetCurrent();
+  auto state = host ? ohos::FindWindowState(host->GetNativeObject()) : nullptr;
+  Size result{};
+  bool ok = false;
+  ohos::UseWindow(state, [&] {
+    napi_value context, measure, js_options, measured, value;
+    const auto env = state->env;
+    if (!ohos::js::Call(env, ohos::WindowObject(state), "getUIContext", {}, context) ||
+        !ohos::js::Call(env, context, "getMeasureUtils", {}, measure))
+      return;
+    napi_create_object(env, &js_options);
+    napi_set_named_property(env, js_options, "textContent", ohos::String(env, text));
+    napi_set_named_property(env, js_options, "fontSize",
+                            ohos::Number(env, options.font_size > 0 ? options.font_size : 16));
+    napi_set_named_property(env, js_options, "fontWeight",
+                            ohos::Number(env, options.font_weight));
+    if (!options.font_family.empty() && options.font_family != "system-ui") {
+      napi_set_named_property(env, js_options, "fontFamily",
+                              ohos::String(env, options.font_family));
+    }
+    if (options.max_width > 0.0) {
+      napi_set_named_property(env, js_options, "constraintWidth",
+                              ohos::Number(env, options.max_width));
+    }
+    if (options.line_limit > 0) {
+      napi_set_named_property(env, js_options, "maxLines",
+                              ohos::Number(env, options.line_limit));
+    }
+    if (options.tracking != 0.0) {
+      napi_set_named_property(env, js_options, "letterSpacing",
+                              ohos::Number(env, options.tracking));
+    }
+    if (!ohos::js::Call(env, measure, "measureTextSize", {js_options}, measured))
+      return;
+    if (ohos::js::Property(env, measured, "width", value))
+      napi_get_value_double(env, value, &result.width);
+    if (ohos::js::Property(env, measured, "height", value))
+      napi_get_value_double(env, value, &result.height);
+    const auto scale = ohos::WindowScale(state);
+    result.width = std::max(0.0, result.width / scale);
+    result.height = std::max(0.0, result.height / scale);
+    ok = true;
+  });
+  if (!ok) {
+    return metrics;
+  }
+  metrics.valid = true;
+  metrics.layout_bounds = Rectangle{0.0, 0.0, result.width, result.height};
+  metrics.measured_size = result;
+  // ArkUI measureUtils.measureTextSize does not expose glyph ink extents.
+  FinalizeTextMetrics(metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
+  return metrics;
+}
+
 FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions&) {
   return FontMetrics{};
 }
@@ -774,8 +846,42 @@ void View::Impl::NativeBlur() {
 bool View::Impl::IsNativeFocused() const {
   return Int(Node(*this), NODE_FOCUS_STATUS) != 0;
 }
+ViewInteractionState View::Impl::GetNativeInteractionState() const {
+  ViewInteractionState state{};
+  if (!Main() || !native) {
+    return state;
+  }
+  const auto type = platform->type;
+  const bool focusable = type == ARKUI_NODE_BUTTON || type == ARKUI_NODE_TEXT_INPUT ||
+                         type == ARKUI_NODE_TEXT_AREA;
+  const bool enabled = IsNativeEnabled();
+  state.disabled = enabled ? ViewStateValue::Inactive : ViewStateValue::Active;
+  auto win = owner ? owner->GetWindow() : nullptr;
+  state.window_focused =
+      (win && win->IsFocused()) ? ViewStateValue::Active : ViewStateValue::Inactive;
+  state.focused = focusable ? ((enabled && IsNativeFocused()) ? ViewStateValue::Active
+                                                              : ViewStateValue::Inactive)
+                            : ViewStateValue::NotApplicable;
+  state.hovered = (enabled && visible && hit_test_visible && platform->tooltip_hovered)
+                      ? ViewStateValue::Active
+                      : ViewStateValue::Inactive;
+  state.pressed =
+      (type == ARKUI_NODE_BUTTON) ? ViewStateValue::Unsupported : ViewStateValue::NotApplicable;
+  state.checked = ViewStateValue::NotApplicable;
+  state.selected = ViewStateValue::NotApplicable;
+  return state;
+}
+void View::Impl::ResetNativeTransientInteractionState() {
+  if (platform) {
+    platform->tooltip_hovered = false;
+  }
+}
+void View::Impl::SyncNativeWindowObservation() {}
 void View::Impl::StartNativeListening() {
   platform->listening = true;
+  if (Main() && native) {
+    platform->HookTooltip(*this);
+  }
 }
 void View::Impl::StopNativeListening() {
   platform->listening = false;
@@ -802,6 +908,77 @@ bool View::SetDefaultBackend(ViewBackend backend) {
 }
 ViewBackend View::GetDefaultBackend() {
   return ViewBackend::Native;
+}
+
+uint64_t View::Impl::GetNativeFeatureContextToken(ViewBackend backend) {
+  if (backend != ViewBackend::Native) {
+    return 0;
+  }
+  uint64_t token = ohos::EnvironmentGeneration() << 3;
+  if (Main()) token |= 4ULL;
+  if (NodeApi() != nullptr) token |= 2ULL;
+  if (IsMainThreadDispatchSupported()) token |= 1ULL;
+  return token;
+}
+
+ViewFeatureSupport View::Impl::QueryNativeBackendFeatureSupport(ViewBackend backend,
+                                                                ViewFeature feature) {
+  if (backend != ViewBackend::Native) {
+    return ViewFeatureSupport::Unavailable;
+  }
+  if (feature == ViewFeature::PartialCapture) {
+    return ViewFeatureSupport::Unavailable;
+  }
+  const bool host_ready = Main() && NodeApi() != nullptr;
+  if (feature == ViewFeature::FrameNotification) {
+    return (host_ready && IsMainThreadDispatchSupported()) ? ViewFeatureSupport::Approximate
+                                                           : ViewFeatureSupport::Unavailable;
+  }
+  if (!host_ready) {
+    return ViewFeatureSupport::Unknown;
+  }
+  switch (feature) {
+    case ViewFeature::FixedLineHeight:
+      return ViewFeatureSupport::StoredOnly;
+    case ViewFeature::TextTruncation:
+      return ViewFeatureSupport::Approximate;
+    case ViewFeature::FontWeightResolution:
+      return ViewFeatureSupport::Approximate;
+    case ViewFeature::RoundedCornerClipping:
+      return ViewFeatureSupport::Native;
+    case ViewFeature::Antialiasing:
+      return ViewFeatureSupport::Native;
+    case ViewFeature::PartialCapture:
+      return ViewFeatureSupport::Unavailable;
+    case ViewFeature::FrameNotification:
+      return IsMainThreadDispatchSupported() ? ViewFeatureSupport::Approximate
+                                             : ViewFeatureSupport::Unavailable;
+  }
+  return ViewFeatureSupport::Unknown;
+}
+
+ViewFeatureSupport View::Impl::QueryNativeFeatureSupport(ViewFeature feature) const {
+  if (feature == ViewFeature::PartialCapture) {
+    return ViewFeatureSupport::Unavailable;
+  }
+  const bool host_ready = Main() && NodeApi() != nullptr;
+  if (feature == ViewFeature::FrameNotification) {
+    return (host_ready && native != nullptr && IsMainThreadDispatchSupported())
+               ? ViewFeatureSupport::Approximate
+               : ViewFeatureSupport::Unavailable;
+  }
+  if (editor != nullptr) {
+    // TextView has no native ArkUI control implementation on OpenHarmony.
+    return ViewFeatureSupport::Unavailable;
+  }
+  if (!host_ready || !native) {
+    return ViewFeatureSupport::Unknown;
+  }
+  if (feature == ViewFeature::Antialiasing && is_canvas) {
+    // CanvasView records drawing state on an ArkUI container without native drawing.
+    return ViewFeatureSupport::StoredOnly;
+  }
+  return View::GetBackendFeatureSupport(backend, feature);
 }
 std::shared_ptr<View> Window::GetContentView() const {
   auto state = ohos::FindWindowState(GetNativeObject());

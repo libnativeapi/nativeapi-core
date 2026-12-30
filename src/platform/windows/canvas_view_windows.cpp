@@ -118,6 +118,122 @@ Gdiplus::Color ToGdipColor(Color c) {
   return Gdiplus::Color(c.a, c.r, c.g, c.b);
 }
 
+void AddRoundedRectGdipPath(Gdiplus::GraphicsPath& path,
+                            float x,
+                            float y,
+                            float w,
+                            float h,
+                            float r) {
+  if (w <= 0.0f || h <= 0.0f) {
+    return;
+  }
+  const float radius = (std::min)(r, (std::min)(w, h) * 0.5f);
+  if (radius <= 0.5f) {
+    path.AddRectangle(Gdiplus::RectF(x, y, w, h));
+    return;
+  }
+  const float d = radius * 2.0f;
+  path.AddArc(x, y, d, d, 180.0f, 90.0f);
+  path.AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
+  path.AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
+  path.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
+  path.CloseFigure();
+}
+
+Gdiplus::LineCap ToGdipLineCap(StrokeLineCap cap) {
+  switch (cap) {
+    case StrokeLineCap::Round:
+      return Gdiplus::LineCapRound;
+    case StrokeLineCap::Square:
+      return Gdiplus::LineCapSquare;
+    case StrokeLineCap::Butt:
+    default:
+      return Gdiplus::LineCapFlat;
+  }
+}
+
+Gdiplus::DashCap ToGdipDashCap(StrokeLineCap cap) {
+  switch (cap) {
+    case StrokeLineCap::Round:
+      return Gdiplus::DashCapRound;
+    case StrokeLineCap::Square:
+    case StrokeLineCap::Butt:
+    default:
+      // GDI+ DashCap only defines Flat, Round, and Triangle (no DashCapSquare).
+      return Gdiplus::DashCapFlat;
+  }
+}
+
+Gdiplus::LineJoin ToGdipLineJoin(StrokeLineJoin join) {
+  switch (join) {
+    case StrokeLineJoin::Round:
+      return Gdiplus::LineJoinRound;
+    case StrokeLineJoin::Bevel:
+      return Gdiplus::LineJoinBevel;
+    case StrokeLineJoin::Miter:
+    default:
+      // LineJoinMiterClipped falls back to a bevel when miter_limit is exceeded,
+      // matching CoreGraphics and Cairo.
+      return Gdiplus::LineJoinMiterClipped;
+  }
+}
+
+void ConfigureGdipPenStyle(Gdiplus::Pen& pen,
+                           StrokeLineCap line_cap,
+                           StrokeLineJoin line_join,
+                           double miter_limit,
+                           double stroke_width,
+                           double dash_phase,
+                           const std::vector<double>& dashes,
+                           bool apply_dashes) {
+  const Gdiplus::LineCap gdip_cap = ToGdipLineCap(line_cap);
+  pen.SetStartCap(gdip_cap);
+  pen.SetEndCap(gdip_cap);
+  pen.SetDashCap(ToGdipDashCap(line_cap));
+  pen.SetLineJoin(ToGdipLineJoin(line_join));
+  pen.SetMiterLimit(static_cast<Gdiplus::REAL>((std::clamp)(miter_limit, 1.0, 1e6)));
+
+  if (!apply_dashes || dashes.empty() || stroke_width <= 0.0) {
+    pen.SetDashStyle(Gdiplus::DashStyleSolid);
+    return;
+  }
+
+  constexpr double kMinDashRatio = 1e-4;
+  constexpr double kMaxDashRatio = 1e6;
+  std::vector<Gdiplus::REAL> pattern;
+  pattern.reserve(dashes.size());
+  for (size_t i = 0; i < dashes.size(); i += 2) {
+    double d = dashes[i] / stroke_width;
+    double g = (i + 1 < dashes.size()) ? (dashes[i + 1] / stroke_width) : d;
+    if (!std::isfinite(d) || !std::isfinite(g)) {
+      pen.SetDashStyle(Gdiplus::DashStyleSolid);
+      return;
+    }
+    if (d < kMinDashRatio && g > 2.0 * kMinDashRatio) {
+      g -= (kMinDashRatio - d);
+      d = kMinDashRatio;
+    } else if (g < kMinDashRatio && d > 2.0 * kMinDashRatio) {
+      d -= (kMinDashRatio - g);
+      g = kMinDashRatio;
+    }
+    d = (std::clamp)(d, kMinDashRatio, kMaxDashRatio);
+    g = (std::clamp)(g, kMinDashRatio, kMaxDashRatio);
+    pattern.push_back(static_cast<Gdiplus::REAL>(d));
+    if (i + 1 < dashes.size()) {
+      pattern.push_back(static_cast<Gdiplus::REAL>(g));
+    }
+  }
+  if (pattern.empty() ||
+      pen.SetDashPattern(pattern.data(), static_cast<INT>(pattern.size())) != Gdiplus::Ok) {
+    pen.SetDashStyle(Gdiplus::DashStyleSolid);
+    return;
+  }
+  const double offset_ratio = dash_phase / stroke_width;
+  pen.SetDashOffset(std::isfinite(offset_ratio)
+                        ? static_cast<Gdiplus::REAL>((std::clamp)(offset_ratio, 0.0, kMaxDashRatio))
+                        : 0.0f);
+}
+
 void BuildGdipPath(Gdiplus::GraphicsPath& path,
                    const std::vector<PathCommand>& commands,
                    float width_px,
@@ -129,6 +245,8 @@ void BuildGdipPath(Gdiplus::GraphicsPath& path,
   }
   float cur_x = 0.0f;
   float cur_y = 0.0f;
+  float start_x = 0.0f;
+  float start_y = 0.0f;
   bool has_current = false;
   for (const auto& cmd : commands) {
     switch (cmd.op) {
@@ -136,6 +254,8 @@ void BuildGdipPath(Gdiplus::GraphicsPath& path,
         path.StartFigure();
         cur_x = static_cast<float>(cmd.x1 * scale);
         cur_y = static_cast<float>(cmd.y1 * scale);
+        start_x = cur_x;
+        start_y = cur_y;
         has_current = true;
         break;
       case 1: {  // Line
@@ -143,6 +263,8 @@ void BuildGdipPath(Gdiplus::GraphicsPath& path,
         const float ty = static_cast<float>(cmd.y1 * scale);
         if (!has_current) {
           path.StartFigure();
+          start_x = tx;
+          start_y = ty;
           has_current = true;
         } else {
           path.AddLine(cur_x, cur_y, tx, ty);
@@ -160,6 +282,8 @@ void BuildGdipPath(Gdiplus::GraphicsPath& path,
         const float y3 = static_cast<float>(cmd.y3 * scale);
         if (!has_current) {
           path.StartFigure();
+          start_x = cur_x;
+          start_y = cur_y;
           has_current = true;
         }
         path.AddBezier(cur_x, cur_y, x1, y1, x2, y2, x3, y3);
@@ -170,6 +294,8 @@ void BuildGdipPath(Gdiplus::GraphicsPath& path,
       case 3:  // Close
         if (has_current) {
           path.CloseFigure();
+          cur_x = start_x;
+          cur_y = start_y;
         }
         break;
       default:
@@ -235,6 +361,11 @@ struct CanvasWin32Host {
   bool last_has_stroke = false;
   uint32_t last_stroke_rgba = 0;
   double last_stroke_width = -1.0;
+  StrokeLineCap last_stroke_line_cap = StrokeLineCap::Butt;
+  StrokeLineJoin last_stroke_line_join = StrokeLineJoin::Miter;
+  double last_stroke_miter_limit = 10.0;
+  double last_stroke_dash_phase = 0.0;
+  std::vector<double> last_stroke_dashes;
   std::vector<GradientStop> last_gradient_stops;
   Point last_grad_start{0.0, 0.0};
   Point last_grad_end{0.0, 0.0};
@@ -317,6 +448,25 @@ LRESULT CALLBACK CanvasWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
         return 0;
       }
       break;
+    case WM_PRINTCLIENT: {
+      HDC hdc = reinterpret_cast<HDC>(wparam);
+      RECT rc{};
+      GetClientRect(hwnd, &rc);
+      const int w = rc.right - rc.left;
+      const int h = rc.bottom - rc.top;
+      if (hdc && host && host->owner && w > 0 && h > 0 && host->render_bitmap_fn) {
+        EnsureGdiPlus();
+        Gdiplus::Bitmap back_buffer(w, h, PixelFormat32bppPARGB);
+        host->render_bitmap_fn(host->owner, back_buffer, w, h, ScaleFor(hwnd), true);
+        Gdiplus::Graphics target_g(hdc);
+        target_g.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
+        target_g.SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);
+        target_g.DrawImage(&back_buffer, Gdiplus::Rect(0, 0, w, h), 0, 0, w, h,
+                           Gdiplus::UnitPixel);
+        return 0;
+      }
+      break;
+    }
     case WM_PAINT: {
       PAINTSTRUCT ps{};
       HDC hdc = BeginPaint(hwnd, &ps);
@@ -371,6 +521,32 @@ void EnsureCanvasClass() {
 #ifdef NATIVEAPI_ENABLE_WINUI3
 winrt::Windows::UI::Color ToWinUIColor(Color c) {
   return winrt::Windows::UI::Color{c.a, c.r, c.g, c.b};
+}
+
+winrt::Microsoft::UI::Xaml::Media::PenLineCap ToWinUILineCap(StrokeLineCap cap) {
+  namespace M = winrt::Microsoft::UI::Xaml::Media;
+  switch (cap) {
+    case StrokeLineCap::Round:
+      return M::PenLineCap::Round;
+    case StrokeLineCap::Square:
+      return M::PenLineCap::Square;
+    case StrokeLineCap::Butt:
+    default:
+      return M::PenLineCap::Flat;
+  }
+}
+
+winrt::Microsoft::UI::Xaml::Media::PenLineJoin ToWinUILineJoin(StrokeLineJoin join) {
+  namespace M = winrt::Microsoft::UI::Xaml::Media;
+  switch (join) {
+    case StrokeLineJoin::Round:
+      return M::PenLineJoin::Round;
+    case StrokeLineJoin::Bevel:
+      return M::PenLineJoin::Bevel;
+    case StrokeLineJoin::Miter:
+    default:
+      return M::PenLineJoin::Miter;
+  }
 }
 
 struct CanvasBrushCache;
@@ -567,19 +743,62 @@ void CanvasView::AttachNativeCanvas() {
       HWND hwnd = view_impl.platform ? view_impl.platform->hwnd : nullptr;
       const COLORREF bg = hwnd ? EffectiveBackgroundBehind(hwnd) : GetSysColor(COLOR_WINDOW);
       g.Clear(Gdiplus::Color(255, GetRValue(bg), GetGValue(bg), GetBValue(bg)));
-    }
-    const double op = transparent_bg ? 1.0 : (std::clamp)(view_impl.opacity, 0.0, 1.0);
-    auto color_with_op = [op](Color c) {
-      if (op >= 1.0) {
-        return ToGdipColor(c);
+      const double op = (std::clamp)(view_impl.opacity, 0.0, 1.0);
+      if (op < 1.0) {
+        if (op > 0.0) {
+          Gdiplus::Bitmap layer(width_px, height_px, PixelFormat32bppPARGB);
+          auto* h = static_cast<CanvasWin32Host*>(self->state_->platform_data);
+          if (h && h->render_bitmap_fn) {
+            h->render_bitmap_fn(self, layer, width_px, height_px, scale,
+                                /*transparent_bg=*/true);
+            Gdiplus::ColorMatrix cm = {{
+                {1.0f, 0.0f, 0.0f, 0.0f, 0.0f},
+                {0.0f, 1.0f, 0.0f, 0.0f, 0.0f},
+                {0.0f, 0.0f, 1.0f, 0.0f, 0.0f},
+                {0.0f, 0.0f, 0.0f, static_cast<Gdiplus::REAL>(op), 0.0f},
+                {0.0f, 0.0f, 0.0f, 0.0f, 1.0f},
+            }};
+            Gdiplus::ImageAttributes attrs;
+            attrs.SetColorMatrix(&cm, Gdiplus::ColorMatrixFlagsDefault,
+                                 Gdiplus::ColorAdjustTypeBitmap);
+            g.DrawImage(&layer, Gdiplus::Rect(0, 0, width_px, height_px), 0, 0, width_px,
+                        height_px, Gdiplus::UnitPixel, &attrs);
+          }
+        }
+        return;
       }
-      const auto a = static_cast<BYTE>((std::clamp)(std::lround(c.a * op), 0L, 255L));
-      return Gdiplus::Color(a, c.r, c.g, c.b);
-    };
+    }
+    const double op = 1.0;
+    auto color_with_op = [](Color c) { return ToGdipColor(c); };
+
+    const float fw = static_cast<float>(width_px);
+    const float fh = static_cast<float>(height_px);
+    const float raw_r =
+        static_cast<float>((std::max)(0.0, view_impl.corner_radius) * (scale > 0.0 ? scale : 1.0));
+    const float eff_r = (std::min)(raw_r, (std::min)(fw, fh) * 0.5f);
+
+    if (view_impl.background_color.a > 0) {
+      Gdiplus::SolidBrush bg_brush(ToGdipColor(view_impl.background_color));
+      if (eff_r > 0.5f) {
+        Gdiplus::GraphicsPath bg_path;
+        AddRoundedRectGdipPath(bg_path, 0.0f, 0.0f, fw, fh, eff_r);
+        g.FillPath(&bg_brush, &bg_path);
+      } else {
+        g.FillRectangle(&bg_brush, 0.0f, 0.0f, fw, fh);
+      }
+    }
+
+    const bool clip_rounded = view_impl.clip_to_bounds && eff_r > 0.5f;
+    Gdiplus::GraphicsState content_saved = 0;
+    if (clip_rounded) {
+      content_saved = g.Save();
+      Gdiplus::GraphicsPath clip_path;
+      AddRoundedRectGdipPath(clip_path, 0.0f, 0.0f, fw, fh, eff_r);
+      g.SetClip(&clip_path, Gdiplus::CombineModeIntersect);
+    }
 
     Gdiplus::GraphicsPath path(s.even_odd ? Gdiplus::FillModeAlternate : Gdiplus::FillModeWinding);
-    BuildGdipPath(path, s.commands, static_cast<float>(width_px), static_cast<float>(height_px),
-                  scale);
+    BuildGdipPath(path, s.commands, fw, fh, scale);
 
     if (s.fill_kind == State::kFillSolid && s.fill_color.a > 0) {
       Gdiplus::SolidBrush brush(color_with_op(s.fill_color));
@@ -662,8 +881,28 @@ void CanvasView::AttachNativeCanvas() {
     }
 
     if (s.has_stroke && s.stroke_width > 0.0 && s.stroke_color.a > 0) {
-      Gdiplus::Pen pen(color_with_op(s.stroke_color), static_cast<float>(s.stroke_width * scale));
+      const float pen_width_px =
+          (std::max)(1e-4f, static_cast<float>(s.stroke_width * scale));
+      Gdiplus::Pen pen(color_with_op(s.stroke_color), pen_width_px);
+      ConfigureGdipPenStyle(pen, s.stroke_line_cap, s.stroke_line_join, s.stroke_miter_limit,
+                            s.stroke_width, s.stroke_dash_phase, s.stroke_dashes,
+                            /*apply_dashes=*/true);
       g.DrawPath(&pen, &path);
+    }
+
+    if (clip_rounded) {
+      g.Restore(content_saved);
+    }
+
+    if (view_impl.border_width > 0.0 && view_impl.border_color.a > 0) {
+      const float pen_w = (std::max)(1.0f, static_cast<float>(view_impl.border_width * scale));
+      const float half = pen_w * 0.5f;
+      const float stroke_r = (std::max)(0.0f, eff_r - half);
+      Gdiplus::Pen border_pen(ToGdipColor(view_impl.border_color), pen_w);
+      Gdiplus::GraphicsPath border_path;
+      AddRoundedRectGdipPath(border_path, half, half, (std::max)(0.0f, fw - pen_w),
+                             (std::max)(0.0f, fh - pen_w), stroke_r);
+      g.DrawPath(&border_pen, &border_path);
     }
   };
   host->paint_direct_fn = [](CanvasView* self, HDC hdc, int width_px, int height_px, double scale) {
@@ -718,13 +957,23 @@ void CanvasView::AttachNativeCanvas() {
         (s.fill_kind == State::kFillSolid && s.fill_color.a > 0);
     const bool has_visible_stroke =
         s.has_stroke && s.stroke_width > 0.0 && s.stroke_color.a > 0;
+    const bool has_view_bg = view_impl.background_color.a > 0;
+    const bool has_view_border =
+        view_impl.border_width > 0.0 && view_impl.border_color.a > 0;
     const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
 
-    const bool is_background_canvas = has_visible_fill && HasOverlappingSiblingAbove(hwnd);
+    const bool is_background_canvas =
+        (has_visible_fill || has_view_bg) && HasOverlappingSiblingAbove(hwnd);
     HANDLE prev_bg_prop = GetPropW(hwnd, kViewBackgroundProperty);
     if (is_background_canvas && s.fill_kind == State::kFillSolid && s.fill_color.a > 0) {
       HANDLE next_bg_prop = reinterpret_cast<HANDLE>(EncodeArgbColor(s.fill_color));
+      if (prev_bg_prop != next_bg_prop) {
+        SetPropW(hwnd, kViewBackgroundProperty, next_bg_prop);
+        detail::NotifyWin32BackgroundTreeChanged();
+      }
+    } else if (is_background_canvas && has_view_bg) {
+      HANDLE next_bg_prop = reinterpret_cast<HANDLE>(EncodeArgbColor(view_impl.background_color));
       if (prev_bg_prop != next_bg_prop) {
         SetPropW(hwnd, kViewBackgroundProperty, next_bg_prop);
         detail::NotifyWin32BackgroundTreeChanged();
@@ -832,12 +1081,12 @@ void CanvasView::AttachNativeCanvas() {
     if (style & WS_CLIPSIBLINGS) {
       SetWindowLongPtrW(hwnd, GWL_STYLE, style & ~WS_CLIPSIBLINGS);
     }
-    if (!has_visible_fill && !has_visible_stroke) {
+    if (!has_visible_fill && !has_visible_stroke && !has_view_bg && !has_view_border) {
       HRGN empty_rgn = CreateRectRgn(0, 0, 0, 0);
       if (empty_rgn) {
         SetWindowRgn(hwnd, empty_rgn, TRUE);
       }
-    } else if (!has_visible_fill && has_visible_stroke) {
+    } else if (!has_visible_fill && has_visible_stroke && !has_view_bg && !has_view_border) {
       EnsureGdiPlus();
       const double scale = ScaleFor(hwnd);
       Gdiplus::GraphicsPath stroke_path(s.even_odd ? Gdiplus::FillModeAlternate
@@ -845,6 +1094,8 @@ void CanvasView::AttachNativeCanvas() {
       BuildGdipPath(stroke_path, s.commands, static_cast<float>(w), static_cast<float>(hh), scale);
       const float widen_w = (std::max)(3.0f, static_cast<float>(s.stroke_width * scale) + 2.0f);
       Gdiplus::Pen widen_pen(Gdiplus::Color(255, 0, 0, 0), widen_w);
+      ConfigureGdipPenStyle(widen_pen, s.stroke_line_cap, s.stroke_line_join, s.stroke_miter_limit,
+                            s.stroke_width, 0.0, {}, /*apply_dashes=*/false);
       if (stroke_path.Widen(&widen_pen) == Gdiplus::Ok) {
         Gdiplus::Region region(&stroke_path);
         HDC screen_dc = GetDC(nullptr);
@@ -882,9 +1133,11 @@ void CanvasView::AttachNativeCanvas() {
         host->xaml_path.HorizontalAlignment(winrt::Microsoft::UI::Xaml::HorizontalAlignment::Left);
         host->xaml_path.VerticalAlignment(winrt::Microsoft::UI::Xaml::VerticalAlignment::Top);
         host->xaml_path.Stretch(winrt::Microsoft::UI::Xaml::Media::Stretch::None);
-        host->xaml_path.StrokeLineJoin(winrt::Microsoft::UI::Xaml::Media::PenLineJoin::Round);
-        host->xaml_path.StrokeStartLineCap(winrt::Microsoft::UI::Xaml::Media::PenLineCap::Round);
-        host->xaml_path.StrokeEndLineCap(winrt::Microsoft::UI::Xaml::Media::PenLineCap::Round);
+        host->xaml_path.StrokeLineJoin(winrt::Microsoft::UI::Xaml::Media::PenLineJoin::Miter);
+        host->xaml_path.StrokeStartLineCap(winrt::Microsoft::UI::Xaml::Media::PenLineCap::Flat);
+        host->xaml_path.StrokeEndLineCap(winrt::Microsoft::UI::Xaml::Media::PenLineCap::Flat);
+        host->xaml_path.StrokeDashCap(winrt::Microsoft::UI::Xaml::Media::PenLineCap::Flat);
+        host->xaml_path.StrokeMiterLimit(10.0);
         grid.Children().Append(host->xaml_path);
         host->size_changed_token = grid.SizeChanged([this, host](auto const&, auto const&) {
           if (!state_ || !host->xaml_root) return;
@@ -1159,7 +1412,12 @@ void CanvasView::InvalidateNativeCanvas() {
     bool stroke_changed =
         !host->painted_once || antialiased_changed || effective_stroke != host->last_has_stroke ||
         (effective_stroke &&
-         (stroke_rgba != host->last_stroke_rgba || s.stroke_width != host->last_stroke_width));
+         (stroke_rgba != host->last_stroke_rgba || s.stroke_width != host->last_stroke_width ||
+          s.stroke_line_cap != host->last_stroke_line_cap ||
+          s.stroke_line_join != host->last_stroke_line_join ||
+          s.stroke_miter_limit != host->last_stroke_miter_limit ||
+          s.stroke_dash_phase != host->last_stroke_dash_phase ||
+          s.stroke_dashes != host->last_stroke_dashes));
 
     const bool aliased_redraw =
         !s.antialiased &&
@@ -1301,11 +1559,12 @@ void CanvasView::InvalidateNativeCanvas() {
             }
 
             if (effective_stroke) {
-              Gdiplus::Pen pen(ToGdipColor(s.stroke_color),
-                               static_cast<float>(s.stroke_width * raster_scale));
-              pen.SetLineJoin(Gdiplus::LineJoinRound);
-              pen.SetStartCap(Gdiplus::LineCapRound);
-              pen.SetEndCap(Gdiplus::LineCapRound);
+              const float pen_width_px =
+                  (std::max)(1e-4f, static_cast<float>(s.stroke_width * raster_scale));
+              Gdiplus::Pen pen(ToGdipColor(s.stroke_color), pen_width_px);
+              ConfigureGdipPenStyle(pen, s.stroke_line_cap, s.stroke_line_join,
+                                    s.stroke_miter_limit, s.stroke_width, s.stroke_dash_phase,
+                                    s.stroke_dashes, /*apply_dashes=*/true);
               g.DrawPath(&pen, &gdip_path);
             }
           }
@@ -1470,9 +1729,48 @@ void CanvasView::InvalidateNativeCanvas() {
           if (effective_stroke) {
             host->xaml_path.Stroke(CachedCanvasBrush(s.stroke_color));
             host->xaml_path.StrokeThickness(s.stroke_width);
+            const auto cap = ToWinUILineCap(s.stroke_line_cap);
+            host->xaml_path.StrokeStartLineCap(cap);
+            host->xaml_path.StrokeEndLineCap(cap);
+            host->xaml_path.StrokeDashCap(cap);
+            host->xaml_path.StrokeLineJoin(ToWinUILineJoin(s.stroke_line_join));
+            host->xaml_path.StrokeMiterLimit(s.stroke_miter_limit);
+            if (!s.stroke_dashes.empty()) {
+              M::DoubleCollection dash_array;
+              bool valid_ratios = true;
+              for (double len : s.stroke_dashes) {
+                const double ratio = len / s.stroke_width;
+                if (!std::isfinite(ratio) || ratio < 0.0) {
+                  valid_ratios = false;
+                  break;
+                }
+                dash_array.Append((std::min)(ratio, 1e6));
+              }
+              const double offset_ratio = s.stroke_dash_phase / s.stroke_width;
+              if (valid_ratios && std::isfinite(offset_ratio)) {
+                host->xaml_path.StrokeDashArray(dash_array);
+                host->xaml_path.StrokeDashOffset((std::clamp)(offset_ratio, 0.0, 1e6));
+              } else {
+                host->xaml_path.ClearValue(
+                    winrt::Microsoft::UI::Xaml::Shapes::Shape::StrokeDashArrayProperty());
+                host->xaml_path.StrokeDashOffset(0.0);
+              }
+            } else {
+              host->xaml_path.ClearValue(
+                  winrt::Microsoft::UI::Xaml::Shapes::Shape::StrokeDashArrayProperty());
+              host->xaml_path.StrokeDashOffset(0.0);
+            }
           } else {
             host->xaml_path.Stroke(nullptr);
             host->xaml_path.StrokeThickness(0.0);
+            host->xaml_path.StrokeStartLineCap(M::PenLineCap::Flat);
+            host->xaml_path.StrokeEndLineCap(M::PenLineCap::Flat);
+            host->xaml_path.StrokeDashCap(M::PenLineCap::Flat);
+            host->xaml_path.StrokeLineJoin(M::PenLineJoin::Miter);
+            host->xaml_path.StrokeMiterLimit(10.0);
+            host->xaml_path.ClearValue(
+                winrt::Microsoft::UI::Xaml::Shapes::Shape::StrokeDashArrayProperty());
+            host->xaml_path.StrokeDashOffset(0.0);
           }
         }
       }
@@ -1503,6 +1801,15 @@ void CanvasView::InvalidateNativeCanvas() {
         host->last_has_stroke = effective_stroke;
         host->last_stroke_rgba = stroke_rgba;
         host->last_stroke_width = effective_stroke ? s.stroke_width : 0.0;
+        host->last_stroke_line_cap = effective_stroke ? s.stroke_line_cap : StrokeLineCap::Butt;
+        host->last_stroke_line_join = effective_stroke ? s.stroke_line_join : StrokeLineJoin::Miter;
+        host->last_stroke_miter_limit = effective_stroke ? s.stroke_miter_limit : 10.0;
+        host->last_stroke_dash_phase = effective_stroke ? s.stroke_dash_phase : 0.0;
+        if (effective_stroke) {
+          host->last_stroke_dashes = s.stroke_dashes;
+        } else {
+          host->last_stroke_dashes.clear();
+        }
       }
       if (host->xaml_root.IsLoaded()) {
         host->xaml_path.InvalidateArrange();

@@ -67,6 +67,38 @@ struct MacFrameFenceState;
 @property(nonatomic, assign) nativeapi::ViewInternal::Impl* impl;
 @end
 
+/// Custom button cell that observes native highlighted (pressed) transitions.
+@interface NativeApiButtonCell : NSButtonCell
+@end
+
+/// Push button and switch checkbox with native focus, hit-test, and press hooks.
+@interface NativeApiButton : NSButton
+@property(nonatomic, assign) nativeapi::ViewInternal::Impl* impl;
+@property(nonatomic, assign) BOOL isCheckbox;
+@property(nonatomic, assign) BOOL hitTestVisible;
+@property(nonatomic, strong) NSCursor* nativeCursor;
+@end
+
+/// Switch toggle with native focus, hit-test, and press tracking hooks.
+@interface NativeApiSwitch : NSSwitch
+@property(nonatomic, assign) nativeapi::ViewInternal::Impl* impl;
+@property(nonatomic, assign) BOOL hitTestVisible;
+@property(nonatomic, assign) BOOL trackingPressed;
+@property(nonatomic, strong) NSCursor* nativeCursor;
+@end
+
+/// Custom pop-up button cell that observes native highlighted transitions.
+@interface NativeApiPopUpButtonCell : NSPopUpButtonCell
+@end
+
+/// Pop-up picker with native focus, hit-test, and press tracking hooks.
+@interface NativeApiPopUpButton : NSPopUpButton
+@property(nonatomic, assign) nativeapi::ViewInternal::Impl* impl;
+@property(nonatomic, assign) BOOL hitTestVisible;
+@property(nonatomic, assign) BOOL trackingPressed;
+@property(nonatomic, strong) NSCursor* nativeCursor;
+@end
+
 namespace nativeapi {
 
 struct View::Impl::Platform {
@@ -77,6 +109,10 @@ struct View::Impl::Platform {
   NSView* view;
   NativeApiViewBridge* bridge = nil;
   NSObject* frame_observer = nil;
+  NSObject* window_become_key_observer = nil;
+  NSObject* window_resign_key_observer = nil;
+  NSObject* window_close_observer = nil;
+  NSWindow* observed_window = nil;
   NSObject* backing_observer = nil;
   ::id input_monitor = nil;
   NSTrackingArea* cursor_tracking_area = nil;
@@ -85,6 +121,8 @@ struct View::Impl::Platform {
   NSTimeInterval last_move_timestamp = -1.0;
   bool pointer_inside = false;
   bool pointer_captured = false;
+  bool becoming_focus = false;
+  bool resigning_focus = false;
   bool listening = false;
   std::shared_ptr<MacFrameFenceState> frame_fence;
 
@@ -96,6 +134,8 @@ struct View::Impl::Platform {
   void UnhookControl();
   void InstallInputMonitor();
   void RemoveInputMonitor();
+  void UpdateWindowObservers();
+  void RemoveWindowObservers();
   void RemoveCursorTracking();
   void UpdateTrackingArea();
   void RemoveTrackingArea();

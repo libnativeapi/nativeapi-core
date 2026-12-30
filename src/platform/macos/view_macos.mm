@@ -13,6 +13,9 @@
 #include "../../foundation/dispatcher.h"
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/keyboard.h"
+#if !defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURER) && !defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURE)
+#include "../../screen_capturer.h"
+#endif
 #include "../../window.h"
 #include "font_resolution_macos.h"
 #include "view_internal_macos.h"
@@ -51,11 +54,83 @@ NativeApiViewBridge* ListeningBridge(NSTextField* field) {
 void ReportFocus(NSTextField* field, bool focused) {
   NativeApiViewBridge* bridge = ListeningBridge(field);
   if (!bridge || g_views_being_destroyed > 0) return;
-  if (focused) {
-    bridge.impl->Emit(nativeapi::ViewFocusedEvent(bridge.impl->id));
-  } else {
-    bridge.impl->Emit(nativeapi::ViewBlurredEvent(bridge.impl->id));
+  auto* impl = bridge.impl;
+  if (!impl || impl->destroying) return;
+  auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+  if (impl->platform) {
+    impl->platform->becoming_focus = focused;
+    impl->platform->resigning_focus = !focused;
   }
+  if (focused) {
+    impl->Emit(nativeapi::ViewFocusedEvent(impl->id));
+  } else {
+    impl->Emit(nativeapi::ViewBlurredEvent(impl->id));
+  }
+  impl->NotifyInteractionStateChanged();
+  if (impl->platform) {
+    impl->platform->becoming_focus = false;
+    impl->platform->resigning_focus = false;
+  }
+}
+
+void ReportControlFocus(nativeapi::ViewInternal::Impl* impl, bool focused) {
+  if (!impl || impl->destroying || g_views_being_destroyed > 0) return;
+  auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
+  if (impl->platform) {
+    impl->platform->becoming_focus = focused;
+    impl->platform->resigning_focus = !focused;
+  }
+  if (impl->listening_events) {
+    if (focused) {
+      impl->Emit(nativeapi::ViewFocusedEvent(impl->id));
+    } else {
+      impl->Emit(nativeapi::ViewBlurredEvent(impl->id));
+    }
+    impl->NotifyInteractionStateChanged();
+  }
+  if (impl->platform) {
+    impl->platform->becoming_focus = false;
+    impl->platform->resigning_focus = false;
+  }
+}
+
+void NotifyControlInteractionState(nativeapi::ViewInternal::Impl* impl) {
+  if (!impl || impl->destroying || g_views_being_destroyed > 0) return;
+  impl->NotifyInteractionStateChanged();
+}
+
+void AttachControlImpl(NSView* view, nativeapi::ViewInternal::Impl* impl) {
+  if ([view isKindOfClass:[NativeApiButton class]]) {
+    ((NativeApiButton*)view).impl = impl;
+  } else if ([view isKindOfClass:[NativeApiSwitch class]]) {
+    ((NativeApiSwitch*)view).impl = impl;
+  } else if ([view isKindOfClass:[NativeApiPopUpButton class]]) {
+    ((NativeApiPopUpButton*)view).impl = impl;
+  }
+}
+
+void ClearTrackedControlPressed(NSView* view) {
+  if ([view isKindOfClass:[NativeApiSwitch class]]) {
+    ((NativeApiSwitch*)view).trackingPressed = NO;
+  } else if ([view isKindOfClass:[NativeApiPopUpButton class]]) {
+    ((NativeApiPopUpButton*)view).trackingPressed = NO;
+  }
+}
+
+bool IsPushButtonControl(NSView* view) {
+  if (![view isKindOfClass:[NSButton class]]) return false;
+  if ([view isKindOfClass:[NSPopUpButton class]]) return false;
+  if ([view isKindOfClass:[NativeApiButton class]] && ((NativeApiButton*)view).isCheckbox) {
+    return false;
+  }
+  return true;
+}
+
+bool IsControlEnabledForHover(NSView* view) {
+  if ([view isKindOfClass:[NSControl class]]) {
+    return ((NSControl*)view).isEnabled != NO;
+  }
+  return true;
 }
 
 CATransform3D MakeViewLayerTransform(NSView* view,
@@ -68,7 +143,9 @@ CATransform3D MakeViewLayerTransform(NSView* view,
   const CGPoint anchor = view.layer ? view.layer.anchorPoint : CGPointZero;
   const CGFloat cx = view.bounds.size.width * (0.5 - anchor.x);
   const CGFloat cy = view.bounds.size.height * (0.5 - anchor.y);
-  const CGFloat radians = static_cast<CGFloat>(rotation_degrees * M_PI / 180.0);
+  const BOOL flipped = (view.layer && view.layer.geometryFlipped) || view.isFlipped;
+  const CGFloat direction = flipped ? 1.0 : -1.0;
+  const CGFloat radians = static_cast<CGFloat>(rotation_degrees * M_PI / 180.0) * direction;
   CATransform3D t = CATransform3DMakeTranslation(cx, cy, 0.0);
   t = CATransform3DRotate(t, radians, 0.0, 0.0, 1.0);
   t = CATransform3DScale(t, static_cast<CGFloat>(scale_x),
@@ -78,6 +155,262 @@ CATransform3D MakeViewLayerTransform(NSView* view,
 }
 
 }  // namespace
+
+@implementation NativeApiButtonCell
+
+- (void)setHighlighted:(BOOL)flag {
+  const BOOL prev = self.isHighlighted;
+  [super setHighlighted:flag];
+  if (prev != self.isHighlighted) {
+    NSView* cv = self.controlView;
+    if ([cv isKindOfClass:[NativeApiButton class]]) {
+      NotifyControlInteractionState(((NativeApiButton*)cv).impl);
+    }
+  }
+}
+
+@end
+
+@implementation NativeApiButton
+
++ (Class)cellClass {
+  return [NativeApiButtonCell class];
+}
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  if ((self = [super initWithFrame:frameRect])) {
+    _hitTestVisible = YES;
+  }
+  return self;
+}
+
+#if !__has_feature(objc_arc)
+- (void)dealloc {
+  [_nativeCursor release];
+  [super dealloc];
+}
+#endif
+
+- (NSView*)hitTest:(NSPoint)point {
+  return self.hitTestVisible ? [super hitTest:point] : nil;
+}
+
+- (BOOL)acceptsFirstResponder {
+  return self.isEnabled && !self.isHiddenOrHasHiddenAncestor && self.hitTestVisible;
+}
+
+- (BOOL)becomeFirstResponder {
+  BOOL became = [super becomeFirstResponder];
+  if (became) ReportControlFocus(self.impl, true);
+  return became;
+}
+
+- (BOOL)resignFirstResponder {
+  BOOL resigned = [super resignFirstResponder];
+  if (resigned) ReportControlFocus(self.impl, false);
+  return resigned;
+}
+
+- (void)highlight:(BOOL)flag {
+  [super highlight:flag];
+  NotifyControlInteractionState(self.impl);
+}
+
+- (void)viewDidMoveToWindow {
+  [super viewDidMoveToWindow];
+  if (self.impl && !self.impl->destroying) {
+    self.impl->SyncNativeWindowObservation();
+  }
+}
+
+- (void)resetCursorRects {
+  [super resetCursorRects];
+  ApplyNativeCursorRect(self, self.nativeCursor, self.hitTestVisible);
+}
+
+@end
+
+@implementation NativeApiSwitch
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  if ((self = [super initWithFrame:frameRect])) {
+    _hitTestVisible = YES;
+    _trackingPressed = NO;
+  }
+  return self;
+}
+
+#if !__has_feature(objc_arc)
+- (void)dealloc {
+  [_nativeCursor release];
+  [super dealloc];
+}
+#endif
+
+- (NSView*)hitTest:(NSPoint)point {
+  return self.hitTestVisible ? [super hitTest:point] : nil;
+}
+
+- (BOOL)acceptsFirstResponder {
+  return self.isEnabled && !self.isHiddenOrHasHiddenAncestor && self.hitTestVisible;
+}
+
+- (BOOL)becomeFirstResponder {
+  BOOL became = [super becomeFirstResponder];
+  if (became) ReportControlFocus(self.impl, true);
+  return became;
+}
+
+- (BOOL)resignFirstResponder {
+  BOOL resigned = [super resignFirstResponder];
+  if (resigned) ReportControlFocus(self.impl, false);
+  return resigned;
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+  [super setHighlighted:highlighted];
+  NotifyControlInteractionState(self.impl);
+}
+
+- (void)mouseDown:(NSEvent*)event {
+  if (!self.isEnabled || !self.hitTestVisible || self.isHiddenOrHasHiddenAncestor) {
+    return;
+  }
+  auto* impl = self.impl;
+  auto keep_alive = (impl && impl->owner) ? impl->owner->weak_from_this().lock() : nullptr;
+  self.trackingPressed = YES;
+  NotifyControlInteractionState(impl);
+
+  NativeApiSwitch* sw = self;
+  ::id drag_monitor = [NSEvent
+      addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp)
+                                   handler:^NSEvent*(NSEvent* ev) {
+                                     if (ev.type == NSEventTypeLeftMouseUp) {
+                                       if (sw.trackingPressed) {
+                                         sw.trackingPressed = NO;
+                                         NotifyControlInteractionState(sw.impl);
+                                       }
+                                     } else if (ev.type == NSEventTypeLeftMouseDragged) {
+                                       const NSPoint pt = [sw convertPoint:ev.locationInWindow
+                                                                  fromView:nil];
+                                       const BOOL inside = NSPointInRect(pt, sw.bounds) &&
+                                                           sw.isEnabled &&
+                                                           !sw.isHiddenOrHasHiddenAncestor;
+                                       if (sw.trackingPressed != inside) {
+                                         sw.trackingPressed = inside;
+                                         NotifyControlInteractionState(sw.impl);
+                                       }
+                                     }
+                                     return ev;
+                                   }];
+  [super mouseDown:event];
+  if (drag_monitor) {
+    [NSEvent removeMonitor:drag_monitor];
+  }
+  if (self.trackingPressed) {
+    self.trackingPressed = NO;
+    NotifyControlInteractionState(self.impl);
+  }
+}
+
+- (void)viewDidMoveToWindow {
+  [super viewDidMoveToWindow];
+  if (self.impl && !self.impl->destroying) {
+    self.impl->SyncNativeWindowObservation();
+  }
+}
+
+- (void)resetCursorRects {
+  [super resetCursorRects];
+  ApplyNativeCursorRect(self, self.nativeCursor, self.hitTestVisible);
+}
+
+@end
+
+@implementation NativeApiPopUpButtonCell
+
+- (void)setHighlighted:(BOOL)flag {
+  const BOOL prev = self.isHighlighted;
+  [super setHighlighted:flag];
+  if (prev != self.isHighlighted) {
+    NSView* cv = self.controlView;
+    if ([cv isKindOfClass:[NativeApiPopUpButton class]]) {
+      NotifyControlInteractionState(((NativeApiPopUpButton*)cv).impl);
+    }
+  }
+}
+
+@end
+
+@implementation NativeApiPopUpButton
+
++ (Class)cellClass {
+  return [NativeApiPopUpButtonCell class];
+}
+
+- (instancetype)initWithFrame:(NSRect)frameRect pullsDown:(BOOL)flag {
+  if ((self = [super initWithFrame:frameRect pullsDown:flag])) {
+    _hitTestVisible = YES;
+    _trackingPressed = NO;
+  }
+  return self;
+}
+
+#if !__has_feature(objc_arc)
+- (void)dealloc {
+  [_nativeCursor release];
+  [super dealloc];
+}
+#endif
+
+- (NSView*)hitTest:(NSPoint)point {
+  return self.hitTestVisible ? [super hitTest:point] : nil;
+}
+
+- (BOOL)acceptsFirstResponder {
+  return self.isEnabled && !self.isHiddenOrHasHiddenAncestor && self.hitTestVisible;
+}
+
+- (BOOL)becomeFirstResponder {
+  BOOL became = [super becomeFirstResponder];
+  if (became) ReportControlFocus(self.impl, true);
+  return became;
+}
+
+- (BOOL)resignFirstResponder {
+  BOOL resigned = [super resignFirstResponder];
+  if (resigned) ReportControlFocus(self.impl, false);
+  return resigned;
+}
+
+- (void)mouseDown:(NSEvent*)event {
+  if (!self.isEnabled || !self.hitTestVisible || self.isHiddenOrHasHiddenAncestor) {
+    return;
+  }
+  auto* impl = self.impl;
+  auto keep_alive = (impl && impl->owner) ? impl->owner->weak_from_this().lock() : nullptr;
+  self.trackingPressed = YES;
+  NotifyControlInteractionState(impl);
+  [super mouseDown:event];
+  if (self.trackingPressed) {
+    self.trackingPressed = NO;
+    NotifyControlInteractionState(self.impl);
+  }
+}
+
+- (void)viewDidMoveToWindow {
+  [super viewDidMoveToWindow];
+  if (self.impl && !self.impl->destroying) {
+    self.impl->SyncNativeWindowObservation();
+  }
+}
+
+- (void)resetCursorRects {
+  [super resetCursorRects];
+  ApplyNativeCursorRect(self, self.nativeCursor, self.hitTestVisible);
+}
+
+@end
 
 @implementation NativeApiContainerView
 
@@ -358,12 +691,13 @@ static void TrackingEventToRoot(NSWindow* win,
   NSView* target = self.impl->platform->view;
   NSWindow* win = target.window;
   if (!win || !self.impl->hit_test_visible || target.isHiddenOrHasHiddenAncestor ||
-      self.impl->platform->pointer_inside) {
+      !IsControlEnabledForHover(target) || self.impl->platform->pointer_inside) {
     return;
   }
   self.impl->platform->pointer_inside = true;
   MacTrackHoverState(self.impl, true);
   [self emitTracking:event kind:nativeapi::ViewPointerEventKind::Enter window:win target:target];
+  NotifyControlInteractionState(self.impl);
 }
 
 - (void)mouseExited:(NSEvent*)event {
@@ -378,16 +712,24 @@ static void TrackingEventToRoot(NSWindow* win,
                 kind:nativeapi::ViewPointerEventKind::Leave
               window:target.window
               target:target];
+  NotifyControlInteractionState(self.impl);
 }
 
 - (void)mouseMoved:(NSEvent*)event {
   if (!self.impl || !self.impl->platform || !self.impl->platform->view) return;
   NSView* target = self.impl->platform->view;
   NSWindow* win = target.window;
-  if (!win || !self.impl->hit_test_visible || target.isHiddenOrHasHiddenAncestor) return;
+  if (!win || !self.impl->hit_test_visible || target.isHiddenOrHasHiddenAncestor ||
+      !IsControlEnabledForHover(target)) {
+    return;
+  }
   if (event && event.timestamp == self.impl->platform->last_move_timestamp) return;
   if (event) self.impl->platform->last_move_timestamp = event.timestamp;
+  const bool was_inside = self.impl->platform->pointer_inside;
   [self emitTracking:event kind:nativeapi::ViewPointerEventKind::Move window:win target:target];
+  if (!was_inside && self.impl && self.impl->platform && self.impl->platform->pointer_inside) {
+    NotifyControlInteractionState(self.impl);
+  }
 }
 
 @end
@@ -832,6 +1174,10 @@ NSLineBreakMode ToMacTruncationLineBreakMode(TextTruncationMode mode) {
 }  // namespace
 
 Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
+  if (options.line_limit <= 0) {
+    const auto metrics = MeasureNativeTextMetrics(text, options);
+    return metrics.valid ? metrics.measured_size : MeasureTextFallback(text, options);
+  }
   @autoreleasepool {
     NSString* ns_text = [NSString stringWithUTF8String:text.c_str()];
     if (!ns_text) {
@@ -944,6 +1290,277 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
       w = options.max_width;
     }
     return Size{w, std::max(0.0, static_cast<double>(used.size.height))};
+  }
+}
+
+TextMetrics View::Impl::MeasureNativeTextMetrics(const std::string& text,
+                                                 const TextMeasureOptions& options) {
+  @autoreleasepool {
+    TextMetrics metrics{};
+    metrics.backend = ViewBackend::Native;
+    if (text.empty()) {
+      metrics.valid = true;
+      metrics.ink_source = TextInkMetricsSource::NativeGlyphBounds;
+      FinalizeTextMetrics(metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
+      return metrics;
+    }
+
+    NSString* ns_text = [NSString stringWithUTF8String:text.c_str()];
+    if (!ns_text) {
+      return metrics;
+    }
+    if (ns_text.length == 0) {
+      metrics.valid = true;
+      metrics.ink_source = TextInkMetricsSource::NativeGlyphBounds;
+      FinalizeTextMetrics(metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
+      return metrics;
+    }
+
+    auto& cache = ThreadMacTextKitCache();
+    cache.EnsureTextKit();
+    NSTextStorage* storage = (__bridge NSTextStorage*)cache.storage;
+    NSLayoutManager* layout_manager = (__bridge NSLayoutManager*)cache.layout_manager;
+    NSTextContainer* container = (__bridge NSTextContainer*)cache.container;
+    NSMutableParagraphStyle* paragraph = (__bridge NSMutableParagraphStyle*)cache.paragraph;
+    NSMutableDictionary* attrs = (__bridge NSMutableDictionary*)cache.attrs;
+
+    NSFont* font = ResolveMeasureFont(options);
+    const NSLineBreakMode break_mode =
+        options.max_width > 0.0 ? NSLineBreakByWordWrapping : NSLineBreakByClipping;
+    paragraph.lineBreakMode = break_mode;
+    paragraph.lineSpacing = static_cast<CGFloat>(options.line_spacing);
+
+    const bool synthetic_oblique =
+        options.italic && font &&
+        (font.fontDescriptor.symbolicTraits & NSFontDescriptorTraitItalic) == 0;
+
+    [attrs removeAllObjects];
+    if (font) {
+      attrs[NSFontAttributeName] = font;
+    }
+    attrs[NSParagraphStyleAttributeName] = paragraph;
+    if (options.tracking != 0.0) {
+      attrs[NSKernAttributeName] = @(options.tracking);
+    }
+    if (synthetic_oblique) {
+      attrs[NSObliquenessAttributeName] = @(0.2);
+    }
+
+    const CGFloat container_width =
+        options.max_width > 0.0 ? static_cast<CGFloat>(options.max_width) : CGFLOAT_MAX;
+    container.containerSize = NSMakeSize(container_width, CGFLOAT_MAX);
+    container.maximumNumberOfLines =
+        options.line_limit > 0 ? static_cast<NSUInteger>(options.line_limit) : 0;
+    container.lineBreakMode = options.line_limit > 0
+        ? ToMacTruncationLineBreakMode(NormalizeTextTruncationMode(options.truncation_mode))
+        : break_mode;
+
+    [storage beginEditing];
+    [storage replaceCharactersInRange:NSMakeRange(0, storage.length) withString:ns_text];
+    [storage setAttributes:attrs range:NSMakeRange(0, storage.length)];
+    [storage endEditing];
+    [layout_manager ensureLayoutForTextContainer:container];
+
+    const NSRect used = [layout_manager usedRectForTextContainer:container];
+    const double origin_x = static_cast<double>(used.origin.x);
+    const double origin_y = static_cast<double>(used.origin.y);
+    const double layout_w = std::max(0.0, static_cast<double>(used.size.width));
+    const double layout_h = std::max(0.0, static_cast<double>(used.size.height));
+
+    NSMutableDictionary* ct_attrs = [NSMutableDictionary dictionaryWithCapacity:3];
+    CTFontRef sheared_ct_font = nullptr;
+    if (font) {
+      if (synthetic_oblique) {
+        const CGAffineTransform shear = CGAffineTransformMake(1.0, 0.0, 0.2, 1.0, 0.0, 0.0);
+        sheared_ct_font =
+            CTFontCreateCopyWithAttributes((__bridge CTFontRef)font, 0.0, &shear, nullptr);
+      }
+      ct_attrs[(__bridge NSString*)kCTFontAttributeName] =
+          sheared_ct_font ? (__bridge NSObject*)sheared_ct_font : (NSObject*)font;
+    }
+    if (options.tracking != 0.0) {
+      ct_attrs[(__bridge NSString*)kCTKernAttributeName] = @(options.tracking);
+    }
+
+    const NSRange laid_glyphs = [layout_manager glyphRangeForTextContainer:container];
+    const NSUInteger total_glyphs = layout_manager.numberOfGlyphs;
+    __block bool truncated = (options.line_limit > 0 && NSMaxRange(laid_glyphs) < total_glyphs);
+    __block int line_count = 0;
+    __block double first_baseline = 0.0;
+    __block double last_baseline = 0.0;
+    bool has_ink = false;
+    double ink_min_x = 0.0;
+    double ink_min_y = 0.0;
+    double ink_max_x = 0.0;
+    double ink_max_y = 0.0;
+
+    auto union_ink = [&](double l, double t, double r, double b) {
+      if (r <= l || b <= t) {
+        return;
+      }
+      if (!has_ink) {
+        ink_min_x = l;
+        ink_min_y = t;
+        ink_max_x = r;
+        ink_max_y = b;
+        has_ink = true;
+      } else {
+        ink_min_x = std::min(ink_min_x, l);
+        ink_min_y = std::min(ink_min_y, t);
+        ink_max_x = std::max(ink_max_x, r);
+        ink_max_y = std::max(ink_max_y, b);
+      }
+    };
+
+    if (laid_glyphs.length > 0) {
+      [layout_manager
+          enumerateLineFragmentsForGlyphRange:laid_glyphs
+                                   usingBlock:^(NSRect rect,
+                                                NSRect /*usedRect*/,
+                                                NSTextContainer* /*tc*/,
+                                                NSRange glyphRange,
+                                                BOOL* /*stop*/) {
+            if (glyphRange.length == 0) {
+              return;
+            }
+            const NSRange trunc_range =
+                [layout_manager truncatedGlyphRangeInLineFragmentForGlyphAtIndex:glyphRange.location];
+            if (trunc_range.location != NSNotFound && trunc_range.length > 0) {
+              truncated = true;
+            }
+
+            const NSPoint first_loc = [layout_manager locationForGlyphAtIndex:glyphRange.location];
+            const double line_x = static_cast<double>(rect.origin.x) - origin_x;
+            const double line_baseline_y =
+                (static_cast<double>(rect.origin.y) - origin_y) + static_cast<double>(first_loc.y);
+            if (line_count == 0) {
+              first_baseline = line_baseline_y;
+            }
+            last_baseline = line_baseline_y;
+            ++line_count;
+
+            const NSRange char_range =
+                [layout_manager characterRangeForGlyphRange:glyphRange actualGlyphRange:nullptr];
+            if (char_range.location == NSNotFound || char_range.length == 0) {
+              return;
+            }
+            NSString* line_str = [ns_text substringWithRange:char_range];
+            while (line_str.length > 0) {
+              const unichar ch = [line_str characterAtIndex:line_str.length - 1];
+              if (ch == '\n' || ch == '\r' || ch == 0x2028 || ch == 0x2029) {
+                line_str = [line_str substringToIndex:line_str.length - 1];
+              } else {
+                break;
+              }
+            }
+            if (line_str.length == 0) {
+              return;
+            }
+
+            NSAttributedString* line_attr =
+                [[NSAttributedString alloc] initWithString:line_str attributes:ct_attrs];
+            CTLineRef ct_line =
+                CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)line_attr);
+#if !__has_feature(objc_arc)
+            [line_attr release];
+#endif
+            if (!ct_line) {
+              return;
+            }
+
+            if (synthetic_oblique) {
+              CFArrayRef runs = CTLineGetGlyphRuns(ct_line);
+              const CFIndex run_count = runs ? CFArrayGetCount(runs) : 0;
+              for (CFIndex ri = 0; ri < run_count; ++ri) {
+                CTRunRef run = static_cast<CTRunRef>(CFArrayGetValueAtIndex(runs, ri));
+                if (!run) continue;
+                const CFIndex glyph_count = CTRunGetGlyphCount(run);
+                if (glyph_count <= 0) continue;
+                CFDictionaryRef run_attrs = CTRunGetAttributes(run);
+                CTFontRef run_font =
+                    run_attrs ? static_cast<CTFontRef>(
+                                    CFDictionaryGetValue(run_attrs, kCTFontAttributeName))
+                              : nullptr;
+                if (!run_font) continue;
+                std::vector<CGGlyph> glyphs(static_cast<size_t>(glyph_count));
+                std::vector<CGPoint> positions(static_cast<size_t>(glyph_count));
+                std::vector<CGRect> bboxes(static_cast<size_t>(glyph_count));
+                CTRunGetGlyphs(run, CFRangeMake(0, glyph_count), glyphs.data());
+                CTRunGetPositions(run, CFRangeMake(0, glyph_count), positions.data());
+                CTFontGetBoundingRectsForGlyphs(run_font, kCTFontOrientationDefault, glyphs.data(),
+                                                bboxes.data(), glyph_count);
+                const CGAffineTransform mat = CTFontGetMatrix(run_font);
+                const bool needs_shear = std::fabs(static_cast<double>(mat.c)) < 1e-4;
+                for (CFIndex gi = 0; gi < glyph_count; ++gi) {
+                  const CGRect& gb = bboxes[static_cast<size_t>(gi)];
+                  if (CGRectIsNull(gb) || CGRectIsEmpty(gb) || gb.size.width <= 0.0 ||
+                      gb.size.height <= 0.0) {
+                    continue;
+                  }
+                  const double px =
+                      line_x + static_cast<double>(positions[static_cast<size_t>(gi)].x);
+                  const double py =
+                      line_baseline_y - static_cast<double>(positions[static_cast<size_t>(gi)].y);
+                  double l = px + static_cast<double>(gb.origin.x);
+                  double r = l + static_cast<double>(gb.size.width);
+                  const double y_bot = static_cast<double>(gb.origin.y);
+                  const double y_top = y_bot + static_cast<double>(gb.size.height);
+                  if (needs_shear) {
+                    l += std::min(y_bot, y_top) * 0.2;
+                    r += std::max(y_bot, y_top) * 0.2;
+                  }
+                  union_ink(l, py - y_top, r, py - y_bot);
+                }
+              }
+            } else {
+              const CGRect path_bounds =
+                  CTLineGetBoundsWithOptions(ct_line, kCTLineBoundsUseGlyphPathBounds);
+              if (!CGRectIsNull(path_bounds) && !CGRectIsEmpty(path_bounds) &&
+                  path_bounds.size.width > 0.0 && path_bounds.size.height > 0.0) {
+                const double l = line_x + static_cast<double>(path_bounds.origin.x);
+                const double r = l + static_cast<double>(path_bounds.size.width);
+                const double t = line_baseline_y -
+                                 static_cast<double>(path_bounds.origin.y + path_bounds.size.height);
+                const double b = line_baseline_y - static_cast<double>(path_bounds.origin.y);
+                union_ink(l, t, r, b);
+              }
+            }
+            CFRelease(ct_line);
+          }];
+    }
+
+    const NSRect extra_rect = layout_manager.extraLineFragmentRect;
+    if (!NSIsEmptyRect(extra_rect)) {
+      const double ascent =
+          font ? std::max(0.0, static_cast<double>(CTFontGetAscent((__bridge CTFontRef)font)))
+               : 0.0;
+      const double extra_bl = (static_cast<double>(extra_rect.origin.y) - origin_y) + ascent;
+      if (line_count == 0) {
+        first_baseline = extra_bl;
+      }
+      last_baseline = extra_bl;
+      ++line_count;
+    }
+
+    if (sheared_ct_font) {
+      CFRelease(sheared_ct_font);
+    }
+
+    metrics.valid = true;
+    metrics.ink_source = TextInkMetricsSource::NativeGlyphBounds;
+    metrics.has_ink = has_ink;
+    metrics.is_truncated = truncated;
+    metrics.line_count = line_count;
+    metrics.first_baseline = first_baseline;
+    metrics.last_baseline = last_baseline;
+    metrics.layout_bounds = Rectangle{0.0, 0.0, layout_w, layout_h};
+    if (has_ink) {
+      metrics.ink_bounds = Rectangle{ink_min_x, ink_min_y, ink_max_x - ink_min_x,
+                                     ink_max_y - ink_min_y};
+    }
+    metrics.measured_size = Size{layout_w, layout_h};
+    FinalizeTextMetrics(metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
+    return metrics;
   }
 }
 
@@ -1251,6 +1868,7 @@ View::Impl::Platform::Platform(Impl* impl, NSView* view) : impl(impl), view(view
 #if !__has_feature(objc_arc)
   [view retain];
 #endif
+  AttachControlImpl(view, impl);
 }
 
 namespace {
@@ -1274,6 +1892,8 @@ View::Impl::Platform::~Platform() {
   if ([view isKindOfClass:[NativeApiLabelField class]]) {
     ((NativeApiLabelField*)view).impl = nullptr;
   }
+  AttachControlImpl(view, nullptr);
+  RemoveWindowObservers();
   if (frame_fence) {
     frame_fence->StopAndCleanup();
     frame_fence.reset();
@@ -1503,14 +2123,17 @@ struct MacViewInputRouter {
           v->platform->pointer_inside = false;
           auto keep_alive = v->owner ? v->owner->weak_from_this().lock() : nullptr;
           v->Emit(ViewPointerEvent(v->id, ViewPointerEventKind::Leave, root_x, root_y, mods, 0));
+          v->NotifyInteractionStateChanged();
         }
         for (ViewInternal::Impl* v : hit_chain) {
           if (!IsRegistered(v) || !v->platform) continue;
+          if (!IsControlEnabledForHover(v->platform->view)) continue;
           auto keep_alive = v->owner ? v->owner->weak_from_this().lock() : nullptr;
           if (!v->platform->pointer_inside) {
             v->platform->pointer_inside = true;
             hovered_views.insert(v);
             v->Emit(ViewPointerEvent(v->id, ViewPointerEventKind::Enter, root_x, root_y, mods, 0));
+            v->NotifyInteractionStateChanged();
           }
           if (!IsRegistered(v) || !v->platform) continue;
           v->platform->last_move_timestamp = event.timestamp;
@@ -1674,6 +2297,61 @@ void View::Impl::Platform::RemoveInputMonitor() {
   }
 }
 
+void View::Impl::Platform::RemoveWindowObservers() {
+  RemoveFrameObserver(window_become_key_observer);
+  RemoveFrameObserver(window_resign_key_observer);
+  RemoveFrameObserver(window_close_observer);
+  observed_window = nil;
+}
+
+void View::Impl::Platform::UpdateWindowObservers() {
+  NSWindow* win = (listening && view) ? view.window : nil;
+  if (win == observed_window) {
+    return;
+  }
+  RemoveWindowObservers();
+  if (!win) {
+    return;
+  }
+  observed_window = win;
+  Impl* self = impl;
+  NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
+  window_become_key_observer =
+      [center addObserverForName:NSWindowDidBecomeKeyNotification
+                          object:win
+                           queue:nil
+                      usingBlock:^(NSNotification*) {
+                        if (!self || self->destroying) return;
+                        self->NotifyInteractionStateChanged();
+                      }];
+  window_resign_key_observer =
+      [center addObserverForName:NSWindowDidResignKeyNotification
+                          object:win
+                           queue:nil
+                      usingBlock:^(NSNotification*) {
+                        if (!self || self->destroying) return;
+                        self->ResetNativeTransientInteractionState();
+                        self->NotifyInteractionStateChanged();
+                      }];
+  window_close_observer =
+      [center addObserverForName:NSWindowWillCloseNotification
+                          object:win
+                           queue:nil
+                      usingBlock:^(NSNotification*) {
+                        if (!self || self->destroying) return;
+                        self->ResetNativeTransientInteractionState();
+                        self->NotifyInteractionStateChanged();
+                        if (self->platform) {
+                          self->platform->RemoveWindowObservers();
+                        }
+                      }];
+#if !__has_feature(objc_arc)
+  [window_become_key_observer retain];
+  [window_resign_key_observer retain];
+  [window_close_observer retain];
+#endif
+}
+
 void View::Impl::Platform::ApplyTransform() {
   if (!view) {
     return;
@@ -1736,7 +2414,7 @@ void View::Impl::Platform::HookControl() {
   }
   bridge.impl = impl;
   bridge.multiline = impl->multiline;
-  if ([view isKindOfClass:[NSButton class]]) {
+  if (IsPushButtonControl(view)) {
     NSButton* button = (NSButton*)view;
     button.target = bridge;
     button.action = @selector(buttonClicked:);
@@ -1749,7 +2427,7 @@ void View::Impl::Platform::HookControl() {
 void View::Impl::Platform::UnhookControl() {
   RemoveInputMonitor();
   bridge.impl = nullptr;
-  if ([view isKindOfClass:[NSButton class]]) {
+  if (IsPushButtonControl(view)) {
     NSButton* button = (NSButton*)view;
     if (button.target == bridge) {
       button.target = nil;
@@ -1768,6 +2446,8 @@ void View::Impl::Platform::ReplaceView(NSView* replacement) {
     return;
   }
   const bool had_frame_observer = frame_observer != nil;
+  AttachControlImpl(view, nullptr);
+  RemoveWindowObservers();
   RemoveFrameObserver(frame_observer);
   RemoveCursorTracking();
   UnhookControl();
@@ -1785,12 +2465,14 @@ void View::Impl::Platform::ReplaceView(NSView* replacement) {
   [view release];
 #endif
   view = replacement;
+  AttachControlImpl(view, impl);
   impl->NativeReplaced((__bridge void*)replacement);
   ApplyVisualProperties();
   if (had_frame_observer) {
     impl->ObserveNativeResize(true);
   }
   HookControl();
+  UpdateWindowObservers();
 }
 
 // ---------------------------------------------------------------------------
@@ -2557,10 +3239,8 @@ void View::Impl::AddNativeSubview(Impl& child, size_t index) {
   } else {
     [view addSubview:child_view];
   }
-  // AppKit can replace a view's backing layer on attachment.
-  if (child.scale_x != 1.0 || child.scale_y != 1.0 || child.rotation_degrees != 0.0) {
-    child.platform->ApplyTransform();
-  }
+  // AppKit may replace or reset the backing layer when attaching the view.
+  child.platform->ApplyVisualProperties();
   if (child.cursor != ViewCursor::Inherit) {
     InvalidateWindowCursorRects(child_view.window, child_view);
   }
@@ -2588,6 +3268,9 @@ void View::Impl::SetNativeEnabled(bool is_enabled) {
     return;
   }
   NSView* view = platform->view;
+  if (!is_enabled && IsNativeFocused()) {
+    NativeBlur();
+  }
   if ([view isKindOfClass:[NSControl class]]) {
     ((NSControl*)view).enabled = is_enabled;
   }
@@ -2608,8 +3291,16 @@ void View::Impl::SetNativeBackgroundColor(Color color) {
   }
   if ([view isKindOfClass:[NSTextField class]]) {
     NSTextField* field = (NSTextField*)view;
+    const bool is_text_field = [view isKindOfClass:[NativeApiTextField class]] ||
+                               [view isKindOfClass:[NativeApiSecureTextField class]];
+    if (!is_text_field) {
+      field.drawsBackground = NO;
+      view.wantsLayer = YES;
+      view.layer.backgroundColor = color.a == 0 ? nil : ToNSColor(color).CGColor;
+      return;
+    }
     if (color.a == 0) {
-      field.drawsBackground = field.isEditable && bordered;
+      field.drawsBackground = bordered;
       field.backgroundColor = [NSColor textBackgroundColor];
     } else {
       field.drawsBackground = YES;
@@ -2655,6 +3346,9 @@ void View::Impl::SetNativeClipToBounds(bool is_clip_to_bounds) {
     return;
   }
   view.wantsLayer = YES;
+  if (@available(macOS 14.0, *)) {
+    view.clipsToBounds = is_clip_to_bounds ? YES : NO;
+  }
   view.layer.masksToBounds = is_clip_to_bounds ? YES : NO;
 }
 
@@ -2669,6 +3363,12 @@ void View::Impl::SetNativeHitTestVisible(bool is_hit_test_visible) {
     ((NativeApiTextField*)view).hitTestVisible = is_hit_test_visible ? YES : NO;
   } else if ([view isKindOfClass:[NativeApiSecureTextField class]]) {
     ((NativeApiSecureTextField*)view).hitTestVisible = is_hit_test_visible ? YES : NO;
+  } else if ([view isKindOfClass:[NativeApiButton class]]) {
+    ((NativeApiButton*)view).hitTestVisible = is_hit_test_visible ? YES : NO;
+  } else if ([view isKindOfClass:[NativeApiSwitch class]]) {
+    ((NativeApiSwitch*)view).hitTestVisible = is_hit_test_visible ? YES : NO;
+  } else if ([view isKindOfClass:[NativeApiPopUpButton class]]) {
+    ((NativeApiPopUpButton*)view).hitTestVisible = is_hit_test_visible ? YES : NO;
   }
   if (cursor != ViewCursor::Inherit) {
     InvalidateWindowCursorRects(view.window, view);
@@ -2687,6 +3387,12 @@ void View::Impl::SetNativeCursor(ViewCursor cursor) {
     ((NativeApiTextField*)view).nativeCursor = ns_cursor;
   } else if ([view isKindOfClass:[NativeApiSecureTextField class]]) {
     ((NativeApiSecureTextField*)view).nativeCursor = ns_cursor;
+  } else if ([view isKindOfClass:[NativeApiButton class]]) {
+    ((NativeApiButton*)view).nativeCursor = ns_cursor;
+  } else if ([view isKindOfClass:[NativeApiSwitch class]]) {
+    ((NativeApiSwitch*)view).nativeCursor = ns_cursor;
+  } else if ([view isKindOfClass:[NativeApiPopUpButton class]]) {
+    ((NativeApiPopUpButton*)view).nativeCursor = ns_cursor;
   } else {
     platform->RemoveCursorTracking();
     if (cursor != ViewCursor::Inherit) {
@@ -2754,7 +3460,13 @@ void View::Impl::SetNativeAccessibilityLabel(const std::optional<std::string>& l
 
 void View::Impl::NativeFocus() {
   NSView* view = editor ? ((NSScrollView*)platform->view).documentView : platform->view;
-  if (view.window && view.acceptsFirstResponder) {
+  if (!view || !view.window || view.isHiddenOrHasHiddenAncestor) {
+    return;
+  }
+  if ([view isKindOfClass:[NSControl class]] && !((NSControl*)view).isEnabled) {
+    return;
+  }
+  if (view.acceptsFirstResponder) {
     [view.window makeFirstResponder:view];
   }
 }
@@ -2767,6 +3479,12 @@ void View::Impl::NativeBlur() {
 }
 
 bool View::Impl::IsNativeFocused() const {
+  if (platform->resigning_focus) {
+    return false;
+  }
+  if (platform->becoming_focus) {
+    return true;
+  }
   NSView* view = platform->view;
   NSResponder* responder = view.window.firstResponder;
   if (!responder) {
@@ -2781,6 +3499,137 @@ bool View::Impl::IsNativeFocused() const {
     return delegate == view;
   }
   return false;
+}
+
+ViewInteractionState View::Impl::GetNativeInteractionState() const {
+  ViewInteractionState state{};
+  NSView* view = platform ? platform->view : nil;
+  if (!view) {
+    return state;
+  }
+
+  const bool is_checkbox =
+      [view isKindOfClass:[NativeApiButton class]] && ((NativeApiButton*)view).isCheckbox;
+  const bool is_toggle = [view isKindOfClass:[NSSwitch class]];
+  const bool is_picker = [view isKindOfClass:[NSPopUpButton class]];
+  const bool is_button = [view isKindOfClass:[NSButton class]] && !is_checkbox && !is_picker;
+  const bool is_slider = [view isKindOfClass:[NSSlider class]];
+  const bool is_editable_text =
+      ([view isKindOfClass:[NSTextField class]] && ((NSTextField*)view).isEditable) ||
+      editor != nullptr;
+  const bool is_control = [view isKindOfClass:[NSControl class]];
+  const bool is_focusable_control =
+      is_button || is_checkbox || is_toggle || is_picker || is_slider || is_editable_text;
+  const bool is_pressable_control = is_button || is_checkbox || is_toggle || is_picker;
+
+  NSWindow* win = view.window;
+  const bool win_key = (win != nil) && (win.isKeyWindow != NO);
+  state.window_focused = win_key ? ViewStateValue::Active : ViewStateValue::Inactive;
+
+  if (is_control) {
+    const bool enabled = ((NSControl*)view).isEnabled != NO;
+    state.disabled = enabled ? ViewStateValue::Inactive : ViewStateValue::Active;
+  } else {
+    state.disabled = ViewStateValue::NotApplicable;
+  }
+
+  const bool effective_enabled = (state.disabled != ViewStateValue::Active);
+  const bool effective_visible = !view.isHiddenOrHasHiddenAncestor;
+  const bool can_interact = (win != nil) && effective_visible && effective_enabled && hit_test_visible;
+
+  if (is_focusable_control) {
+    state.focused =
+        (can_interact && IsNativeFocused()) ? ViewStateValue::Active : ViewStateValue::Inactive;
+  } else {
+    state.focused = ViewStateValue::NotApplicable;
+  }
+
+  // Hover applies to interactive controls and containers.
+  const bool hover_applicable = is_focusable_control || [view isKindOfClass:[NativeApiContainerView class]];
+  if (hover_applicable) {
+    bool is_hovered = false;
+    if (can_interact) {
+      if (platform->pointer_inside) {
+        is_hovered = true;
+      } else if (win.isVisible && (inactive_hover_enabled || win_key)) {
+        const NSPoint screen_pt = [NSEvent mouseLocation];
+        const NSInteger top_win = [NSWindow windowNumberAtPoint:screen_pt
+                                        belowWindowWithWindowNumber:0];
+        if (top_win == win.windowNumber && win.contentView) {
+          const NSPoint win_pt = [win convertPointFromScreen:screen_pt];
+          NSView* root_view = win.contentView;
+          const NSPoint hit_pt =
+              root_view.superview ? [root_view.superview convertPoint:win_pt fromView:nil] : win_pt;
+          NSView* hit = [root_view hitTest:hit_pt];
+          if (hit && (hit == view || [hit isDescendantOf:view])) {
+            is_hovered = true;
+          }
+        }
+      }
+    }
+    state.hovered = is_hovered ? ViewStateValue::Active : ViewStateValue::Inactive;
+  } else {
+    state.hovered = ViewStateValue::NotApplicable;
+  }
+
+  if (is_pressable_control) {
+    bool is_pressed = false;
+    if (can_interact) {
+      if (is_button || is_checkbox) {
+        is_pressed = ((NSButton*)view).isHighlighted != NO;
+      } else if (is_toggle) {
+        is_pressed = (((NSSwitch*)view).isHighlighted != NO) ||
+                     ([view isKindOfClass:[NativeApiSwitch class]] &&
+                      ((NativeApiSwitch*)view).trackingPressed != NO);
+      } else if (is_picker) {
+        is_pressed = (((NSPopUpButton*)view).isHighlighted != NO) ||
+                     ([view isKindOfClass:[NativeApiPopUpButton class]] &&
+                      ((NativeApiPopUpButton*)view).trackingPressed != NO);
+      }
+    }
+    state.pressed = is_pressed ? ViewStateValue::Active : ViewStateValue::Inactive;
+  } else {
+    state.pressed = ViewStateValue::NotApplicable;
+  }
+
+  if (is_checkbox) {
+    state.checked = (((NSButton*)view).state == NSControlStateValueOn)
+                        ? ViewStateValue::Active
+                        : ViewStateValue::Inactive;
+  } else if (is_toggle) {
+    state.checked = (((NSSwitch*)view).state == NSControlStateValueOn)
+                        ? ViewStateValue::Active
+                        : ViewStateValue::Inactive;
+  } else {
+    state.checked = ViewStateValue::NotApplicable;
+  }
+
+  if (is_picker) {
+    state.selected = (((NSPopUpButton*)view).indexOfSelectedItem >= 0)
+                         ? ViewStateValue::Active
+                         : ViewStateValue::Inactive;
+  } else {
+    state.selected = ViewStateValue::NotApplicable;
+  }
+
+  return state;
+}
+
+void View::Impl::ResetNativeTransientInteractionState() {
+  if (!platform) {
+    return;
+  }
+  platform->pointer_inside = false;
+  platform->pointer_captured = false;
+  MacTrackHoverStateImpl(this, false);
+  MacViewInputRouter::Instance().captured_views.erase(this);
+  ClearTrackedControlPressed(platform->view);
+}
+
+void View::Impl::SyncNativeWindowObservation() {
+  if (platform) {
+    platform->UpdateWindowObservers();
+  }
 }
 
 void View::Impl::StartNativeListening() {
@@ -2863,6 +3712,59 @@ bool View::SetDefaultBackend(ViewBackend backend) {
 
 ViewBackend View::GetDefaultBackend() {
   return ViewBackend::Native;
+}
+
+namespace {
+
+ViewFeatureSupport QueryMacPartialCaptureSupport() {
+#if defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURER) || defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURE)
+  return ViewFeatureSupport::Unavailable;
+#else
+  // Backend support is intentionally independent of ScreenCapturer::HasPermission().
+  return ScreenCapturer::IsSupported() ? ViewFeatureSupport::Native
+                                       : ViewFeatureSupport::Unavailable;
+#endif
+}
+
+}  // namespace
+
+uint64_t View::Impl::GetNativeFeatureContextToken(ViewBackend backend) {
+  if (backend != ViewBackend::Native) {
+    return 0;
+  }
+  return IsMainThreadDispatchSupported() ? 1ULL : 0ULL;
+}
+
+ViewFeatureSupport View::Impl::QueryNativeBackendFeatureSupport(ViewBackend backend,
+                                                                ViewFeature feature) {
+  if (backend != ViewBackend::Native) {
+    return ViewFeatureSupport::Unavailable;
+  }
+  switch (feature) {
+    case ViewFeature::FixedLineHeight:
+    case ViewFeature::TextTruncation:
+    case ViewFeature::FontWeightResolution:
+    case ViewFeature::RoundedCornerClipping:
+    case ViewFeature::Antialiasing:
+      return ViewFeatureSupport::Native;
+    case ViewFeature::PartialCapture:
+      return QueryMacPartialCaptureSupport();
+    case ViewFeature::FrameNotification:
+      return IsMainThreadDispatchSupported() ? ViewFeatureSupport::Approximate
+                                             : ViewFeatureSupport::Unavailable;
+  }
+  return ViewFeatureSupport::Unknown;
+}
+
+ViewFeatureSupport View::Impl::QueryNativeFeatureSupport(ViewFeature feature) const {
+  if (feature == ViewFeature::PartialCapture) {
+    return QueryMacPartialCaptureSupport();
+  }
+  if (!platform || !platform->view) {
+    return feature == ViewFeature::FrameNotification ? ViewFeatureSupport::Unavailable
+                                                     : ViewFeatureSupport::Unknown;
+  }
+  return View::GetBackendFeatureSupport(backend, feature);
 }
 
 // ---------------------------------------------------------------------------
