@@ -197,6 +197,14 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NA
 
   add_executable(font_manager_test font_manager_test.cpp)
   target_link_libraries(font_manager_test PRIVATE nativeapi)
+  if(MSVC)
+    target_compile_options(font_manager_test PRIVATE /utf-8)
+  endif()
+  if(WIN32 AND NATIVEAPI_ENABLE_WINUI3)
+    target_sources(font_manager_test PRIVATE "../cmake/winui3-example.manifest")
+    target_compile_definitions(font_manager_test PRIVATE NATIVEAPI_TEST_WINUI3)
+    nativeapi_deploy_winui3(font_manager_test)
+  endif()
   add_test(NAME font_manager_test COMMAND font_manager_test)
   set_tests_properties(font_manager_test PROPERTIES TIMEOUT 20)
 

@@ -9,10 +9,12 @@
 #include <unordered_set>
 #include <vector>
 
+#include "../../foundation/font_runtime_state.h"
 #include "../../foundation/dispatcher.h"
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/keyboard.h"
 #include "../../window.h"
+#include "font_resolution_macos.h"
 #include "view_internal_macos.h"
 
 #import <CoreText/CoreText.h>
@@ -699,6 +701,7 @@ struct MacFontKeyHash {
 
 struct MacTextKitCache {
   static constexpr size_t kMaxFonts = 128;
+  uint64_t font_epoch = 0;
   CFTypeRef storage = nullptr;
   CFTypeRef layout_manager = nullptr;
   CFTypeRef container = nullptr;
@@ -706,11 +709,15 @@ struct MacTextKitCache {
   CFTypeRef attrs = nullptr;
   std::unordered_map<MacFontKey, CFTypeRef, MacFontKeyHash> fonts;
 
-  ~MacTextKitCache() {
+  void ClearFonts() {
     for (auto& [k, f] : fonts) {
       if (f) CFRelease(f);
     }
     fonts.clear();
+  }
+
+  ~MacTextKitCache() {
+    ClearFonts();
     if (attrs) CFRelease(attrs);
     if (paragraph) CFRelease(paragraph);
     if (container) CFRelease(container);
@@ -751,90 +758,27 @@ MacTextKitCache& ThreadMacTextKitCache() {
   return cache;
 }
 
-NSFontWeight MeasureNSFontWeight(int weight) {
-  if (weight <= 150) return NSFontWeightUltraLight;
-  if (weight <= 250) return NSFontWeightThin;
-  if (weight <= 350) return NSFontWeightLight;
-  if (weight <= 450) return NSFontWeightRegular;
-  if (weight <= 550) return NSFontWeightMedium;
-  if (weight <= 650) return NSFontWeightSemibold;
-  if (weight <= 750) return NSFontWeightBold;
-  if (weight <= 850) return NSFontWeightHeavy;
-  return NSFontWeightBlack;
-}
-
 NSFont* ResolveMeasureFont(const TextMeasureOptions& options) {
   const CGFloat size = options.font_size > 0.0 ? static_cast<CGFloat>(options.font_size)
                                                : [NSFont systemFontSize];
   auto& cache = ThreadMacTextKitCache();
+  const uint64_t current_epoch = detail::GetFontCacheEpoch();
+  if (cache.font_epoch != current_epoch) {
+    cache.ClearFonts();
+    cache.font_epoch = current_epoch;
+  }
   MacFontKey key{options.font_family, static_cast<int64_t>(std::llround(size * 1000.0)),
                  options.font_weight, options.italic};
   if (auto it = cache.fonts.find(key); it != cache.fonts.end()) {
     return (__bridge NSFont*)it->second;
   }
 
-  const NSFontWeight ns_weight = MeasureNSFontWeight(options.font_weight);
-  NSFont* font = nil;
-
-  if (options.font_family.empty() || options.font_family == "system-ui" ||
-      options.font_family == "sans-serif") {
-    font = [NSFont systemFontOfSize:size weight:ns_weight];
-  } else if (options.font_family == "monospace" || options.font_family == "ui-monospace") {
-    font = [NSFont monospacedSystemFontOfSize:size weight:ns_weight];
-  } else if (options.font_family == "serif" || options.font_family == "ui-serif") {
-    if (@available(macOS 10.15, *)) {
-      NSFont* base = [NSFont systemFontOfSize:size weight:ns_weight];
-      NSFontDescriptor* serif_desc =
-          [base.fontDescriptor fontDescriptorWithDesign:NSFontDescriptorSystemDesignSerif];
-      if (serif_desc) {
-        font = [NSFont fontWithDescriptor:serif_desc size:size];
-      }
-    }
-    if (!font) {
-      NSFontDescriptor* desc = [NSFontDescriptor fontDescriptorWithFontAttributes:@{
-        NSFontFamilyAttribute : @"Georgia",
-        NSFontTraitsAttribute : @{NSFontWeightTrait : @(ns_weight)},
-      }];
-      font = [NSFont fontWithDescriptor:desc size:size];
-    }
-  } else {
-    NSString* family_name = [NSString stringWithUTF8String:options.font_family.c_str()];
-    if (family_name) {
-      NSFontDescriptor* desc = [NSFontDescriptor fontDescriptorWithFontAttributes:@{
-        NSFontFamilyAttribute : family_name,
-        NSFontTraitsAttribute : @{NSFontWeightTrait : @(ns_weight)},
-      }];
-      font = [NSFont fontWithDescriptor:desc size:size];
-    }
-  }
-
-  if (!font) {
-    font = [NSFont systemFontOfSize:size weight:ns_weight];
-  }
-
-  if (options.italic && font) {
-    NSFont* italic_font =
-        [[NSFontManager sharedFontManager] convertFont:font toHaveTrait:NSItalicFontMask];
-    if (italic_font &&
-        (italic_font.fontDescriptor.symbolicTraits & NSFontDescriptorTraitItalic) != 0) {
-      font = italic_font;
-    } else {
-      NSFontDescriptor* italic_desc = [font.fontDescriptor
-          fontDescriptorWithSymbolicTraits:(font.fontDescriptor.symbolicTraits |
-                                            NSFontDescriptorTraitItalic)];
-      NSFont* desc_font = italic_desc ? [NSFont fontWithDescriptor:italic_desc size:size] : nil;
-      if (desc_font) {
-        font = desc_font;
-      }
-    }
-  }
-
+  macos_font::ResolvedMacFont resolved = macos_font::ResolveMacFont(
+      options.font_family, static_cast<double>(size), options.font_weight, options.italic);
+  NSFont* font = resolved.font;
   if (font) {
     if (cache.fonts.size() >= MacTextKitCache::kMaxFonts) {
-      for (auto& [k, f] : cache.fonts) {
-        if (f) CFRelease(f);
-      }
-      cache.fonts.clear();
+      cache.ClearFonts();
     }
     cache.fonts.emplace(std::move(key), RetainObjC(font));
   }
@@ -899,69 +843,19 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
   }
 }
 
-namespace {
-
-bool IsGenericFontFamilyName(const std::string& family) {
-  return family.empty() || family == "system-ui" || family == "sans-serif" ||
-         family == "monospace" || family == "ui-monospace" || family == "serif" ||
-         family == "ui-serif";
-}
-
-bool MacFontFamilyExists(NSString* family_name) {
-  if (!family_name || family_name.length == 0) {
-    return false;
-  }
-  NSDictionary* attrs = @{
-    (__bridge NSString*)kCTFontFamilyNameAttribute : family_name,
-  };
-  CTFontDescriptorRef query =
-      CTFontDescriptorCreateWithAttributes((__bridge CFDictionaryRef)attrs);
-  if (!query) {
-    return false;
-  }
-  const void* keys[] = {kCTFontFamilyNameAttribute};
-  CFSetRef mandatory = CFSetCreate(kCFAllocatorDefault, keys, 1, &kCFTypeSetCallBacks);
-  CTFontDescriptorRef match = CTFontDescriptorCreateMatchingFontDescriptor(query, mandatory);
-  if (mandatory) {
-    CFRelease(mandatory);
-  }
-  CFRelease(query);
-  if (match) {
-    CFRelease(match);
-    return true;
-  }
-  return false;
-}
-
-}  // namespace
-
 FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions& options) {
   @autoreleasepool {
     FontMetrics metrics{};
-    const bool is_generic = IsGenericFontFamilyName(options.font_family);
-    bool is_fallback = false;
-
-    if (!is_generic) {
-      NSString* requested = [NSString stringWithUTF8String:options.font_family.c_str()];
-      if (!MacFontFamilyExists(requested)) {
-        is_fallback = true;
-      }
-    }
-
-    TextMeasureOptions measure_opts;
-    measure_opts.font_family = is_fallback ? "" : options.font_family;
-    measure_opts.font_size = options.font_size;
-    measure_opts.font_weight = options.font_weight;
-    measure_opts.italic = options.italic;
-
-    NSFont* font = ResolveMeasureFont(measure_opts);
+    macos_font::ResolvedMacFont resolved = macos_font::ResolveMacFont(
+        options.font_family, options.font_size, options.font_weight, options.italic);
+    NSFont* font = resolved.font;
     if (!font) {
       return metrics;
     }
 
     CTFontRef ct_font = (__bridge CTFontRef)font;
     metrics.valid = true;
-    metrics.is_fallback = is_fallback;
+    metrics.is_fallback = resolved.is_family_fallback;
     metrics.font_size = std::max(0.0, static_cast<double>(CTFontGetSize(ct_font)));
     metrics.ascent = std::max(0.0, static_cast<double>(CTFontGetAscent(ct_font)));
     metrics.descent = std::max(0.0, static_cast<double>(CTFontGetDescent(ct_font)));
@@ -969,18 +863,9 @@ FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions& optio
     metrics.line_height = metrics.ascent + metrics.descent + metrics.leading;
     metrics.cap_height = std::max(0.0, static_cast<double>(CTFontGetCapHeight(ct_font)));
     metrics.x_height = std::max(0.0, static_cast<double>(CTFontGetXHeight(ct_font)));
-
-    CFStringRef cf_family = CTFontCopyFamilyName(ct_font);
-    if (cf_family) {
-      NSString* ns_family = (__bridge NSString*)cf_family;
-      if (const char* utf8 = [ns_family UTF8String]) {
-        metrics.resolved_family = utf8;
-      }
-      CFRelease(cf_family);
-    } else if (font.familyName) {
-      if (const char* utf8 = [font.familyName UTF8String]) {
-        metrics.resolved_family = utf8;
-      }
+    metrics.resolved_family = macos_font::CopyFamilyName(ct_font);
+    if (metrics.resolved_family.empty() && font.familyName) {
+      metrics.resolved_family = macos_font::FromNSString(font.familyName);
     }
 
     return metrics;
@@ -2025,10 +1910,9 @@ void PopulateMacFontDiagnostics(NSFont* font,
     td.actual_font_weight = weight;
     td.has_actual_font_weight = true;
   }
-  if (!IsGenericFontFamilyName(td.requested_font_family)) {
-    NSString* req = [NSString stringWithUTF8String:td.requested_font_family.c_str()];
+  if (!macos_font::IsGenericFamily(td.requested_font_family)) {
     td.has_font_fallback = true;
-    td.is_font_fallback = !MacFontFamilyExists(req);
+    td.is_font_fallback = !macos_font::MacFontFamilyExists(td.requested_font_family);
   } else {
     td.has_font_fallback = true;
     td.is_font_fallback = false;
@@ -2087,7 +1971,7 @@ void MeasureMacTextControlDiagnostics(NSAttributedString* attr_str,
   __block double ink_min_x = 0.0, ink_min_y = 0.0, ink_max_x = 0.0, ink_max_y = 0.0;
   __block bool truncated_by_limit = (container_glyphs.length < total_glyphs);
   const bool check_glyph_fallback =
-      !IsGenericFontFamilyName(td.requested_font_family) && !td.is_font_fallback;
+      !macos_font::IsGenericFamily(td.requested_font_family) && !td.is_font_fallback;
   const std::string requested_lower = MacAsciiLower(td.requested_font_family);
   __block bool glyph_fallback_detected = false;
 

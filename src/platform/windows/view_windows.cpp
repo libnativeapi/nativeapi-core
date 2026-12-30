@@ -21,11 +21,13 @@
 #include <utility>
 #include <vector>
 
+#include "../../foundation/font_runtime_state.h"
 #include "../../foundation/dispatcher.h"
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
 #include "../../window.h"
+#include "font_resolution_windows.h"
 #include "gdi_text_layout_windows.h"
 #include "view_internal_windows.h"
 #include "view_update_scheduler_windows.h"
@@ -342,27 +344,6 @@ LRESULT CALLBACK ContainerWindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM 
   return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
-struct SystemMessageFontCache {
-  LOGFONTW logfont = {};
-  bool from_metrics = false;
-};
-
-const SystemMessageFontCache& CachedSystemMessageFont() {
-  static const SystemMessageFontCache cached = []() -> SystemMessageFontCache {
-    SystemMessageFontCache result;
-    NONCLIENTMETRICSW metrics = {};
-    metrics.cbSize = sizeof(metrics);
-    if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0)) {
-      result.logfont = metrics.lfMessageFont;
-      result.from_metrics = true;
-    } else {
-      GetObjectW(GetStockObject(DEFAULT_GUI_FONT), sizeof(result.logfont), &result.logfont);
-    }
-    return result;
-  }();
-  return cached;
-}
-
 LOGFONTW BuildWindowsLogFont(const std::optional<std::string>& font_family,
                              double font_size,
                              int font_weight,
@@ -370,43 +351,8 @@ LOGFONTW BuildWindowsLogFont(const std::optional<std::string>& font_family,
                              double scale,
                              bool underline = false,
                              bool strikethrough = false) {
-  LOGFONTW logfont = CachedSystemMessageFont().logfont;
-  const double safe_scale = scale > 0.0 ? scale : 1.0;
-  if (font_size > 0.0) {
-    // `font_size` is in logical DIPs (96 DPI), matching SwiftUI logical points.
-    logfont.lfHeight = -ToPixels(font_size, safe_scale);
-  } else {
-    const double sys_scale = ScaleFor(nullptr);
-    logfont.lfHeight = static_cast<LONG>(std::lround(logfont.lfHeight * safe_scale / sys_scale));
-  }
-  if (font_weight > 0) {
-    logfont.lfWeight = (std::clamp)(font_weight, 100, 900);
-  }
-  if (italic) {
-    logfont.lfItalic = TRUE;
-  }
-  if (underline) {
-    logfont.lfUnderline = TRUE;
-  }
-  if (strikethrough) {
-    logfont.lfStrikeOut = TRUE;
-  }
-  if (font_family && !font_family->empty() && *font_family != "system-ui") {
-    std::wstring face;
-    if (*font_family == "monospace" || *font_family == "ui-monospace") {
-      face = L"Consolas";
-    } else if (*font_family == "serif" || *font_family == "ui-serif") {
-      face = L"Georgia";
-    } else if (*font_family == "sans-serif") {
-      face = L"Segoe UI";
-    } else {
-      face = StringToWString(*font_family);
-    }
-    if (!face.empty()) {
-      wcsncpy_s(logfont.lfFaceName, LF_FACESIZE, face.c_str(), _TRUNCATE);
-    }
-  }
-  return logfont;
+  return windows_font::BuildResolvedGdiLogFont(font_family, font_size, font_weight, italic, scale,
+                                               underline, strikethrough);
 }
 
 LRESULT CALLBACK ImageWindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
@@ -849,6 +795,7 @@ struct GdiFontKeyHash {
 
 struct GdiResourceCache {
   static constexpr size_t kMaxFonts = 128;
+  uint64_t font_epoch = 0;
   HDC mem_dc = nullptr;
   std::unordered_map<GdiFontKey, HFONT, GdiFontKeyHash> fonts;
 
@@ -873,6 +820,11 @@ struct GdiResourceCache {
   }
 
   HFONT GetOrCreateFont(const LOGFONTW& lf) {
+    const uint64_t epoch = detail::GetFontCacheEpoch();
+    if (font_epoch != epoch) {
+      ClearFonts();
+      font_epoch = epoch;
+    }
     GdiFontKey key{lf.lfHeight, lf.lfWeight, lf.lfItalic, lf.lfUnderline, lf.lfStrikeOut,
                    std::wstring(lf.lfFaceName)};
     if (auto it = fonts.find(key); it != fonts.end()) return it->second;
@@ -2510,25 +2462,7 @@ void View::Impl::BeginNativeFrameFence(uint64_t fence_token, ViewFrameStage requ
 namespace {
 
 IDWriteFactory* GetDirectWriteFactory() {
-  static IDWriteFactory* factory = []() -> IDWriteFactory* {
-    HMODULE module = LoadLibraryW(L"dwrite.dll");
-    if (!module) {
-      return nullptr;
-    }
-    using DWriteCreateFactoryFn = HRESULT(WINAPI*)(DWRITE_FACTORY_TYPE, REFIID, IUnknown**);
-    auto create_fn =
-        reinterpret_cast<DWriteCreateFactoryFn>(GetProcAddress(module, "DWriteCreateFactory"));
-    if (!create_fn) {
-      return nullptr;
-    }
-    IUnknown* unknown = nullptr;
-    if (FAILED(create_fn(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), &unknown)) ||
-        !unknown) {
-      return nullptr;
-    }
-    return static_cast<IDWriteFactory*>(unknown);
-  }();
-  return factory;
+  return windows_font::GetDirectWriteFactory();
 }
 
 const std::wstring& UserDefaultLocaleNameCached() {
@@ -2543,66 +2477,24 @@ const std::wstring& UserDefaultLocaleNameCached() {
 }
 
 std::wstring ResolveWindowsFontFamily(const std::string& family) {
-  if (family.empty() || family == "system-ui" || family == "-apple-system" ||
-      family == "BlinkMacSystemFont" || family == "sans-serif" || family == "ui-sans-serif" ||
-      family == "Segoe UI" || family == "Segoe UI Variable" ||
-      family == "Segoe UI Variable Text" || family == "SF Pro" || family == "SF Pro Text" ||
-      family == "SF Pro Display" || family == ".AppleSystemUIFont") {
-    static const std::wstring* system_family = []() -> const std::wstring* {
-      // On Windows 11 WinUI 3, XamlAutoFontFamily uses Segoe UI Variable Text
-      // (with Microsoft YaHei UI for CJK via user-locale fallback). Fall back
-      // to the OS message font (e.g. Microsoft YaHei UI / Segoe UI) on older OSes.
-      if (View::GetDefaultBackend() == ViewBackend::WinUI3) {
-        if (IDWriteFactory* factory = GetDirectWriteFactory()) {
-          IDWriteFontCollection* collection = nullptr;
-          if (SUCCEEDED(factory->GetSystemFontCollection(&collection)) && collection) {
-            UINT32 index = 0;
-            BOOL exists = FALSE;
-            const bool has_var =
-                SUCCEEDED(collection->FindFamilyName(L"Segoe UI Variable Text", &index, &exists)) &&
-                exists;
-            collection->Release();
-            if (has_var) {
-              return new std::wstring(L"Segoe UI Variable Text");
-            }
-          }
-        }
-      }
-      const auto& sys = CachedSystemMessageFont();
-      if (sys.from_metrics && sys.logfont.lfFaceName[0] != L'\0') {
-        return new std::wstring(sys.logfont.lfFaceName);
-      }
-      return new std::wstring(L"Segoe UI");
-    }();
-    return *system_family;
+  const bool is_winui3 = View::GetDefaultBackend() == ViewBackend::WinUI3;
+  IDWriteFactory* factory = GetDirectWriteFactory();
+  IDWriteFontCollection* collection =
+      factory ? windows_font::GetSystemFontCollection(factory, false) : nullptr;
+  std::wstring resolved = windows_font::ResolveTargetFamilyName(collection, family, is_winui3);
+  if (collection) {
+    UINT32 idx = 0;
+    if (!windows_font::FindFamilyIndex(collection, resolved, &idx)) {
+      resolved = windows_font::ResolveDefaultSystemFamilyName(collection, is_winui3);
+    }
+    collection->Release();
   }
-  if (family == "monospace" || family == "ui-monospace" || family == "SF Mono" ||
-      family == "Menlo") {
-    return L"Consolas";
-  }
-  if (family == "serif" || family == "ui-serif" || family == "New York") {
-    return L"Georgia";
-  }
-  std::wstring wide = StringToWString(family);
-  return wide.empty() ? L"Segoe UI" : wide;
+  return resolved;
 }
 
 FLOAT ResolveWindowsFontSizeDips(double font_size) {
-  if (font_size > 0.0) {
-    return static_cast<FLOAT>(font_size);
-  }
-  if (View::GetDefaultBackend() == ViewBackend::WinUI3) {
-    return 14.0f;
-  }
-  const auto& sys = CachedSystemMessageFont();
-  if (sys.from_metrics && sys.logfont.lfHeight != 0) {
-    const double scale = ScaleFor(nullptr);
-    const double dips = std::abs(static_cast<double>(sys.logfont.lfHeight)) / scale;
-    if (dips > 0.0) {
-      return static_cast<FLOAT>(dips);
-    }
-  }
-  return 12.0f;
+  const bool is_winui3 = View::GetDefaultBackend() == ViewBackend::WinUI3;
+  return static_cast<FLOAT>(windows_font::ResolveFontSizeDips(font_size, is_winui3));
 }
 
 // Flipped during atexit (before ExitProcess / LdrShutdownProcess runs main-thread
@@ -2648,9 +2540,10 @@ struct DWriteFormatKeyHash {
 
 struct DWriteFormatCache {
   static constexpr size_t kMaxEntries = 128;
+  uint64_t font_epoch = 0;
   std::unordered_map<DWriteFormatKey, IDWriteTextFormat*, DWriteFormatKeyHash> entries;
 
-  ~DWriteFormatCache() {
+  void ClearEntries() {
     if (!g_dwrite_process_exiting.load(std::memory_order_acquire)) {
       for (auto& [key, fmt] : entries) {
         if (fmt) {
@@ -2661,12 +2554,21 @@ struct DWriteFormatCache {
     entries.clear();
   }
 
+  ~DWriteFormatCache() {
+    ClearEntries();
+  }
+
   IDWriteTextFormat* GetOrCreate(IDWriteFactory* factory,
                                  const std::wstring& family,
                                  FLOAT font_size,
                                  int font_weight,
                                  bool italic,
                                  bool wrap) {
+    const uint64_t epoch = detail::GetFontCacheEpoch();
+    if (font_epoch != epoch) {
+      ClearEntries();
+      font_epoch = epoch;
+    }
     const double clamped_size = (std::clamp)(static_cast<double>(font_size), 0.0, 1.0e6);
     DWriteFormatKey key{
         family,
@@ -3027,88 +2929,35 @@ FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions& optio
     return metrics;
   }
 
-  IDWriteFontCollection* collection = nullptr;
-  if (FAILED(factory->GetSystemFontCollection(&collection, FALSE)) || !collection) {
+  IDWriteFontCollection* collection = windows_font::GetSystemFontCollection(factory, false);
+  if (!collection) {
     return metrics;
   }
 
-  const bool is_generic =
-      options.font_family.empty() || options.font_family == "system-ui" ||
-      options.font_family == "sans-serif" || options.font_family == "monospace" ||
-      options.font_family == "ui-monospace" || options.font_family == "serif" ||
-      options.font_family == "ui-serif";
-  const std::wstring target_family = ResolveWindowsFontFamily(options.font_family);
-
-  UINT32 family_index = 0;
-  BOOL exists = FALSE;
-  bool is_fallback = false;
-  if (FAILED(collection->FindFamilyName(target_family.c_str(), &family_index, &exists)) ||
-      !exists) {
-    if (!is_generic) {
-      is_fallback = true;
-    }
-    const std::wstring fallback_family = ResolveWindowsFontFamily("");
-    if (FAILED(collection->FindFamilyName(fallback_family.c_str(), &family_index, &exists)) ||
-        !exists) {
-      if (FAILED(collection->FindFamilyName(L"Segoe UI", &family_index, &exists)) || !exists) {
-        if (collection->GetFontFamilyCount() == 0) {
-          collection->Release();
-          return metrics;
-        }
-        family_index = 0;
-        exists = TRUE;
-      }
-    }
-  }
-
-  IDWriteFontFamily* dwrite_family = nullptr;
-  if (FAILED(collection->GetFontFamily(family_index, &dwrite_family)) || !dwrite_family) {
+  const bool is_winui3 = View::GetDefaultBackend() == ViewBackend::WinUI3;
+  windows_font::DirectWriteResolvedFont dw{};
+  if (!windows_font::ResolveDirectWriteFont(factory, collection, options.font_family,
+                                            options.font_weight, options.italic, is_winui3, dw)) {
     collection->Release();
     return metrics;
   }
 
-  IDWriteLocalizedStrings* family_names = nullptr;
-  if (SUCCEEDED(dwrite_family->GetFamilyNames(&family_names)) && family_names) {
-    UINT32 name_index = 0;
-    BOOL has_en = FALSE;
-    if (FAILED(family_names->FindLocaleName(L"en-US", &name_index, &has_en)) || !has_en) {
-      name_index = 0;
-    }
-    UINT32 length = 0;
-    if (SUCCEEDED(family_names->GetStringLength(name_index, &length)) && length > 0) {
-      std::wstring buffer(length + 1, L'\0');
-      if (SUCCEEDED(family_names->GetString(name_index, buffer.data(), length + 1))) {
-        buffer.resize(length);
-        metrics.resolved_family = WStringToString(buffer);
-      }
-    }
-    family_names->Release();
-  }
-
-  const auto dw_weight = static_cast<DWRITE_FONT_WEIGHT>(options.font_weight);
-  const DWRITE_FONT_STYLE dw_style =
-      options.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
-  IDWriteFont* dwrite_font = nullptr;
-  const HRESULT font_hr = dwrite_family->GetFirstMatchingFont(
-      dw_weight, DWRITE_FONT_STRETCH_NORMAL, dw_style, &dwrite_font);
-  dwrite_family->Release();
-  collection->Release();
-  if (FAILED(font_hr) || !dwrite_font) {
-    return metrics;
-  }
-
   DWRITE_FONT_METRICS dw_metrics = {};
-  dwrite_font->GetMetrics(&dw_metrics);
-  dwrite_font->Release();
+  dw.font->GetMetrics(&dw_metrics);
+  const std::string resolved_family = dw.canonical_family;
+  const bool is_fallback = dw.is_family_fallback;
+  dw.Release();
+  collection->Release();
   if (dw_metrics.designUnitsPerEm == 0) {
     return metrics;
   }
 
-  const double font_size = static_cast<double>(ResolveWindowsFontSizeDips(options.font_size));
+  const double font_size = windows_font::ResolveFontSizeDips(options.font_size, is_winui3);
   const double scale = font_size / static_cast<double>(dw_metrics.designUnitsPerEm);
 
   metrics.valid = true;
   metrics.is_fallback = is_fallback;
+  metrics.resolved_family = resolved_family;
   metrics.font_size = font_size;
   metrics.ascent = (std::max)(0.0, static_cast<double>(dw_metrics.ascent) * scale);
   metrics.descent = (std::max)(0.0, static_cast<double>(dw_metrics.descent) * scale);
@@ -4858,6 +4707,8 @@ bool View::SetDefaultBackend(ViewBackend backend) {
   if (!IsBackendSupported(backend)) {
     return false;
   }
+  const bool is_winui3 = (backend == ViewBackend::WinUI3);
+  detail::SetWinUI3FontBackendActive(is_winui3);
   if (g_default_backend.exchange(backend) != backend) {
     detail::InvalidateViewTextMetricsCache();
   }
