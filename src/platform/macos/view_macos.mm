@@ -13,6 +13,9 @@
 #include "../../foundation/dispatcher.h"
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/keyboard.h"
+#if !defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURER) && !defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURE)
+#include "../../screen_capturer.h"
+#endif
 #include "../../window.h"
 #include "font_resolution_macos.h"
 #include "view_internal_macos.h"
@@ -2965,6 +2968,59 @@ bool View::SetDefaultBackend(ViewBackend backend) {
 
 ViewBackend View::GetDefaultBackend() {
   return ViewBackend::Native;
+}
+
+namespace {
+
+ViewFeatureSupport QueryMacPartialCaptureSupport() {
+#if defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURER) || defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURE)
+  return ViewFeatureSupport::Unavailable;
+#else
+  // Backend support is intentionally independent of ScreenCapturer::HasPermission().
+  return ScreenCapturer::IsSupported() ? ViewFeatureSupport::Native
+                                       : ViewFeatureSupport::Unavailable;
+#endif
+}
+
+}  // namespace
+
+uint64_t View::Impl::GetNativeFeatureContextToken(ViewBackend backend) {
+  if (backend != ViewBackend::Native) {
+    return 0;
+  }
+  return IsMainThreadDispatchSupported() ? 1ULL : 0ULL;
+}
+
+ViewFeatureSupport View::Impl::QueryNativeBackendFeatureSupport(ViewBackend backend,
+                                                                ViewFeature feature) {
+  if (backend != ViewBackend::Native) {
+    return ViewFeatureSupport::Unavailable;
+  }
+  switch (feature) {
+    case ViewFeature::FixedLineHeight:
+    case ViewFeature::TextTruncation:
+    case ViewFeature::FontWeightResolution:
+    case ViewFeature::RoundedCornerClipping:
+    case ViewFeature::Antialiasing:
+      return ViewFeatureSupport::Native;
+    case ViewFeature::PartialCapture:
+      return QueryMacPartialCaptureSupport();
+    case ViewFeature::FrameNotification:
+      return IsMainThreadDispatchSupported() ? ViewFeatureSupport::Approximate
+                                             : ViewFeatureSupport::Unavailable;
+  }
+  return ViewFeatureSupport::Unknown;
+}
+
+ViewFeatureSupport View::Impl::QueryNativeFeatureSupport(ViewFeature feature) const {
+  if (feature == ViewFeature::PartialCapture) {
+    return QueryMacPartialCaptureSupport();
+  }
+  if (!platform || !platform->view) {
+    return feature == ViewFeature::FrameNotification ? ViewFeatureSupport::Unavailable
+                                                     : ViewFeatureSupport::Unknown;
+  }
+  return View::GetBackendFeatureSupport(backend, feature);
 }
 
 // ---------------------------------------------------------------------------

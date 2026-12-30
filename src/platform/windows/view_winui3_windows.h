@@ -65,6 +65,13 @@ class XamlView {
   /// Querying text metrics alone must not initialize the XAML runtime.
   static bool HasStartupFailed();
 
+  /// Thread-local WinUI 3 runtime state: 0 = not attempted yet, 1 = active,
+  /// -1 = failed (fell back to Win32) or unavailable in this build.
+  static int GetRuntimeState();
+
+  /// Evaluates WinUI 3 backend-level support without starting the runtime.
+  static ViewFeatureSupport QueryBackendFeatureSupport(ViewFeature feature);
+
   /// Coalesced visual/layout flush for every loaded root XAML Island on this
   /// thread. Called at the end of a view update transaction so mutations made
   /// outside WinUI 3's DispatcherQueue (e.g. Win32 WM_TIMER / libdispatch
@@ -193,6 +200,7 @@ class XamlView {
   TextRange GetSelection() const;
   bool IsComposing() const;
   void SetImage(const std::shared_ptr<Image>& image);
+  ViewFeatureSupport QueryFeatureSupport(ViewFeature feature) const;
 
   // Independent WinUI 3 view-capture seam (used by screen_capture_windows.cpp).
   bool IsMountedForCapture() const;

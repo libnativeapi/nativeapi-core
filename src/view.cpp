@@ -304,6 +304,47 @@ void HashCombine(size_t& seed, size_t value) noexcept {
 }
 
 std::atomic<uint64_t> g_text_metrics_cache_epoch{1};
+std::atomic<uint64_t> g_feature_support_cache_epoch{1};
+
+bool IsValidViewFeature(ViewFeature feature) {
+  switch (feature) {
+    case ViewFeature::FixedLineHeight:
+    case ViewFeature::TextTruncation:
+    case ViewFeature::FontWeightResolution:
+    case ViewFeature::RoundedCornerClipping:
+    case ViewFeature::Antialiasing:
+    case ViewFeature::PartialCapture:
+    case ViewFeature::FrameNotification:
+      return true;
+  }
+  return false;
+}
+
+bool IsValidViewBackend(ViewBackend backend) {
+  return backend == ViewBackend::Native || backend == ViewBackend::WinUI3;
+}
+
+struct FeatureSupportCacheKey {
+  uint64_t epoch = 0;
+  uint64_t context_token = 0;
+  int backend = 0;
+  int feature = 0;
+
+  bool operator==(const FeatureSupportCacheKey& o) const {
+    return epoch == o.epoch && context_token == o.context_token && backend == o.backend &&
+           feature == o.feature;
+  }
+};
+
+struct FeatureSupportCacheKeyHash {
+  size_t operator()(const FeatureSupportCacheKey& k) const noexcept {
+    size_t h = std::hash<uint64_t>{}(k.epoch);
+    HashCombine(h, std::hash<uint64_t>{}(k.context_token));
+    HashCombine(h, static_cast<size_t>(k.backend));
+    HashCombine(h, static_cast<size_t>(k.feature));
+    return h;
+  }
+};
 std::atomic<uint64_t> g_last_seen_font_cache_epoch{0};
 
 uint64_t SyncViewTextMetricsEpoch() {
@@ -445,6 +486,13 @@ FontMetricsCache() {
   return *cache;
 }
 
+BoundedLruCache<FeatureSupportCacheKey, ViewFeatureSupport, FeatureSupportCacheKeyHash, 128>&
+FeatureSupportCache() {
+  static auto* cache = new BoundedLruCache<FeatureSupportCacheKey, ViewFeatureSupport,
+                                           FeatureSupportCacheKeyHash, 128>();
+  return *cache;
+}
+
 bool HasOnlyAbsoluteAncestors(const ViewInternal::Impl* impl) {
   const ViewInternal::Impl* cur = impl;
   while (cur) {
@@ -516,11 +564,17 @@ View* LookupLiveView(ViewId id) {
 
 namespace detail {
 
+void InvalidateViewFeatureSupportCache() {
+  g_feature_support_cache_epoch.fetch_add(1, std::memory_order_acq_rel);
+  FeatureSupportCache().Clear();
+}
+
 void InvalidateViewTextMetricsCache() {
   g_text_metrics_cache_epoch.fetch_add(1, std::memory_order_acq_rel);
   TextMeasureCache().Clear();
   TextMetricsCache().Clear();
   FontMetricsCache().Clear();
+  InvalidateViewFeatureSupportCache();
 }
 
 }  // namespace detail
@@ -976,6 +1030,37 @@ ViewId View::GetId() const {
 
 ViewBackend View::GetBackend() const {
   return pimpl_->backend;
+}
+
+ViewFeatureSupport View::GetBackendFeatureSupport(ViewBackend backend, ViewFeature feature) {
+  if (!IsValidViewFeature(feature)) {
+    return ViewFeatureSupport::Unknown;
+  }
+  if (!IsValidViewBackend(backend)) {
+    return ViewFeatureSupport::Unavailable;
+  }
+  const uint64_t epoch = g_feature_support_cache_epoch.load(std::memory_order_acquire);
+  const uint64_t context_token = Impl::GetNativeFeatureContextToken(backend);
+  const FeatureSupportCacheKey key{
+      epoch,
+      context_token,
+      static_cast<int>(backend),
+      static_cast<int>(feature),
+  };
+  ViewFeatureSupport cached = ViewFeatureSupport::Unknown;
+  if (FeatureSupportCache().Get(key, &cached)) {
+    return cached;
+  }
+  const ViewFeatureSupport resolved = Impl::QueryNativeBackendFeatureSupport(backend, feature);
+  FeatureSupportCache().Put(key, resolved);
+  return resolved;
+}
+
+ViewFeatureSupport View::GetFeatureSupport(ViewFeature feature) const {
+  if (!IsValidViewFeature(feature)) {
+    return ViewFeatureSupport::Unknown;
+  }
+  return pimpl_->QueryNativeFeatureSupport(feature);
 }
 
 void View::BeginUpdates() {
