@@ -2787,6 +2787,7 @@ bool XamlView::IsFocused() const {
   Guard("IsFocused", [&] {
     auto target = s.FocusTarget();
     if (!target || !target.XamlRoot()) return;
+    if (target.FocusState() == X::FocusState::Unfocused) return;
     const auto current = X::Input::FocusManager::GetFocusedElement(target.XamlRoot());
     focused = Same(current, target);
   });
@@ -2829,9 +2830,12 @@ void XamlView::StartListening() {
       s.text_key = s.text_box.PreviewKeyDown(winrt::auto_revoke, on_key);
       s.password_key = s.password_box.PreviewKeyDown(winrt::auto_revoke, on_key);
     }
-    if (s.button || s.field_host) {
+    if (s.button || s.field_host || s.generic_control) {
       // GotFocus / LostFocus bubble: the text field's Grid hears both boxes.
-      X::UIElement source = s.button ? X::UIElement(s.button) : X::UIElement(s.field_host);
+      X::UIElement source = s.button
+                                ? X::UIElement(s.button)
+                                : (s.field_host ? X::UIElement(s.field_host)
+                                                : X::UIElement(s.generic_control));
       s.got_focus = source.GotFocus(winrt::auto_revoke, [state](auto&&, auto&&) {
         state->Emit(ViewFocusedEvent(state->impl->id));
       });

@@ -8,6 +8,7 @@
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "../../application.h"
@@ -423,6 +424,7 @@ class Application::Impl {
     }
     event_monitoring_ = true;
     last_system_brightness_ = GetSystemBrightness();
+    StartActivationMonitoring();
     GError* error = nullptr;
     portal_bus_ = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
     if (!portal_bus_) {
@@ -451,6 +453,7 @@ class Application::Impl {
 
   void StopEventMonitoring() {
     event_monitoring_ = false;
+    StopActivationMonitoring();
     system_event_monitor_.Stop();
     if (portal_bus_) {
       if (portal_signal_id_ != 0) {
@@ -562,9 +565,182 @@ class Application::Impl {
   guint portal_signal_id_ = 0;
   Brightness last_system_brightness_ = Brightness::System;
   detail::LinuxSystemEventMonitor system_event_monitor_;
+  bool last_active_ = false;
+  guint deactivate_idle_id_ = 0;
+  std::unordered_map<GtkWindow*, gulong> active_window_handlers_;
 #if NATIVEAPI_GTK4
+  GListModel* toplevels_model_ = nullptr;
+  gulong toplevels_changed_id_ = 0;
   std::shared_ptr<Menu> menubar_;
   std::vector<std::string> menubar_actions_;
+#else
+  gulong show_emission_hook_id_ = 0;
+#endif
+
+  void WatchToplevel(GtkWindow* win) {
+    if (!win || !GTK_IS_WINDOW(win) || active_window_handlers_.count(win)) {
+      return;
+    }
+    gulong handler_id =
+        g_signal_connect(win, "notify::is-active", G_CALLBACK(OnToplevelActiveChanged), this);
+    active_window_handlers_[win] = handler_id;
+    g_object_weak_ref(G_OBJECT(win), OnWatchedToplevelDestroyed, this);
+  }
+
+  void StartActivationMonitoring() {
+    last_active_ = app_->IsActive();
+    if (!gdk_display_get_default()) {
+      return;
+    }
+#if NATIVEAPI_GTK4
+    toplevels_model_ = gtk_window_get_toplevels();
+    if (toplevels_model_) {
+      const guint count = g_list_model_get_n_items(toplevels_model_);
+      for (guint i = 0; i < count; ++i) {
+        GtkWindow* win = GTK_WINDOW(g_list_model_get_item(toplevels_model_, i));
+        if (win) {
+          WatchToplevel(win);
+          g_object_unref(win);
+        }
+      }
+      toplevels_changed_id_ = g_signal_connect(toplevels_model_, "items-changed",
+                                               G_CALLBACK(OnToplevelsItemsChanged), this);
+    }
+#else
+    GList* toplevels = gtk_window_list_toplevels();
+    for (GList* l = toplevels; l != nullptr; l = l->next) {
+      WatchToplevel(GTK_WINDOW(l->data));
+    }
+    g_list_free(toplevels);
+    g_type_class_unref(g_type_class_ref(GTK_TYPE_WIDGET));
+    guint show_signal = g_signal_lookup("show", GTK_TYPE_WIDGET);
+    if (show_signal && show_emission_hook_id_ == 0) {
+      show_emission_hook_id_ =
+          g_signal_add_emission_hook(show_signal, 0, OnWidgetShowHook, this, nullptr);
+    }
+#endif
+  }
+
+  void StopActivationMonitoring() {
+    if (deactivate_idle_id_ != 0) {
+      g_source_remove(deactivate_idle_id_);
+      deactivate_idle_id_ = 0;
+    }
+#if NATIVEAPI_GTK4
+    if (toplevels_model_ && toplevels_changed_id_ != 0) {
+      if (g_signal_handler_is_connected(toplevels_model_, toplevels_changed_id_)) {
+        g_signal_handler_disconnect(toplevels_model_, toplevels_changed_id_);
+      }
+      toplevels_changed_id_ = 0;
+    }
+    toplevels_model_ = nullptr;
+#else
+    if (show_emission_hook_id_ != 0) {
+      guint show_signal = g_signal_lookup("show", GTK_TYPE_WIDGET);
+      if (show_signal) {
+        g_signal_remove_emission_hook(show_signal, show_emission_hook_id_);
+      }
+      show_emission_hook_id_ = 0;
+    }
+#endif
+    for (const auto& [win, handler_id] : active_window_handlers_) {
+      if (handler_id != 0 && g_signal_handler_is_connected(win, handler_id)) {
+        g_signal_handler_disconnect(win, handler_id);
+      }
+      g_object_weak_unref(G_OBJECT(win), OnWatchedToplevelDestroyed, this);
+    }
+    active_window_handlers_.clear();
+    last_active_ = false;
+  }
+
+  void ReconcileActiveState(bool hint_active) {
+    if (!event_monitoring_) {
+      return;
+    }
+    if (hint_active || app_->IsActive()) {
+      if (deactivate_idle_id_ != 0) {
+        g_source_remove(deactivate_idle_id_);
+        deactivate_idle_id_ = 0;
+      }
+      if (!last_active_) {
+        last_active_ = true;
+        app_->Emit<ApplicationActivatedEvent>();
+      }
+      return;
+    }
+    if (last_active_ && deactivate_idle_id_ == 0) {
+      // Coalesce deactivation across same-app A -> B window switches, where
+      // GTK delivers A's is-active=FALSE before B's is-active=TRUE.
+      deactivate_idle_id_ = g_idle_add_full(G_PRIORITY_LOW, OnCheckDeactivatedIdle, this, nullptr);
+    }
+  }
+
+  static gboolean OnCheckDeactivatedIdle(gpointer user_data) {
+    auto* impl = static_cast<Impl*>(user_data);
+    if (!impl) {
+      return G_SOURCE_REMOVE;
+    }
+    impl->deactivate_idle_id_ = 0;
+    if (impl->event_monitoring_ && impl->last_active_ && !impl->app_->IsActive()) {
+      impl->last_active_ = false;
+      impl->app_->Emit<ApplicationDeactivatedEvent>();
+    }
+    return G_SOURCE_REMOVE;
+  }
+
+  static void OnToplevelActiveChanged(GtkWindow* win, GParamSpec*, gpointer user_data) {
+    auto* impl = static_cast<Impl*>(user_data);
+    if (!impl || !win) {
+      return;
+    }
+    impl->ReconcileActiveState(gtk_window_is_active(win) != FALSE);
+  }
+
+  static void OnWatchedToplevelDestroyed(gpointer user_data, GObject* where_the_object_was) {
+    auto* impl = static_cast<Impl*>(user_data);
+    if (!impl) {
+      return;
+    }
+    impl->active_window_handlers_.erase(reinterpret_cast<GtkWindow*>(where_the_object_was));
+    impl->ReconcileActiveState(false);
+  }
+
+#if NATIVEAPI_GTK4
+  static void OnToplevelsItemsChanged(GListModel* model,
+                                      guint position,
+                                      guint,
+                                      guint added,
+                                      gpointer user_data) {
+    auto* impl = static_cast<Impl*>(user_data);
+    if (!impl || !model) {
+      return;
+    }
+    for (guint i = 0; i < added; ++i) {
+      GtkWindow* win = GTK_WINDOW(g_list_model_get_item(model, position + i));
+      if (win) {
+        impl->WatchToplevel(win);
+        if (gtk_window_is_active(win)) {
+          impl->ReconcileActiveState(true);
+        }
+        g_object_unref(win);
+      }
+    }
+  }
+#else
+  static gboolean OnWidgetShowHook(GSignalInvocationHint*,
+                                   guint,
+                                   const GValue* param_values,
+                                   gpointer user_data) {
+    auto* impl = static_cast<Impl*>(user_data);
+    if (!impl || !impl->event_monitoring_) {
+      return TRUE;
+    }
+    GObject* obj = g_value_get_object(&param_values[0]);
+    if (obj && GTK_IS_WINDOW(obj)) {
+      impl->WatchToplevel(GTK_WINDOW(obj));
+    }
+    return TRUE;
+  }
 #endif
 
   static void OnPortalSettingChanged(GDBusConnection*,
@@ -646,11 +822,14 @@ class Application::Impl {
   }
 
   static void OnActivate(GApplication* app, gpointer user_data) {
+    (void)app;
     Impl* impl = static_cast<Impl*>(user_data);
-
-    // Emit application activated event
-    ApplicationActivatedEvent event;
-    impl->app_->Emit(event);
+    if (!impl) {
+      return;
+    }
+    if (impl->app_->IsActive()) {
+      impl->ReconcileActiveState(true);
+    }
   }
 };
 
@@ -761,6 +940,22 @@ bool Application::ShouldTerminateAfterLastWindowClosed() const { return !pimpl_-
 
 bool Application::IsActive() const {
   if (!gdk_display_get_default()) return false;
+#if NATIVEAPI_GTK4
+  GListModel* toplevels = gtk_window_get_toplevels();
+  if (!toplevels) return false;
+  const guint count = g_list_model_get_n_items(toplevels);
+  bool active = false;
+  for (guint i = 0; i < count; ++i) {
+    GtkWindow* win = GTK_WINDOW(g_list_model_get_item(toplevels, i));
+    if (!win) continue;
+    if (gtk_window_is_active(win)) {
+      active = true;
+    }
+    g_object_unref(win);
+    if (active) break;
+  }
+  return active;
+#else
   GList* windows = gtk_window_list_toplevels();
   bool active = false;
   for (GList* item = windows; item; item = item->next) {
@@ -771,6 +966,7 @@ bool Application::IsActive() const {
   }
   g_list_free(windows);
   return active;
+#endif
 }
 
 bool Application::Deactivate() { return false; }

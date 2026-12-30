@@ -1772,12 +1772,19 @@ void Window::Blur() {
 }
 
 bool Window::IsFocused() const {
-  if (!pimpl_->hwnd_ || GetForegroundWindow() != pimpl_->hwnd_) return false;
+  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_) || GetForegroundWindow() != pimpl_->hwnd_) {
+    return false;
+  }
   // A foreground window may deliberately have no keyboard focus. Flutter and
   // other hosts put focus on a child HWND, so inspect the whole toplevel.
   HWND focused = FocusedHwndForThread(pimpl_->hwnd_);
   return focused && GetAncestor(focused, GA_ROOT) == pimpl_->hwnd_;
 }
+
+bool Window::IsKeyWindow() const { return false; }
+bool Window::IsKeyWindowSupported() { return false; }
+bool Window::IsMainWindow() const { return false; }
+bool Window::IsMainWindowSupported() { return false; }
 
 uint32_t Window::GetCurrentModifiers() const {
   return ReadCurrentWindowsModifiers();
@@ -1856,7 +1863,18 @@ WindowFocusId Window::SaveFocus() {
 void Window::ClearFocus() {
   HWND focused = (pimpl_->hwnd_ && IsWindow(pimpl_->hwnd_)) ? FocusedHwndForThread(pimpl_->hwnd_)
                                                             : nullptr;
-  if (focused && GetAncestor(focused, GA_ROOT) == pimpl_->hwnd_) {
+  if (!focused || GetAncestor(focused, GA_ROOT) != pimpl_->hwnd_) {
+    return;
+  }
+  // Move keyboard focus from the child control back to the top-level window so
+  // the control blurs without blurring the window itself (matching macOS, Linux,
+  // and XamlView::Blur()). Only clear thread focus to nullptr when the window
+  // itself is non-focusable.
+  if (IsFocusable()) {
+    if (focused != pimpl_->hwnd_) {
+      SetFocus(pimpl_->hwnd_);
+    }
+  } else {
     SetFocus(nullptr);
   }
 }
