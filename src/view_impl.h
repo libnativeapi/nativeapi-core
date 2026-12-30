@@ -25,6 +25,7 @@ struct ViewInternal {
   using NativeControl = View::NativeControl;
   /// The shared state of `view`, for library code outside the View classes.
   static Impl& Of(View& view) { return *view.pimpl_; }
+  static const Impl& Of(const View& view) { return *view.pimpl_; }
 };
 
 // Editor callbacks are installed by the native TextView constructor. Only
