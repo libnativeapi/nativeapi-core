@@ -2300,13 +2300,25 @@ class View : public EventEmitter<ViewEvent>,
   /**
    * @brief Sets the border colour and stroke width.
    *
+   * The border stroke is drawn inset from the view's outer frame edges
+   * (occupying `[0, width]` along each side) and follows GetCornerRadius()
+   * using the effective clamped corner radius. Because the border lies within
+   * the view's outer bounds and draws around/over clipped content, its outer
+   * edge remains visible when SetClipToBounds(true) is enabled.
+   *
    * @param color Border colour; a zero alpha hides the border.
-   * @param width Border thickness in logical points; values <= 0 hide the border.
+   * @param width Border thickness in logical points; values <= 0 or non-finite
+   *        hide the border.
    *
    * @note Platform availability:
-   * - macOS: ✅ Fully supported - CALayer borderColor / borderWidth
-   * - Windows: ⚠️ WinUI 3 controls & borders fully supported; Win32 containers draw custom border
-   * - Linux: ✅ Fully supported - CSS border via GtkCssProvider
+   * - macOS: ✅ Fully supported - CALayer borderColor / borderWidth (drawn over
+   *   layer content and subviews on containers, controls, and CanvasView)
+   * - Windows: ⚠️ WinUI 3: ✅ Supported on containers, labels, CanvasView (top
+   *   border overlay), and controls. Classic Win32: ⚠️ Supported on containers
+   *   (GDI+ rounded stroke aligned to SetWindowRgn) and CanvasView; other
+   *   native controls ignore SetBorder()
+   * - Linux: ✅ Fully supported - CSS border via GtkCssProvider (GTK 4 & GTK 3)
+   *   and Cairo border stroke on CanvasView
    * - Android: ⚠️ Stored only - Views are unsupported
    * - iOS: ⚠️ Stored only - Views are unsupported
    * - OpenHarmony: ✅ Native ArkUI NODE_BORDER_WIDTH / NODE_BORDER_COLOR
@@ -2328,12 +2340,38 @@ class View : public EventEmitter<ViewEvent>,
   /**
    * @brief Sets the corner radius in logical points.
    *
-   * @param radius Corner radius; values <= 0 restore square corners.
+   * Non-positive or non-finite values restore square corners (`0.0`).
+   * Visually, radii exceeding `min(width, height) / 2` are clamped uniformly
+   * to `min(width, height) / 2` (forming a stadium capsule or circle rather
+   * than a stretched ellipse); GetCornerRadius() retains the requested
+   * non-negative value so subsequent frame resizes recompute the effective
+   * clamped radius automatically.
+   *
+   * Scope of corner radius:
+   * - Always rounds the view's own background (SetBackgroundColor()) and
+   *   border (SetBorder()), even when IsClipToBounds() is false.
+   * - Clips the view's own drawing content (such as CanvasView paths) and
+   *   subviews to the rounded boundary only when SetClipToBounds(true) is
+   *   enabled (except on classic Win32 containers, where SetWindowRgn clips
+   *   child HWNDs whenever radius > 0).
+   * - Specialized continuous-corner paths (such as SwiftUI squircles) remain
+   *   the responsibility of upper layers via CanvasView::SetPath().
+   *
+   * @param radius Corner radius in logical points; values <= 0 restore square
+   *        corners.
    *
    * @note Platform availability:
-   * - macOS: ✅ Fully supported - CALayer cornerRadius
-   * - Windows: ⚠️ WinUI 3 CornerRadius; Win32 containers use SetWindowRgn
-   * - Linux: ✅ Fully supported - CSS border-radius via GtkCssProvider
+   * - macOS: ✅ Fully supported - CALayer cornerRadius (auto-clamped to
+   *   min(w, h)/2); clips content and subviews when SetClipToBounds(true)
+   * - Windows: ⚠️ WinUI 3: ✅ Supported on containers, labels, CanvasView, and
+   *   controls (clamped to min(w, h)/2); pairs with Composition rounded clip
+   *   when SetClipToBounds(true). Classic Win32: ⚠️ Containers use
+   *   SetWindowRgn (clamped to min(w, h)/2), which always clips child HWNDs
+   *   even when IsClipToBounds() is false; CanvasView rounds background/border
+   *   and clips paths when SetClipToBounds(true); other controls ignore it
+   * - Linux: ✅ Fully supported - GTK 4 CSS border-radius + GSK rounded clip
+   *   and Cairo rounded clip on CanvasView; GTK 3 CSS border-radius on
+   *   backgrounds/borders and Cairo rounded clip on CanvasView
    * - Android: ⚠️ Stored only - Views are unsupported
    * - iOS: ⚠️ Stored only - Views are unsupported
    * - OpenHarmony: ✅ Native ArkUI NODE_BORDER_RADIUS
@@ -2349,12 +2387,18 @@ class View : public EventEmitter<ViewEvent>,
   /**
    * @brief Sets the view opacity, clamped to [0.0, 1.0].
    *
+   * Applied once as a group opacity across the view's background, border,
+   * drawing content (including CanvasView fills, gradients, and strokes), and
+   * subviews without double-compositing. Restoring `1.0` removes intermediate
+   * translucency cleanly. Non-finite values are ignored.
+   *
    * @param opacity 0.0 is fully transparent; 1.0 is fully opaque (default).
    *
    * @note Platform availability:
-   * - macOS: ✅ Fully supported - NSView alphaValue
-   * - Windows: ✅ Fully supported - WinUI 3 UIElement.Opacity and Win32 WS_EX_LAYERED alpha
-   * - Linux: ✅ Fully supported - gtk_widget_set_opacity
+   * - macOS: ✅ Fully supported - NSView alphaValue (CoreAnimation group opacity)
+   * - Windows: ✅ Fully supported - WinUI 3 UIElement.Opacity; classic Win32
+   *   WS_EX_LAYERED alpha (and atomic offscreen alpha blend on CanvasView)
+   * - Linux: ✅ Fully supported - gtk_widget_set_opacity (GTK 4 & GTK 3)
    * - Android: ⚠️ Stored only - Views are unsupported
    * - iOS: ⚠️ Stored only - Views are unsupported
    * - OpenHarmony: ✅ Native ArkUI NODE_OPACITY
@@ -2368,17 +2412,41 @@ class View : public EventEmitter<ViewEvent>,
   double GetOpacity() const;
 
   /**
-   * @brief Sets whether subviews and content are clipped to this view's bounds.
+   * @brief Sets whether subviews and drawing content are clipped to this
+   * view's bounds (respecting GetCornerRadius() when non-zero).
+   *
+   * When false (default), subviews may overflow the view's frame and rounded
+   * corners on backends that allow unclipped children; the view's own
+   * background and border remain bounded and rounded to GetCornerRadius().
+   * When true, subviews and CanvasView drawing are clipped to the view's
+   * effective rounded or rectangular bounds while keeping the border's outer
+   * edge visible.
+   *
+   * Clipping is applied in the view's local coordinate space before
+   * SetTransform(), so scaling and rotation transform the clipped silhouette
+   * together with the view's content and subviews. Frame size changes update
+   * the clip bounds automatically, and resetting to false removes any active
+   * clip region completely.
    *
    * @param is_clip_to_bounds true to clip to bounds; false by default.
    *
    * @note Platform availability:
-   * - macOS: ✅ Fully supported - CALayer masksToBounds
-   * - Windows: ✅ Fully supported - WinUI 3 UIElement.Clip RectangleGeometry and Win32 WS_CLIPCHILDREN
-   * - Linux: ⚠️ GTK 4 gtk_widget_set_overflow; stored only on GTK 3
+   * - macOS: ✅ Fully supported - CALayer masksToBounds (respects
+   *   cornerRadius and applies before layer transform)
+   * - Windows: ⚠️ WinUI 3: ✅ UIElement.Clip + CompositionGeometricClip
+   *   (CompositionRoundedRectangleGeometry) applied before RenderTransform
+   *   while keeping container borders visible. Classic Win32: ⚠️ Child HWNDs
+   *   are always clipped by the OS to their parent HWND client rect and
+   *   SetWindowRgn even when false; CanvasView honours SetClipToBounds for
+   *   rounded clipping of its vector drawing
+   * - Linux: ⚠️ GTK 4: ✅ gtk_widget_set_overflow(GTK_OVERFLOW_HIDDEN) clips
+   *   subviews to the rounded padding box before CSS transform, and CanvasView
+   *   clips in Cairo. GTK 3: ⚠️ Stored only for container subviews; CanvasView
+   *   clips its Cairo drawing to rounded bounds when true
    * - Android: ⚠️ Stored only - Views are unsupported
    * - iOS: ⚠️ Stored only - Views are unsupported
-   * - OpenHarmony: ✅ Native ArkUI NODE_CLIP
+   * - OpenHarmony: ✅ Native ArkUI NODE_CLIP (clips children to
+   *   NODE_BORDER_RADIUS)
    */
   void SetClipToBounds(bool is_clip_to_bounds);
 
@@ -2471,14 +2539,25 @@ class View : public EventEmitter<ViewEvent>,
   /**
    * @brief Applies a 2D scale and rotation transform centred on the view.
    *
+   * Around the view's geometric centre (`50% 50%`), scaling (`scale_x`,
+   * `scale_y`) is applied first along local axes, followed by clockwise
+   * rotation (`rotation_degrees`). The transform is applied after local
+   * clipping (SetClipToBounds() / SetCornerRadius()), so the clipped boundary
+   * scales and rotates together with the view's background, border, and
+   * subviews. Non-finite arguments are ignored.
+   *
    * @param scale_x Horizontal scale factor (1.0 = unscaled).
    * @param scale_y Vertical scale factor (1.0 = unscaled).
    * @param rotation_degrees Clockwise rotation in degrees.
    *
    * @note Platform availability:
-   * - macOS: ✅ Fully supported - CALayer CATransform3D around view centre
-   * - Windows: ⚠️ WinUI 3 CompositeTransform; stored only on Win32 child HWNDs
-   * - Linux: ⚠️ GTK 4 CSS transform; stored only on GTK 3
+   * - macOS: ✅ Fully supported - CALayer CATransform3D (scale then clockwise
+   *   rotation around view centre, applied after masksToBounds)
+   * - Windows: ⚠️ WinUI 3: ✅ CompositeTransform around RenderTransformOrigin
+   *   (0.5, 0.5) applied after local clip. Classic Win32: ❌ Stored only -
+   *   Win32 child HWNDs do not support 2D affine transforms
+   * - Linux: ⚠️ GTK 4: ✅ CSS `transform: rotate(...) scale(...)` around
+   *   widget centre applied after overflow clip. GTK 3: ❌ Stored only
    * - Android: ⚠️ Stored only - Views are unsupported
    * - iOS: ⚠️ Stored only - Views are unsupported
    * - OpenHarmony: ✅ Native ArkUI NODE_SCALE / NODE_ROTATE

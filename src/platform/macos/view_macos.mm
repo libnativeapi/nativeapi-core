@@ -143,7 +143,9 @@ CATransform3D MakeViewLayerTransform(NSView* view,
   const CGPoint anchor = view.layer ? view.layer.anchorPoint : CGPointZero;
   const CGFloat cx = view.bounds.size.width * (0.5 - anchor.x);
   const CGFloat cy = view.bounds.size.height * (0.5 - anchor.y);
-  const CGFloat radians = static_cast<CGFloat>(rotation_degrees * M_PI / 180.0);
+  const BOOL flipped = (view.layer && view.layer.geometryFlipped) || view.isFlipped;
+  const CGFloat direction = flipped ? 1.0 : -1.0;
+  const CGFloat radians = static_cast<CGFloat>(rotation_degrees * M_PI / 180.0) * direction;
   CATransform3D t = CATransform3DMakeTranslation(cx, cy, 0.0);
   t = CATransform3DRotate(t, radians, 0.0, 0.0, 1.0);
   t = CATransform3DScale(t, static_cast<CGFloat>(scale_x),
@@ -3064,10 +3066,8 @@ void View::Impl::AddNativeSubview(Impl& child, size_t index) {
   } else {
     [view addSubview:child_view];
   }
-  // AppKit can replace a view's backing layer on attachment.
-  if (child.scale_x != 1.0 || child.scale_y != 1.0 || child.rotation_degrees != 0.0) {
-    child.platform->ApplyTransform();
-  }
+  // AppKit may replace or reset the backing layer when attaching the view.
+  child.platform->ApplyVisualProperties();
   if (child.cursor != ViewCursor::Inherit) {
     InvalidateWindowCursorRects(child_view.window, child_view);
   }
@@ -3118,8 +3118,16 @@ void View::Impl::SetNativeBackgroundColor(Color color) {
   }
   if ([view isKindOfClass:[NSTextField class]]) {
     NSTextField* field = (NSTextField*)view;
+    const bool is_text_field = [view isKindOfClass:[NativeApiTextField class]] ||
+                               [view isKindOfClass:[NativeApiSecureTextField class]];
+    if (!is_text_field) {
+      field.drawsBackground = NO;
+      view.wantsLayer = YES;
+      view.layer.backgroundColor = color.a == 0 ? nil : ToNSColor(color).CGColor;
+      return;
+    }
     if (color.a == 0) {
-      field.drawsBackground = field.isEditable && bordered;
+      field.drawsBackground = bordered;
       field.backgroundColor = [NSColor textBackgroundColor];
     } else {
       field.drawsBackground = YES;
@@ -3165,6 +3173,9 @@ void View::Impl::SetNativeClipToBounds(bool is_clip_to_bounds) {
     return;
   }
   view.wantsLayer = YES;
+  if (@available(macOS 14.0, *)) {
+    view.clipsToBounds = is_clip_to_bounds ? YES : NO;
+  }
   view.layer.masksToBounds = is_clip_to_bounds ? YES : NO;
 }
 

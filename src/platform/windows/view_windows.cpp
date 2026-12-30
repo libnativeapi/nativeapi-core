@@ -320,10 +320,14 @@ LRESULT CALLBACK ContainerWindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM 
                                           GetBValue(blended)),
                            static_cast<float>(pen_width));
           const float half = static_cast<float>(pen_width) * 0.5f;
+          const float clamped_r = (std::min)(static_cast<float>(radius_px),
+                                             static_cast<float>((std::min)(w, h)) * 0.5f);
+          const float stroke_r = (std::max)(0.0f, clamped_r - half);
           Gdiplus::GraphicsPath path;
-          AddRoundedRectToPath(path, half, half, (std::max)(0.0f, static_cast<float>(w) - pen_width),
-                               (std::max)(0.0f, static_cast<float>(h) - pen_width),
-                               static_cast<float>(radius_px));
+          AddRoundedRectToPath(path, half, half,
+                               (std::max)(0.0f, static_cast<float>(w) - static_cast<float>(pen_width)),
+                               (std::max)(0.0f, static_cast<float>(h) - static_cast<float>(pen_width)),
+                               stroke_r);
           g.DrawPath(&pen, &path);
         } else {
           const COLORREF blended = BlendColorOver(border_rgba, EffectiveBackgroundColor(hwnd));
@@ -2042,18 +2046,30 @@ void View::Impl::Platform::UpdateCornerRegion() {
     SetWindowRgn(hwnd, nullptr, TRUE);
     return;
   }
-  const int radius_px = (std::max)(1, ToPixels(impl->corner_radius, ScaleFor(hwnd)));
-  SetPropW(hwnd, kViewCornerRadiusProperty,
-           reinterpret_cast<HANDLE>(static_cast<uintptr_t>(radius_px)));
+  const double scale = ScaleFor(hwnd);
+  const int raw_radius_px = (std::max)(1, ToPixels(impl->corner_radius, scale));
   RECT client = {};
   GetClientRect(hwnd, &client);
   const int w = client.right - client.left;
   const int h = client.bottom - client.top;
   if (w <= 0 || h <= 0) {
+    SetPropW(hwnd, kViewCornerRadiusProperty,
+             reinterpret_cast<HANDLE>(static_cast<uintptr_t>(raw_radius_px)));
+    SetWindowRgn(hwnd, nullptr, TRUE);
     return;
   }
-  const int r = ToPixels(impl->corner_radius * 2.0, ScaleFor(hwnd));
-  HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, r, r);
+  const int clamped_radius_px = (std::min)(raw_radius_px, (std::min)(w, h) / 2);
+  SetPropW(hwnd, kViewCornerRadiusProperty,
+           reinterpret_cast<HANDLE>(static_cast<uintptr_t>(clamped_radius_px)));
+  if (clamped_radius_px <= 0) {
+    SetWindowRgn(hwnd, nullptr, TRUE);
+    return;
+  }
+  // Clamp diameter uniformly to min(w, h) so oversized radii form a stadium
+  // capsule rather than a stretched ellipse.
+  const int diameter =
+      (std::min)(ToPixels(impl->corner_radius * 2.0, scale), (std::min)(w, h));
+  HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, diameter, diameter);
   if (rgn) {
     SetWindowRgn(hwnd, rgn, TRUE);
   }
@@ -5481,6 +5497,9 @@ void View::Impl::SetNativeBackgroundColor(Color color) {
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_TRANSPARENT);
       }
     }
+  } else if (platform->kind == ViewKind::Canvas) {
+    SendMessageW(hwnd, kMsgRefreshLayered, 0, 0);
+    return;
   } else if (platform->kind == ViewKind::ImageView) {
     platform->RenderImage();
     return;
@@ -5502,7 +5521,14 @@ void View::Impl::SetNativeBackgroundColor(Color color) {
 void View::Impl::SetNativeBorder(Color color, double width) {
   NATIVEAPI_VIEW_XAML(*this, SetBorder(color, width))
   HWND hwnd = platform->hwnd;
-  if (!hwnd || !IsWindow(hwnd) || platform->kind != ViewKind::Container || !IsContainerClass(hwnd)) {
+  if (!hwnd || !IsWindow(hwnd)) {
+    return;
+  }
+  if (platform->kind == ViewKind::Canvas) {
+    SendMessageW(hwnd, kMsgRefreshLayered, 0, 0);
+    return;
+  }
+  if (platform->kind != ViewKind::Container || !IsContainerClass(hwnd)) {
     return;
   }
   if (width <= 0.0 || color.a == 0) {
@@ -5519,9 +5545,14 @@ void View::Impl::SetNativeBorder(Color color, double width) {
 
 void View::Impl::SetNativeCornerRadius(double radius) {
   NATIVEAPI_VIEW_XAML(*this, SetCornerRadius(radius))
+  HWND hwnd = platform->hwnd;
+  if (hwnd && IsWindow(hwnd) && platform->kind == ViewKind::Canvas) {
+    SendMessageW(hwnd, kMsgRefreshLayered, 0, 0);
+    return;
+  }
   platform->UpdateCornerRegion();
-  if (platform->hwnd && IsWindow(platform->hwnd)) {
-    InvalidateOpaqueAncestor(platform->hwnd);
+  if (hwnd && IsWindow(hwnd)) {
+    InvalidateOpaqueAncestor(hwnd);
   }
 }
 
@@ -5560,6 +5591,10 @@ void View::Impl::SetNativeClipToBounds(bool is_clip_to_bounds) {
   NATIVEAPI_VIEW_XAML(*this, SetClipToBounds(is_clip_to_bounds))
   // Win32 child HWNDs are always clipped to their parent's client rectangle;
   // keep WS_CLIPCHILDREN intact so containers never overpaint their children.
+  // CanvasView repaints its GDI+ surface to toggle rounded-corner clipping.
+  if (platform->hwnd && IsWindow(platform->hwnd) && platform->kind == ViewKind::Canvas) {
+    SendMessageW(platform->hwnd, kMsgRefreshLayered, 0, 0);
+  }
   (void)is_clip_to_bounds;
 }
 
@@ -5999,9 +6034,6 @@ void XamlView::FlushRoots() {}
 void XamlView::SyncWindowBackground(void*, Color) {}
 void XamlView::SyncWindowBrightness(void*) {}
 void XamlView::SyncAllWindowBrightnesses() {}
-bool XamlView::HasRootForWindow(void*) {
-  return false;
-}
 bool XamlView::HasRootForWindow(void*) {
   return false;
 }
