@@ -1043,7 +1043,8 @@ class WindowManager::Impl {
       return;
     }
     if (event == EVENT_OBJECT_DESTROY) {
-      if (g_focused_hwnd == hwnd) {
+      const bool was_focused = (g_focused_hwnd == hwnd);
+      if (was_focused) {
         g_focused_hwnd = nullptr;
       }
       if (g_last_focused_hwnd == hwnd) {
@@ -1063,6 +1064,9 @@ class WindowManager::Impl {
         g_shown_windows.erase(shown);
         out.manager = manager_;
         out.dispatch_fn = &DispatchOneEvent;
+        if (was_focused) {
+          out.events.push_back(std::make_unique<WindowBlurredEvent>(window_id));
+        }
         out.events.push_back(std::make_unique<WindowClosedEvent>(window_id));
       }
       return;
@@ -1434,6 +1438,31 @@ std::shared_ptr<Window> WindowManager::GetCurrent() {
       return Get(window_id);
     }
   }
+  return nullptr;
+}
+
+std::shared_ptr<Window> WindowManager::GetFocused() const {
+  HWND foreground = GetForegroundWindow();
+  if (!foreground) {
+    return nullptr;
+  }
+  HWND root = GetAncestor(foreground, GA_ROOT);
+  if (!IsEligibleActiveWindow(root)) {
+    return nullptr;
+  }
+  WindowId window_id = GetWindowIdFromHwnd(root);
+  if (window_id == IdAllocator::kInvalidId) {
+    return nullptr;
+  }
+  auto window = WindowRegistry::GetInstance().Get(window_id);
+  return (window && window->IsFocused()) ? window : nullptr;
+}
+
+std::shared_ptr<Window> WindowManager::GetKeyWindow() const {
+  return nullptr;
+}
+
+std::shared_ptr<Window> WindowManager::GetMainWindow() const {
   return nullptr;
 }
 

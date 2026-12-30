@@ -324,7 +324,21 @@ class ViewEvent : public Event {
 };
 
 /**
- * @brief A focusable view gained keyboard focus.
+ * @brief A focusable view gained keyboard focus (control-level focus).
+ *
+ * Distinct from application activation (`ApplicationActivatedEvent`) and
+ * top-level window focus (`WindowFocusedEvent`). On Windows, Classic Win32
+ * controls (`ViewBackend::Native`) emit this from native child HWND focus
+ * (`EN_SETFOCUS` / `WM_SETFOCUS`) while WinUI 3 controls (`ViewBackend::WinUI3`)
+ * emit it from XAML `GotFocus` within their own window's `XamlRoot`.
+ *
+ * @note Platform availability:
+ * - macOS: ✅ Fully supported - AppKit first-responder focus notifications.
+ * - Windows: ✅ Fully supported - Independently tracked per Win32 and WinUI 3 backend.
+ * - Linux: ✅ Fully supported - GTK focus-in / `has-focus` notifications.
+ * - Android: ❌ Not applicable - Views are unsupported.
+ * - iOS: ❌ Not applicable - Views are unsupported.
+ * - OpenHarmony: ✅ Supported - ArkUI focus events.
  */
 class ViewFocusedEvent : public ViewEvent {
  public:
@@ -334,7 +348,13 @@ class ViewFocusedEvent : public ViewEvent {
 };
 
 /**
- * @brief A focusable view lost keyboard focus.
+ * @brief A focusable view lost keyboard focus (control-level blur).
+ *
+ * Distinct from application deactivation (`ApplicationDeactivatedEvent`) and
+ * top-level window blur (`WindowBlurredEvent`). Once transitions settle,
+ * `View::IsFocused()` returns false.
+ *
+ * @see ViewFocusedEvent for platform availability and Windows backend details.
  */
 class ViewBlurredEvent : public ViewEvent {
  public:
@@ -1405,9 +1425,33 @@ class View : public EventEmitter<ViewEvent>,
   void Blur();
 
   /**
-   * @brief Checks if the view has keyboard focus.
+   * @brief Checks whether this view currently holds control-level keyboard focus.
    *
-   * @return true while the view is the window's focused control.
+   * This is a strictly read-only query that never activates the application or
+   * steals window/control focus. Control focus is distinct from top-level window
+   * focus (`Window::IsFocused()`) and application activation
+   * (`Application::IsActive()`):
+   * - macOS: Checks whether this control (or its active field editor) is its
+   *   `NSWindow.firstResponder`; a window remembers its first responder even
+   *   when unfocused, so combine with `Window::IsFocused()` to know whether the
+   *   control is actively receiving keyboard input.
+   * - Windows (Classic Win32, `ViewBackend::Native`): Checks `GetFocus()` on
+   *   the native child HWND (false when another window or app is focused).
+   * - Windows (WinUI 3, `ViewBackend::WinUI3`): Checks that this control is the
+   *   focused element in its `XamlRoot` AND its `FocusState` is not `Unfocused`
+   *   (agrees with `ViewFocusedEvent` / `ViewBlurredEvent` across windows).
+   * - Linux: Checks `gtk_widget_has_focus()` (GTK 3/4).
+   *
+   * @return true if this view currently holds control-level focus; false
+   *         otherwise or on unsupported platforms.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported
+   * - Windows: ✅ Fully supported - Independent Classic Win32 and WinUI 3 queries
+   * - Linux: ✅ Fully supported
+   * - Android: ❌ Not applicable - Always returns false
+   * - iOS: ❌ Not applicable - Always returns false
+   * - OpenHarmony: ✅ Supported
    */
   bool IsFocused() const;
 
