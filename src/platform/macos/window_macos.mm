@@ -12,6 +12,9 @@
 #include "../../window_mobile_helpers.h"
 #include "../../window_registry.h"
 #include "coordinate_utils_macos.h"
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+#include "../../system_colors_impl.h"
+#endif
 
 // Import Cocoa headers
 #import <Cocoa/Cocoa.h>
@@ -46,6 +49,7 @@ static const void* kWindowShapeFrameKey = &kWindowShapeFrameKey;
 // it is shown; see Window::SetParentWindow().
 static const void* kWindowPendingParentKey = &kWindowPendingParentKey;
 static const void* kWindowKeepScreenOnGuardKey = &kWindowKeepScreenOnGuardKey;
+static const void* kWindowClosedKey = &kWindowClosedKey;
 
 namespace {
 IOPMAssertionID g_macos_keep_screen_on_assertion = kIOPMNullAssertionID;
@@ -997,6 +1001,18 @@ static void NativeApiObserveWindowProperties(NSWindow* window) {
 
 namespace nativeapi {
 
+namespace detail {
+
+bool IsMacWindowClosed(void* ns_window) {
+  if (!ns_window) {
+    return true;
+  }
+  NSWindow* window = (__bridge NSWindow*)ns_window;
+  return objc_getAssociatedObject(window, kWindowClosedKey) != nil;
+}
+
+}  // namespace detail
+
 // Private implementation class
 class Window::Impl {
  public:
@@ -1009,12 +1025,15 @@ class Window::Impl {
 #endif
     if (ns_window_) {
       Impl* self = this;
+      NSWindow* observed_window = ns_window_;
       close_observer_ = [[NSNotificationCenter defaultCenter]
           addObserverForName:NSWindowWillCloseNotification
                       object:ns_window_
                        queue:nil
                   usingBlock:^(NSNotification*) {
                     self->closed_ = true;
+                    objc_setAssociatedObject(observed_window, kWindowClosedKey, @YES,
+                                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     [self->saved_focus_ removeAllObjects];
                   }];
 #if !__has_feature(objc_arc)
@@ -2230,7 +2249,7 @@ bool Window::IsBrightnessSupported() {
 }
 
 bool Window::SetBrightness(Brightness brightness) {
-  if (!pimpl_ || !pimpl_->ns_window_) {
+  if (!pimpl_ || !pimpl_->ns_window_ || pimpl_->closed_) {
     return false;
   }
   if (IsStatusBarWindow()) {
@@ -2251,6 +2270,9 @@ bool Window::SetBrightness(Brightness brightness) {
         break;
     }
     pimpl_->ns_window_.appearance = appearance;
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+    detail::NotifySystemColorsWindowAppearanceChanged(GetId());
+#endif
     return true;
   }
   return brightness != Brightness::Dark;

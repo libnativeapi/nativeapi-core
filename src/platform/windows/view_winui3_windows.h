@@ -75,6 +75,18 @@ class XamlView {
   /// `Window::SetBackgroundColor` is called after the island has been created.
   static void SyncWindowBackground(void* window, Color color);
 
+  /// Synchronizes an attached root XAML Island's RequestedTheme when
+  /// `Window::SetBrightness` is called for that window.
+  static void SyncWindowBrightness(void* window);
+
+  /// Synchronizes RequestedTheme on every attached root XAML Island after
+  /// `Application::SetBrightness` or a system theme change, preserving
+  /// per-window overrides.
+  static void SyncAllWindowBrightnesses();
+
+  /// Returns true if `window` (HWND) currently hosts a WinUI 3 root XAML Island.
+  static bool HasRootForWindow(void* window);
+
   /// Same-source text measurement using a reusable WinUI 3 TextBlock on the
   /// active XAML UI thread so composite font fallback (XamlAutoFontFamily) and
   /// synthetic weight advances match live TextBlock layout exactly. Returns
