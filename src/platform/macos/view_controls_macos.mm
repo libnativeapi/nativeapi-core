@@ -6,6 +6,7 @@
 #include <cmath>
 #include <string>
 
+#include "font_resolution_macos.h"
 #include "view_internal_macos.h"
 
 @interface NativeApiTextView : NSTextView
@@ -170,17 +171,17 @@ NSFont* ResolveLabelRunFont(NSFont* fallback_font,
                             double default_size,
                             int default_weight,
                             const TextRun& run) {
-  const CGFloat size =
+  const double size =
       run.font_size > 0.0
-          ? static_cast<CGFloat>(run.font_size)
-          : (default_size > 0.0 ? static_cast<CGFloat>(default_size)
-                                : (fallback_font ? fallback_font.pointSize
-                                                 : [NSFont systemFontSize]));
+          ? run.font_size
+          : (default_size > 0.0 ? default_size
+                                : (fallback_font ? static_cast<double>(fallback_font.pointSize)
+                                                 : static_cast<double>([NSFont systemFontSize])));
   const int weight = run.font_weight > 0 ? std::clamp(run.font_weight, 100, 900)
                                          : (default_weight > 0 ? default_weight : 400);
   const std::string family =
       !run.font_family.empty() ? run.font_family : default_family.value_or("");
-  return ResolveMacFont(family, static_cast<double>(size), weight, run.italic);
+  return ResolveMacFont(family, size, weight, run.italic);
 }
 
 NSMutableParagraphStyle* MakeLabelParagraphStyle(NSTextField* field,
@@ -266,16 +267,17 @@ void ApplyControlFont(ViewInternal::Impl& impl) {
   NSView* view = impl.platform->view;
   if (![view isKindOfClass:[NSControl class]]) return;
   NSControl* control = (NSControl*)view;
-  const CGFloat default_size =
+  const double default_size =
       [view isKindOfClass:[NSButton class]]
-          ? [NSFont systemFontSizeForControlSize:control.controlSize]
-          : [NSFont systemFontSize];
-  const CGFloat size = impl.font_size > 0.0 ? static_cast<CGFloat>(impl.font_size) : default_size;
-  const bool has_family = impl.font_family.has_value() && !impl.font_family->empty() &&
-                          *impl.font_family != "system-ui";
-  const std::string family = has_family ? *impl.font_family : "";
+          ? static_cast<double>([NSFont systemFontSizeForControlSize:control.controlSize])
+          : static_cast<double>([NSFont systemFontSize]);
+  const double size = impl.font_size > 0.0 ? impl.font_size : default_size;
+  const std::string family = impl.font_family.value_or("");
   const int weight = impl.font_weight > 0 ? impl.font_weight : 400;
-  control.font = ResolveMacFont(family, static_cast<double>(size), weight, false);
+  NSFont* font = ResolveMacFont(family, size, weight, false);
+  if (font) {
+    control.font = font;
+  }
   ApplyLabelTypography(impl);
 }
 

@@ -6,6 +6,7 @@
 #include <combaseapi.h>
 #include "gdiplus_compat.h"
 #include <d3d11.h>
+#include <dwrite_1.h>
 #include <dxgi.h>
 #include <dwmapi.h>
 // clang-format on
@@ -13,6 +14,7 @@
 
 #pragma comment(lib, "d3d11.lib")
 
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -45,9 +47,13 @@
 #include <winrt/Windows.UI.Text.h>
 #include <winrt/Windows.UI.h>
 
+#include "../../foundation/font_runtime_state.h"
+#include "../../foundation/dispatcher.h"
 #include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
+#include "../../screen_capture_backend.h"
 #include "application_theme_windows.h"
+#include "image_windows.h"
 #include "view_internal_windows.h"
 #include "view_winui3_windows.h"
 #include "window_message_dispatcher.h"
@@ -390,6 +396,7 @@ struct MeasureTextBlockCache;
 thread_local MeasureTextBlockCache* g_measure_text_cache = nullptr;
 
 struct MeasureTextBlockCache {
+  uint64_t font_epoch = 0;
   C::TextBlock tb{nullptr};
   bool has_custom_family = false;
   std::string last_family;
@@ -415,6 +422,7 @@ struct MeasureTextBlockCache {
   }
 
   void Clear() {
+    font_epoch = 0;
     tb = nullptr;
     has_custom_family = false;
     last_family.clear();
@@ -668,6 +676,7 @@ void ClearWinUI3Caches() {
   if (g_rounded_shadow_mask_cache) {
     g_rounded_shadow_mask_cache->Clear();
   }
+  XamlView::ReleaseControlMeasureResources();
 #ifndef NATIVEAPI_EXCLUDE_CANVAS_VIEW
   ClearWinUI3CanvasBrushCache();
 #endif
@@ -771,10 +780,21 @@ struct XamlView::State {
   bool layout_dirty = false;
   bool using_transparent_backdrop = false;
   int resize_handler_id = 0;
+  double last_raster_scale = 0.0;
+  X::XamlRoot::Changed_revoker xaml_root_changed;
   X::FrameworkElement::Loaded_revoker loaded;
   X::FrameworkElement::Loaded_revoker shadow_when_loaded;
   X::FrameworkElement::Loaded_revoker text_box_loaded;
   X::FrameworkElement::Loaded_revoker password_box_loaded;
+
+  // Independent WinUI 3 frame notification fence state (never driven by Win32 WM_PAINT).
+  uint64_t frame_fence_token = 0;
+  ViewFrameStage frame_fence_requested = ViewFrameStage::None;
+  int frame_window_handler_id = 0;
+  int frame_render_ticks = 0;
+  X::FrameworkElement::Loaded_revoker frame_loaded_revoker;
+  winrt::event_token frame_rendering_token{};
+  std::shared_ptr<std::atomic<bool>> frame_dwm_cancel;
 
   // Composition DropShadow state (no Translation.Z perspective shift).
   bool has_shadow = false;
@@ -1015,8 +1035,13 @@ struct XamlView::State {
   }
 
   void ApplyRootThemeFromBrightness() {
+    Brightness effective =
+        window ? GetWindowBrightnessOverride(window) : Brightness::System;
+    if (effective == Brightness::System) {
+      effective = application_brightness.load();
+    }
     X::ElementTheme theme = X::ElementTheme::Default;
-    switch (application_brightness.load()) {
+    switch (effective) {
       case Brightness::Light:
         theme = X::ElementTheme::Light;
         break;
@@ -1226,7 +1251,58 @@ struct XamlView::State {
     }
   }
 
+  void HookXamlRootScaleChanged() {
+    xaml_root_changed.revoke();
+    if (!canvas) return;
+    if (auto xr = canvas.XamlRoot(); xr) {
+      last_raster_scale = xr.RasterizationScale();
+      State* state = this;
+      xaml_root_changed = xr.Changed(
+          winrt::auto_revoke, [state](X::XamlRoot const& sender, auto&&) {
+            const double next_scale = sender.RasterizationScale();
+            if (state->last_raster_scale > 0.0 &&
+                std::fabs(next_scale - state->last_raster_scale) <= 1e-4) {
+              return;
+            }
+            state->last_raster_scale = next_scale;
+            state->HandleScaleChange();
+          });
+    }
+  }
+
+  void HandleScaleChange() {
+    InvalidateScreenLayoutCache();
+    detail::InvalidateViewTextMetricsCache();
+    if (g_measure_text_cache) {
+      g_measure_text_cache->Clear();
+    }
+    View::BeginUpdates();
+    Guard("HandleScaleChange", [this] {
+      FitIsland(/*defer_layout=*/true);
+      if (root_grid) {
+        InvalidateSubtree(root_grid);
+      }
+    });
+#ifndef NATIVEAPI_EXCLUDE_CANVAS_VIEW
+    RefreshWinUI3CanvasesForScale();
+#endif
+    if (impl) {
+      impl->OnNativeScaleChanged();
+    }
+    layout_dirty = true;
+    View::EndUpdates();
+    // Commit layout synchronously when loaded so frame 1 after moving to a new
+    // DPI immediately exposes updated ActualWidth/ActualHeight/TransformToVisual.
+    if (root_grid && canvas && canvas.IsLoaded()) {
+      layout_dirty = false;
+      Guard("HandleScaleChange.UpdateLayout", [this] { root_grid.UpdateLayout(); });
+    }
+  }
+
   void CloseIsland() {
+    if (frame_fence_token != 0 && impl) {
+      impl->AbortNativeFrameFence(ViewFrameNotificationStatus::WindowClosed);
+    }
     bool removed_root = false;
     if (registered_root) {
       registered_root = false;
@@ -1240,6 +1316,7 @@ struct XamlView::State {
       SyncRootKeyHook();
     }
     loaded.revoke();
+    xaml_root_changed.revoke();
     if (source) {
       auto closing = std::move(source);
       source = nullptr;
@@ -1611,10 +1688,12 @@ bool XamlView::IsActive() {
     } catch (const winrt::hresult_error& error) {
       Log("starting the Windows App Runtime; views on this thread use Win32 controls", error);
       g_runtime_state = -1;
+      detail::SetWinUI3FontBackendActive(false);
     } catch (...) {
       NATIVEAPI_LOG_WARN("View", "WinUI3 view: the Windows App Runtime did not start; views on this "
                                  "thread use Win32 controls");
       g_runtime_state = -1;
+      detail::SetWinUI3FontBackendActive(false);
     }
   }
   return g_runtime_state == 1;
@@ -1641,6 +1720,11 @@ bool XamlView::MeasureText(const std::string& text,
       return;
     }
     thread_local MeasureTextBlockCache cache;
+    const uint64_t current_epoch = detail::GetFontCacheEpoch();
+    if (cache.font_epoch != current_epoch) {
+      cache.Clear();
+      cache.font_epoch = current_epoch;
+    }
     if (!cache.tb) {
       cache.tb = C::TextBlock();
       cache.tb.TextTrimming(X::TextTrimming::None);
@@ -1896,6 +1980,448 @@ bool XamlView::MeasureTextRunsLayout(const std::vector<TextRun>& runs,
   return ok;
 }
 
+namespace {
+
+const wchar_t* const kWinUI3MeasureProbeClass = L"NativeApiWinUI3MeasureProbe";
+
+void EnsureWinUI3MeasureProbeClass() {
+  static bool registered = false;
+  if (registered) {
+    return;
+  }
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = DefWindowProcW;
+  wc.hInstance = GetModuleHandleW(nullptr);
+  wc.lpszClassName = kWinUI3MeasureProbeClass;
+  if (RegisterClassExW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+    registered = true;
+  }
+}
+
+X::FrameworkElement FindDescendantContentPresenter(X::DependencyObject const& root, int depth = 0) {
+  if (!root || depth > 10) {
+    return nullptr;
+  }
+  if (auto cp = root.try_as<C::ContentPresenter>()) {
+    if (cp.Visibility() == X::Visibility::Visible) {
+      return cp;
+    }
+  }
+  const int32_t count = M::VisualTreeHelper::GetChildrenCount(root);
+  for (int32_t i = 0; i < count; ++i) {
+    if (auto found =
+            FindDescendantContentPresenter(M::VisualTreeHelper::GetChild(root, i), depth + 1)) {
+      return found;
+    }
+  }
+  return nullptr;
+}
+
+C::TextBlock FindDescendantTextBlock(X::DependencyObject const& root,
+                                     bool require_non_empty,
+                                     int depth = 0) {
+  if (!root || depth > 10) {
+    return nullptr;
+  }
+  if (auto tb = root.try_as<C::TextBlock>()) {
+    if (tb.Visibility() == X::Visibility::Visible &&
+        (!require_non_empty || !tb.Text().empty())) {
+      return tb;
+    }
+  }
+  const int32_t count = M::VisualTreeHelper::GetChildrenCount(root);
+  for (int32_t i = 0; i < count; ++i) {
+    if (auto found = FindDescendantTextBlock(M::VisualTreeHelper::GetChild(root, i),
+                                             require_non_empty, depth + 1)) {
+      return found;
+    }
+  }
+  return nullptr;
+}
+
+struct WinUI3ControlMeasureCache;
+thread_local WinUI3ControlMeasureCache* g_winui3_control_measure_cache = nullptr;
+
+struct WinUI3ControlMeasureCache {
+  HWND probe_hwnd = nullptr;
+  H::DesktopWindowXamlSource source{nullptr};
+  C::Canvas probe_canvas{nullptr};
+  C::Button probe_button{nullptr};
+  C::CheckBox probe_checkbox{nullptr};
+  C::ComboBox probe_picker{nullptr};
+
+  WinUI3ControlMeasureCache() { g_winui3_control_measure_cache = this; }
+
+  ~WinUI3ControlMeasureCache() {
+    g_winui3_control_measure_cache = nullptr;
+    APTTYPE apt{};
+    APTTYPEQUALIFIER qual{};
+    if (FAILED(CoGetApartmentType(&apt, &qual))) {
+      if (probe_button) (void)winrt::detach_abi(probe_button);
+      if (probe_checkbox) (void)winrt::detach_abi(probe_checkbox);
+      if (probe_picker) (void)winrt::detach_abi(probe_picker);
+      if (probe_canvas) (void)winrt::detach_abi(probe_canvas);
+      if (source) (void)winrt::detach_abi(source);
+      probe_hwnd = nullptr;
+      return;
+    }
+    Clear();
+  }
+
+  void Clear() {
+    Guard("WinUI3ControlMeasureCache.Clear", [&] {
+      probe_button = nullptr;
+      probe_checkbox = nullptr;
+      probe_picker = nullptr;
+      if (probe_canvas) {
+        probe_canvas.Children().Clear();
+        probe_canvas = nullptr;
+      }
+      if (source) {
+        auto closing = std::move(source);
+        source = nullptr;
+        closing.Content(nullptr);
+        closing.Close();
+      }
+    });
+    if (probe_hwnd) {
+      if (IsWindow(probe_hwnd)) {
+        DestroyWindow(probe_hwnd);
+      }
+      probe_hwnd = nullptr;
+    }
+  }
+
+  bool EnsureHost(HWND ref_hwnd) {
+    EnsureWinUI3MeasureProbeClass();
+    int x = -32000;
+    int y = -32000;
+    if (ref_hwnd && IsWindow(ref_hwnd)) {
+      RECT rc{};
+      if (GetWindowRect(ref_hwnd, &rc)) {
+        x = rc.left;
+        y = rc.top;
+      }
+    }
+    if (!probe_hwnd || !IsWindow(probe_hwnd)) {
+      Clear();
+      probe_hwnd = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, kWinUI3MeasureProbeClass,
+                                   L"", WS_POPUP, x, y, 800, 600, nullptr, nullptr,
+                                   GetModuleHandleW(nullptr), nullptr);
+      if (!probe_hwnd) {
+        return false;
+      }
+      const HWND prev_fg = GetForegroundWindow();
+      probe_canvas = C::Canvas();
+      source = H::DesktopWindowXamlSource();
+      source.Initialize(winrt::Microsoft::UI::GetWindowIdFromWindow(probe_hwnd));
+      source.SiteBridge().ResizePolicy(
+          winrt::Microsoft::UI::Content::ContentSizePolicy::ResizeContentToParentWindow);
+      source.Content(probe_canvas);
+      source.SiteBridge().MoveAndResize({0, 0, 800, 600});
+      source.SiteBridge().Show();
+      if (prev_fg && prev_fg != probe_hwnd && IsWindow(prev_fg) &&
+          GetForegroundWindow() == probe_hwnd) {
+        SetForegroundWindow(prev_fg);
+      }
+    } else if (ref_hwnd && IsWindow(ref_hwnd)) {
+      HMONITOR ref_mon = MonitorFromWindow(ref_hwnd, MONITOR_DEFAULTTONEAREST);
+      HMONITOR probe_mon = MonitorFromWindow(probe_hwnd, MONITOR_DEFAULTTONEAREST);
+      if (ref_mon && ref_mon != probe_mon) {
+        SetWindowPos(probe_hwnd, nullptr, x, y, 800, 600,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE | SWP_HIDEWINDOW);
+        if (source) {
+          source.SiteBridge().MoveAndResize({0, 0, 800, 600});
+        }
+      }
+    }
+    return probe_hwnd != nullptr && source != nullptr && probe_canvas != nullptr;
+  }
+
+  X::ElementTheme ResolveTargetTheme(HWND ref_hwnd) const {
+    if (ref_hwnd) {
+      for (XamlView::State* s : g_root_views) {
+        if (s && s->window == ref_hwnd && s->root_grid) {
+          return s->root_grid.RequestedTheme();
+        }
+      }
+    }
+    Brightness b = ref_hwnd ? GetWindowBrightnessOverride(ref_hwnd) : Brightness::System;
+    if (b == Brightness::System) {
+      b = application_brightness.load();
+    }
+    switch (b) {
+      case Brightness::Light:
+        return X::ElementTheme::Light;
+      case Brightness::Dark:
+        return X::ElementTheme::Dark;
+      case Brightness::System:
+      default:
+        return X::ElementTheme::Default;
+    }
+  }
+};
+
+}  // namespace
+
+bool XamlView::MeasureControl(void* window,
+                              const ControlMeasureOptions& options,
+                              const std::vector<std::string>& items,
+                              ControlMeasureResult* out_result) {
+  if (!out_result) {
+    return false;
+  }
+  *out_result = ControlMeasureResult{};
+  out_result->backend = ViewBackend::WinUI3;
+  HWND ref_hwnd = static_cast<HWND>(window);
+  if (ref_hwnd && !IsWindow(ref_hwnd)) {
+    ref_hwnd = nullptr;
+  }
+  out_result->scale_factor = ScaleFor(ref_hwnd);
+
+  if (g_runtime_state != 1) {
+    return false;
+  }
+
+  bool ok = false;
+  Guard("XamlView::MeasureControl", [&] {
+    if (!D::DispatcherQueue::GetForCurrentThread()) {
+      return;
+    }
+    thread_local WinUI3ControlMeasureCache cache;
+    if (!cache.EnsureHost(ref_hwnd)) {
+      return;
+    }
+
+    cache.probe_canvas.RequestedTheme(cache.ResolveTargetTheme(ref_hwnd));
+    if (auto xr = cache.probe_canvas.XamlRoot(); xr && xr.RasterizationScale() > 0.0) {
+      out_result->scale_factor = xr.RasterizationScale();
+    }
+
+    C::Control control{nullptr};
+    if (options.kind == ControlKind::Button) {
+      if (!cache.probe_button) {
+        cache.probe_button = C::Button();
+        cache.probe_button.Tag(winrt::box_value(kButtonTag));
+        cache.probe_button.Visibility(X::Visibility::Collapsed);
+        cache.probe_canvas.Children().Append(cache.probe_button);
+      }
+      cache.probe_button.Content(winrt::box_value(ToHString(options.text)));
+      control = cache.probe_button;
+    } else if (options.kind == ControlKind::Checkbox) {
+      if (!cache.probe_checkbox) {
+        cache.probe_checkbox = C::CheckBox();
+        cache.probe_checkbox.MinWidth(0.0);
+        cache.probe_checkbox.MinHeight(0.0);
+        cache.probe_checkbox.Visibility(X::Visibility::Collapsed);
+        cache.probe_canvas.Children().Append(cache.probe_checkbox);
+      }
+      cache.probe_checkbox.MinWidth(0.0);
+      cache.probe_checkbox.MinHeight(0.0);
+      cache.probe_checkbox.Content(winrt::box_value(ToHString(options.text)));
+      cache.probe_checkbox.IsChecked(options.checked);
+      control = cache.probe_checkbox;
+    } else if (options.kind == ControlKind::Picker) {
+      if (!cache.probe_picker) {
+        cache.probe_picker = C::ComboBox();
+        cache.probe_picker.MinWidth(0.0);
+        cache.probe_picker.Visibility(X::Visibility::Collapsed);
+        cache.probe_canvas.Children().Append(cache.probe_picker);
+      }
+      cache.probe_picker.MinWidth(0.0);
+      cache.probe_picker.Items().Clear();
+      for (const auto& item : items) {
+        cache.probe_picker.Items().Append(winrt::box_value(ToHString(item)));
+      }
+      cache.probe_picker.SelectedIndex(options.selected_index);
+      control = cache.probe_picker;
+    }
+
+    if (!control) {
+      return;
+    }
+
+    // Apply requested font properties (or restore Fluent defaults).
+    const bool custom_family = !IsWindowsSystemUIFont(options.font_family);
+    if (custom_family) {
+      control.FontFamily(M::FontFamily(ResolveCustomWinUI3FontName(options.font_family)));
+    } else {
+      control.ClearValue(C::Control::FontFamilyProperty());
+    }
+    if (options.font_size > 0.0) {
+      control.FontSize(options.font_size);
+    } else {
+      control.ClearValue(C::Control::FontSizeProperty());
+    }
+    if (options.font_weight > 0) {
+      control.FontWeight(
+          winrt::Windows::UI::Text::FontWeight{static_cast<uint16_t>(options.font_weight)});
+    } else {
+      control.ClearValue(C::Control::FontWeightProperty());
+    }
+    control.FontStyle(options.italic ? winrt::Windows::UI::Text::FontStyle::Italic
+                                     : winrt::Windows::UI::Text::FontStyle::Normal);
+
+    control.ClearValue(X::FrameworkElement::WidthProperty());
+    control.ClearValue(X::FrameworkElement::HeightProperty());
+    control.Visibility(X::Visibility::Visible);
+    C::Canvas::SetLeft(control, 0.0);
+    C::Canvas::SetTop(control, 0.0);
+
+    control.ApplyTemplate();
+    control.InvalidateMeasure();
+    const float inf = std::numeric_limits<float>::infinity();
+    control.Measure(winrt::Windows::Foundation::Size{inf, inf});
+    cache.probe_canvas.UpdateLayout();
+    control.Measure(winrt::Windows::Foundation::Size{inf, inf});
+    const auto desired = control.DesiredSize();
+    Size nat{static_cast<double>(desired.Width), static_cast<double>(desired.Height)};
+
+    // Align natural_size with XamlView::GetIntrinsicSize() for newly created
+    // WinUI 3 controls in the same window environment.
+    if (options.kind == ControlKind::Button) {
+      double text_w = 0.0;
+      double text_h = 0.0;
+      if (!options.text.empty()) {
+        TextMeasureOptions text_opts{};
+        text_opts.font_family = options.font_family;
+        text_opts.font_size = control.FontSize() > 0.0 ? control.FontSize() : 14.0;
+        text_opts.font_weight = static_cast<int>(control.FontWeight().Weight);
+        text_opts.italic = options.italic;
+        text_opts.line_limit = 1;
+        const Size m = View::MeasureText(options.text, text_opts);
+        text_w = m.width;
+        text_h = m.height;
+      }
+      const double min_w = text_w > 0.0 ? (std::max)(44.0, std::ceil(text_w) + 24.0) : 80.0;
+      const double min_h = text_h > 0.0 ? (std::max)(30.0, std::ceil(text_h) + 12.0) : 32.0;
+      nat.width = (std::max)(nat.width, min_w);
+      nat.height = (std::max)(nat.height, min_h);
+    } else if (options.kind == ControlKind::Checkbox) {
+      if (nat.width <= 0.0) nat.width = 20.0;
+      if (nat.height <= 0.0) nat.height = 24.0;
+    } else if (options.kind == ControlKind::Picker) {
+      double max_item_width = 0.0;
+      TextMeasureOptions text_opts{};
+      text_opts.font_family = options.font_family;
+      text_opts.font_size = control.FontSize() > 0.0 ? control.FontSize() : 14.0;
+      text_opts.font_weight = options.font_weight > 0 ? options.font_weight : 400;
+      text_opts.italic = options.italic;
+      text_opts.line_limit = 1;
+      for (const auto& item : items) {
+        if (!item.empty()) {
+          const Size m = View::MeasureText(item, text_opts);
+          max_item_width = (std::max)(max_item_width, m.width);
+        }
+      }
+      const double content_floor =
+          max_item_width > 0.0 ? (std::ceil(max_item_width) + 54.0) : 100.0;
+      nat.width = (std::max)(nat.width, content_floor);
+      if (nat.height <= 0.0) nat.height = 32.0;
+    }
+
+    if (nat.width <= 0.0 && nat.height <= 0.0) {
+      control.Visibility(X::Visibility::Collapsed);
+      return;
+    }
+
+    out_result->valid = true;
+    out_result->natural_size = nat;
+
+    // Report native minimum_size only when the WinUI 3 template defines positive
+    // MinWidth and MinHeight constraints.
+    const double tmpl_min_w = control.MinWidth();
+    const double tmpl_min_h = control.MinHeight();
+    if (std::isfinite(tmpl_min_w) && std::isfinite(tmpl_min_h) && tmpl_min_w > 0.0 &&
+        tmpl_min_h > 0.0) {
+      out_result->has_minimum_size = true;
+      out_result->minimum_size =
+          Size{(std::min)(nat.width, tmpl_min_w), (std::min)(nat.height, tmpl_min_h)};
+    }
+
+    // Arrange the probe control at natural_size to inspect real visual-tree
+    // ContentPresenter bounds and TextBlock::BaselineOffset().
+    control.Width(nat.width);
+    control.Height(nat.height);
+    cache.probe_canvas.UpdateLayout();
+
+    auto cp = FindDescendantContentPresenter(control);
+    if (cp && cp.ActualWidth() > 0.0 && cp.ActualHeight() > 0.0) {
+      try {
+        auto origin = cp.TransformToVisual(control).TransformPoint(
+            winrt::Windows::Foundation::Point{0.0f, 0.0f});
+        const double left = static_cast<double>(origin.X);
+        const double top = static_cast<double>(origin.Y);
+        const double right = nat.width - (left + cp.ActualWidth());
+        const double bottom = nat.height - (top + cp.ActualHeight());
+        auto clamp_tiny = [](double v) { return (v < 0.0 && v > -1e-2) ? 0.0 : v; };
+        const double ct = clamp_tiny(top);
+        const double cr = clamp_tiny(right);
+        const double cb = clamp_tiny(bottom);
+        const double cl = clamp_tiny(left);
+        if (ct >= 0.0 && cr >= 0.0 && cb >= 0.0 && cl >= 0.0 && cl + cr <= nat.width + 1e-2 &&
+            ct + cb <= nat.height + 1e-2) {
+          out_result->has_content_insets = true;
+          out_result->content_insets = EdgeInsets{ct, cr, cb, cl};
+        }
+      } catch (...) {
+      }
+    }
+    if (!out_result->has_content_insets) {
+      const auto pad = control.Padding();
+      const auto border = control.BorderThickness();
+      const double ct = (std::max)(0.0, pad.Top + border.Top);
+      const double cr = (std::max)(0.0, pad.Right + border.Right);
+      const double cb = (std::max)(0.0, pad.Bottom + border.Bottom);
+      const double cl = (std::max)(0.0, pad.Left + border.Left);
+      if (std::isfinite(ct) && std::isfinite(cr) && std::isfinite(cb) && std::isfinite(cl) &&
+          cl + cr <= nat.width + 1e-2 && ct + cb <= nat.height + 1e-2) {
+        out_result->has_content_insets = true;
+        out_result->content_insets = EdgeInsets{ct, cr, cb, cl};
+      }
+    }
+
+    C::TextBlock tb = cp ? FindDescendantTextBlock(cp, /*require_non_empty=*/true) : nullptr;
+    if (!tb && cp) {
+      tb = FindDescendantTextBlock(cp, /*require_non_empty=*/false);
+    }
+    if (!tb) {
+      tb = FindDescendantTextBlock(control, /*require_non_empty=*/true);
+    }
+    if (!tb) {
+      tb = FindDescendantTextBlock(control, /*require_non_empty=*/false);
+    }
+    if (tb) {
+      try {
+        const double bo = tb.BaselineOffset();
+        if (std::isfinite(bo) && bo > 0.0) {
+          auto origin = tb.TransformToVisual(control).TransformPoint(
+              winrt::Windows::Foundation::Point{0.0f, 0.0f});
+          const double baseline = static_cast<double>(origin.Y) + bo;
+          if (std::isfinite(baseline) && baseline > 0.0 && baseline <= nat.height + 0.5) {
+            out_result->has_baseline = true;
+            out_result->baseline_from_top = (std::min)(baseline, nat.height);
+          }
+        }
+      } catch (...) {
+      }
+    }
+
+    control.ClearValue(X::FrameworkElement::WidthProperty());
+    control.ClearValue(X::FrameworkElement::HeightProperty());
+    control.Visibility(X::Visibility::Collapsed);
+    ok = true;
+  });
+  return ok;
+}
+
+void XamlView::ReleaseControlMeasureResources() {
+  if (g_winui3_control_measure_cache) {
+    g_winui3_control_measure_cache->Clear();
+  }
+}
+
 void XamlView::SyncWindowBackground(void* window, Color color) {
   HWND hwnd = static_cast<HWND>(window);
   if (!hwnd || g_root_views.empty()) {
@@ -1925,6 +2451,57 @@ void XamlView::SyncWindowBackground(void* window, Color color) {
       break;
     }
   });
+}
+
+void XamlView::SyncWindowBrightness(void* window) {
+  HWND hwnd = static_cast<HWND>(window);
+  if (!hwnd || g_root_views.empty()) {
+    return;
+  }
+  Guard("SyncWindowBrightness", [hwnd] {
+    for (XamlView::State* s : g_root_views) {
+      if (!s || s->window != hwnd) {
+        continue;
+      }
+      s->ApplyRootThemeFromBrightness();
+      s->layout_dirty = true;
+      XamlView::FlushRoots();
+      break;
+    }
+  });
+}
+
+void XamlView::SyncAllWindowBrightnesses() {
+  if (g_root_views.empty()) {
+    return;
+  }
+  Guard("SyncAllWindowBrightnesses", [] {
+    bool any_dirty = false;
+    for (XamlView::State* s : g_root_views) {
+      if (!s) {
+        continue;
+      }
+      s->ApplyRootThemeFromBrightness();
+      s->layout_dirty = true;
+      any_dirty = true;
+    }
+    if (any_dirty) {
+      XamlView::FlushRoots();
+    }
+  });
+}
+
+bool XamlView::HasRootForWindow(void* window) {
+  HWND hwnd = static_cast<HWND>(window);
+  if (!hwnd || !IsWindow(hwnd) || g_root_views.empty()) {
+    return false;
+  }
+  for (XamlView::State* s : g_root_views) {
+    if (s && s->window == hwnd) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void XamlView::FlushRoots() {
@@ -2072,20 +2649,7 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
       s.shadow_receiver.IsHitTestVisible(false);
       s.canvas = C::Canvas();
       s.canvas.Background(Brush(Color{0, 0, 0, 0}));  // hit-testable, invisible
-      X::ElementTheme initial_theme = X::ElementTheme::Default;
-      switch (application_brightness.load()) {
-        case Brightness::Light:
-          initial_theme = X::ElementTheme::Light;
-          break;
-        case Brightness::Dark:
-          initial_theme = X::ElementTheme::Dark;
-          break;
-        case Brightness::System:
-          initial_theme = X::ElementTheme::Default;
-          break;
-      }
-      s.root_grid.RequestedTheme(initial_theme);
-      s.canvas.RequestedTheme(initial_theme);
+      s.ApplyRootThemeFromBrightness();
       s.root_grid.Children().Append(s.shadow_receiver);
       s.root_grid.Children().Append(s.canvas);
       s.element = s.canvas;
@@ -2140,6 +2704,7 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
             winui3_perf::RecordSince(t0, "invalidateSubtree", visited);
           }
           state->FitIsland(/*defer_layout=*/true);
+          state->HookXamlRootScaleChanged();
         });
         root->OnNativeResized();
         state->layout_dirty = true;
@@ -2232,6 +2797,7 @@ XamlView::~XamlView() {
   s.has_image_source = false;
   StopListening();
   ObserveResize(false);
+  CancelFrameFence();
   s.CloseIsland();
   Guard("destroying a view", [&] {
     s.text_context_requested.revoke();
@@ -2418,6 +2984,706 @@ Rectangle XamlView::GetBoundsInRoot(const XamlView* root) const {
     return Rectangle{0.0, 0.0, own.width, own.height};
   }
   return s.impl->AccumulateBoundsInRoot(*root->state_->impl);
+}
+
+namespace {
+
+IDWriteFactory* GetWinUI3DirectWriteFactory() {
+  static IDWriteFactory* factory = []() -> IDWriteFactory* {
+    HMODULE module = LoadLibraryW(L"dwrite.dll");
+    if (!module) {
+      return nullptr;
+    }
+    using DWriteCreateFactoryFn = HRESULT(WINAPI*)(DWRITE_FACTORY_TYPE, REFIID, IUnknown**);
+    auto create_fn =
+        reinterpret_cast<DWriteCreateFactoryFn>(GetProcAddress(module, "DWriteCreateFactory"));
+    if (!create_fn) {
+      return nullptr;
+    }
+    IUnknown* unknown = nullptr;
+    if (FAILED(create_fn(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), &unknown)) ||
+        !unknown) {
+      return nullptr;
+    }
+    return static_cast<IDWriteFactory*>(unknown);
+  }();
+  return factory;
+}
+
+bool IsWinUI3GenericFamily(const std::string& family) {
+  return family.empty() || family == "system-ui" || family == "-apple-system" ||
+         family == "BlinkMacSystemFont" || family == "sans-serif" || family == "ui-sans-serif" ||
+         family == "monospace" || family == "ui-monospace" || family == "serif" ||
+         family == "ui-serif";
+}
+
+std::wstring ResolveWinUI3DWriteFamily(IDWriteFactory* factory,
+                                       const std::optional<std::string>& requested,
+                                       bool* out_is_fallback,
+                                       std::string* out_resolved_utf8) {
+  if (out_is_fallback) *out_is_fallback = false;
+  if (out_resolved_utf8) out_resolved_utf8->clear();
+
+  const std::string req_str = requested.value_or("");
+  std::wstring target;
+  if (IsWindowsSystemUIFont(req_str)) {
+    target = L"Segoe UI Variable Text";
+  } else {
+    const winrt::hstring mapped = ResolveCustomWinUI3FontName(req_str);
+    target.assign(mapped.c_str(), mapped.size());
+  }
+
+  IDWriteFontCollection* collection = nullptr;
+  if (!factory || FAILED(factory->GetSystemFontCollection(&collection, FALSE)) || !collection) {
+    if (out_resolved_utf8) *out_resolved_utf8 = WStringToString(target);
+    return target;
+  }
+
+  UINT32 idx = 0;
+  BOOL exists = FALSE;
+  if (FAILED(collection->FindFamilyName(target.c_str(), &idx, &exists)) || !exists) {
+    if (!IsWinUI3GenericFamily(req_str) && out_is_fallback) {
+      *out_is_fallback = true;
+    }
+    if (FAILED(collection->FindFamilyName(L"Segoe UI Variable Text", &idx, &exists)) || !exists) {
+      if (FAILED(collection->FindFamilyName(L"Segoe UI", &idx, &exists)) || !exists) {
+        idx = 0;
+        exists = collection->GetFontFamilyCount() > 0 ? TRUE : FALSE;
+      }
+    }
+  }
+
+  std::wstring resolved = target;
+  if (exists) {
+    IDWriteFontFamily* fam = nullptr;
+    if (SUCCEEDED(collection->GetFontFamily(idx, &fam)) && fam) {
+      IDWriteLocalizedStrings* names = nullptr;
+      if (SUCCEEDED(fam->GetFamilyNames(&names)) && names) {
+        UINT32 name_idx = 0;
+        BOOL has_en = FALSE;
+        if (FAILED(names->FindLocaleName(L"en-US", &name_idx, &has_en)) || !has_en) {
+          name_idx = 0;
+        }
+        UINT32 len = 0;
+        if (SUCCEEDED(names->GetStringLength(name_idx, &len)) && len > 0) {
+          std::wstring buf(len + 1, L'\0');
+          if (SUCCEEDED(names->GetString(name_idx, buf.data(), len + 1))) {
+            buf.resize(len);
+            resolved = buf;
+          }
+        }
+        names->Release();
+      }
+      fam->Release();
+    }
+  }
+  collection->Release();
+  if (out_resolved_utf8) {
+    *out_resolved_utf8 = WStringToString(resolved);
+  }
+  return resolved;
+}
+
+void InspectWinUI3TextWithDirectWrite(const std::wstring& wide_text,
+                                      const std::wstring& resolved_family,
+                                      double font_size,
+                                      int font_weight,
+                                      bool italic,
+                                      double tracking,
+                                      double line_height,
+                                      int max_lines,
+                                      bool wrap,
+                                      double offset_x,
+                                      double offset_y,
+                                      double layout_width,
+                                      double view_width,
+                                      double view_height,
+                                      bool has_live_baseline,
+                                      double live_baseline,
+                                      bool live_is_trimmed,
+                                      ViewTextDiagnostics& td,
+                                      ViewDiagnostics& diag) {
+  if (wide_text.empty()) {
+    td.has_line_count = true;
+    td.line_count = 0;
+    td.has_baselines = false;
+    td.has_ink_bounds = true;
+    td.ink_bounds = Rectangle{0.0, 0.0, 0.0, 0.0};
+    td.has_layout_bounds = true;
+    td.layout_bounds = Rectangle{0.0, 0.0, 0.0, 0.0};
+    td.has_truncation = true;
+    td.is_truncated = false;
+    diag.has_content_overflow = true;
+    diag.overflows_horizontally = false;
+    diag.overflows_vertically = false;
+    diag.clipped_by_self_overflow = false;
+    return;
+  }
+
+  IDWriteFactory* factory = GetWinUI3DirectWriteFactory();
+  if (!factory) {
+    if (has_live_baseline) {
+      td.has_baselines = true;
+      td.first_baseline = live_baseline;
+      td.last_baseline = live_baseline;
+    }
+    td.has_truncation = true;
+    td.is_truncated = live_is_trimmed;
+    return;
+  }
+
+  const FLOAT sz = static_cast<FLOAT>(font_size > 0.0 ? font_size : 14.0);
+  const auto wt = static_cast<DWRITE_FONT_WEIGHT>(
+      font_weight > 0 ? (std::clamp)(font_weight, 100, 900) : 400);
+  const DWRITE_FONT_STYLE style =
+      italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
+  IDWriteTextFormat* format = nullptr;
+  if (FAILED(factory->CreateTextFormat(resolved_family.c_str(), nullptr, wt, style,
+                                       DWRITE_FONT_STRETCH_NORMAL, sz, L"", &format)) ||
+      !format) {
+    return;
+  }
+  format->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+  if (line_height > 0.0) {
+    format->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, static_cast<FLOAT>(line_height),
+                           static_cast<FLOAT>(line_height * 0.8));
+  }
+
+  const FLOAT max_w = (wrap && layout_width > 0.0)
+                          ? static_cast<FLOAT>(layout_width)
+                          : 1.0e5f;
+  const FLOAT max_h = 1.0e5f;
+  IDWriteTextLayout* layout = nullptr;
+  const HRESULT layout_hr = factory->CreateTextLayout(
+      wide_text.c_str(), static_cast<UINT32>(wide_text.size()), format, max_w, max_h, &layout);
+  format->Release();
+  if (FAILED(layout_hr) || !layout) {
+    return;
+  }
+
+  if (tracking != 0.0) {
+    IDWriteTextLayout1* layout1 = nullptr;
+    if (SUCCEEDED(layout->QueryInterface(__uuidof(IDWriteTextLayout1),
+                                         reinterpret_cast<void**>(&layout1))) &&
+        layout1) {
+      const DWRITE_TEXT_RANGE range{0, static_cast<UINT32>(wide_text.size())};
+      layout1->SetCharacterSpacing(0.0f, static_cast<FLOAT>(tracking), 0.0f, range);
+      layout1->Release();
+    }
+  }
+
+  DWRITE_TEXT_METRICS tm{};
+  bool has_metrics = SUCCEEDED(layout->GetMetrics(&tm));
+  if (has_metrics) {
+    // Tighten layoutHeight (and unwrapped layoutWidth) to finite content bounds
+    // so GetOverhangMetrics returns exact tight ink edges without large-float loss.
+    const FLOAT tight_h = (std::max)(1.0f, tm.height);
+    layout->SetMaxHeight(tight_h);
+    if (!wrap) {
+      const FLOAT tight_w =
+          (std::max)(1.0f, (std::max)(tm.width, tm.widthIncludingTrailingWhitespace));
+      layout->SetMaxWidth(tight_w);
+    }
+    has_metrics = SUCCEEDED(layout->GetMetrics(&tm));
+  }
+  bool truncated_by_limit = live_is_trimmed;
+
+  if (has_metrics) {
+    UINT32 total_lines = tm.lineCount;
+    UINT32 effective_lines = total_lines;
+    std::vector<DWRITE_LINE_METRICS> line_metrics(total_lines);
+    UINT32 actual_count = 0;
+    const bool has_lines =
+        total_lines > 0 &&
+        SUCCEEDED(layout->GetLineMetrics(line_metrics.data(), total_lines, &actual_count)) &&
+        actual_count > 0;
+
+    if (has_lines) {
+      if (max_lines > 0 && actual_count > static_cast<UINT32>(max_lines)) {
+        effective_lines = static_cast<UINT32>(max_lines);
+        truncated_by_limit = true;
+      } else {
+        effective_lines = actual_count;
+      }
+      td.has_line_count = true;
+      td.line_count = static_cast<int>(effective_lines);
+
+      double first_bl = static_cast<double>(line_metrics[0].baseline);
+      double y_acc = 0.0;
+      for (UINT32 i = 0; i + 1 < effective_lines; ++i) {
+        y_acc += static_cast<double>(line_metrics[i].height);
+      }
+      double last_bl = y_acc + static_cast<double>(line_metrics[effective_lines - 1].baseline);
+      double baseline_shift = 0.0;
+      if (has_live_baseline && live_baseline > 0.0) {
+        baseline_shift = live_baseline - (offset_y + first_bl);
+        first_bl = live_baseline - offset_y;
+        last_bl += baseline_shift;
+      }
+      td.has_baselines = true;
+      td.first_baseline = offset_y + first_bl;
+      td.last_baseline = offset_y + last_bl;
+
+      double total_h = 0.0;
+      for (UINT32 i = 0; i < effective_lines; ++i) {
+        total_h += static_cast<double>(line_metrics[i].height);
+      }
+      const double box_w = tm.width > 0.0f ? static_cast<double>(tm.width)
+                                           : static_cast<double>(tm.widthIncludingTrailingWhitespace);
+      td.has_layout_bounds = true;
+      td.layout_bounds = Rectangle{
+          offset_x + static_cast<double>(tm.left),
+          offset_y + static_cast<double>(tm.top),
+          (std::max)(0.0, box_w),
+          (std::max)(0.0, total_h),
+      };
+
+      DWRITE_OVERHANG_METRICS oh{};
+      if (SUCCEEDED(layout->GetOverhangMetrics(&oh))) {
+        const double l_ref_w = static_cast<double>(tm.layoutWidth);
+        const double l_ref_h = static_cast<double>(tm.layoutHeight);
+        // Overhangs are relative to layout box edges when layout box is finite.
+        const double ink_l = offset_x - static_cast<double>(oh.left);
+        const double ink_t = offset_y - static_cast<double>(oh.top);
+        const double ink_r = (l_ref_w < 1.0e6)
+                                 ? (offset_x + l_ref_w + static_cast<double>(oh.right))
+                                 : (td.layout_bounds.x + td.layout_bounds.width);
+        const double ink_b =
+            (effective_lines == actual_count && l_ref_h < 1.0e6)
+                ? (offset_y + l_ref_h + static_cast<double>(oh.bottom))
+                : (td.layout_bounds.y + td.layout_bounds.height);
+        if (std::isfinite(ink_l) && std::isfinite(ink_t) && std::isfinite(ink_r) &&
+            std::isfinite(ink_b) && ink_r >= ink_l && ink_b >= ink_t) {
+          td.has_ink_bounds = true;
+          td.ink_bounds = Rectangle{ink_l, ink_t, ink_r - ink_l, ink_b - ink_t};
+        }
+      }
+    }
+  }
+
+  layout->Release();
+
+  if (max_lines == 1 && layout_width > 0.0 && td.has_layout_bounds &&
+      td.layout_bounds.width > layout_width + 0.5) {
+    truncated_by_limit = true;
+  }
+
+  const bool overflows_h =
+      (view_width > 0.0) &&
+      ((td.has_layout_bounds &&
+        (td.layout_bounds.x + td.layout_bounds.width > view_width + 0.5 ||
+         td.layout_bounds.x < -0.5)) ||
+       (td.has_ink_bounds &&
+        (td.ink_bounds.x + td.ink_bounds.width > view_width + 0.5 || td.ink_bounds.x < -0.5)));
+  const bool overflows_v =
+      (view_height > 0.0) &&
+      ((td.has_layout_bounds &&
+        (td.layout_bounds.y + td.layout_bounds.height > view_height + 0.5 ||
+         td.layout_bounds.y < -0.5)) ||
+       (td.has_ink_bounds &&
+        (td.ink_bounds.y + td.ink_bounds.height > view_height + 0.5 || td.ink_bounds.y < -0.5)));
+
+  diag.has_content_overflow = true;
+  diag.overflows_horizontally = overflows_h;
+  diag.overflows_vertically = overflows_v;
+  diag.clipped_by_self_overflow = overflows_h || overflows_v;
+
+  td.has_truncation = true;
+  td.is_truncated = truncated_by_limit || overflows_h || overflows_v;
+}
+
+}  // namespace
+
+ViewDiagnostics XamlView::GetDiagnostics() const {
+  auto& s = *state_;
+  ViewDiagnostics diag{};
+  if (s.impl) {
+    s.impl->FillSharedDiagnosticsBase(diag);
+  }
+  diag.backend_name = "WinUI3";
+
+  if (!s.element && !s.window) {
+    diag.valid = false;
+    if (s.impl) s.impl->FinalizeDiagnostics(diag);
+    return diag;
+  }
+
+  Guard("GetDiagnostics", [&] {
+    diag.valid = true;
+
+    HWND owner_hwnd = s.window;
+    if (!owner_hwnd && s.impl) {
+      if (auto w = s.impl->OwningWindow()) {
+        owner_hwnd = static_cast<HWND>(w->GetNativeObject());
+      }
+    }
+    const bool hwnd_alive = (owner_hwnd != nullptr && IsWindow(owner_hwnd) != FALSE);
+    const bool is_loaded = s.element && s.element.IsLoaded();
+    if (s.window) {
+      diag.mounted = hwnd_alive && (s.source != nullptr);
+    } else {
+      diag.mounted = is_loaded || (hwnd_alive && s.impl && s.impl->OwningWindow() != nullptr);
+    }
+
+    if (diag.mounted) {
+      double scale = 0.0;
+      if (s.element) {
+        if (auto xr = s.element.XamlRoot(); xr) {
+          scale = xr.RasterizationScale();
+        }
+      }
+      if (scale <= 0.0 && hwnd_alive) {
+        scale = ScaleFor(owner_hwnd);
+      }
+      if (scale > 0.0 && std::isfinite(scale)) {
+        diag.has_window_scale_factor = true;
+        diag.window_scale_factor = scale;
+      }
+    }
+
+    // Effective visibility along the logical chain / XAML element.
+    bool eff_visible = s.visible && (!s.element || s.element.Visibility() == X::Visibility::Visible);
+    if (eff_visible && s.impl) {
+      for (View* anc = s.impl->LogicalParent(); anc != nullptr;
+           anc = ViewInternal::Of(*anc).LogicalParent()) {
+        if (!ViewInternal::Of(*anc).visible) {
+          eff_visible = false;
+          break;
+        }
+      }
+    }
+    diag.is_visible = eff_visible;
+
+    // Actual frame (read-only: never invokes Measure/Arrange/UpdateLayout).
+    if (s.window) {
+      diag.actual_frame = GetFrame();
+    } else if (is_loaded && s.element &&
+               (s.element.ActualWidth() > 0.0 || s.element.ActualHeight() > 0.0)) {
+      double x = C::Canvas::GetLeft(s.element);
+      double y = C::Canvas::GetTop(s.element);
+      if (!std::isfinite(x)) x = s.has_frame ? s.frame.x : 0.0;
+      if (!std::isfinite(y)) y = s.has_frame ? s.frame.y : 0.0;
+      double w = s.element.ActualWidth();
+      double h = s.element.ActualHeight();
+      if ((s.kind == ViewKind::Toggle || s.kind == ViewKind::Slider) && s.has_frame &&
+          h > s.frame.height) {
+        y += (h - s.frame.height) * 0.5;
+        h = s.frame.height;
+      }
+      diag.actual_frame = Rectangle{x, y, w, h};
+    } else {
+      diag.actual_frame = GetFrame();
+    }
+    diag.has_actual_frame = true;
+
+    X::UIElement target_root{nullptr};
+    if (s.element) {
+      if (auto xr = s.element.XamlRoot(); xr) {
+        target_root = xr.Content();
+      }
+    }
+    const XamlView* root_xaml = nullptr;
+    if (s.impl) {
+      View* lr = s.impl->LogicalRoot();
+      if (lr && ViewInternal::Of(*lr).platform && ViewInternal::Of(*lr).platform->xaml) {
+        root_xaml = ViewInternal::Of(*lr).platform->xaml.get();
+        if (!target_root) {
+          target_root = root_xaml->state_->element;
+        }
+      }
+    }
+
+    auto compute_logical_bounds = [](const ViewInternal::Impl& node) -> Rectangle {
+      const Rectangle own = node.GetNativeFrame();
+      if (node.is_root || !node.LogicalParent()) {
+        return Rectangle{0.0, 0.0, own.width, own.height};
+      }
+      double x = own.x;
+      double y = own.y;
+      const ViewInternal::Impl* prev = &node;
+      for (View* cur = node.LogicalParent(); cur != nullptr;) {
+        const auto& ci = ViewInternal::Of(*cur);
+        if (ci.is_scroll_viewport && ci.platform && ci.platform->xaml &&
+            ci.platform->xaml->state_->element && prev->scroll_host == cur) {
+          if (auto sv = ci.platform->xaml->state_->element.try_as<C::ScrollViewer>()) {
+            x -= (std::max)(0.0, sv.HorizontalOffset());
+            y -= (std::max)(0.0, sv.VerticalOffset());
+          }
+        }
+        if (ci.is_root || !ci.LogicalParent()) {
+          break;
+        }
+        const Rectangle cf = ci.GetNativeFrame();
+        x += cf.x;
+        y += cf.y;
+        prev = &ci;
+        cur = ci.LogicalParent();
+      }
+      return Rectangle{x, y, own.width, own.height};
+    };
+
+    if (is_loaded && target_root) {
+      diag.bounds_in_root = GetBoundsInRoot(root_xaml);
+    } else if (s.impl) {
+      diag.bounds_in_root = compute_logical_bounds(*s.impl);
+    } else {
+      diag.bounds_in_root = Rectangle{0.0, 0.0, diag.actual_frame.width, diag.actual_frame.height};
+    }
+    diag.has_bounds_in_root = true;
+
+    // Ancestor clipping & nested scroll viewport inspection.
+    if (is_loaded && s.element && target_root && !Same(s.element, target_root)) {
+      for (X::DependencyObject cur = M::VisualTreeHelper::GetParent(s.element); cur != nullptr;
+           cur = M::VisualTreeHelper::GetParent(cur)) {
+        if (auto sv = cur.try_as<C::ScrollViewer>(); sv && sv.Name() != L"ContentElement") {
+          auto transform = sv.TransformToVisual(target_root);
+          auto origin = transform.TransformPoint(winrt::Windows::Foundation::Point{0.0f, 0.0f});
+          const double vw = sv.ViewportWidth() > 0.0 ? sv.ViewportWidth() : sv.ActualWidth();
+          const double vh = sv.ViewportHeight() > 0.0 ? sv.ViewportHeight() : sv.ActualHeight();
+          const Rectangle vp{origin.X, origin.Y, (std::max)(0.0, vw), (std::max)(0.0, vh)};
+          diag.inside_scroll_viewport = true;
+          ++diag.scroll_viewport_depth;
+          if (!diag.has_scroll_viewport_bounds) {
+            diag.scroll_viewport_bounds_in_root = vp;
+            diag.has_scroll_viewport_bounds = true;
+          } else {
+            diag.scroll_viewport_bounds_in_root =
+                ViewInternal::Impl::IntersectRectangles(diag.scroll_viewport_bounds_in_root, vp);
+          }
+        } else if (auto ui = cur.try_as<X::UIElement>()) {
+          if (Same(ui, target_root)) {
+            double rw = 0.0;
+            double rh = 0.0;
+            if (auto fe = ui.try_as<X::FrameworkElement>()) {
+              rw = fe.ActualWidth();
+              rh = fe.ActualHeight();
+            }
+            if ((rw <= 0.0 || rh <= 0.0) && root_xaml) {
+              const Rectangle rf = root_xaml->GetFrame();
+              rw = rf.width;
+              rh = rf.height;
+            }
+            const Rectangle root_rect{0.0, 0.0, (std::max)(0.0, rw), (std::max)(0.0, rh)};
+            if (!diag.has_parent_clip_bounds) {
+              diag.parent_clip_bounds_in_root = root_rect;
+              diag.has_parent_clip_bounds = true;
+            } else {
+              diag.parent_clip_bounds_in_root = ViewInternal::Impl::IntersectRectangles(
+                  diag.parent_clip_bounds_in_root, root_rect);
+            }
+            break;
+          }
+          if (auto clip = ui.Clip()) {
+            const auto cb = clip.Bounds();
+            auto transform = ui.TransformToVisual(target_root);
+            auto origin = transform.TransformPoint(winrt::Windows::Foundation::Point{cb.X, cb.Y});
+            const Rectangle clip_r{origin.X, origin.Y, (std::max)(0.0, static_cast<double>(cb.Width)),
+                                   (std::max)(0.0, static_cast<double>(cb.Height))};
+            if (!diag.has_parent_clip_bounds) {
+              diag.parent_clip_bounds_in_root = clip_r;
+              diag.has_parent_clip_bounds = true;
+            } else {
+              diag.parent_clip_bounds_in_root = ViewInternal::Impl::IntersectRectangles(
+                  diag.parent_clip_bounds_in_root, clip_r);
+            }
+          }
+        }
+      }
+    } else if (s.impl) {
+      for (View* anc = s.impl->LogicalParent(); anc != nullptr;
+           anc = ViewInternal::Of(*anc).LogicalParent()) {
+        const auto& ai = ViewInternal::Of(*anc);
+        const Rectangle anc_rect = compute_logical_bounds(ai);
+        if (ai.is_scroll_viewport) {
+          diag.inside_scroll_viewport = true;
+          ++diag.scroll_viewport_depth;
+          if (!diag.has_scroll_viewport_bounds) {
+            diag.scroll_viewport_bounds_in_root = anc_rect;
+            diag.has_scroll_viewport_bounds = true;
+          } else {
+            diag.scroll_viewport_bounds_in_root =
+                ViewInternal::Impl::IntersectRectangles(diag.scroll_viewport_bounds_in_root, anc_rect);
+          }
+        } else if (ai.clip_to_bounds || ai.is_root) {
+          Rectangle clip_r = anc_rect;
+          if (ai.is_root) {
+            clip_r.x = 0.0;
+            clip_r.y = 0.0;
+          }
+          if (!diag.has_parent_clip_bounds) {
+            diag.parent_clip_bounds_in_root = clip_r;
+            diag.has_parent_clip_bounds = true;
+          } else {
+            diag.parent_clip_bounds_in_root =
+                ViewInternal::Impl::IntersectRectangles(diag.parent_clip_bounds_in_root, clip_r);
+          }
+        }
+      }
+    }
+
+    if (diag.has_bounds_in_root) {
+      if (diag.has_parent_clip_bounds) {
+        diag.clipped_by_parent = ViewInternal::Impl::IsRectClippedBy(
+            diag.bounds_in_root, diag.parent_clip_bounds_in_root);
+      }
+      if (diag.has_scroll_viewport_bounds) {
+        diag.clipped_by_scroll_viewport = ViewInternal::Impl::IsRectClippedBy(
+            diag.bounds_in_root, diag.scroll_viewport_bounds_in_root);
+      }
+      Rectangle vis = diag.bounds_in_root;
+      if (!diag.is_visible) {
+        vis.width = 0.0;
+        vis.height = 0.0;
+      } else {
+        if (diag.has_parent_clip_bounds) {
+          vis = ViewInternal::Impl::IntersectRectangles(vis, diag.parent_clip_bounds_in_root);
+        }
+        if (diag.has_scroll_viewport_bounds) {
+          vis = ViewInternal::Impl::IntersectRectangles(vis, diag.scroll_viewport_bounds_in_root);
+        }
+      }
+      diag.visible_bounds_in_root = vis;
+      diag.has_visible_bounds = true;
+    }
+
+    // Text control diagnostics (WinUI 3 + DirectWrite, strictly read-only).
+    IDWriteFactory* dw_factory = GetWinUI3DirectWriteFactory();
+    const std::optional<std::string> req_family = s.impl ? s.impl->font_family : std::nullopt;
+    if (s.kind == ViewKind::Label && s.label_text) {
+      diag.text.is_text_control = true;
+      diag.text.available = true;
+      diag.text.is_secure = false;
+      diag.text.requested_font_family = req_family.value_or("");
+
+      bool fell_back = false;
+      std::string resolved_utf8;
+      const std::wstring resolved_w =
+          ResolveWinUI3DWriteFamily(dw_factory, req_family, &fell_back, &resolved_utf8);
+      if (!resolved_utf8.empty()) {
+        diag.text.actual_font_family = resolved_utf8;
+        diag.text.has_actual_font_family = true;
+      }
+      diag.text.has_font_fallback = true;
+      diag.text.is_font_fallback = fell_back;
+
+      const double fs = s.label_text.FontSize();
+      if (fs > 0.0) {
+        diag.text.actual_font_size = fs;
+        diag.text.has_actual_font_size = true;
+      }
+      const int fw = static_cast<int>(s.label_text.FontWeight().Weight);
+      if (fw > 0) {
+        diag.text.actual_font_weight = fw;
+        diag.text.has_actual_font_weight = true;
+      }
+
+      const auto htext = s.label_text.Text();
+      const std::wstring wide(htext.c_str(), htext.size());
+      const double live_bl = s.label_text.IsLoaded() ? s.label_text.BaselineOffset() : 0.0;
+      const bool live_trimmed = s.label_text.IsLoaded() ? s.label_text.IsTextTrimmed() : false;
+      const double layout_w =
+          s.label_text.ActualWidth() > 0.0 ? s.label_text.ActualWidth() : diag.actual_frame.width;
+      const bool wrap = s.label_text.TextWrapping() != X::TextWrapping::NoWrap;
+      InspectWinUI3TextWithDirectWrite(
+          wide, resolved_w, fs, fw,
+          s.label_text.FontStyle() == winrt::Windows::UI::Text::FontStyle::Italic, s.tracking,
+          s.EffectiveLineHeight(), s.line_limit, wrap, 0.0, 0.0, layout_w, diag.actual_frame.width,
+          diag.actual_frame.height, live_bl > 0.0, live_bl, live_trimmed, diag.text, diag);
+    } else if (s.kind == ViewKind::Button && s.button) {
+      diag.text.is_text_control = true;
+      diag.text.available = true;
+      diag.text.is_secure = false;
+      diag.text.requested_font_family = req_family.value_or("");
+
+      bool fell_back = false;
+      std::string resolved_utf8;
+      const std::wstring resolved_w =
+          ResolveWinUI3DWriteFamily(dw_factory, req_family, &fell_back, &resolved_utf8);
+      if (!resolved_utf8.empty()) {
+        diag.text.actual_font_family = resolved_utf8;
+        diag.text.has_actual_font_family = true;
+      }
+      diag.text.has_font_fallback = true;
+      diag.text.is_font_fallback = fell_back;
+
+      const double fs = s.button.FontSize();
+      if (fs > 0.0) {
+        diag.text.actual_font_size = fs;
+        diag.text.has_actual_font_size = true;
+      }
+      const int fw = static_cast<int>(s.button.FontWeight().Weight);
+      if (fw > 0) {
+        diag.text.actual_font_weight = fw;
+        diag.text.has_actual_font_weight = true;
+      }
+      const auto htext =
+          winrt::unbox_value_or<winrt::hstring>(s.button.Content(), winrt::hstring{});
+      const std::wstring wide(htext.c_str(), htext.size());
+      const auto pad = s.button.Padding();
+      InspectWinUI3TextWithDirectWrite(
+          wide, resolved_w, fs, fw, false, 0.0, 0.0, 1, false, pad.Left, pad.Top,
+          (std::max)(0.0, diag.actual_frame.width - pad.Left - pad.Right), diag.actual_frame.width,
+          diag.actual_frame.height, false, 0.0, false, diag.text, diag);
+    } else if (s.kind == ViewKind::TextField && s.text_box) {
+      diag.text.is_text_control = true;
+      diag.text.available = true;
+      diag.text.is_secure = s.secure;
+      diag.text.requested_font_family = req_family.value_or("");
+
+      bool fell_back = false;
+      std::string resolved_utf8;
+      const std::wstring resolved_w =
+          ResolveWinUI3DWriteFamily(dw_factory, req_family, &fell_back, &resolved_utf8);
+      if (!resolved_utf8.empty()) {
+        diag.text.actual_font_family = resolved_utf8;
+        diag.text.has_actual_font_family = true;
+      }
+      diag.text.has_font_fallback = true;
+      diag.text.is_font_fallback = fell_back;
+
+      C::Control active = s.secure ? C::Control(s.password_box) : C::Control(s.text_box);
+      const double fs = active.FontSize();
+      if (fs > 0.0) {
+        diag.text.actual_font_size = fs;
+        diag.text.has_actual_font_size = true;
+      }
+      const int fw = static_cast<int>(active.FontWeight().Weight);
+      if (fw > 0) {
+        diag.text.actual_font_weight = fw;
+        diag.text.has_actual_font_weight = true;
+      }
+      if (!s.secure) {
+        const auto htext = s.text_box.Text();
+        const std::wstring wide(htext.c_str(), htext.size());
+        const auto pad = s.text_box.Padding();
+        const bool wrap = s.multiline && s.text_box.TextWrapping() != X::TextWrapping::NoWrap;
+        const double inner_w = (std::max)(0.0, diag.actual_frame.width - pad.Left - pad.Right);
+        InspectWinUI3TextWithDirectWrite(
+            wide, resolved_w, fs, fw, false, 0.0,
+            (s.impl && s.impl->editor) ? s.impl->editor->line_height : 0.0,
+            s.multiline ? 0 : 1, wrap, pad.Left, pad.Top, inner_w, diag.actual_frame.width,
+            diag.actual_frame.height, false, 0.0, false, diag.text, diag);
+        if (s.text_box.IsLoaded()) {
+          if (auto inner_sv =
+                  FindDescendantByName(s.text_box, L"ContentElement").try_as<C::ScrollViewer>()) {
+            if (inner_sv.ExtentWidth() > inner_sv.ViewportWidth() + 0.5) {
+              diag.overflows_horizontally = true;
+              diag.clipped_by_self_overflow = true;
+            }
+            if (inner_sv.ExtentHeight() > inner_sv.ViewportHeight() + 0.5) {
+              diag.overflows_vertically = true;
+              diag.clipped_by_self_overflow = true;
+            }
+          }
+        }
+      }
+    }
+  });
+
+  if (s.impl) {
+    s.impl->FinalizeDiagnostics(diag);
+  }
+  return diag;
 }
 
 Size XamlView::GetIntrinsicSize() const {
@@ -2970,6 +4236,7 @@ bool XamlView::IsFocused() const {
   Guard("IsFocused", [&] {
     auto target = s.FocusTarget();
     if (!target || !target.XamlRoot()) return;
+    if (target.FocusState() == X::FocusState::Unfocused) return;
     const auto current = X::Input::FocusManager::GetFocusedElement(target.XamlRoot());
     focused = Same(current, target);
   });
@@ -3012,9 +4279,12 @@ void XamlView::StartListening() {
       s.text_key = s.text_box.PreviewKeyDown(winrt::auto_revoke, on_key);
       s.password_key = s.password_box.PreviewKeyDown(winrt::auto_revoke, on_key);
     }
-    if (s.button || s.field_host) {
+    if (s.button || s.field_host || s.generic_control) {
       // GotFocus / LostFocus bubble: the text field's Grid hears both boxes.
-      X::UIElement source = s.button ? X::UIElement(s.button) : X::UIElement(s.field_host);
+      X::UIElement source = s.button
+                                ? X::UIElement(s.button)
+                                : (s.field_host ? X::UIElement(s.field_host)
+                                                : X::UIElement(s.generic_control));
       s.got_focus = source.GotFocus(winrt::auto_revoke, [state](auto&&, auto&&) {
         state->Emit(ViewFocusedEvent(state->impl->id));
       });
@@ -3224,10 +4494,9 @@ void XamlView::ObserveResize(bool observe) {
             state->CloseIsland();
             return std::nullopt;
           }
-          if (msg == WM_SIZE || msg == WM_DPICHANGED) {
-            if (msg == WM_DPICHANGED) {
-              detail::InvalidateViewTextMetricsCache();
-            }
+          if (msg == WM_DPICHANGED) {
+            state->HandleScaleChange();
+          } else if (msg == WM_SIZE) {
             View::BeginUpdates();
             Guard("resizing the island", [state] { state->FitIsland(/*defer_layout=*/true); });
             state->impl->OnNativeResized();
@@ -3240,6 +4509,266 @@ void XamlView::ObserveResize(bool observe) {
     dispatcher.UnregisterHandler(s.resize_handler_id);
     s.resize_handler_id = 0;
   }
+}
+
+namespace {
+
+struct WinUI3DwmFlushTask {
+  std::weak_ptr<View> root_view;
+  uint64_t fence_token = 0;
+  D::DispatcherQueue dispatcher{nullptr};
+  std::shared_ptr<std::atomic<bool>> cancelled;
+};
+
+VOID CALLBACK WinUI3DwmFlushCallback(PTP_CALLBACK_INSTANCE, PVOID context) {
+  std::unique_ptr<WinUI3DwmFlushTask> task(static_cast<WinUI3DwmFlushTask*>(context));
+  if (!task || !task->cancelled || task->cancelled->load(std::memory_order_acquire)) {
+    return;
+  }
+  BOOL dwm_enabled = FALSE;
+  const bool presented =
+      SUCCEEDED(DwmIsCompositionEnabled(&dwm_enabled)) && dwm_enabled && SUCCEEDED(DwmFlush());
+  if (task->cancelled->load(std::memory_order_acquire)) {
+    return;
+  }
+  auto weak_root = std::move(task->root_view);
+  const uint64_t token = task->fence_token;
+  auto cancel = std::move(task->cancelled);
+  auto finish = [weak_root, token, cancel, presented]() {
+    if (cancel->load(std::memory_order_acquire)) {
+      return;
+    }
+    if (auto root = weak_root.lock()) {
+      ViewInternal::Of(*root).CompleteNativeFrameFence(
+          token, presented ? ViewFrameStage::Capturable : ViewFrameStage::Painted,
+          presented ? ViewFrameNotificationStatus::Completed
+                    : ViewFrameNotificationStatus::Unavailable);
+    }
+  };
+  bool enqueued = false;
+  if (task->dispatcher) {
+    try {
+      enqueued = task->dispatcher.TryEnqueue(D::DispatcherQueueHandler(finish));
+    } catch (...) {
+      enqueued = false;
+    }
+  }
+  if (!enqueued) {
+    RunOnMainThread(std::move(finish));
+  }
+}
+
+}  // namespace
+
+ViewFrameStage XamlView::GetGuaranteedFrameStage() const {
+  const auto& s = *state_;
+  if (s.window && !s.source) {
+    return ViewFrameStage::None;
+  }
+  BOOL dwm_enabled = FALSE;
+  const bool dwm_ok = SUCCEEDED(DwmIsCompositionEnabled(&dwm_enabled)) && dwm_enabled;
+  return dwm_ok ? ViewFrameStage::Capturable : ViewFrameStage::Painted;
+}
+
+ViewFrameNotificationStatus XamlView::QueryFrameWindowState() const {
+  const auto& s = *state_;
+  if (!s.source || !s.window || !IsWindow(s.window)) {
+    return ViewFrameNotificationStatus::WindowClosed;
+  }
+  if (IsIconic(s.window)) {
+    return ViewFrameNotificationStatus::WindowMinimized;
+  }
+  if (!IsWindowVisible(s.window)) {
+    return ViewFrameNotificationStatus::WindowHidden;
+  }
+  return ViewFrameNotificationStatus::Completed;
+}
+
+void XamlView::CancelFrameFence() {
+  auto& s = *state_;
+  s.frame_fence_token = 0;
+  s.frame_fence_requested = ViewFrameStage::None;
+  s.frame_render_ticks = 0;
+  s.frame_loaded_revoker.revoke();
+  if (s.frame_rendering_token.value != 0) {
+    const auto token = s.frame_rendering_token;
+    s.frame_rendering_token = {};
+    Guard("FrameFence.RevokeRendering", [token] { M::CompositionTarget::Rendering(token); });
+  }
+  if (s.frame_window_handler_id) {
+    WindowMessageDispatcher::GetInstance().UnregisterHandler(s.frame_window_handler_id);
+    s.frame_window_handler_id = 0;
+  }
+  if (s.frame_dwm_cancel) {
+    s.frame_dwm_cancel->store(true, std::memory_order_release);
+    s.frame_dwm_cancel.reset();
+  }
+}
+
+void XamlView::BeginFrameFence(uint64_t fence_token, ViewFrameStage requested_stage) {
+  auto& s = *state_;
+  CancelFrameFence();
+  const ViewFrameNotificationStatus initial = QueryFrameWindowState();
+  if (initial != ViewFrameNotificationStatus::Completed) {
+    s.impl->CompleteNativeFrameFence(fence_token, ViewFrameStage::None, initial);
+    return;
+  }
+
+  auto weak_root = s.impl->owner->weak_from_this();
+  s.frame_fence_token = fence_token;
+  s.frame_fence_requested = requested_stage;
+
+  // Monitor native window visibility/minimize/destroy transitions independently
+  // of XAML rendering so hidden/minimized/closed windows terminate waits immediately.
+  s.frame_window_handler_id = WindowMessageDispatcher::GetInstance().RegisterHandler(
+      s.window, {WM_SHOWWINDOW, WM_SIZE, WM_DESTROY, WM_NCDESTROY},
+      [weak_root](HWND target, UINT msg, WPARAM wp, LPARAM) -> std::optional<LRESULT> {
+        auto root = weak_root.lock();
+        if (!root) {
+          return std::nullopt;
+        }
+        if (msg == WM_SHOWWINDOW && wp == FALSE) {
+          ViewInternal::Of(*root).AbortNativeFrameFence(
+              IsIconic(target) ? ViewFrameNotificationStatus::WindowMinimized
+                               : ViewFrameNotificationStatus::WindowHidden);
+        } else if (msg == WM_SIZE && (wp == SIZE_MINIMIZED || IsIconic(target))) {
+          ViewInternal::Of(*root).AbortNativeFrameFence(
+              ViewFrameNotificationStatus::WindowMinimized);
+        } else if (msg == WM_DESTROY || msg == WM_NCDESTROY) {
+          ViewInternal::Of(*root).AbortNativeFrameFence(
+              ViewFrameNotificationStatus::WindowClosed);
+        }
+        return std::nullopt;
+      });
+
+  auto start_xaml_commit = [weak_root, fence_token, requested_stage]() {
+    auto root = weak_root.lock();
+    if (!root) {
+      return;
+    }
+    auto& root_impl = ViewInternal::Of(*root);
+    if (!root_impl.platform || !root_impl.platform->xaml) {
+      return;
+    }
+    auto& st = *root_impl.platform->xaml->state_;
+    if (st.frame_fence_token != fence_token) {
+      return;
+    }
+    st.frame_loaded_revoker.revoke();
+    const ViewFrameNotificationStatus cur_state = root_impl.platform->xaml->QueryFrameWindowState();
+    if (cur_state != ViewFrameNotificationStatus::Completed) {
+      root_impl.CompleteNativeFrameFence(fence_token, ViewFrameStage::None, cur_state);
+      return;
+    }
+
+    // Step 1: Flush pending WinUI 3 canvases and commit XAML Measure/Arrange.
+#ifndef NATIVEAPI_EXCLUDE_CANVAS_VIEW
+    FlushPendingWinUI3Canvases();
+#endif
+    st.layout_dirty = false;
+    bool layout_ok = false;
+    Guard("FrameFence.UpdateLayout", [&] {
+      if (st.root_grid) {
+        st.root_grid.UpdateLayout();
+        layout_ok = true;
+      }
+    });
+    if (!layout_ok) {
+      root_impl.CompleteNativeFrameFence(fence_token, ViewFrameStage::None,
+                                         ViewFrameNotificationStatus::Unavailable);
+      return;
+    }
+    if (requested_stage == ViewFrameStage::LayoutCommitted) {
+      root_impl.CompleteNativeFrameFence(fence_token, ViewFrameStage::LayoutCommitted,
+                                         ViewFrameNotificationStatus::Completed);
+      return;
+    }
+
+    // Step 2: Wait for two WinUI 3 CompositionTarget::Rendering frames.
+    // Tick 1 executes XAML's render pass for the updated layout and submits it
+    // to Microsoft.UI.Composition; Tick 2 confirms that submission finished.
+    // Classic Win32 WM_PAINT never triggers or advances this WinUI 3 path.
+    st.frame_render_ticks = 0;
+    bool subscribed = false;
+    Guard("FrameFence.SubscribeRendering", [&st, &subscribed, weak_root, fence_token, requested_stage] {
+      st.frame_rendering_token = M::CompositionTarget::Rendering(
+          [weak_root, fence_token, requested_stage](auto&&, auto&&) {
+            auto live_root = weak_root.lock();
+            if (!live_root) {
+              return;
+            }
+            auto& live_impl = ViewInternal::Of(*live_root);
+            if (!live_impl.platform || !live_impl.platform->xaml) {
+              return;
+            }
+            auto& cur = *live_impl.platform->xaml->state_;
+            if (cur.frame_fence_token != fence_token) {
+              return;
+            }
+            if (++cur.frame_render_ticks < 2) {
+              return;
+            }
+            if (cur.frame_rendering_token.value != 0) {
+              const auto tok = cur.frame_rendering_token;
+              cur.frame_rendering_token = {};
+              Guard("FrameFence.UnsubscribeRendering",
+                    [tok] { M::CompositionTarget::Rendering(tok); });
+            }
+            const ViewFrameNotificationStatus win_state =
+                live_impl.platform->xaml->QueryFrameWindowState();
+            if (win_state != ViewFrameNotificationStatus::Completed) {
+              live_impl.CompleteNativeFrameFence(fence_token, ViewFrameStage::None, win_state);
+              return;
+            }
+            if (requested_stage == ViewFrameStage::Painted) {
+              live_impl.CompleteNativeFrameFence(fence_token, ViewFrameStage::Painted,
+                                                 ViewFrameNotificationStatus::Completed);
+              return;
+            }
+
+            // Step 3: Confirm DWM composed the DirectComposition frame off-thread.
+            BOOL dwm_enabled = FALSE;
+            if (FAILED(DwmIsCompositionEnabled(&dwm_enabled)) || !dwm_enabled) {
+              live_impl.CompleteNativeFrameFence(fence_token, ViewFrameStage::Painted,
+                                                 ViewFrameNotificationStatus::Unavailable);
+              return;
+            }
+            auto dispatcher = D::DispatcherQueue::GetForCurrentThread();
+            auto cancel_flag = std::make_shared<std::atomic<bool>>(false);
+            cur.frame_dwm_cancel = cancel_flag;
+            auto* task =
+                new WinUI3DwmFlushTask{weak_root, fence_token, std::move(dispatcher), cancel_flag};
+            if (!TrySubmitThreadpoolCallback(&WinUI3DwmFlushCallback, task, nullptr)) {
+              delete task;
+              live_impl.CompleteNativeFrameFence(fence_token, ViewFrameStage::Painted,
+                                                 ViewFrameNotificationStatus::Unavailable);
+            }
+          });
+      subscribed = (st.frame_rendering_token.value != 0);
+    });
+    if (!subscribed) {
+      root_impl.CompleteNativeFrameFence(fence_token, ViewFrameStage::LayoutCommitted,
+                                         ViewFrameNotificationStatus::Unavailable);
+    }
+  };
+
+  bool is_loaded = false;
+  Guard("FrameFence.CheckLoaded", [&] { is_loaded = s.canvas && s.canvas.IsLoaded(); });
+  if (!is_loaded) {
+    if (!s.canvas) {
+      s.impl->CompleteNativeFrameFence(fence_token, ViewFrameStage::None,
+                                       ViewFrameNotificationStatus::Unavailable);
+      return;
+    }
+    Guard("FrameFence.WaitLoaded", [&] {
+      s.frame_loaded_revoker =
+          s.canvas.Loaded(winrt::auto_revoke, [start_xaml_commit](auto&&, auto&&) {
+            start_xaml_commit();
+          });
+    });
+    return;
+  }
+  start_xaml_commit();
 }
 
 // ---------------------------------------------------------------------------
@@ -4020,6 +5549,567 @@ void XamlView::SetImage(const std::shared_ptr<Image>& image) {
     commit_source(target, static_cast<int64_t>(width) * height);
   });
   s.impl->InvalidateIntrinsicSize();
+}
+
+namespace {
+
+HWND FindOwningWinUI3Hwnd(const XamlView::State& s,
+                          X::UIElement& out_target_root,
+                          double& out_scale) {
+  out_target_root = nullptr;
+  out_scale = 1.0;
+  if (s.window) {
+    if (!IsWindow(s.window)) {
+      return nullptr;
+    }
+    if (s.root_grid) {
+      out_target_root = s.root_grid;
+    } else if (s.canvas) {
+      out_target_root = s.canvas;
+    }
+    if (s.canvas) {
+      if (auto xr = s.canvas.XamlRoot()) {
+        const double rs = xr.RasterizationScale();
+        out_scale = rs > 0.0 ? rs : ScaleFor(s.window);
+        if (auto content = xr.Content()) {
+          out_target_root = content;
+        }
+        return s.window;
+      }
+    }
+    out_scale = ScaleFor(s.window);
+    return s.window;
+  }
+  if (!s.element || !s.element.IsLoaded()) {
+    return nullptr;
+  }
+  auto xr = s.element.XamlRoot();
+  if (!xr) {
+    return nullptr;
+  }
+  out_target_root = xr.Content();
+  const double rs = xr.RasterizationScale();
+  out_scale = rs > 0.0 ? rs : 1.0;
+
+  for (XamlView::State* root : g_root_views) {
+    if (!root || !root->window || !IsWindow(root->window)) {
+      continue;
+    }
+    if ((root->canvas && root->canvas.XamlRoot() == xr) ||
+        (root->root_grid && root->root_grid.XamlRoot() == xr)) {
+      if (!out_target_root) {
+        out_target_root = root->root_grid ? X::UIElement(root->root_grid)
+                                          : X::UIElement(root->canvas);
+      }
+      if (out_scale <= 0.0) {
+        out_scale = ScaleFor(root->window);
+      }
+      return root->window;
+    }
+  }
+  if (s.impl && s.impl->owner) {
+    if (auto win = s.impl->owner->GetWindow()) {
+      HWND hwnd = static_cast<HWND>(win->GetNativeObject());
+      if (hwnd && IsWindow(hwnd)) {
+        if (out_scale <= 0.0) {
+          out_scale = ScaleFor(hwnd);
+        }
+        return hwnd;
+      }
+    }
+  }
+  return nullptr;
+}
+
+}  // namespace
+
+bool XamlView::IsMountedForCapture() const {
+  if (!state_) {
+    return false;
+  }
+  bool mounted = false;
+  Guard("IsMountedForCapture", [&] {
+    X::UIElement target_root{nullptr};
+    double scale = 1.0;
+    HWND hwnd = FindOwningWinUI3Hwnd(*state_, target_root, scale);
+    mounted = (hwnd != nullptr && IsWindow(hwnd) && target_root != nullptr);
+  });
+  return mounted;
+}
+
+ViewCaptureStatus XamlView::ResolveCaptureInfo(const ViewCaptureOptions& options,
+                                               bool was_mounted,
+                                               WinUI3ViewCaptureInfo& out_info,
+                                               std::string& out_error) const {
+  if (!state_) {
+    out_error = was_mounted ? "Owning WinUI 3 window was destroyed"
+                            : "WinUI 3 view is not mounted";
+    return was_mounted ? ViewCaptureStatus::WindowDestroyed : ViewCaptureStatus::NotMounted;
+  }
+  auto& s = *state_;
+  ViewCaptureStatus result_status = ViewCaptureStatus::Failed;
+  Guard("ResolveCaptureInfo", [&] {
+    X::UIElement target_root{nullptr};
+    double scale = 1.0;
+    HWND hwnd = FindOwningWinUI3Hwnd(s, target_root, scale);
+    if (!hwnd || !IsWindow(hwnd) || !target_root) {
+      out_error = was_mounted ? "Owning WinUI 3 window was destroyed before capture completed"
+                              : "Target WinUI 3 view is not mounted in a window";
+      result_status =
+          was_mounted ? ViewCaptureStatus::WindowDestroyed : ViewCaptureStatus::NotMounted;
+      return;
+    }
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+      out_error = "Owning WinUI 3 window is hidden or minimized";
+      result_status = ViewCaptureStatus::Hidden;
+      return;
+    }
+    if (!s.visible || (s.impl && !s.impl->visible)) {
+      out_error = "Target WinUI 3 view is hidden";
+      result_status = ViewCaptureStatus::Hidden;
+      return;
+    }
+    if (!s.window && s.element) {
+      X::DependencyObject cur = s.element;
+      while (cur) {
+        if (auto ui = cur.try_as<X::UIElement>()) {
+          if (ui.Visibility() != X::Visibility::Visible) {
+            out_error = "Target WinUI 3 view or an ancestor element is hidden";
+            result_status = ViewCaptureStatus::Hidden;
+            return;
+          }
+          if (Same(ui, target_root)) {
+            break;
+          }
+        }
+        cur = M::VisualTreeHelper::GetParent(cur);
+      }
+    }
+    if (s.impl && s.impl->owner) {
+      for (auto cur = s.impl->owner->GetParent(); cur; cur = cur->GetParent()) {
+        if (!cur->IsVisible()) {
+          out_error = "An ancestor view is hidden";
+          result_status = ViewCaptureStatus::Hidden;
+          return;
+        }
+      }
+    }
+
+    XamlView::FlushRoots();
+    if (auto root_fe = target_root.try_as<X::FrameworkElement>()) {
+      root_fe.UpdateLayout();
+    }
+
+    RECT client_rc{};
+    GetClientRect(hwnd, &client_rc);
+    const double client_w = static_cast<double>(client_rc.right - client_rc.left) / scale;
+    const double client_h = static_cast<double>(client_rc.bottom - client_rc.top) / scale;
+
+    double elem_w = 0.0;
+    double elem_h = 0.0;
+    if (s.window) {
+      elem_w = client_w;
+      elem_h = client_h;
+    } else if (s.element) {
+      elem_w = s.element.ActualWidth();
+      elem_h = s.element.ActualHeight();
+      if (elem_w <= 0.0 && elem_h <= 0.0 && s.has_frame) {
+        elem_w = s.frame.width;
+        elem_h = s.frame.height;
+      }
+    }
+
+    Rectangle local_region{0.0, 0.0, 0.0, 0.0};
+    const ViewCaptureStatus region_status = detail::ResolveViewLocalRegion(
+        Size{elem_w, elem_h}, options, local_region, out_error);
+    if (region_status != ViewCaptureStatus::Succeeded) {
+      result_status = region_status;
+      return;
+    }
+
+    Rectangle effective = local_region;
+    Point origin_in_root{0.0, 0.0};
+    Point center_in_root{elem_w * 0.5, elem_h * 0.5};
+    if (!s.window && s.element && !Same(s.element, target_root)) {
+      auto transform = s.element.TransformToVisual(target_root);
+      const winrt::Windows::Foundation::Rect lr{
+          static_cast<float>(local_region.x), static_cast<float>(local_region.y),
+          static_cast<float>(local_region.width), static_cast<float>(local_region.height)};
+      const auto tb = transform.TransformBounds(lr);
+      effective = Rectangle{tb.X, tb.Y, tb.Width, tb.Height};
+      const auto orig = transform.TransformPoint(winrt::Windows::Foundation::Point{0.0f, 0.0f});
+      origin_in_root = Point{orig.X, orig.Y};
+      const auto ctr = transform.TransformPoint(winrt::Windows::Foundation::Point{
+          static_cast<float>(elem_w * 0.5), static_cast<float>(elem_h * 0.5)});
+      center_in_root = Point{ctr.X, ctr.Y};
+    }
+
+    if (options.clip_to_ancestors) {
+      if (!s.window && s.element) {
+        X::DependencyObject anc = M::VisualTreeHelper::GetParent(s.element);
+        while (anc) {
+          if (auto anc_ui = anc.try_as<X::UIElement>()) {
+            const bool is_root_el = Same(anc_ui, target_root);
+            const bool has_clip = anc_ui.Clip() != nullptr;
+            const bool is_scroll = (anc_ui.try_as<C::ScrollViewer>() != nullptr) ||
+                                   (anc_ui.try_as<C::ScrollContentPresenter>() != nullptr);
+            if (is_root_el || has_clip || is_scroll) {
+              Rectangle anc_rect{0.0, 0.0, 0.0, 0.0};
+              bool valid_anc = false;
+              if (auto clip_geo = anc_ui.Clip().try_as<M::RectangleGeometry>()) {
+                const auto cr = clip_geo.Rect();
+                if (is_root_el) {
+                  anc_rect = Rectangle{cr.X, cr.Y, cr.Width, cr.Height};
+                } else {
+                  const auto tb = anc_ui.TransformToVisual(target_root).TransformBounds(cr);
+                  anc_rect = Rectangle{tb.X, tb.Y, tb.Width, tb.Height};
+                }
+                valid_anc = true;
+              } else if (auto anc_fe = anc_ui.try_as<X::FrameworkElement>()) {
+                const winrt::Windows::Foundation::Rect ar{
+                    0.0f, 0.0f, static_cast<float>(anc_fe.ActualWidth()),
+                    static_cast<float>(anc_fe.ActualHeight())};
+                if (is_root_el) {
+                  anc_rect = Rectangle{0.0, 0.0, ar.Width, ar.Height};
+                } else {
+                  const auto tb = anc_ui.TransformToVisual(target_root).TransformBounds(ar);
+                  anc_rect = Rectangle{tb.X, tb.Y, tb.Width, tb.Height};
+                }
+                valid_anc = true;
+              }
+              if (valid_anc && !detail::IntersectLogicalRect(effective, anc_rect, effective)) {
+                out_error = "Target WinUI 3 view is completely clipped by an ancestor or ScrollViewer";
+                result_status = ViewCaptureStatus::EmptyRegion;
+                return;
+              }
+            }
+            if (is_root_el) {
+              break;
+            }
+          }
+          anc = M::VisualTreeHelper::GetParent(anc);
+        }
+      }
+      const Rectangle client_rect{0.0, 0.0, client_w, client_h};
+      if (!detail::IntersectLogicalRect(effective, client_rect, effective)) {
+        out_error = "Target WinUI 3 view lies outside the owning window client area";
+        result_status = ViewCaptureStatus::EmptyRegion;
+        return;
+      }
+    }
+
+    out_info.owning_hwnd = hwnd;
+    out_info.local_region = local_region;
+    out_info.effective_content_rect = effective;
+    out_info.element_origin_in_root = origin_in_root;
+    out_info.element_center_in_root = center_in_root;
+    out_info.scale_factor = scale;
+    out_info.element_width = elem_w;
+    out_info.element_height = elem_h;
+    out_info.opacity = s.opacity;
+    out_info.scale_x = s.scale_x;
+    out_info.scale_y = s.scale_y;
+    out_info.rotation_degrees = s.rotation_degrees;
+    out_info.has_transform =
+        (s.scale_x != 1.0 || s.scale_y != 1.0 || s.rotation_degrees != 0.0);
+    result_status = ViewCaptureStatus::Succeeded;
+  });
+  return result_status;
+}
+
+void XamlView::CaptureDirectSnapshot(
+    const ViewCaptureOptions& options,
+    bool was_mounted,
+    std::shared_ptr<std::atomic<bool>> cancel,
+    std::function<void(std::function<void()>)> set_cancel_hook,
+    std::function<void(ViewCaptureResult)> finish) {
+  auto fail = [&](ViewCaptureStatus status, const std::string& message) {
+    ViewCaptureResult r;
+    r.status = status;
+    r.method = ViewCaptureMethod::DirectSnapshot;
+    r.view_backend = ViewBackend::WinUI3;
+    r.error_message = message;
+    finish(std::move(r));
+  };
+
+  if (cancel->load()) {
+    fail(ViewCaptureStatus::Cancelled, "View capture was cancelled");
+    return;
+  }
+
+  WinUI3ViewCaptureInfo info;
+  std::string error;
+  const ViewCaptureStatus status = ResolveCaptureInfo(options, was_mounted, info, error);
+  if (status != ViewCaptureStatus::Succeeded) {
+    fail(status, error);
+    return;
+  }
+
+  auto& s = *state_;
+  X::UIElement render_target = s.window ? X::UIElement(s.canvas) : X::UIElement(s.element);
+  if (!render_target) {
+    fail(ViewCaptureStatus::NotMounted, "WinUI 3 render element is unavailable");
+    return;
+  }
+
+  HWND hwnd = static_cast<HWND>(info.owning_hwnd);
+  RECT client_rc{};
+  GetClientRect(hwnd, &client_rc);
+  const int client_px_w = options.clip_to_ancestors ? (client_rc.right - client_rc.left) : 0;
+  const int client_px_h = options.clip_to_ancestors ? (client_rc.bottom - client_rc.top) : 0;
+  Rectangle out_pixel_rect{0.0, 0.0, 0.0, 0.0};
+  if (!detail::LogicalRectToPixelRect(info.effective_content_rect, info.scale_factor,
+                                      client_px_w, client_px_h, out_pixel_rect)) {
+    fail(ViewCaptureStatus::EmptyRegion, "Target WinUI 3 view rounded to an empty pixel region");
+    return;
+  }
+
+  struct AsyncHolder {
+    std::mutex mutex;
+    winrt::Windows::Foundation::IAsyncInfo active{nullptr};
+  };
+  auto holder = std::make_shared<AsyncHolder>();
+  set_cancel_hook([holder, cancel]() {
+    cancel->store(true);
+    std::lock_guard<std::mutex> lock(holder->mutex);
+    if (holder->active) {
+      try {
+        holder->active.Cancel();
+      } catch (...) {
+      }
+    }
+  });
+
+  try {
+    M::Imaging::RenderTargetBitmap rtb;
+    const int32_t target_px_w = (std::max)(
+        1, static_cast<int32_t>(std::ceil(info.element_width * info.scale_factor - 1e-9)));
+    const int32_t target_px_h = (std::max)(
+        1, static_cast<int32_t>(std::ceil(info.element_height * info.scale_factor - 1e-9)));
+    auto render_op = rtb.RenderAsync(render_target, target_px_w, target_px_h);
+    {
+      std::lock_guard<std::mutex> lock(holder->mutex);
+      holder->active = render_op;
+    }
+
+    render_op.Completed([rtb, info, options, out_pixel_rect, hwnd, cancel, holder,
+                         finish = std::move(finish)](
+                            auto const& op,
+                            winrt::Windows::Foundation::AsyncStatus async_status) mutable {
+      auto fail_async = [&](ViewCaptureStatus st, const std::string& msg) {
+        ViewCaptureResult r;
+        r.status = st;
+        r.method = ViewCaptureMethod::DirectSnapshot;
+        r.view_backend = ViewBackend::WinUI3;
+        r.error_message = msg;
+        finish(std::move(r));
+      };
+      if (cancel->load() || async_status == winrt::Windows::Foundation::AsyncStatus::Canceled) {
+        fail_async(ViewCaptureStatus::Cancelled, "WinUI 3 RenderTargetBitmap was cancelled");
+        return;
+      }
+      if (!IsWindow(hwnd)) {
+        fail_async(ViewCaptureStatus::WindowDestroyed,
+                   "Owning WinUI 3 window was destroyed during RenderTargetBitmap");
+        return;
+      }
+      if (async_status != winrt::Windows::Foundation::AsyncStatus::Completed) {
+        try {
+          op.GetResults();
+        } catch (const winrt::hresult_error& e) {
+          fail_async(ViewCaptureStatus::Failed, winrt::to_string(e.message()));
+          return;
+        } catch (...) {
+        }
+        fail_async(ViewCaptureStatus::Failed, "WinUI 3 RenderTargetBitmap::RenderAsync failed");
+        return;
+      }
+      const int32_t rtb_w = rtb.PixelWidth();
+      const int32_t rtb_h = rtb.PixelHeight();
+      if (rtb_w <= 0 || rtb_h <= 0) {
+        fail_async(ViewCaptureStatus::EmptyRegion, "RenderTargetBitmap produced empty dimensions");
+        return;
+      }
+      try {
+        auto pixels_op = rtb.GetPixelsAsync();
+        {
+          std::lock_guard<std::mutex> lock(holder->mutex);
+          holder->active = pixels_op;
+        }
+        pixels_op.Completed([rtb_w, rtb_h, info, options, out_pixel_rect, hwnd, cancel, holder,
+                             finish = std::move(finish)](
+                                auto const& px_op,
+                                winrt::Windows::Foundation::AsyncStatus px_status) mutable {
+          {
+            std::lock_guard<std::mutex> lock(holder->mutex);
+            holder->active = nullptr;
+          }
+          auto fail_px = [&](ViewCaptureStatus st, const std::string& msg) {
+            ViewCaptureResult r;
+            r.status = st;
+            r.method = ViewCaptureMethod::DirectSnapshot;
+            r.view_backend = ViewBackend::WinUI3;
+            r.error_message = msg;
+            finish(std::move(r));
+          };
+          if (cancel->load() ||
+              px_status == winrt::Windows::Foundation::AsyncStatus::Canceled) {
+            fail_px(ViewCaptureStatus::Cancelled, "WinUI 3 pixel readback was cancelled");
+            return;
+          }
+          if (!IsWindow(hwnd)) {
+            fail_px(ViewCaptureStatus::WindowDestroyed,
+                    "Owning WinUI 3 window was destroyed during pixel readback");
+            return;
+          }
+          if (px_status != winrt::Windows::Foundation::AsyncStatus::Completed) {
+            fail_px(ViewCaptureStatus::Failed, "RenderTargetBitmap::GetPixelsAsync failed");
+            return;
+          }
+          try {
+            auto buffer = px_op.GetResults();
+            const size_t expected_bytes =
+                static_cast<size_t>(rtb_w) * static_cast<size_t>(rtb_h) * 4;
+            if (!buffer || buffer.Length() < expected_bytes) {
+              fail_px(ViewCaptureStatus::Failed, "RenderTargetBitmap returned truncated pixels");
+              return;
+            }
+            const uint8_t* raw = buffer.data();
+            const double actual_scale =
+                info.element_width > 0.0
+                    ? static_cast<double>(rtb_w) / info.element_width
+                    : info.scale_factor;
+
+            int final_w = 0;
+            int final_h = 0;
+            std::vector<uint8_t> final_bgra;
+            Rectangle reported_pixel_rect = out_pixel_rect;
+
+            if (!info.has_transform) {
+              // Crop RenderTargetBitmap directly to the effective visible local sub-region.
+              Rectangle local_crop{
+                  info.effective_content_rect.x - info.element_origin_in_root.x,
+                  info.effective_content_rect.y - info.element_origin_in_root.y,
+                  info.effective_content_rect.width,
+                  info.effective_content_rect.height,
+              };
+              Rectangle local_px{0.0, 0.0, 0.0, 0.0};
+              if (!detail::LogicalRectToPixelRect(local_crop, actual_scale, rtb_w, rtb_h,
+                                                  local_px)) {
+                fail_px(ViewCaptureStatus::EmptyRegion,
+                        "Cropped WinUI 3 view bounds resolved to an empty pixel region");
+                return;
+              }
+              const int cx = static_cast<int>(local_px.x);
+              const int cy = static_cast<int>(local_px.y);
+              final_w = static_cast<int>(local_px.width);
+              final_h = static_cast<int>(local_px.height);
+              final_bgra.resize(static_cast<size_t>(final_w) * static_cast<size_t>(final_h) * 4);
+              const size_t row_bytes = static_cast<size_t>(final_w) * 4;
+              for (int y = 0; y < final_h; ++y) {
+                std::memcpy(
+                    final_bgra.data() + static_cast<size_t>(y) * row_bytes,
+                    raw + (static_cast<size_t>(y + cy) * static_cast<size_t>(rtb_w) +
+                           static_cast<size_t>(cx)) *
+                              4,
+                    row_bytes);
+              }
+              reported_pixel_rect = Rectangle{
+                  out_pixel_rect.x, out_pixel_rect.y,
+                  static_cast<double>(final_w), static_cast<double>(final_h)};
+            } else {
+              // Apply the element's own CompositeTransform (scale + rotation around center)
+              // onto a transparent PARGB surface sized to the clipped pixel bounds.
+              if (!EnsureGdiPlusStarted()) {
+                fail_px(ViewCaptureStatus::Failed, "GDI+ unavailable for transformed WinUI 3 snapshot");
+                return;
+              }
+              std::vector<uint8_t> src_copy(raw, raw + expected_bytes);
+              final_w = static_cast<int>(out_pixel_rect.width);
+              final_h = static_cast<int>(out_pixel_rect.height);
+              Gdiplus::Bitmap src_bmp(rtb_w, rtb_h, rtb_w * 4, PixelFormat32bppPARGB,
+                                      src_copy.data());
+              Gdiplus::Bitmap dst_bmp(final_w, final_h, PixelFormat32bppPARGB);
+              {
+                Gdiplus::Graphics g(&dst_bmp);
+                g.Clear(Gdiplus::Color(0, 0, 0, 0));
+                g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+                g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+                // Element center in content pixel coordinates (exact even when clipped):
+                const float orig_cx = static_cast<float>(
+                    info.element_center_in_root.x * actual_scale - out_pixel_rect.x);
+                const float orig_cy = static_cast<float>(
+                    info.element_center_in_root.y * actual_scale - out_pixel_rect.y);
+                g.TranslateTransform(orig_cx, orig_cy);
+                g.RotateTransform(static_cast<Gdiplus::REAL>(info.rotation_degrees));
+                g.ScaleTransform(static_cast<Gdiplus::REAL>(info.scale_x),
+                                 static_cast<Gdiplus::REAL>(info.scale_y));
+                g.TranslateTransform(-static_cast<float>(rtb_w) * 0.5f,
+                                     -static_cast<float>(rtb_h) * 0.5f);
+                g.DrawImage(&src_bmp, 0, 0, rtb_w, rtb_h);
+              }
+              Gdiplus::Rect lock_rc(0, 0, final_w, final_h);
+              Gdiplus::BitmapData bd{};
+              if (dst_bmp.LockBits(&lock_rc, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB,
+                                   &bd) != Gdiplus::Ok) {
+                fail_px(ViewCaptureStatus::Failed, "Failed to read transformed WinUI 3 bitmap");
+                return;
+              }
+              final_bgra.resize(static_cast<size_t>(final_w) * static_cast<size_t>(final_h) * 4);
+              const size_t row_bytes = static_cast<size_t>(final_w) * 4;
+              const auto* scan = static_cast<const uint8_t*>(bd.Scan0);
+              for (int y = 0; y < final_h; ++y) {
+                std::memcpy(final_bgra.data() + static_cast<size_t>(y) * row_bytes,
+                            scan + static_cast<ptrdiff_t>(y) * bd.Stride, row_bytes);
+              }
+              dst_bmp.UnlockBits(&bd);
+            }
+
+            const size_t pixel_count =
+                static_cast<size_t>(final_w) * static_cast<size_t>(final_h);
+            if (info.opacity < 1.0) {
+              detail::ScalePremultipliedBgraAlpha(final_bgra.data(), pixel_count, info.opacity);
+            }
+            detail::UnpremultiplyBgraToStraight(final_bgra.data(), pixel_count);
+
+            auto image = detail::CreateImageFromBgraPixels(final_bgra.data(), final_w, final_h,
+                                                           final_w * 4, "PNG");
+            if (!image) {
+              fail_px(ViewCaptureStatus::Failed, "Failed to create Image from WinUI 3 pixels");
+              return;
+            }
+            ViewCaptureResult result;
+            result.status = ViewCaptureStatus::Succeeded;
+            result.method = ViewCaptureMethod::DirectSnapshot;
+            result.view_backend = ViewBackend::WinUI3;
+            result.image = std::move(image);
+            result.pixel_size =
+                Size{static_cast<double>(final_w), static_cast<double>(final_h)};
+            result.scale_factor = actual_scale;
+            result.pixel_format = ViewCapturePixelFormat::Bgra8Straight;
+            result.color_space = ViewCaptureColorSpace::Srgb;
+            result.occlusion_behavior = ViewCaptureOcclusionBehavior::Excluded;
+            result.logical_bounds = info.effective_content_rect;
+            result.pixel_bounds = reported_pixel_rect;
+            result.preserves_transparency = true;
+            finish(std::move(result));
+          } catch (const winrt::hresult_error& e) {
+            fail_px(ViewCaptureStatus::Failed, winrt::to_string(e.message()));
+          } catch (...) {
+            fail_px(ViewCaptureStatus::Failed, "Unexpected error reading WinUI 3 pixels");
+          }
+        });
+      } catch (const winrt::hresult_error& e) {
+        fail_async(ViewCaptureStatus::Failed, winrt::to_string(e.message()));
+      } catch (...) {
+        fail_async(ViewCaptureStatus::Failed, "Unexpected error initiating WinUI 3 pixel readback");
+      }
+    });
+  } catch (const winrt::hresult_error& e) {
+    fail(ViewCaptureStatus::Failed, winrt::to_string(e.message()));
+  } catch (...) {
+    fail(ViewCaptureStatus::Failed, "Unexpected error starting WinUI 3 RenderTargetBitmap");
+  }
 }
 
 namespace {

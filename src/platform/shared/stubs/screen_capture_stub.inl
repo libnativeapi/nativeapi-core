@@ -16,6 +16,25 @@ std::unique_ptr<CaptureEncoder> CreateCaptureEncoder(const std::string&, int, in
   error = "Screen recording is not supported on this platform";
   return nullptr;
 }
+bool CaptureViewBackendSupported(ViewBackend, ViewCaptureMethod) { return false; }
+bool IsViewMountedNow(const std::shared_ptr<View>&) { return false; }
+void StartPlatformViewCapture(
+    std::shared_ptr<View> view,
+    const ViewCaptureOptions&,
+    ViewCaptureMethod resolved_method,
+    bool,
+    std::shared_ptr<std::atomic<bool>>,
+    std::function<void(std::function<void()>)>,
+    std::function<void(ViewCaptureResult)> finish) {
+  ViewCaptureResult result;
+  result.status = ViewCaptureStatus::Unsupported;
+  result.method = resolved_method;
+  result.view_backend = view ? view->GetBackend() : ViewBackend::Native;
+  result.error_message = "View capture is not supported on this platform";
+  if (finish) {
+    finish(std::move(result));
+  }
+}
 }  // namespace nativeapi::detail
 
 namespace nativeapi {

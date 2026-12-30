@@ -87,7 +87,13 @@ Rectangle Display::GetWorkArea() const {
 double Display::GetScaleFactor() const {
   if (!pimpl_->gdk_monitor_ || !GDK_IS_MONITOR(pimpl_->gdk_monitor_))
     return 1.0;
-  return gdk_monitor_get_scale_factor(pimpl_->gdk_monitor_);
+#if NATIVEAPI_GTK4 && GTK_CHECK_VERSION(4, 14, 0)
+  const double scale = gdk_monitor_get_scale(pimpl_->gdk_monitor_);
+  if (scale > 0.0)
+    return scale;
+#endif
+  const int integer_scale = gdk_monitor_get_scale_factor(pimpl_->gdk_monitor_);
+  return integer_scale > 0 ? static_cast<double>(integer_scale) : 1.0;
 }
 
 bool Display::IsPrimary() const {

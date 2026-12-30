@@ -1,6 +1,7 @@
 #include "../../view.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -8,12 +9,16 @@
 #include <unordered_set>
 #include <vector>
 
+#include "../../foundation/font_runtime_state.h"
+#include "../../foundation/dispatcher.h"
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/keyboard.h"
 #include "../../window.h"
+#include "font_resolution_macos.h"
 #include "view_internal_macos.h"
 
 #import <CoreText/CoreText.h>
+#import <CoreVideo/CoreVideo.h>
 #import <QuartzCore/QuartzCore.h>
 
 // ---------------------------------------------------------------------------
@@ -53,16 +58,76 @@ void ReportFocus(NSTextField* field, bool focused) {
   }
 }
 
+CATransform3D MakeViewLayerTransform(NSView* view,
+                                     double scale_x,
+                                     double scale_y,
+                                     double rotation_degrees) {
+  if (!view || (scale_x == 1.0 && scale_y == 1.0 && rotation_degrees == 0.0)) {
+    return CATransform3DIdentity;
+  }
+  const CGPoint anchor = view.layer ? view.layer.anchorPoint : CGPointZero;
+  const CGFloat cx = view.bounds.size.width * (0.5 - anchor.x);
+  const CGFloat cy = view.bounds.size.height * (0.5 - anchor.y);
+  const CGFloat radians = static_cast<CGFloat>(rotation_degrees * M_PI / 180.0);
+  CATransform3D t = CATransform3DMakeTranslation(cx, cy, 0.0);
+  t = CATransform3DRotate(t, radians, 0.0, 0.0, 1.0);
+  t = CATransform3DScale(t, static_cast<CGFloat>(scale_x),
+                         static_cast<CGFloat>(scale_y), 1.0);
+  t = CATransform3DTranslate(t, -cx, -cy, 0.0);
+  return t;
+}
+
 }  // namespace
 
 @implementation NativeApiContainerView
 
 - (instancetype)initWithFrame:(NSRect)frameRect {
-  if ((self = [super initWithFrame:frameRect])) _hitTestVisible = YES;
+  if ((self = [super initWithFrame:frameRect])) {
+    _hitTestVisible = YES;
+    _transformScaleX = 1.0;
+    _transformScaleY = 1.0;
+    _transformRotationDegrees = 0.0;
+  }
   return self;
 }
 - (BOOL)isFlipped { return YES; }
 - (NSView*)hitTest:(NSPoint)point { return self.hitTestVisible ? [super hitTest:point] : nil; }
+- (void)reapplyNativeTransform {
+  if (self.transformScaleX == 1.0 && self.transformScaleY == 1.0 &&
+      self.transformRotationDegrees == 0.0) {
+    if (self.layer) {
+      self.layer.transform = CATransform3DIdentity;
+    }
+    return;
+  }
+  self.wantsLayer = YES;
+  if (self.layer) {
+    self.layer.transform = MakeViewLayerTransform(
+        self, self.transformScaleX, self.transformScaleY, self.transformRotationDegrees);
+  }
+}
+- (void)viewWillDraw {
+  [super viewWillDraw];
+  // AppKit can reset the transform when committing the first backing layer.
+  if (self.transformScaleX != 1.0 || self.transformScaleY != 1.0 ||
+      self.transformRotationDegrees != 0.0) {
+    [self reapplyNativeTransform];
+  }
+}
+- (void)layout {
+  [super layout];
+  if (self.transformScaleX != 1.0 || self.transformScaleY != 1.0 ||
+      self.transformRotationDegrees != 0.0) {
+    [self reapplyNativeTransform];
+  }
+}
+- (void)viewDidMoveToWindow {
+  [super viewDidMoveToWindow];
+  if (self.transformScaleX != 1.0 || self.transformScaleY != 1.0 ||
+      self.transformRotationDegrees != 0.0) {
+    [self reapplyNativeTransform];
+  }
+}
 - (void)resetCursorRects {
   [super resetCursorRects];
   ApplyNativeCursorRect(self, self.nativeCursor, self.hitTestVisible);
@@ -425,11 +490,304 @@ static void TrackingEventToRoot(NSWindow* win,
 
 namespace nativeapi {
 
+namespace detail {
+void InvalidateViewTextMetricsCache();
+}  // namespace detail
+struct MacFrameFenceState {
+  std::weak_ptr<View> root_view;
+  uint64_t fence_token = 0;
+  CVDisplayLinkRef display_link = nullptr;
+  std::atomic<bool> active{false};
+  std::atomic<bool> fired{false};
+  std::atomic<uint64_t> commit_host_time{0};
+  std::atomic<int> post_commit_ticks{0};
+#if __has_feature(objc_arc)
+  NSObject* __strong close_observer = nil;
+  NSObject* __strong will_mini_observer = nil;
+  NSObject* __strong did_mini_observer = nil;
+  NSObject* __strong occlusion_observer = nil;
+  NSObject* __strong hide_observer = nil;
+#else
+  NSObject* close_observer = nil;
+  NSObject* will_mini_observer = nil;
+  NSObject* did_mini_observer = nil;
+  NSObject* occlusion_observer = nil;
+  NSObject* hide_observer = nil;
+#endif
+
+  void RemoveObserver(
+#if __has_feature(objc_arc)
+      NSObject* __strong& observer
+#else
+      NSObject*& observer
+#endif
+  ) {
+    if (!observer) {
+      return;
+    }
+    [[NSNotificationCenter defaultCenter] removeObserver:observer];
+#if !__has_feature(objc_arc)
+    [observer release];
+#endif
+    observer = nil;
+  }
+
+  void StopAndCleanup() {
+    active.store(false, std::memory_order_release);
+    if (display_link) {
+      // CVDisplayLinkStop blocks until any in-flight callback returns, so
+      // releasing this state afterwards cannot race with MacDisplayLinkCallback.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+      CVDisplayLinkStop(display_link);
+      CVDisplayLinkRelease(display_link);
+#pragma clang diagnostic pop
+      display_link = nullptr;
+    }
+    RemoveObserver(close_observer);
+    RemoveObserver(will_mini_observer);
+    RemoveObserver(did_mini_observer);
+    RemoveObserver(occlusion_observer);
+    RemoveObserver(hide_observer);
+  }
+
+  ~MacFrameFenceState() { StopAndCleanup(); }
+};
+
+namespace {
+
+CGDirectDisplayID ResolveMacDisplayForWindow(NSWindow* win) {
+  NSScreen* screen = win ? (win.screen ?: [NSScreen mainScreen]) : [NSScreen mainScreen];
+  if (screen) {
+    NSNumber* screen_num = screen.deviceDescription[@"NSScreenNumber"];
+    if (screen_num) {
+      const CGDirectDisplayID id = static_cast<CGDirectDisplayID>([screen_num unsignedIntValue]);
+      if (id != kCGNullDirectDisplay) {
+        return id;
+      }
+    }
+  }
+  return CGMainDisplayID();
+}
+
+bool HasActiveMacDisplaySync(NSWindow* win) {
+  const CGDirectDisplayID display_id = ResolveMacDisplayForWindow(win);
+  if (display_id == kCGNullDirectDisplay) {
+    return false;
+  }
+  return CGDisplayIsActive(display_id) && !CGDisplayIsAsleep(display_id);
+}
+
+CVReturn MacDisplayLinkCallback(CVDisplayLinkRef,
+                                const CVTimeStamp* in_now,
+                                const CVTimeStamp*,
+                                CVOptionFlags,
+                                CVOptionFlags*,
+                                void* context) {
+  auto* state = static_cast<MacFrameFenceState*>(context);
+  if (!state || !state->active.load(std::memory_order_acquire)) {
+    return kCVReturnSuccess;
+  }
+  const uint64_t commit_time = state->commit_host_time.load(std::memory_order_acquire);
+  if (in_now && (in_now->flags & kCVTimeStampHostTimeValid) != 0 && in_now->hostTime < commit_time) {
+    return kCVReturnSuccess;
+  }
+  // Tick 1 after CATransaction flush is the vsync where WindowServer latches
+  // the committed layer tree; Tick 2 confirms that frame has been composited
+  // and presented to the display surface for capture.
+  const int ticks = state->post_commit_ticks.fetch_add(1, std::memory_order_acq_rel) + 1;
+  if (ticks >= 2 && !state->fired.exchange(true, std::memory_order_acq_rel)) {
+    std::weak_ptr<View> weak_root = state->root_view;
+    const uint64_t token = state->fence_token;
+    RunOnMainThread([weak_root, token]() {
+      if (auto root = weak_root.lock()) {
+        ViewInternal::Of(*root).CompleteNativeFrameFence(
+            token, ViewFrameStage::Capturable, ViewFrameNotificationStatus::Completed);
+      }
+    });
+  }
+  return kCVReturnSuccess;
+}
+
+// Plain helper function (never a [&] C++ lambda) so the Objective-C block
+// captures weak_root and weak_state by value instead of capturing a dangling
+// pointer to a stack-allocated lambda closure.
+NSObject* InstallFrameFenceObserver(NSNotificationCenter* center,
+                                    NSWindow* win,
+                                    const std::shared_ptr<MacFrameFenceState>& state,
+                                    NSNotificationName name,
+                                    ViewFrameNotificationStatus abort_status,
+                                    bool check_visibility) {
+  std::weak_ptr<View> weak_root = state->root_view;
+  std::weak_ptr<MacFrameFenceState> weak_state = state;
+  NSObject* obs = [center addObserverForName:name
+                                      object:win
+                                       queue:[NSOperationQueue mainQueue]
+                                  usingBlock:^(NSNotification* note) {
+                                    auto fence = weak_state.lock();
+                                    if (!fence || !fence->active.load(std::memory_order_acquire)) {
+                                      return;
+                                    }
+                                    auto root = weak_root.lock();
+                                    if (!root) {
+                                      return;
+                                    }
+                                    if (check_visibility) {
+                                      NSWindow* target_win = (NSWindow*)note.object;
+                                      if (target_win && [target_win isMiniaturized]) {
+                                        ViewInternal::Of(*root).AbortNativeFrameFence(
+                                            ViewFrameNotificationStatus::WindowMinimized);
+                                        return;
+                                      }
+                                      if (target_win && [target_win isVisible]) {
+                                        return;
+                                      }
+                                    }
+                                    ViewInternal::Of(*root).AbortNativeFrameFence(abort_status);
+                                  }];
+#if !__has_feature(objc_arc)
+  [obs retain];
+#endif
+  return obs;
+}
+
+}  // namespace
+
 // Shared layout batching; this backend schedules painting itself (or is a stub).
 bool View::Impl::RequestNativeUpdate() { return PostUpdate(); }
 
 void View::Impl::BeginNativeUpdates() {}
 void View::Impl::EndNativeUpdates(bool) {}
+
+ViewFrameStage View::Impl::GetGuaranteedNativeFrameStage() const {
+  NSView* view = platform ? platform->view : nil;
+  NSWindow* win = view ? view.window : nil;
+  return HasActiveMacDisplaySync(win) ? ViewFrameStage::Capturable : ViewFrameStage::Painted;
+}
+
+ViewFrameNotificationStatus View::Impl::QueryNativeFrameWindowState() const {
+  NSView* view = platform ? platform->view : nil;
+  if (!view) {
+    return ViewFrameNotificationStatus::ViewDetached;
+  }
+  if (auto owning_window = window.lock()) {
+    if (!owning_window->GetNativeObject()) {
+      return ViewFrameNotificationStatus::WindowClosed;
+    }
+  }
+  NSWindow* win = view.window;
+  if (!win) {
+    return ViewFrameNotificationStatus::WindowClosed;
+  }
+  if ([win isMiniaturized]) {
+    return ViewFrameNotificationStatus::WindowMinimized;
+  }
+  if (![win isVisible]) {
+    return ViewFrameNotificationStatus::WindowHidden;
+  }
+  return ViewFrameNotificationStatus::Completed;
+}
+
+void View::Impl::CancelNativeFrameFence() {
+  if (platform && platform->frame_fence) {
+    platform->frame_fence->StopAndCleanup();
+    platform->frame_fence.reset();
+  }
+}
+
+void View::Impl::BeginNativeFrameFence(uint64_t fence_token, ViewFrameStage requested_stage) {
+  CancelNativeFrameFence();
+  const ViewFrameNotificationStatus initial_state = QueryNativeFrameWindowState();
+  if (initial_state != ViewFrameNotificationStatus::Completed) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::None, initial_state);
+    return;
+  }
+  NSView* view = platform->view;
+  NSWindow* win = view.window;
+
+  // Step 1: Commit AppKit layout on the main thread.
+  [win layoutIfNeeded];
+  if (requested_stage == ViewFrameStage::LayoutCommitted) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::LayoutCommitted,
+                             ViewFrameNotificationStatus::Completed);
+    return;
+  }
+
+  // Step 2: Execute AppKit draw passes and flush Core Animation to WindowServer.
+  [win displayIfNeeded];
+  [CATransaction flush];
+
+  const ViewFrameNotificationStatus post_draw_state = QueryNativeFrameWindowState();
+  if (post_draw_state != ViewFrameNotificationStatus::Completed) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::None, post_draw_state);
+    return;
+  }
+
+  if (requested_stage == ViewFrameStage::Painted) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::Painted,
+                             ViewFrameNotificationStatus::Completed);
+    return;
+  }
+
+  // Step 3: Wait for real post-commit CoreVideo display sync so WindowServer
+  // finishes compositing the flushed transaction before capture.
+  const CGDirectDisplayID display_id = ResolveMacDisplayForWindow(win);
+  if (display_id == kCGNullDirectDisplay || !CGDisplayIsActive(display_id) ||
+      CGDisplayIsAsleep(display_id)) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::Painted,
+                             ViewFrameNotificationStatus::Unavailable);
+    return;
+  }
+
+  CVDisplayLinkRef link = nullptr;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  const CVReturn create_ret = CVDisplayLinkCreateWithCGDisplay(display_id, &link);
+#pragma clang diagnostic pop
+  if (create_ret != kCVReturnSuccess || !link) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::Painted,
+                             ViewFrameNotificationStatus::Unavailable);
+    return;
+  }
+
+  auto state = std::make_shared<MacFrameFenceState>();
+  state->root_view = owner->weak_from_this();
+  state->fence_token = fence_token;
+  state->display_link = link;
+  state->commit_host_time.store(CVGetCurrentHostTime(), std::memory_order_release);
+  state->active.store(true, std::memory_order_release);
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  const CVReturn cb_ret = CVDisplayLinkSetOutputCallback(link, &MacDisplayLinkCallback, state.get());
+  const CVReturn start_ret = (cb_ret == kCVReturnSuccess) ? CVDisplayLinkStart(link) : cb_ret;
+#pragma clang diagnostic pop
+  if (start_ret != kCVReturnSuccess) {
+    state->StopAndCleanup();
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::Painted,
+                             ViewFrameNotificationStatus::Unavailable);
+    return;
+  }
+
+  NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
+  state->close_observer = InstallFrameFenceObserver(
+      center, win, state, NSWindowWillCloseNotification,
+      ViewFrameNotificationStatus::WindowClosed, false);
+  state->will_mini_observer = InstallFrameFenceObserver(
+      center, win, state, NSWindowWillMiniaturizeNotification,
+      ViewFrameNotificationStatus::WindowMinimized, false);
+  state->did_mini_observer = InstallFrameFenceObserver(
+      center, win, state, NSWindowDidMiniaturizeNotification,
+      ViewFrameNotificationStatus::WindowMinimized, false);
+  state->hide_observer = InstallFrameFenceObserver(
+      center, win, state, @"NativeApiWindowDidHideNotification",
+      ViewFrameNotificationStatus::WindowHidden, false);
+  state->occlusion_observer = InstallFrameFenceObserver(
+      center, win, state, NSWindowDidChangeOcclusionStateNotification,
+      ViewFrameNotificationStatus::WindowHidden, true);
+
+  platform->frame_fence = std::move(state);
+}
 
 namespace {
 
@@ -469,6 +827,7 @@ struct MacFontKeyHash {
 
 struct MacTextKitCache {
   static constexpr size_t kMaxFonts = 128;
+  uint64_t font_epoch = 0;
   CFTypeRef storage = nullptr;
   CFTypeRef layout_manager = nullptr;
   CFTypeRef container = nullptr;
@@ -476,11 +835,15 @@ struct MacTextKitCache {
   CFTypeRef attrs = nullptr;
   std::unordered_map<MacFontKey, CFTypeRef, MacFontKeyHash> fonts;
 
-  ~MacTextKitCache() {
+  void ClearFonts() {
     for (auto& [k, f] : fonts) {
       if (f) CFRelease(f);
     }
     fonts.clear();
+  }
+
+  ~MacTextKitCache() {
+    ClearFonts();
     if (attrs) CFRelease(attrs);
     if (paragraph) CFRelease(paragraph);
     if (container) CFRelease(container);
@@ -521,18 +884,6 @@ MacTextKitCache& ThreadMacTextKitCache() {
   return cache;
 }
 
-NSFontWeight MeasureNSFontWeight(int weight) {
-  if (weight <= 150) return NSFontWeightUltraLight;
-  if (weight <= 250) return NSFontWeightThin;
-  if (weight <= 350) return NSFontWeightLight;
-  if (weight <= 450) return NSFontWeightRegular;
-  if (weight <= 550) return NSFontWeightMedium;
-  if (weight <= 650) return NSFontWeightSemibold;
-  if (weight <= 750) return NSFontWeightBold;
-  if (weight <= 850) return NSFontWeightHeavy;
-  return NSFontWeightBlack;
-}
-
 NSFont* ResolveMeasureFont(const TextMeasureOptions& options) {
   return ResolveMacFont(options.font_family, options.font_size, options.font_weight,
                         options.italic);
@@ -544,77 +895,27 @@ NSFont* ResolveMacFont(const std::string& family,
                        double font_size,
                        int font_weight,
                        bool italic) {
-  const CGFloat size =
-      font_size > 0.0 ? static_cast<CGFloat>(font_size) : [NSFont systemFontSize];
+  const CGFloat size = (std::isfinite(font_size) && font_size > 0.0)
+                           ? static_cast<CGFloat>(font_size)
+                           : [NSFont systemFontSize];
   const int norm_weight = font_weight > 0 ? std::clamp(font_weight, 100, 900) : 400;
   auto& cache = ThreadMacTextKitCache();
+  const uint64_t current_epoch = detail::GetFontCacheEpoch();
+  if (cache.font_epoch != current_epoch) {
+    cache.ClearFonts();
+    cache.font_epoch = current_epoch;
+  }
   MacFontKey key{family, static_cast<int64_t>(std::llround(size * 1000.0)), norm_weight, italic};
   if (auto it = cache.fonts.find(key); it != cache.fonts.end()) {
     return (__bridge NSFont*)it->second;
   }
 
-  const NSFontWeight ns_weight = MeasureNSFontWeight(norm_weight);
-  NSFont* font = nil;
-
-  if (family.empty() || family == "system-ui" || family == "sans-serif" ||
-      family == "ui-sans-serif") {
-    font = [NSFont systemFontOfSize:size weight:ns_weight];
-  } else if (family == "monospace" || family == "ui-monospace") {
-    font = [NSFont monospacedSystemFontOfSize:size weight:ns_weight];
-  } else if (family == "serif" || family == "ui-serif") {
-    if (@available(macOS 10.15, *)) {
-      NSFont* base = [NSFont systemFontOfSize:size weight:ns_weight];
-      NSFontDescriptor* serif_desc =
-          [base.fontDescriptor fontDescriptorWithDesign:NSFontDescriptorSystemDesignSerif];
-      if (serif_desc) {
-        font = [NSFont fontWithDescriptor:serif_desc size:size];
-      }
-    }
-    if (!font) {
-      NSFontDescriptor* desc = [NSFontDescriptor fontDescriptorWithFontAttributes:@{
-        NSFontFamilyAttribute : @"Georgia",
-        NSFontTraitsAttribute : @{NSFontWeightTrait : @(ns_weight)},
-      }];
-      font = [NSFont fontWithDescriptor:desc size:size];
-    }
-  } else {
-    NSString* family_name = [NSString stringWithUTF8String:family.c_str()];
-    if (family_name) {
-      NSFontDescriptor* desc = [NSFontDescriptor fontDescriptorWithFontAttributes:@{
-        NSFontFamilyAttribute : family_name,
-        NSFontTraitsAttribute : @{NSFontWeightTrait : @(ns_weight)},
-      }];
-      font = [NSFont fontWithDescriptor:desc size:size];
-    }
-  }
-
-  if (!font) {
-    font = [NSFont systemFontOfSize:size weight:ns_weight];
-  }
-
-  if (italic && font) {
-    NSFont* italic_font =
-        [[NSFontManager sharedFontManager] convertFont:font toHaveTrait:NSItalicFontMask];
-    if (italic_font &&
-        (italic_font.fontDescriptor.symbolicTraits & NSFontDescriptorTraitItalic) != 0) {
-      font = italic_font;
-    } else {
-      NSFontDescriptor* italic_desc = [font.fontDescriptor
-          fontDescriptorWithSymbolicTraits:(font.fontDescriptor.symbolicTraits |
-                                            NSFontDescriptorTraitItalic)];
-      NSFont* desc_font = italic_desc ? [NSFont fontWithDescriptor:italic_desc size:size] : nil;
-      if (desc_font) {
-        font = desc_font;
-      }
-    }
-  }
-
+  macos_font::ResolvedMacFont resolved =
+      macos_font::ResolveMacFont(family, static_cast<double>(size), norm_weight, italic);
+  NSFont* font = resolved.font;
   if (font) {
     if (cache.fonts.size() >= MacTextKitCache::kMaxFonts) {
-      for (auto& [k, f] : cache.fonts) {
-        if (f) CFRelease(f);
-      }
-      cache.fonts.clear();
+      cache.ClearFonts();
     }
     cache.fonts.emplace(std::move(key), RetainObjC(font));
   }
@@ -939,69 +1240,19 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
   }
 }
 
-namespace {
-
-bool IsGenericFontFamilyName(const std::string& family) {
-  return family.empty() || family == "system-ui" || family == "sans-serif" ||
-         family == "monospace" || family == "ui-monospace" || family == "serif" ||
-         family == "ui-serif";
-}
-
-bool MacFontFamilyExists(NSString* family_name) {
-  if (!family_name || family_name.length == 0) {
-    return false;
-  }
-  NSDictionary* attrs = @{
-    (__bridge NSString*)kCTFontFamilyNameAttribute : family_name,
-  };
-  CTFontDescriptorRef query =
-      CTFontDescriptorCreateWithAttributes((__bridge CFDictionaryRef)attrs);
-  if (!query) {
-    return false;
-  }
-  const void* keys[] = {kCTFontFamilyNameAttribute};
-  CFSetRef mandatory = CFSetCreate(kCFAllocatorDefault, keys, 1, &kCFTypeSetCallBacks);
-  CTFontDescriptorRef match = CTFontDescriptorCreateMatchingFontDescriptor(query, mandatory);
-  if (mandatory) {
-    CFRelease(mandatory);
-  }
-  CFRelease(query);
-  if (match) {
-    CFRelease(match);
-    return true;
-  }
-  return false;
-}
-
-}  // namespace
-
 FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions& options) {
   @autoreleasepool {
     FontMetrics metrics{};
-    const bool is_generic = IsGenericFontFamilyName(options.font_family);
-    bool is_fallback = false;
-
-    if (!is_generic) {
-      NSString* requested = [NSString stringWithUTF8String:options.font_family.c_str()];
-      if (!MacFontFamilyExists(requested)) {
-        is_fallback = true;
-      }
-    }
-
-    TextMeasureOptions measure_opts;
-    measure_opts.font_family = is_fallback ? "" : options.font_family;
-    measure_opts.font_size = options.font_size;
-    measure_opts.font_weight = options.font_weight;
-    measure_opts.italic = options.italic;
-
-    NSFont* font = ResolveMeasureFont(measure_opts);
+    macos_font::ResolvedMacFont resolved = macos_font::ResolveMacFont(
+        options.font_family, options.font_size, options.font_weight, options.italic);
+    NSFont* font = resolved.font;
     if (!font) {
       return metrics;
     }
 
     CTFontRef ct_font = (__bridge CTFontRef)font;
     metrics.valid = true;
-    metrics.is_fallback = is_fallback;
+    metrics.is_fallback = resolved.is_family_fallback;
     metrics.font_size = std::max(0.0, static_cast<double>(CTFontGetSize(ct_font)));
     metrics.ascent = std::max(0.0, static_cast<double>(CTFontGetAscent(ct_font)));
     metrics.descent = std::max(0.0, static_cast<double>(CTFontGetDescent(ct_font)));
@@ -1009,21 +1260,279 @@ FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions& optio
     metrics.line_height = metrics.ascent + metrics.descent + metrics.leading;
     metrics.cap_height = std::max(0.0, static_cast<double>(CTFontGetCapHeight(ct_font)));
     metrics.x_height = std::max(0.0, static_cast<double>(CTFontGetXHeight(ct_font)));
-
-    CFStringRef cf_family = CTFontCopyFamilyName(ct_font);
-    if (cf_family) {
-      NSString* ns_family = (__bridge NSString*)cf_family;
-      if (const char* utf8 = [ns_family UTF8String]) {
-        metrics.resolved_family = utf8;
-      }
-      CFRelease(cf_family);
-    } else if (font.familyName) {
-      if (const char* utf8 = [font.familyName UTF8String]) {
-        metrics.resolved_family = utf8;
-      }
+    metrics.resolved_family = macos_font::CopyFamilyName(ct_font);
+    if (metrics.resolved_family.empty() && font.familyName) {
+      metrics.resolved_family = macos_font::FromNSString(font.familyName);
     }
 
     return metrics;
+  }
+}
+
+namespace {
+
+struct MacControlMeasureCache {
+  CFTypeRef push_button = nullptr;
+  CFTypeRef checkbox = nullptr;
+  CFTypeRef picker = nullptr;
+
+  void Clear() {
+    if (push_button) {
+      CFRelease(push_button);
+      push_button = nullptr;
+    }
+    if (checkbox) {
+      CFRelease(checkbox);
+      checkbox = nullptr;
+    }
+    if (picker) {
+      CFRelease(picker);
+      picker = nullptr;
+    }
+  }
+
+  ~MacControlMeasureCache() { Clear(); }
+};
+
+MacControlMeasureCache& ThreadMacControlMeasureCache() {
+  thread_local MacControlMeasureCache cache;
+  return cache;
+}
+
+NSFont* ResolveControlMeasureFont(NSControl* control, const ControlMeasureOptions& options) {
+  const CGFloat default_size = [NSFont systemFontSizeForControlSize:control.controlSize];
+  const CGFloat size =
+      options.font_size > 0.0 ? static_cast<CGFloat>(options.font_size) : default_size;
+  const bool default_family = options.font_family.empty() || options.font_family == "system-ui" ||
+                              options.font_family == "sans-serif";
+  if (default_family && options.font_weight <= 0 && !options.italic) {
+    return [NSFont systemFontOfSize:size];
+  }
+  TextMeasureOptions text_opts{};
+  text_opts.font_family = options.font_family;
+  text_opts.font_size = static_cast<double>(size);
+  text_opts.font_weight = options.font_weight > 0 ? options.font_weight : 400;
+  text_opts.italic = options.italic;
+  return ResolveMeasureFont(text_opts) ?: [NSFont systemFontOfSize:size];
+}
+
+}  // namespace
+
+ControlMeasureResult View::Impl::MeasureNativeControl(const ControlMeasureOptions& options,
+                                                      const std::vector<std::string>& items,
+                                                      const std::shared_ptr<Window>& window) {
+  @autoreleasepool {
+    ControlMeasureResult result{};
+    result.backend = ViewBackend::Native;
+
+    NSWindow* ns_window = nil;
+    if (window) {
+      void* native_win = window->GetNativeObject();
+      if (native_win) {
+        NSObject* obj = (__bridge NSObject*)native_win;
+        if ([obj isKindOfClass:[NSWindow class]]) {
+          ns_window = (NSWindow*)obj;
+        }
+      }
+    }
+
+    NSAppearance* appearance =
+        ns_window ? (ns_window.effectiveAppearance ?: [NSApp effectiveAppearance])
+                  : [NSApp effectiveAppearance];
+    CGFloat backing_scale = 0.0;
+    if (ns_window) {
+      backing_scale = ns_window.backingScaleFactor;
+    }
+    if (backing_scale <= 0.0) {
+      NSScreen* screen = [NSScreen mainScreen] ?: [NSScreen screens].firstObject;
+      backing_scale = screen ? screen.backingScaleFactor : 1.0;
+    }
+    result.scale_factor = backing_scale > 0.0 ? static_cast<double>(backing_scale) : 1.0;
+
+    auto& cache = ThreadMacControlMeasureCache();
+    ControlMeasureResult* result_ptr = &result;
+    const ControlMeasureOptions* options_ptr = &options;
+    const std::vector<std::string>* items_ptr = &items;
+    MacControlMeasureCache* cache_ptr = &cache;
+
+    void (^measure_block)(void) = ^{
+      NSControl* control = nil;
+      if (options_ptr->kind == ControlKind::Button) {
+        if (!cache_ptr->push_button) {
+          NSButton* btn = [[NSButton alloc] initWithFrame:NSZeroRect];
+          btn.bezelStyle = NSBezelStyleRounded;
+          [btn setButtonType:NSButtonTypeMomentaryPushIn];
+          cache_ptr->push_button = RetainObjC(btn);
+#if !__has_feature(objc_arc)
+          [btn release];
+#endif
+        }
+        NSButton* btn = (__bridge NSButton*)cache_ptr->push_button;
+        btn.title = [NSString stringWithUTF8String:options_ptr->text.c_str()] ?: @"";
+        btn.font = ResolveControlMeasureFont(btn, *options_ptr);
+        control = btn;
+      } else if (options_ptr->kind == ControlKind::Checkbox) {
+        if (!cache_ptr->checkbox) {
+          NSButton* cb = [[NSButton alloc] initWithFrame:NSZeroRect];
+          [cb setButtonType:NSButtonTypeSwitch];
+          cache_ptr->checkbox = RetainObjC(cb);
+#if !__has_feature(objc_arc)
+          [cb release];
+#endif
+        }
+        NSButton* cb = (__bridge NSButton*)cache_ptr->checkbox;
+        cb.title = [NSString stringWithUTF8String:options_ptr->text.c_str()] ?: @"";
+        cb.state = options_ptr->checked ? NSControlStateValueOn : NSControlStateValueOff;
+        cb.font = ResolveControlMeasureFont(cb, *options_ptr);
+        control = cb;
+      } else if (options_ptr->kind == ControlKind::Picker) {
+        if (!cache_ptr->picker) {
+          NSPopUpButton* popup = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+          popup.autoenablesItems = NO;
+          cache_ptr->picker = RetainObjC(popup);
+#if !__has_feature(objc_arc)
+          [popup release];
+#endif
+        }
+        NSPopUpButton* popup = (__bridge NSPopUpButton*)cache_ptr->picker;
+        NSFont* font = ResolveControlMeasureFont(popup, *options_ptr);
+        popup.font = font;
+        [popup removeAllItems];
+        NSMenu* menu = popup.menu;
+        if (menu) {
+          menu.font = font;
+          for (const auto& item : *items_ptr) {
+            NSString* title = [NSString stringWithUTF8String:item.c_str()] ?: @"";
+            NSMenuItem* menu_item = [[NSMenuItem alloc] initWithTitle:title
+                                                               action:nullptr
+                                                        keyEquivalent:@""];
+            [menu addItem:menu_item];
+#if !__has_feature(objc_arc)
+            [menu_item release];
+#endif
+          }
+        }
+        if (options_ptr->selected_index >= 0 &&
+            options_ptr->selected_index < static_cast<int>(items_ptr->size())) {
+          [popup selectItemAtIndex:static_cast<NSInteger>(options_ptr->selected_index)];
+        } else {
+          [popup selectItem:nil];
+        }
+        control = popup;
+      }
+
+      if (!control) {
+        return;
+      }
+      if (appearance) {
+        control.appearance = appearance;
+      }
+      control.frame = NSZeroRect;
+      [control invalidateIntrinsicContentSize];
+
+      // Natural size matches View::Impl::GetNativeIntrinsicSize().
+      NSSize nat = control.intrinsicContentSize;
+      const NSEdgeInsets align_insets = control.alignmentRectInsets;
+      if (nat.width > 0) {
+        nat.width += align_insets.left + align_insets.right;
+      }
+      if (nat.height > 0) {
+        nat.height += align_insets.top + align_insets.bottom;
+      }
+      const NSSize that_fits = [control sizeThatFits:NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX)];
+      if (nat.width < 0) {
+        nat.width = that_fits.width;
+      }
+      if (nat.height < 0) {
+        nat.height = that_fits.height;
+      }
+      const double nat_w = IntrinsicMetric(nat.width);
+      const double nat_h = IntrinsicMetric(nat.height);
+      if (nat_w <= 0.0 && nat_h <= 0.0) {
+        return;
+      }
+
+      result_ptr->valid = true;
+      result_ptr->natural_size = Size{nat_w, nat_h};
+
+      // Native minimum size via AppKit fittingSize (clamped to natural_size).
+      const NSSize fit = control.fittingSize;
+      if (std::isfinite(fit.width) && std::isfinite(fit.height) && fit.width > 0.0 &&
+          fit.height > 0.0) {
+        result_ptr->has_minimum_size = true;
+        result_ptr->minimum_size =
+            Size{std::min(nat_w, static_cast<double>(fit.width)),
+                 std::min(nat_h, static_cast<double>(fit.height))};
+      }
+
+      // Arrange the offscreen probe control at its natural frame to inspect
+      // NSCell content insets and baseline offset relative to frame top-left.
+      control.frame = NSMakeRect(0.0, 0.0, nat_w, nat_h);
+      const NSRect bounds = control.bounds;
+      if (control.cell && bounds.size.width > 0.0 && bounds.size.height > 0.0) {
+        const NSRect title_rect = [control.cell titleRectForBounds:bounds];
+        const bool non_zero_rect =
+            title_rect.size.width > 0.0 || title_rect.size.height > 0.0 ||
+            title_rect.origin.x > 0.0 || title_rect.origin.y > 0.0;
+        if (non_zero_rect && std::isfinite(title_rect.origin.x) &&
+            std::isfinite(title_rect.origin.y) && std::isfinite(title_rect.size.width) &&
+            std::isfinite(title_rect.size.height)) {
+          const double left = static_cast<double>(title_rect.origin.x);
+          const double right = static_cast<double>(bounds.size.width - NSMaxX(title_rect));
+          const double top = control.isFlipped
+                                 ? static_cast<double>(title_rect.origin.y)
+                                 : static_cast<double>(bounds.size.height - NSMaxY(title_rect));
+          const double bottom = control.isFlipped
+                                    ? static_cast<double>(bounds.size.height - NSMaxY(title_rect))
+                                    : static_cast<double>(title_rect.origin.y);
+          auto clamp_tiny_neg = [](double v) { return (v < 0.0 && v > -1e-3) ? 0.0 : v; };
+          const double ct = clamp_tiny_neg(top);
+          const double cr = clamp_tiny_neg(right);
+          const double cb = clamp_tiny_neg(bottom);
+          const double cl = clamp_tiny_neg(left);
+          if (ct >= 0.0 && cr >= 0.0 && cb >= 0.0 && cl >= 0.0 && cl + cr <= nat_w + 1e-2 &&
+              ct + cb <= nat_h + 1e-2) {
+            result_ptr->has_content_insets = true;
+            result_ptr->content_insets = EdgeInsets{ct, cr, cb, cl};
+          }
+        }
+      }
+
+      // Baseline relative to outer frame top edge: firstBaselineOffsetFromTop
+      // is measured from the top of the alignment rect, so add alignmentRectInsets.top.
+      double baseline = -1.0;
+      const CGFloat from_top = control.firstBaselineOffsetFromTop;
+      if (std::isfinite(from_top) && from_top > 0.0) {
+        baseline = static_cast<double>(align_insets.top + from_top);
+      } else {
+        const CGFloat from_bottom = control.baselineOffsetFromBottom;
+        if (std::isfinite(from_bottom) && from_bottom > 0.0) {
+          baseline = nat_h - static_cast<double>(align_insets.bottom + from_bottom);
+        }
+      }
+      if (std::isfinite(baseline) && baseline > 0.0 && baseline <= nat_h + 0.5) {
+        result_ptr->has_baseline = true;
+        result_ptr->baseline_from_top = std::min(baseline, nat_h);
+      }
+    };
+
+    if (appearance) {
+      if (@available(macOS 11.0, *)) {
+        [appearance performAsCurrentDrawingAppearance:measure_block];
+      } else {
+        measure_block();
+      }
+    } else {
+      measure_block();
+    }
+
+    return result;
+  }
+}
+
+void View::Impl::ReleaseNativeControlMeasureResources() {
+  @autoreleasepool {
+    ThreadMacControlMeasureCache().Clear();
   }
 }
 
@@ -1055,10 +1564,15 @@ void RemoveFrameObserver(NSObject*& observer) {
 }  // namespace
 
 View::Impl::Platform::~Platform() {
+  if (frame_fence) {
+    frame_fence->StopAndCleanup();
+    frame_fence.reset();
+  }
   RemoveCursorTracking();
   RemoveInputMonitor();
   UnhookControl();
   RemoveFrameObserver(frame_observer);
+  RemoveFrameObserver(backing_observer);
 #if !__has_feature(objc_arc)
   [bridge release];
   [view release];
@@ -1454,6 +1968,12 @@ void View::Impl::Platform::ApplyTransform() {
   if (!view) {
     return;
   }
+  if ([view isKindOfClass:[NativeApiContainerView class]]) {
+    NativeApiContainerView* container = (NativeApiContainerView*)view;
+    container.transformScaleX = impl->scale_x;
+    container.transformScaleY = impl->scale_y;
+    container.transformRotationDegrees = impl->rotation_degrees;
+  }
   if (impl->scale_x == 1.0 && impl->scale_y == 1.0 && impl->rotation_degrees == 0.0) {
     if (view.layer) {
       view.layer.transform = CATransform3DIdentity;
@@ -1461,15 +1981,10 @@ void View::Impl::Platform::ApplyTransform() {
     return;
   }
   view.wantsLayer = YES;
-  const CGFloat cx = view.bounds.size.width * 0.5;
-  const CGFloat cy = view.bounds.size.height * 0.5;
-  const CGFloat radians = static_cast<CGFloat>(impl->rotation_degrees * M_PI / 180.0);
-  CATransform3D t = CATransform3DMakeTranslation(cx, cy, 0.0);
-  t = CATransform3DRotate(t, radians, 0.0, 0.0, 1.0);
-  t = CATransform3DScale(t, static_cast<CGFloat>(impl->scale_x),
-                         static_cast<CGFloat>(impl->scale_y), 1.0);
-  t = CATransform3DTranslate(t, -cx, -cy, 0.0);
-  view.layer.transform = t;
+  if (view.layer) {
+    view.layer.transform = MakeViewLayerTransform(
+        view, impl->scale_x, impl->scale_y, impl->rotation_degrees);
+  }
 }
 
 void View::Impl::Platform::ApplyVisualProperties() {
@@ -1573,7 +2088,11 @@ void View::Impl::Platform::ReplaceView(NSView* replacement) {
 // ---------------------------------------------------------------------------
 
 View::Impl::Impl(View* owner, void* native, bool owned)
-    : owner(owner), native(native), owned(owned), id(IdAllocator::Allocate<View>()) {
+    : owner(owner),
+      native(native),
+      owned(owned),
+      requested_backend(View::GetDefaultBackend()),
+      id(IdAllocator::Allocate<View>()) {
   if (!this->native && owned) {
     this->native = CreateNativeContainer();
   }
@@ -1665,6 +2184,604 @@ Rectangle View::Impl::GetNativeBoundsInRoot(const Impl& root) const {
                    static_cast<double>(rect.size.height)};
 }
 
+namespace {
+
+int MacWeightFromCTFont(CTFontRef ct_font) {
+  if (!ct_font) {
+    return 0;
+  }
+  // 1. Variable fonts (including macOS SF Pro / .AppleSystemUIFont) store the
+  //    resolved instance weight on the 'wght' variation axis; their static OS/2
+  //    table stays at the default 400.
+  if (CFDictionaryRef variation = CTFontCopyVariation(ct_font)) {
+    const int32_t wght_tag = 0x77676874;  // 'wght'
+    CFNumberRef wght_key = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &wght_tag);
+    int var_weight = 0;
+    if (wght_key) {
+      CFNumberRef wght_val =
+          static_cast<CFNumberRef>(CFDictionaryGetValue(variation, wght_key));
+      double w = 0.0;
+      if (wght_val && CFNumberGetValue(wght_val, kCFNumberDoubleType, &w) && w >= 100.0 &&
+          w <= 900.0) {
+        var_weight = static_cast<int>(std::lround(w));
+      }
+      CFRelease(wght_key);
+    }
+    CFRelease(variation);
+    if (var_weight > 0) {
+      return var_weight;
+    }
+  }
+  // 2. CoreText normalized weight trait covers non-variable system/descriptor fonts.
+  if (CFDictionaryRef traits = CTFontCopyTraits(ct_font)) {
+    int trait_weight = 0;
+    CFNumberRef weight_num =
+        static_cast<CFNumberRef>(CFDictionaryGetValue(traits, kCTFontWeightTrait));
+    double w = 0.0;
+    if (weight_num && CFNumberGetValue(weight_num, kCFNumberDoubleType, &w) &&
+        std::fabs(w) > 0.01) {
+      if (w <= -0.70) trait_weight = 100;
+      else if (w <= -0.50) trait_weight = 200;
+      else if (w <= -0.30) trait_weight = 300;
+      else if (w <= 0.10) trait_weight = 400;
+      else if (w <= 0.26) trait_weight = 500;
+      else if (w <= 0.35) trait_weight = 600;
+      else if (w <= 0.48) trait_weight = 700;
+      else if (w <= 0.59) trait_weight = 800;
+      else trait_weight = 900;
+    }
+    CFRelease(traits);
+    if (trait_weight > 0) {
+      return trait_weight;
+    }
+  }
+  // 3. Static OpenType OS/2 usWeightClass.
+  if (CFDataRef os2 = CTFontCopyTable(ct_font, kCTFontTableOS2, kCTFontTableOptionNoOptions)) {
+    const CFIndex len = CFDataGetLength(os2);
+    int weight = 0;
+    if (len >= 6) {
+      const UInt8* bytes = CFDataGetBytePtr(os2);
+      if (bytes) {
+        const int raw = (static_cast<int>(bytes[4]) << 8) | static_cast<int>(bytes[5]);
+        if (raw >= 100 && raw <= 900) {
+          weight = raw;
+        }
+      }
+    }
+    CFRelease(os2);
+    if (weight > 0) {
+      return weight;
+    }
+  }
+  return 400;
+}
+
+std::string MacFamilyNameFromCTFont(CTFontRef ct_font) {
+  if (!ct_font) {
+    return "";
+  }
+  CFStringRef cf_fam = CTFontCopyFamilyName(ct_font);
+  if (!cf_fam) {
+    return "";
+  }
+  NSString* ns_fam = (__bridge NSString*)cf_fam;
+  const char* utf8 = ns_fam ? [ns_fam UTF8String] : nullptr;
+  std::string out = utf8 ? utf8 : "";
+  CFRelease(cf_fam);
+  return out;
+}
+
+std::string MacAsciiLower(const std::string& s) {
+  std::string out;
+  out.reserve(s.size());
+  for (unsigned char c : s) {
+    out.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c));
+  }
+  return out;
+}
+
+void PopulateMacFontDiagnostics(NSFont* font,
+                                const std::optional<std::string>& requested_family,
+                                ViewTextDiagnostics& td) {
+  td.requested_font_family = requested_family.value_or("");
+  if (!font) {
+    return;
+  }
+  CTFontRef ct_font = (__bridge CTFontRef)font;
+  const std::string fam = MacFamilyNameFromCTFont(ct_font);
+  if (!fam.empty()) {
+    td.actual_font_family = fam;
+    td.has_actual_font_family = true;
+  } else if (font.familyName) {
+    if (const char* utf8 = [font.familyName UTF8String]) {
+      td.actual_font_family = utf8;
+      td.has_actual_font_family = !td.actual_font_family.empty();
+    }
+  }
+  const double pt = static_cast<double>(CTFontGetSize(ct_font));
+  if (pt > 0.0 && std::isfinite(pt)) {
+    td.actual_font_size = pt;
+    td.has_actual_font_size = true;
+  }
+  const int weight = MacWeightFromCTFont(ct_font);
+  if (weight > 0) {
+    td.actual_font_weight = weight;
+    td.has_actual_font_weight = true;
+  }
+  if (!macos_font::IsGenericFamily(td.requested_font_family)) {
+    td.has_font_fallback = true;
+    td.is_font_fallback = !macos_font::MacFontFamilyExists(td.requested_font_family);
+  } else {
+    td.has_font_fallback = true;
+    td.is_font_fallback = false;
+  }
+}
+
+void MeasureMacTextControlDiagnostics(NSAttributedString* attr_str,
+                                      NSRect text_rect,
+                                      double view_width,
+                                      double view_height,
+                                      NSUInteger max_lines,
+                                      bool wraps,
+                                      bool constrain_width,
+                                      CGFloat line_fragment_padding,
+                                      ViewTextDiagnostics& td,
+                                      ViewDiagnostics& diag) {
+  if (!attr_str || attr_str.length == 0) {
+    td.has_line_count = true;
+    td.line_count = 0;
+    td.has_baselines = false;
+    td.has_ink_bounds = true;
+    td.ink_bounds = Rectangle{0.0, 0.0, 0.0, 0.0};
+    td.has_layout_bounds = true;
+    td.layout_bounds = Rectangle{0.0, 0.0, 0.0, 0.0};
+    td.has_truncation = true;
+    td.is_truncated = false;
+    diag.has_content_overflow = true;
+    diag.overflows_horizontally = false;
+    diag.overflows_vertically = false;
+    diag.clipped_by_self_overflow = false;
+    return;
+  }
+
+  NSTextStorage* storage = [[NSTextStorage alloc] initWithAttributedString:attr_str];
+  NSLayoutManager* lm = [[NSLayoutManager alloc] init];
+  const CGFloat container_w =
+      (constrain_width && text_rect.size.width > 0.0) ? text_rect.size.width : CGFLOAT_MAX;
+  NSTextContainer* tc =
+      [[NSTextContainer alloc] initWithContainerSize:NSMakeSize(container_w, CGFLOAT_MAX)];
+  tc.lineFragmentPadding = line_fragment_padding;
+  tc.maximumNumberOfLines = max_lines;
+  tc.lineBreakMode = wraps ? NSLineBreakByWordWrapping
+                           : (max_lines == 1 ? NSLineBreakByTruncatingTail : NSLineBreakByClipping);
+  [lm addTextContainer:tc];
+  [storage addLayoutManager:lm];
+  [lm ensureLayoutForTextContainer:tc];
+
+  const NSRange container_glyphs = [lm glyphRangeForTextContainer:tc];
+  const NSUInteger total_glyphs = lm.numberOfGlyphs;
+  __block int line_count = 0;
+  __block double first_baseline = 0.0;
+  __block double last_baseline = 0.0;
+  __block bool has_layout = false;
+  __block double layout_min_x = 0.0, layout_min_y = 0.0, layout_max_x = 0.0, layout_max_y = 0.0;
+  __block bool has_ink = false;
+  __block double ink_min_x = 0.0, ink_min_y = 0.0, ink_max_x = 0.0, ink_max_y = 0.0;
+  __block bool truncated_by_limit = (container_glyphs.length < total_glyphs);
+  const bool check_glyph_fallback =
+      !macos_font::IsGenericFamily(td.requested_font_family) && !td.is_font_fallback;
+  const std::string requested_lower = MacAsciiLower(td.requested_font_family);
+  __block bool glyph_fallback_detected = false;
+
+  if (container_glyphs.length > 0) {
+    [lm enumerateLineFragmentsForGlyphRange:container_glyphs
+                                 usingBlock:^(NSRect rect, NSRect usedRect, NSTextContainer*,
+                                              NSRange glyphRange, BOOL*) {
+                                   if (glyphRange.length == 0) {
+                                     return;
+                                   }
+                                   const NSPoint loc =
+                                       [lm locationForGlyphAtIndex:glyphRange.location];
+                                   const double baseline_y =
+                                       static_cast<double>(text_rect.origin.y + rect.origin.y +
+                                                           loc.y);
+                                   if (line_count == 0) {
+                                     first_baseline = baseline_y;
+                                   }
+                                   last_baseline = baseline_y;
+                                   ++line_count;
+
+                                   const double lx0 =
+                                       static_cast<double>(text_rect.origin.x + usedRect.origin.x);
+                                   const double ly0 =
+                                       static_cast<double>(text_rect.origin.y + usedRect.origin.y);
+                                   const double lx1 = lx0 + static_cast<double>(usedRect.size.width);
+                                   const double ly1 =
+                                       ly0 + static_cast<double>(usedRect.size.height);
+                                   if (!has_layout) {
+                                     layout_min_x = lx0;
+                                     layout_min_y = ly0;
+                                     layout_max_x = lx1;
+                                     layout_max_y = ly1;
+                                     has_layout = true;
+                                   } else {
+                                     layout_min_x = std::min(layout_min_x, lx0);
+                                     layout_min_y = std::min(layout_min_y, ly0);
+                                     layout_max_x = std::max(layout_max_x, lx1);
+                                     layout_max_y = std::max(layout_max_y, ly1);
+                                   }
+
+                                   const NSRange trunc_range =
+                                       [lm truncatedGlyphRangeInLineFragmentForGlyphAtIndex:
+                                               glyphRange.location];
+                                   if (trunc_range.location != NSNotFound) {
+                                     truncated_by_limit = true;
+                                   }
+
+                                   const NSRange char_range =
+                                       [lm characterRangeForGlyphRange:glyphRange
+                                                      actualGlyphRange:nil];
+                                   if (char_range.length > 0 &&
+                                       NSMaxRange(char_range) <= storage.length) {
+                                     NSAttributedString* line_attr =
+                                         [storage attributedSubstringFromRange:char_range];
+                                     CTLineRef ct_line = CTLineCreateWithAttributedString(
+                                         (__bridge CFAttributedStringRef)line_attr);
+                                     if (ct_line) {
+                                       if (check_glyph_fallback && !glyph_fallback_detected) {
+                                         CFArrayRef runs = CTLineGetGlyphRuns(ct_line);
+                                         const CFIndex run_count =
+                                             runs ? CFArrayGetCount(runs) : 0;
+                                         for (CFIndex ri = 0; ri < run_count; ++ri) {
+                                           CTRunRef run = static_cast<CTRunRef>(
+                                               CFArrayGetValueAtIndex(runs, ri));
+                                           CFDictionaryRef run_attrs =
+                                               run ? CTRunGetAttributes(run) : nullptr;
+                                           CTFontRef run_font =
+                                               run_attrs
+                                                   ? static_cast<CTFontRef>(CFDictionaryGetValue(
+                                                         run_attrs, kCTFontAttributeName))
+                                                   : nullptr;
+                                           if (run_font) {
+                                             const std::string run_fam =
+                                                 MacFamilyNameFromCTFont(run_font);
+                                             if (!run_fam.empty() &&
+                                                 MacAsciiLower(run_fam) != requested_lower) {
+                                               glyph_fallback_detected = true;
+                                               break;
+                                             }
+                                           }
+                                         }
+                                       }
+                                       const CGRect glyph_ink = CTLineGetBoundsWithOptions(
+                                           ct_line, kCTLineBoundsUseGlyphPathBounds);
+                                       if (!CGRectIsEmpty(glyph_ink) && !CGRectIsNull(glyph_ink)) {
+                                         const double pen_x = lx0 + line_fragment_padding;
+                                         const double ix0 =
+                                             pen_x + static_cast<double>(glyph_ink.origin.x);
+                                         const double ix1 =
+                                             ix0 + static_cast<double>(glyph_ink.size.width);
+                                         const double iy0 =
+                                             baseline_y -
+                                             static_cast<double>(glyph_ink.origin.y +
+                                                                 glyph_ink.size.height);
+                                         const double iy1 =
+                                             baseline_y - static_cast<double>(glyph_ink.origin.y);
+                                         if (!has_ink) {
+                                           ink_min_x = ix0;
+                                           ink_min_y = iy0;
+                                           ink_max_x = ix1;
+                                           ink_max_y = iy1;
+                                           has_ink = true;
+                                         } else {
+                                           ink_min_x = std::min(ink_min_x, ix0);
+                                           ink_min_y = std::min(ink_min_y, iy0);
+                                           ink_max_x = std::max(ink_max_x, ix1);
+                                           ink_max_y = std::max(ink_max_y, iy1);
+                                         }
+                                       }
+                                       CFRelease(ct_line);
+                                     }
+                                   }
+                                 }];
+  }
+
+#if !__has_feature(objc_arc)
+  [tc release];
+  [lm release];
+  [storage release];
+#endif
+
+  if (glyph_fallback_detected) {
+    td.has_font_fallback = true;
+    td.is_font_fallback = true;
+  }
+
+  td.has_line_count = true;
+  td.line_count = line_count;
+  if (line_count > 0) {
+    td.has_baselines = true;
+    td.first_baseline = first_baseline;
+    td.last_baseline = last_baseline;
+  }
+  if (has_layout) {
+    td.has_layout_bounds = true;
+    td.layout_bounds = Rectangle{layout_min_x, layout_min_y,
+                                 std::max(0.0, layout_max_x - layout_min_x),
+                                 std::max(0.0, layout_max_y - layout_min_y)};
+  }
+  if (has_ink) {
+    td.has_ink_bounds = true;
+    td.ink_bounds = Rectangle{ink_min_x, ink_min_y, std::max(0.0, ink_max_x - ink_min_x),
+                              std::max(0.0, ink_max_y - ink_min_y)};
+  }
+
+  const bool overflows_h =
+      (view_width > 0.0) &&
+      ((has_layout && (layout_max_x > view_width + 0.5 || layout_min_x < -0.5)) ||
+       (has_ink && (ink_max_x > view_width + 0.5 || ink_min_x < -0.5)));
+  const bool overflows_v =
+      (view_height > 0.0) &&
+      ((has_layout && (layout_max_y > view_height + 0.5 || layout_min_y < -0.5)) ||
+       (has_ink && (ink_max_y > view_height + 0.5 || ink_min_y < -0.5)));
+
+  diag.has_content_overflow = true;
+  diag.overflows_horizontally = overflows_h;
+  diag.overflows_vertically = overflows_v;
+  diag.clipped_by_self_overflow = overflows_h || overflows_v;
+
+  td.has_truncation = true;
+  td.is_truncated = truncated_by_limit || overflows_h || overflows_v;
+}
+
+}  // namespace
+
+ViewDiagnostics View::Impl::GetNativeDiagnostics() const {
+  @autoreleasepool {
+    ViewDiagnostics diag{};
+    FillSharedDiagnosticsBase(diag);
+    diag.backend_name = "AppKit";
+
+    NSView* view = platform ? platform->view : nil;
+    if (!view) {
+      diag.valid = false;
+      FinalizeDiagnostics(diag);
+      return diag;
+    }
+
+    diag.valid = true;
+    NSWindow* ns_win = view.window;
+    diag.mounted = (ns_win != nil);
+    diag.is_visible = !view.isHiddenOrHasHiddenAncestor;
+
+    if (ns_win) {
+      double scale = static_cast<double>(ns_win.backingScaleFactor);
+      if (scale <= 0.0 && ns_win.screen) {
+        scale = static_cast<double>(ns_win.screen.backingScaleFactor);
+      }
+      if (scale > 0.0 && std::isfinite(scale)) {
+        diag.has_window_scale_factor = true;
+        diag.window_scale_factor = scale;
+      }
+    }
+
+    diag.actual_frame = GetNativeFrame();
+    diag.has_actual_frame = true;
+
+    NSView* root_view = (ns_win && ns_win.contentView) ? ns_win.contentView : nil;
+    if (!root_view) {
+      View* lr = LogicalRoot();
+      if (lr && lr->pimpl_ && lr->pimpl_->platform) {
+        root_view = lr->pimpl_->platform->view;
+      }
+    }
+
+    auto convert_to_root = [&](NSView* v, NSRect local_rect) -> Rectangle {
+      if (!v || !root_view) {
+        return Rectangle{0.0, 0.0, 0.0, 0.0};
+      }
+      const NSRect r = (v == root_view) ? local_rect : [v convertRect:local_rect toView:root_view];
+      double y = static_cast<double>(r.origin.y);
+      if (!root_view.isFlipped) {
+        y = static_cast<double>(root_view.bounds.size.height) - y -
+            static_cast<double>(r.size.height);
+      }
+      return Rectangle{static_cast<double>(r.origin.x), y,
+                       std::max(0.0, static_cast<double>(r.size.width)),
+                       std::max(0.0, static_cast<double>(r.size.height))};
+    };
+
+    if (root_view && (view == root_view || [view isDescendantOf:root_view])) {
+      diag.bounds_in_root = convert_to_root(view, view.bounds);
+      diag.has_bounds_in_root = true;
+
+      for (NSView* cur = view.superview; cur != nil; cur = cur.superview) {
+        if ([cur isKindOfClass:[NSClipView class]] &&
+            [cur.superview isKindOfClass:[NSScrollView class]]) {
+          const Rectangle vp = convert_to_root(cur, cur.bounds);
+          diag.inside_scroll_viewport = true;
+          ++diag.scroll_viewport_depth;
+          if (!diag.has_scroll_viewport_bounds) {
+            diag.scroll_viewport_bounds_in_root = vp;
+            diag.has_scroll_viewport_bounds = true;
+          } else {
+            diag.scroll_viewport_bounds_in_root =
+                IntersectRectangles(diag.scroll_viewport_bounds_in_root, vp);
+          }
+        } else if (cur == root_view) {
+          const Rectangle root_rect{0.0, 0.0,
+                                    std::max(0.0, static_cast<double>(root_view.bounds.size.width)),
+                                    std::max(0.0, static_cast<double>(root_view.bounds.size.height))};
+          if (!diag.has_parent_clip_bounds) {
+            diag.parent_clip_bounds_in_root = root_rect;
+            diag.has_parent_clip_bounds = true;
+          } else {
+            diag.parent_clip_bounds_in_root =
+                IntersectRectangles(diag.parent_clip_bounds_in_root, root_rect);
+          }
+          break;
+        } else if (![cur isKindOfClass:[NSScrollView class]]) {
+          const bool clips = cur.wantsLayer && cur.layer != nil && cur.layer.masksToBounds;
+          if (clips) {
+            const Rectangle clip_r = convert_to_root(cur, cur.bounds);
+            if (!diag.has_parent_clip_bounds) {
+              diag.parent_clip_bounds_in_root = clip_r;
+              diag.has_parent_clip_bounds = true;
+            } else {
+              diag.parent_clip_bounds_in_root =
+                  IntersectRectangles(diag.parent_clip_bounds_in_root, clip_r);
+            }
+          }
+        }
+      }
+    } else {
+      diag.bounds_in_root =
+          Rectangle{0.0, 0.0, diag.actual_frame.width, diag.actual_frame.height};
+      diag.has_bounds_in_root = true;
+    }
+
+    if (diag.has_bounds_in_root) {
+      if (diag.has_parent_clip_bounds) {
+        diag.clipped_by_parent =
+            IsRectClippedBy(diag.bounds_in_root, diag.parent_clip_bounds_in_root);
+      }
+      if (diag.has_scroll_viewport_bounds) {
+        diag.clipped_by_scroll_viewport =
+            IsRectClippedBy(diag.bounds_in_root, diag.scroll_viewport_bounds_in_root);
+      }
+      Rectangle vis = diag.bounds_in_root;
+      if (!diag.is_visible) {
+        vis.width = 0.0;
+        vis.height = 0.0;
+      } else {
+        if (diag.has_parent_clip_bounds) {
+          vis = IntersectRectangles(vis, diag.parent_clip_bounds_in_root);
+        }
+        if (diag.has_scroll_viewport_bounds) {
+          vis = IntersectRectangles(vis, diag.scroll_viewport_bounds_in_root);
+        }
+      }
+      diag.visible_bounds_in_root = vis;
+      diag.has_visible_bounds = true;
+    }
+
+    // Text control diagnostics (strictly read-only, never mutates live view or focus).
+    if (editor && [view isKindOfClass:[NSScrollView class]]) {
+      NSScrollView* sv = (NSScrollView*)view;
+      NSTextView* tv = [sv.documentView isKindOfClass:[NSTextView class]]
+                           ? (NSTextView*)sv.documentView
+                           : nil;
+      if (tv) {
+        diag.text.is_text_control = true;
+        diag.text.available = true;
+        diag.text.is_secure = false;
+        PopulateMacFontDiagnostics(tv.font, font_family, diag.text);
+        NSAttributedString* attr_str = nil;
+        if (tv.textStorage && tv.textStorage.length > 0) {
+          attr_str = [[NSAttributedString alloc] initWithAttributedString:tv.textStorage];
+        } else if (tv.string && tv.string.length > 0) {
+          NSMutableDictionary* attrs = [NSMutableDictionary dictionary];
+          if (tv.font) attrs[NSFontAttributeName] = tv.font;
+          if (tv.defaultParagraphStyle) {
+            attrs[NSParagraphStyleAttributeName] = tv.defaultParagraphStyle;
+          }
+          attr_str = [[NSAttributedString alloc] initWithString:tv.string attributes:attrs];
+        }
+        const CGFloat inset_x = tv.textContainerInset.width;
+        const CGFloat inset_y = tv.textContainerInset.height;
+        const CGFloat pad = tv.textContainer ? tv.textContainer.lineFragmentPadding : 5.0;
+        const CGFloat content_w = std::max(static_cast<CGFloat>(0.0),
+                                           sv.contentSize.width - static_cast<CGFloat>(2.0) * inset_x);
+        const NSRect text_rect =
+            NSMakeRect(inset_x, inset_y - sv.contentView.bounds.origin.y, content_w,
+                       sv.contentSize.height);
+        MeasureMacTextControlDiagnostics(attr_str, text_rect, diag.actual_frame.width,
+                                         diag.actual_frame.height, 0, true, true, pad, diag.text,
+                                         diag);
+#if !__has_feature(objc_arc)
+        [attr_str release];
+#endif
+      }
+    } else if ([view isKindOfClass:[NSTextField class]]) {
+      NSTextField* field = (NSTextField*)view;
+      const bool is_sec = secure || [view isKindOfClass:[NSSecureTextField class]];
+      diag.text.is_text_control = true;
+      diag.text.available = true;
+      diag.text.is_secure = is_sec;
+
+      NSFont* primary_font = field.font;
+      if (!is_sec && field.attributedStringValue.length > 0) {
+        NSFont* run0_font = [field.attributedStringValue attribute:NSFontAttributeName
+                                                           atIndex:0
+                                                    effectiveRange:nil];
+        if (run0_font) {
+          primary_font = run0_font;
+        }
+      }
+      PopulateMacFontDiagnostics(primary_font, font_family, diag.text);
+
+      if (!is_sec) {
+        NSAttributedString* attr_str = field.attributedStringValue;
+        NSAttributedString* owned_attr = nil;
+        if ((!attr_str || attr_str.length == 0) && field.stringValue.length > 0) {
+          NSMutableDictionary* attrs = [NSMutableDictionary dictionary];
+          if (field.font) attrs[NSFontAttributeName] = field.font;
+          owned_attr = [[NSAttributedString alloc] initWithString:field.stringValue
+                                                       attributes:attrs];
+          attr_str = owned_attr;
+        }
+        NSRect text_rect = field.isEditable ? [field.cell drawingRectForBounds:field.bounds]
+                                            : [field.cell titleRectForBounds:field.bounds];
+        if (!field.isFlipped) {
+          text_rect.origin.y =
+              field.bounds.size.height - text_rect.origin.y - text_rect.size.height;
+        }
+        const NSUInteger max_lines =
+            field.isEditable ? (multiline ? 0 : 1)
+                             : static_cast<NSUInteger>(std::max<NSInteger>(
+                                   0, field.maximumNumberOfLines));
+        const bool wraps = field.isEditable ? multiline : (field.cell.wraps && max_lines != 1);
+        const bool constrain_width = field.isEditable ? multiline : true;
+        MeasureMacTextControlDiagnostics(attr_str, text_rect, diag.actual_frame.width,
+                                         diag.actual_frame.height, max_lines, wraps,
+                                         constrain_width, 2.0, diag.text, diag);
+#if !__has_feature(objc_arc)
+        [owned_attr release];
+#endif
+      }
+    } else if ([view isKindOfClass:[NSButton class]]) {
+      NSButton* button = (NSButton*)view;
+      diag.text.is_text_control = true;
+      diag.text.available = true;
+      diag.text.is_secure = false;
+      PopulateMacFontDiagnostics(button.font, font_family, diag.text);
+
+      NSAttributedString* attr_str = button.attributedTitle;
+      NSAttributedString* owned_attr = nil;
+      if ((!attr_str || attr_str.length == 0) && button.title.length > 0) {
+        NSMutableDictionary* attrs = [NSMutableDictionary dictionary];
+        if (button.font) attrs[NSFontAttributeName] = button.font;
+        owned_attr = [[NSAttributedString alloc] initWithString:button.title attributes:attrs];
+        attr_str = owned_attr;
+      }
+      NSRect text_rect = [button.cell titleRectForBounds:button.bounds];
+      if (!button.isFlipped) {
+        text_rect.origin.y =
+            button.bounds.size.height - text_rect.origin.y - text_rect.size.height;
+      }
+      MeasureMacTextControlDiagnostics(attr_str, text_rect, diag.actual_frame.width,
+                                       diag.actual_frame.height, 1, false, false, 0.0, diag.text,
+                                       diag);
+#if !__has_feature(objc_arc)
+      [owned_attr release];
+#endif
+    }
+
+    FinalizeDiagnostics(diag);
+    return diag;
+  }
+}
+
 Size View::Impl::GetNativeIntrinsicSize() const {
   NSView* view = platform->view;
   if (!view || [view isKindOfClass:[NativeApiContainerView class]]) {
@@ -1714,6 +2831,10 @@ void View::Impl::AddNativeSubview(Impl& child, size_t index) {
     [view addSubview:child_view positioned:NSWindowBelow relativeTo:subviews[1]->pimpl_->platform->view];
   } else {
     [view addSubview:child_view];
+  }
+  // AppKit can replace a view's backing layer on attachment.
+  if (child.scale_x != 1.0 || child.scale_y != 1.0 || child.rotation_degrees != 0.0) {
+    child.platform->ApplyTransform();
   }
   if (child.cursor != ViewCursor::Inherit) {
     InvalidateWindowCursorRects(child_view.window, child_view);
@@ -1958,6 +3079,18 @@ void View::Impl::StopNativeListening() {
   platform->UnhookControl();
 }
 
+namespace {
+
+void MarkSubtreeNeedsDisplay(NSView* view) {
+  if (!view) return;
+  [view setNeedsDisplay:YES];
+  for (NSView* sub in view.subviews) {
+    MarkSubtreeNeedsDisplay(sub);
+  }
+}
+
+}  // namespace
+
 void View::Impl::ObserveNativeResize(bool observe) {
   NSView* view = platform->view;
   if (!view) {
@@ -1976,12 +3109,29 @@ void View::Impl::ObserveNativeResize(bool observe) {
 #if !__has_feature(objc_arc)
     [platform->frame_observer retain];
 #endif
-  } else if (!observe && platform->frame_observer) {
-    [[NSNotificationCenter defaultCenter] removeObserver:platform->frame_observer];
+    if (!platform->backing_observer) {
+      NSWindow* observed_window = view.window;
+      platform->backing_observer = [[NSNotificationCenter defaultCenter]
+          addObserverForName:NSWindowDidChangeBackingPropertiesNotification
+                      object:observed_window
+                       queue:[NSOperationQueue mainQueue]
+                  usingBlock:^(NSNotification* note) {
+                    NSView* current_view = self->platform ? self->platform->view : nil;
+                    if (!current_view || !current_view.window ||
+                        note.object != current_view.window) {
+                      return;
+                    }
+                    detail::InvalidateViewTextMetricsCache();
+                    MarkSubtreeNeedsDisplay(current_view);
+                    self->OnNativeScaleChanged();
+                  }];
 #if !__has_feature(objc_arc)
-    [platform->frame_observer release];
+      [platform->backing_observer retain];
 #endif
-    platform->frame_observer = nil;
+    }
+  } else if (!observe) {
+    RemoveFrameObserver(platform->frame_observer);
+    RemoveFrameObserver(platform->backing_observer);
   }
 }
 
