@@ -1163,6 +1163,45 @@ std::shared_ptr<Window> WindowManager::GetCurrent() {
   return chosen ? Get(GetOrCreateWindowId(chosen)) : nullptr;
 }
 
+std::shared_ptr<Window> WindowManager::GetFocused() const {
+  if (!gdk_display_get_default()) {
+    return nullptr;
+  }
+  WindowHandle active_handle = nullptr;
+  ForEachToplevel([&](GtkWindow* win) {
+    WindowHandle handle = NativeHandleForWindow(win);
+    if (!handle || !gtk_widget_get_visible(GTK_WIDGET(win))) {
+      return true;
+    }
+    if (gtk_window_is_active(win)) {
+      active_handle = handle;
+      return false;
+    }
+    return true;
+  });
+  if (!active_handle) {
+    return nullptr;
+  }
+  WindowId id = GetOrCreateWindowId(active_handle);
+  if (id == IdAllocator::kInvalidId) {
+    return nullptr;
+  }
+  if (auto cached = WindowRegistry::GetInstance().Get(id)) {
+    return cached;
+  }
+  auto window = std::make_shared<Window>(static_cast<void*>(active_handle));
+  WindowRegistry::GetInstance().Add(id, window);
+  return window;
+}
+
+std::shared_ptr<Window> WindowManager::GetKeyWindow() const {
+  return nullptr;
+}
+
+std::shared_ptr<Window> WindowManager::GetMainWindow() const {
+  return nullptr;
+}
+
 void WindowManager::SetWillShowHook(std::optional<WindowWillShowHook> hook) {
   pimpl_->will_show_hook_ =
       hook && *hook ? std::make_shared<WindowWillShowHook>(std::move(*hook)) : nullptr;

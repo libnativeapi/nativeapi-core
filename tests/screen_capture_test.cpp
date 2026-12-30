@@ -18,6 +18,12 @@ namespace {
 std::atomic<bool> fail_open{false}, wait_open{false}, fail_encode{false};
 std::atomic<bool> wait_encode{false}, entered_encode{false};
 std::atomic<int> opened{0}, stopped{0};
+std::atomic<bool> view_capture_supported{true};
+std::atomic<bool> view_mounted_now{true};
+std::atomic<bool> view_wait_async{false};
+std::atomic<bool> view_permission_denied{false};
+std::atomic<bool> view_cancel_hook_called{false};
+std::atomic<int> view_start_count{0};
 class FakeStream : public CaptureStream {
  public:
   bool first = true;
@@ -78,6 +84,79 @@ void SelectCaptureTarget(const CaptureSourceSelectionOptions&,
 std::shared_ptr<Image> CaptureFrameImage(const CaptureFrame&) { return nullptr; }
 std::unique_ptr<CaptureEncoder> CreateCaptureEncoder(const std::string& path, int, int,
     const ScreenRecordingOptions&, std::string&) { return std::make_unique<FakeEncoder>(path); }
+bool CaptureViewBackendSupported(ViewBackend, ViewCaptureMethod) {
+  return view_capture_supported.load();
+}
+bool IsViewMountedNow(const std::shared_ptr<View>&) { return view_mounted_now.load(); }
+void StartPlatformViewCapture(
+    std::shared_ptr<View> view,
+    const ViewCaptureOptions&,
+    ViewCaptureMethod resolved_method,
+    bool was_mounted,
+    std::shared_ptr<std::atomic<bool>> cancel,
+    std::function<void(std::function<void()>)> set_cancel_hook,
+    std::function<void(ViewCaptureResult)> finish) {
+  ++view_start_count;
+  const ViewBackend backend = view ? view->GetBackend() : ViewBackend::Native;
+  if (view_permission_denied.load()) {
+    ViewCaptureResult r;
+    r.status = ViewCaptureStatus::PermissionDenied;
+    r.method = resolved_method;
+    r.view_backend = backend;
+    r.error_message = "Test permission denied";
+    finish(std::move(r));
+    return;
+  }
+  if (!view_mounted_now.load()) {
+    ViewCaptureResult r;
+    r.status = was_mounted ? ViewCaptureStatus::WindowDestroyed : ViewCaptureStatus::NotMounted;
+    r.method = resolved_method;
+    r.view_backend = backend;
+    r.error_message = was_mounted ? "Test window destroyed" : "Test view not mounted";
+    finish(std::move(r));
+    return;
+  }
+  if (view_wait_async.load()) {
+    set_cancel_hook([cancel]() {
+      view_cancel_hook_called.store(true);
+      cancel->store(true);
+    });
+    std::thread([cancel, resolved_method, backend, finish = std::move(finish)]() mutable {
+      while (view_wait_async.load() && !cancel->load()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+      ViewCaptureResult r;
+      r.status = cancel->load() ? ViewCaptureStatus::Cancelled : ViewCaptureStatus::Succeeded;
+      r.method = resolved_method;
+      r.view_backend = backend;
+      if (r.status == ViewCaptureStatus::Succeeded) {
+        r.pixel_size = {20, 10};
+        r.scale_factor = 2.0;
+        r.pixel_format = ViewCapturePixelFormat::Bgra8Premultiplied;
+        r.color_space = ViewCaptureColorSpace::Srgb;
+        r.occlusion_behavior = ViewCaptureOcclusionBehavior::Excluded;
+        r.logical_bounds = {0, 0, 10, 5};
+        r.pixel_bounds = {0, 0, 20, 10};
+        r.preserves_transparency = true;
+      }
+      finish(std::move(r));
+    }).detach();
+    return;
+  }
+  ViewCaptureResult r;
+  r.status = ViewCaptureStatus::Succeeded;
+  r.method = resolved_method;
+  r.view_backend = backend;
+  r.pixel_size = {16, 8};
+  r.scale_factor = 2.0;
+  r.pixel_format = ViewCapturePixelFormat::Bgra8Premultiplied;
+  r.color_space = ViewCaptureColorSpace::Srgb;
+  r.occlusion_behavior = ViewCaptureOcclusionBehavior::Excluded;
+  r.logical_bounds = {0, 0, 8, 4};
+  r.pixel_bounds = {0, 0, 16, 8};
+  r.preserves_transparency = true;
+  finish(std::move(r));
+}
 }  // namespace nativeapi::detail
 
 int main() {
@@ -222,6 +301,184 @@ int main() {
     for (const auto& entry : std::filesystem::directory_iterator(directory))
       CHECK(entry.path().filename().string().find(".nativeapi-recording-") != 0);
     std::filesystem::remove_all(directory);
+
+    // Shared ViewCapture geometry, rounding, option validation, and async lifecycle contracts.
+    {
+      std::string err;
+      ViewCaptureOptions opts;
+      CHECK(ValidateViewCaptureOptions(opts, ViewCaptureMethod::DirectSnapshot, err) ==
+            ViewCaptureStatus::Succeeded);
+
+      // DirectSnapshot rejects include_cursor and window_source.
+      opts.include_cursor = true;
+      CHECK(ValidateViewCaptureOptions(opts, ViewCaptureMethod::DirectSnapshot, err) ==
+            ViewCaptureStatus::Unsupported);
+      opts.include_cursor = false;
+      opts.window_source = source;
+      CHECK(ValidateViewCaptureOptions(opts, ViewCaptureMethod::DirectSnapshot, err) ==
+            ViewCaptureStatus::Unsupported);
+      opts.window_source.reset();
+
+      // WindowCrop rejects clip_to_ancestors == false.
+      opts.method = ViewCaptureMethod::WindowCrop;
+      opts.clip_to_ancestors = false;
+      CHECK(ValidateViewCaptureOptions(opts, ViewCaptureMethod::WindowCrop, err) ==
+            ViewCaptureStatus::Unsupported);
+      opts.clip_to_ancestors = true;
+      CHECK(ValidateViewCaptureOptions(opts, ViewCaptureMethod::WindowCrop, err) ==
+            ViewCaptureStatus::Succeeded);
+
+      // Unknown enum value is rejected explicitly.
+      ViewCaptureOptions bad_enum;
+      bad_enum.method = static_cast<ViewCaptureMethod>(99);
+      CHECK(ValidateViewCaptureOptions(bad_enum, ViewCaptureMethod::DirectSnapshot, err) ==
+            ViewCaptureStatus::Unsupported);
+
+      // Invalid regions: NaN, negative origin, zero size, out of view bounds.
+      ViewCaptureOptions reg_opts;
+      reg_opts.region_enabled = true;
+      reg_opts.region = {NAN, 0, 10, 10};
+      CHECK(ValidateViewCaptureOptions(reg_opts, ViewCaptureMethod::DirectSnapshot, err) ==
+            ViewCaptureStatus::InvalidRegion);
+      reg_opts.region = {-1, 0, 10, 10};
+      CHECK(ValidateViewCaptureOptions(reg_opts, ViewCaptureMethod::DirectSnapshot, err) ==
+            ViewCaptureStatus::InvalidRegion);
+      reg_opts.region = {0, 0, 0, 10};
+      CHECK(ValidateViewCaptureOptions(reg_opts, ViewCaptureMethod::DirectSnapshot, err) ==
+            ViewCaptureStatus::InvalidRegion);
+
+      Rectangle local_reg{};
+      CHECK(ResolveViewLocalRegion({0, 10}, {}, local_reg, err) == ViewCaptureStatus::EmptyRegion);
+      reg_opts.region = {50, 0, 60, 10};
+      CHECK(ResolveViewLocalRegion({100, 50}, reg_opts, local_reg, err) ==
+            ViewCaptureStatus::InvalidRegion);
+      reg_opts.region = {10, 5, 40, 20};
+      CHECK(ResolveViewLocalRegion({100, 50}, reg_opts, local_reg, err) ==
+            ViewCaptureStatus::Succeeded);
+      CHECK(local_reg.x == 10 && local_reg.y == 5 && local_reg.width == 40 &&
+            local_reg.height == 20);
+
+      // Logical intersection.
+      Rectangle clipped{};
+      CHECK(IntersectLogicalRect({10, 10, 100, 50}, {50, 20, 80, 100}, clipped));
+      CHECK(clipped.x == 50 && clipped.y == 20 && clipped.width == 60 && clipped.height == 40);
+      CHECK(!IntersectLogicalRect({0, 0, 20, 20}, {20, 0, 20, 20}, clipped));
+
+      // Logical-to-pixel rounding contract: floor(min * s + 1e-9), ceil(max * s - 1e-9).
+      Rectangle px{};
+      CHECK(LogicalRectToPixelRect({10.0, 20.0, 100.0, 50.0}, 1.5, 1000, 800, px));
+      CHECK(px.x == 15 && px.y == 30 && px.width == 150 && px.height == 75);
+      // Fractional logical boundaries round outward to enclose partial pixels.
+      CHECK(LogicalRectToPixelRect({10.25, 20.5, 30.25, 15.0}, 1.5, 1000, 800, px));
+      CHECK(px.x == 15 && px.y == 30 && px.width == 46 && px.height == 24);
+      // Surface clamping prevents extending outside window bounds.
+      CHECK(LogicalRectToPixelRect({80.0, 0.0, 40.0, 20.0}, 1.0, 100, 50, px));
+      CHECK(px.x == 80 && px.y == 0 && px.width == 20 && px.height == 20);
+      // Completely outside surface fails as empty.
+      CHECK(!LogicalRectToPixelRect({100.0, 0.0, 20.0, 20.0}, 1.0, 100, 50, px));
+      CHECK(!LogicalRectToPixelRect({0.0, 0.0, 10.0, 10.0}, 0.0, 100, 50, px));
+
+      // Alpha scaling and unpremultiplication round-trip.
+      uint8_t bgra[8] = {128, 64, 32, 128, 0, 0, 0, 0};
+      UnpremultiplyBgraToStraight(bgra, 2);
+      CHECK(bgra[0] == 255 && bgra[1] == 128 && bgra[2] == 64 && bgra[3] == 128);
+      CHECK(bgra[4] == 0 && bgra[5] == 0 && bgra[6] == 0 && bgra[7] == 0);
+      uint8_t premul[4] = {200, 100, 50, 255};
+      ScalePremultipliedBgraAlpha(premul, 1, 0.5);
+      CHECK(premul[3] >= 127 && premul[3] <= 128 && premul[0] >= 99 && premul[0] <= 101);
+
+      // Empty callback returns 0 immediately.
+      CHECK(ScreenCapturer::CaptureView(nullptr, {}, nullptr) == 0);
+      CHECK(!ScreenCapturer::CancelViewCapture(0));
+      CHECK(!ScreenCapturer::IsViewCapturePending(0));
+
+      // Null view settles asynchronously on a later UI turn with NotMounted (never inline).
+      if (View::IsSupported()) {
+        int calls = 0;
+        bool inline_flag = true;
+        ViewCaptureStatus got_status = ViewCaptureStatus::None;
+        auto req = ScreenCapturer::CaptureView(nullptr, {}, [&](const ViewCaptureResult& r) {
+          CHECK(!inline_flag);
+          ++calls;
+          got_status = r.status;
+          CHECK(!r.image);
+        });
+        inline_flag = false;
+        CHECK(req != 0);
+        Until([&] { return calls == 1; });
+        CHECK(got_status == ViewCaptureStatus::NotMounted);
+        CHECK(!ScreenCapturer::IsViewCapturePending(req));
+
+        // Immediate cancellation before UI turn settles once with Cancelled.
+        calls = 0;
+        got_status = ViewCaptureStatus::None;
+        auto cancel_req =
+            ScreenCapturer::CaptureView(nullptr, {}, [&](const ViewCaptureResult& r) {
+              ++calls;
+              got_status = r.status;
+            });
+        CHECK(cancel_req != 0 && ScreenCapturer::IsViewCapturePending(cancel_req));
+        CHECK(ScreenCapturer::CancelViewCapture(cancel_req));
+        CHECK(!ScreenCapturer::CancelViewCapture(cancel_req));
+        CHECK(!ScreenCapturer::IsViewCapturePending(cancel_req));
+        Until([&] { return calls == 1; });
+        CHECK(got_status == ViewCaptureStatus::Cancelled);
+
+        // In-flight async cancellation invokes cancel hook and suppresses late completion.
+        View::SetDefaultBackend(ViewBackend::Native);
+        auto dummy_view = std::make_shared<View>(static_cast<void*>(nullptr));
+        view_mounted_now.store(true);
+        view_permission_denied.store(false);
+        view_wait_async.store(true);
+        view_cancel_hook_called.store(false);
+        view_start_count.store(0);
+        calls = 0;
+        got_status = ViewCaptureStatus::None;
+        auto async_req =
+            ScreenCapturer::CaptureView(dummy_view, {}, [&](const ViewCaptureResult& r) {
+              ++calls;
+              got_status = r.status;
+            });
+        Until([&] { return view_start_count.load() == 1; });
+        CHECK(ScreenCapturer::IsViewCapturePending(async_req));
+        CHECK(ScreenCapturer::CancelViewCapture(async_req));
+        view_wait_async.store(false);
+        Until([&] { return calls == 1; });
+        RunMainThreadLoopFor(20);
+        CHECK(calls == 1 && got_status == ViewCaptureStatus::Cancelled &&
+              view_cancel_hook_called.load());
+
+        // Window destroyed between submission (was_mounted=true) and execution -> WindowDestroyed.
+        view_mounted_now.store(true);
+        calls = 0;
+        got_status = ViewCaptureStatus::None;
+        auto destroy_req =
+            ScreenCapturer::CaptureView(dummy_view, {}, [&](const ViewCaptureResult& r) {
+              ++calls;
+              got_status = r.status;
+            });
+        CHECK(destroy_req != 0);
+        view_mounted_now.store(false);
+        Until([&] { return calls == 1; });
+        CHECK(got_status == ViewCaptureStatus::WindowDestroyed);
+
+        // PermissionDenied propagation.
+        view_mounted_now.store(true);
+        view_permission_denied.store(true);
+        calls = 0;
+        got_status = ViewCaptureStatus::None;
+        ViewCaptureOptions wc_opts;
+        wc_opts.method = ViewCaptureMethod::WindowCrop;
+        (void)ScreenCapturer::CaptureView(dummy_view, wc_opts, [&](const ViewCaptureResult& r) {
+          ++calls;
+          got_status = r.status;
+        });
+        Until([&] { return calls == 1; });
+        CHECK(got_status == ViewCaptureStatus::PermissionDenied);
+        view_permission_denied.store(false);
+      }
+    }
+
     std::cout << "PASS: screen capture shared contracts\n";
     return 0;
   } catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }
