@@ -32,7 +32,7 @@ inline std::string ToLowerAscii(const std::string& input) {
 /// to empty string so Pango measurement, GTK CSS, and FontManager all inherit
 /// the exact same default GTK theme font, and normalizes generic family aliases.
 inline std::string NormalizeLinuxFontFamily(const std::string& family) {
-  if (family.empty() || family == "system-ui" || family == "-apple-system" ||
+  if (family.empty() || ToLowerAscii(family) == "system-ui" || family == "-apple-system" ||
       family == "BlinkMacSystemFont" || family == "Segoe UI" || family == "SF Pro" ||
       family == "SF Pro Text" || family == "SF Pro Display" || family == ".AppleSystemUIFont") {
     return "";
@@ -160,7 +160,7 @@ inline const Symbols& GetSymbols() {
   return symbols;
 }
 
-inline bool ReadVariableWeightRange(PangoFont* font, int* out_min, int* out_max) {
+inline bool ReadVariableWeightRange(PangoFont* font, int* out_min, int* out_max, int* active = nullptr) {
   if (out_min) *out_min = 0;
   if (out_max) *out_max = 0;
   if (!font) return false;
@@ -179,6 +179,19 @@ inline bool ReadVariableWeightRange(PangoFont* font, int* out_min, int* out_max)
       axis.max_value > axis.min_value) {
     if (out_min) *out_min = std::clamp(static_cast<int>(std::lround(axis.min_value)), 1, 1000);
     if (out_max) *out_max = std::clamp(static_cast<int>(std::lround(axis.max_value)), 1, 1000);
+    if (active) {
+      // Pango's description can report a rounded Fontconfig weight for a
+      // variable instance. Prefer the actual HarfBuzz design coordinate.
+      using DesignCoordinates = const float* (*)(void*, unsigned int*);
+      static auto get_coords = reinterpret_cast<DesignCoordinates>(
+          dlsym(RTLD_DEFAULT, "hb_font_get_var_coords_design"));
+      unsigned int length = 0;
+      const float* coords = get_coords ? get_coords(hb_font, &length) : nullptr;
+      if (coords && axis.axis_index < length && std::isfinite(coords[axis.axis_index])) {
+        const float value = std::clamp(coords[axis.axis_index], axis.min_value, axis.max_value);
+        *active = static_cast<int>(std::lround(value));
+      }
+    }
     return true;
   }
   return false;
@@ -285,6 +298,20 @@ inline FontMatchResult ResolveLinuxFontMatch(const FontMatchOptions& options) {
     return result;
   }
 
+  int var_min = 0;
+  int var_max = 0;
+  bool is_variable = hb_dyn::ReadVariableWeightRange(font, &var_min, &var_max);
+#if PANGO_VERSION_CHECK(1, 42, 0)
+  if (is_variable) {
+    const std::string variations =
+        "wght=" + std::to_string(std::clamp(requested_weight, var_min, var_max));
+    pango_font_description_set_variations(desc, variations.c_str());
+    if (auto* instance = pango_font_map_load_font(font_map, context, desc)) {
+      g_object_unref(font);
+      font = instance;
+    }
+  }
+#endif
   PangoFontDescription* resolved_desc = pango_font_describe(font);
   std::string resolved_family;
   int resolved_weight = 400;
@@ -305,9 +332,9 @@ inline FontMatchResult ResolveLinuxFontMatch(const FontMatchOptions& options) {
     pango_font_description_free(resolved_desc);
   }
 
-  int var_min = 0;
-  int var_max = 0;
-  bool is_variable = hb_dyn::ReadVariableWeightRange(font, &var_min, &var_max);
+  if (is_variable) {
+    hb_dyn::ReadVariableWeightRange(font, nullptr, nullptr, &resolved_weight);
+  }
   PangoFontFamily* matched_family = FindPangoFamily(font_map, resolved_family);
 #if PANGO_VERSION_CHECK(1, 44, 0)
   if (!is_variable && matched_family && pango_font_family_is_variable(matched_family)) {
@@ -318,11 +345,16 @@ inline FontMatchResult ResolveLinuxFontMatch(const FontMatchOptions& options) {
   std::string resolved_face;
   bool face_synthesized = false;
 #if PANGO_VERSION_CHECK(1, 46, 0)
-  if (PangoFontFace* face = pango_font_get_face(font)) {
-    if (const char* fn = pango_font_face_get_face_name(face)) {
-      resolved_face = fn;
+  // A variable instance between named weights need not have an Fc face.
+  // pango_font_get_face can assert instead of returning null for that case.
+  // Use the axis weight and the family enumeration below for variable fonts.
+  if (!is_variable) {
+    if (PangoFontFace* face = pango_font_get_face(font)) {
+      if (const char* fn = pango_font_face_get_face_name(face)) {
+        resolved_face = fn;
+      }
+      face_synthesized = pango_font_face_is_synthesized(face) != FALSE;
     }
-    face_synthesized = pango_font_face_is_synthesized(face) != FALSE;
   }
 #endif
 

@@ -517,6 +517,22 @@ int main() {
 #else
   VerifyBackendFontMatching(fm, "Linux Pango/GTK", "Pango/",
                             /*check_gdi_monotonic_and_faces=*/false, failures);
+  // Query an intermediate instance, not just the named faces. On older
+  // PangoFc this would abort in pango_fc_font_map_get_face.
+  for (const char* family : {"Ubuntu Sans", "Ubuntu", "Inter", "Roboto Flex"}) {
+    const auto caps = fm.GetFamilyCapabilities(family);
+    if (!caps.is_available || !caps.is_variable_weight ||
+        caps.min_weight > 750 || caps.max_weight < 750) continue;
+    FontMatchOptions request;
+    request.font_family = family;
+    request.font_size = 13;
+    request.font_weight = 750;
+    const auto match = fm.ResolveFont(request);
+    check(match.is_available && match.is_variable_font && !match.is_family_fallback &&
+              std::abs(match.resolved_weight - request.font_weight) <= 1,
+          "Non-named variable font instance resolves without a static face");
+    break;
+  }
 #endif
 
   // Listener subscribe/unsubscribe lifecycle + Refresh() cache invalidation.
