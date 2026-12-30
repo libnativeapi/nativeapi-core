@@ -40,6 +40,247 @@ void InitializeLayoutQueue() {
   thread_local LayoutQueue queue;
 }
 
+using FrameSyncDeferredList = std::vector<std::weak_ptr<ViewFrameSyncState>>;
+thread_local FrameSyncDeferredList* g_pending_frame_syncs = nullptr;
+struct PendingFrameSyncQueue {
+  FrameSyncDeferredList entries;
+  PendingFrameSyncQueue() { g_pending_frame_syncs = &entries; }
+  ~PendingFrameSyncQueue() { g_pending_frame_syncs = nullptr; }
+};
+
+void InitializeFrameSyncQueue() {
+  thread_local PendingFrameSyncQueue queue;
+}
+
+std::atomic<uint64_t> g_next_frame_update_id{1};
+
+uint64_t AllocateFrameUpdateId() {
+  uint64_t id = g_next_frame_update_id.fetch_add(1, std::memory_order_relaxed);
+  if (id == 0) {
+    id = g_next_frame_update_id.fetch_add(1, std::memory_order_relaxed);
+  }
+  return id;
+}
+
+bool IsValidRequestedFrameStage(ViewFrameStage stage) {
+  switch (stage) {
+    case ViewFrameStage::LayoutCommitted:
+    case ViewFrameStage::Painted:
+    case ViewFrameStage::Presented:
+    case ViewFrameStage::Capturable:
+      return true;
+    case ViewFrameStage::None:
+    default:
+      return false;
+  }
+}
+
+int FrameStageRank(ViewFrameStage stage) {
+  switch (stage) {
+    case ViewFrameStage::None:
+      return 0;
+    case ViewFrameStage::LayoutCommitted:
+      return 1;
+    case ViewFrameStage::Painted:
+      return 2;
+    case ViewFrameStage::Presented:
+      return 3;
+    case ViewFrameStage::Capturable:
+      return 4;
+    default:
+      return 0;
+  }
+}
+
+bool IsTerminalAbortStatus(ViewFrameNotificationStatus status) {
+  return status == ViewFrameNotificationStatus::WindowHidden ||
+         status == ViewFrameNotificationStatus::WindowMinimized ||
+         status == ViewFrameNotificationStatus::WindowClosed ||
+         status == ViewFrameNotificationStatus::ViewDetached;
+}
+
+}  // namespace
+
+struct ViewFrameSyncState : std::enable_shared_from_this<ViewFrameSyncState> {
+  struct Waiter {
+    uint64_t update_id = 0;
+    ViewFrameStage requested_stage = ViewFrameStage::Capturable;
+    std::weak_ptr<View> target_view;
+    ViewId target_view_id = IdAllocator::kInvalidId;
+  };
+
+  std::weak_ptr<View> root_view;
+  uint64_t latest_update_id = 0;
+  bool deferred_for_batch = false;
+  bool schedule_posted = false;
+  bool fence_in_flight = false;
+  uint64_t in_flight_revision = 0;
+  uint64_t active_fence_token = 0;
+  std::vector<Waiter> waiters;
+};
+
+namespace {
+
+using PendingFrameWaiter = ViewFrameSyncState::Waiter;
+
+void DispatchDirectFrameNotification(const std::shared_ptr<View>& target,
+                                     uint64_t update_id,
+                                     uint64_t presented_update_id,
+                                     ViewFrameStage requested_stage,
+                                     ViewFrameStage reached_stage,
+                                     ViewFrameNotificationStatus status) {
+  if (!target) {
+    return;
+  }
+  auto& impl = ViewInternal::Of(*target);
+  impl.pending_frame_waiters[update_id] = std::weak_ptr<ViewFrameSyncState>{};
+  const auto backend = target->GetBackend();
+  const ViewId view_id = target->GetId();
+  std::weak_ptr<View> weak_target = target;
+  auto deliver = [weak_target, view_id, update_id, presented_update_id, backend, requested_stage,
+                  reached_stage, status]() {
+    auto live = weak_target.lock();
+    if (!live) {
+      return;
+    }
+    auto& live_impl = ViewInternal::Of(*live);
+    if (live_impl.pending_frame_waiters.erase(update_id) == 0) {
+      return;
+    }
+    live_impl.Emit(ViewFrameNotificationEvent(view_id, update_id, presented_update_id, backend,
+                                              requested_stage, reached_stage, status));
+  };
+  if (!RunOnMainThread(deliver)) {
+    deliver();
+  }
+}
+
+void DeliverTerminalWaitersNow(std::vector<PendingFrameWaiter>& waiters,
+                               ViewFrameNotificationStatus status) {
+  for (auto& w : waiters) {
+    auto target = w.target_view.lock();
+    if (!target) {
+      continue;
+    }
+    auto& impl = ViewInternal::Of(*target);
+    if (impl.pending_frame_waiters.erase(w.update_id) == 0) {
+      continue;
+    }
+    impl.Emit(ViewFrameNotificationEvent(w.target_view_id, w.update_id, 0, target->GetBackend(),
+                                         w.requested_stage, ViewFrameStage::None, status));
+  }
+}
+
+void DeliverTerminalWaitersAsync(std::vector<PendingFrameWaiter> waiters,
+                                 ViewFrameNotificationStatus status) {
+  if (waiters.empty()) {
+    return;
+  }
+  // Detach root link while keeping each update_id pending so CancelFrameNotification
+  // or StopEventListening before the async turn can still suppress delivery.
+  for (auto& w : waiters) {
+    if (auto target = w.target_view.lock()) {
+      auto& map = ViewInternal::Of(*target).pending_frame_waiters;
+      auto it = map.find(w.update_id);
+      if (it != map.end()) {
+        it->second.reset();
+      }
+    }
+  }
+  auto shared = std::make_shared<std::vector<PendingFrameWaiter>>(std::move(waiters));
+  auto deliver = [shared, status]() { DeliverTerminalWaitersNow(*shared, status); };
+  if (!RunOnMainThread(deliver)) {
+    deliver();
+  }
+}
+
+void ScheduleFenceKickoff(const std::shared_ptr<ViewFrameSyncState>& sync);
+
+void KickoffFence(const std::shared_ptr<ViewFrameSyncState>& sync) {
+  if (!sync) {
+    return;
+  }
+  sync->schedule_posted = false;
+  if (sync->fence_in_flight || sync->deferred_for_batch || sync->waiters.empty()) {
+    return;
+  }
+
+  // Prune waiters whose view expired or was already cancelled.
+  sync->waiters.erase(
+      std::remove_if(sync->waiters.begin(), sync->waiters.end(),
+                     [](const PendingFrameWaiter& w) {
+                       auto target = w.target_view.lock();
+                       if (!target) return true;
+                       return ViewInternal::Of(*target).pending_frame_waiters.count(w.update_id) ==
+                              0;
+                     }),
+      sync->waiters.end());
+  if (sync->waiters.empty()) {
+    return;
+  }
+
+  auto root = sync->root_view.lock();
+  if (!root || !ViewInternal::Of(*root).native) {
+    auto doomed = std::move(sync->waiters);
+    sync->waiters.clear();
+    DeliverTerminalWaitersNow(doomed, ViewFrameNotificationStatus::ViewDetached);
+    return;
+  }
+
+  auto& root_impl = ViewInternal::Of(*root);
+  const ViewFrameNotificationStatus win_status = root_impl.QueryNativeFrameWindowState();
+  if (win_status != ViewFrameNotificationStatus::Completed) {
+    auto doomed = std::move(sync->waiters);
+    sync->waiters.clear();
+    DeliverTerminalWaitersNow(doomed, win_status);
+    return;
+  }
+
+  ViewFrameStage max_requested = ViewFrameStage::LayoutCommitted;
+  for (const auto& w : sync->waiters) {
+    if (FrameStageRank(w.requested_stage) > FrameStageRank(max_requested)) {
+      max_requested = w.requested_stage;
+    }
+  }
+
+  const uint64_t fence_rev = sync->latest_update_id;
+  const uint64_t fence_token = ++sync->active_fence_token;
+  sync->fence_in_flight = true;
+  sync->in_flight_revision = fence_rev;
+  root_impl.BeginNativeFrameFence(fence_token, max_requested);
+}
+
+void ScheduleFenceKickoff(const std::shared_ptr<ViewFrameSyncState>& sync) {
+  if (!sync || sync->schedule_posted || sync->fence_in_flight || sync->deferred_for_batch ||
+      sync->waiters.empty()) {
+    return;
+  }
+  sync->schedule_posted = true;
+  std::weak_ptr<ViewFrameSyncState> weak_sync = sync;
+  auto kickoff = [weak_sync]() {
+    if (auto live = weak_sync.lock()) {
+      KickoffFence(live);
+    }
+  };
+  if (!RunOnMainThread(kickoff)) {
+    kickoff();
+  }
+}
+
+void FlushDeferredFrameSyncs() {
+  if (!g_pending_frame_syncs || g_pending_frame_syncs->empty()) {
+    return;
+  }
+  auto pending = std::move(*g_pending_frame_syncs);
+  g_pending_frame_syncs->clear();
+  for (auto& weak_sync : pending) {
+    if (auto sync = weak_sync.lock()) {
+      sync->deferred_for_batch = false;
+      ScheduleFenceKickoff(sync);
+    }
+  }
+}
+
 bool SameFrame(Rectangle a, Rectangle b) {
   return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
 }
@@ -478,6 +719,13 @@ View::View(NativeControl control) : pimpl_(std::make_unique<Impl>(this, control.
 }
 
 View::~View() {
+  ShutdownEmitter();
+  pimpl_->CancelOwnFrameNotifications();
+  if (pimpl_->is_root && pimpl_->frame_sync) {
+    pimpl_->AbortNativeFrameFence(ViewFrameNotificationStatus::WindowClosed);
+  } else {
+    pimpl_->CancelNativeFrameFence();
+  }
   UnregisterLiveView(pimpl_->id, this);
   // Main-thread TLS may already be gone when the process handle table releases
   // its last Views. Do not resurrect or access a destroyed update queue.
@@ -535,6 +783,7 @@ void View::EndUpdates(bool redraw) {
       Impl::BeginNativeUpdates();
   } while (!g_pending_layouts->empty());
   g_flushing_updates = false;
+  FlushDeferredFrameSyncs();
 }
 
 bool View::IsUpdating() {
@@ -797,6 +1046,258 @@ bool View::IsUpdatePending() const {
   return pimpl_->update_pending;
 }
 
+ViewFrameStage View::GetGuaranteedFrameStage() const {
+  if (!View::IsSupported() || !pimpl_->native) {
+    return ViewFrameStage::None;
+  }
+  return pimpl_->GetGuaranteedNativeFrameStage();
+}
+
+uint64_t View::RequestFrameNotification(ViewFrameStage required_stage) {
+  if (!IsValidRequestedFrameStage(required_stage)) {
+    return 0;
+  }
+  auto self = weak_from_this().lock();
+  if (!self) {
+    return 0;
+  }
+  const uint64_t update_id = AllocateFrameUpdateId();
+  if (!View::IsSupported() || !pimpl_->native) {
+    DispatchDirectFrameNotification(self, update_id, 0, required_stage, ViewFrameStage::None,
+                                    ViewFrameNotificationStatus::Unsupported);
+    return update_id;
+  }
+  View* root_raw = pimpl_->Root();
+  auto win = root_raw ? root_raw->GetWindow() : nullptr;
+  auto root_shared = root_raw ? root_raw->weak_from_this().lock() : nullptr;
+  if (!root_shared || !root_shared->pimpl_->is_root || !root_shared->pimpl_->native || !win ||
+      !win->GetNativeObject()) {
+    DispatchDirectFrameNotification(self, update_id, 0, required_stage, ViewFrameStage::None,
+                                    ViewFrameNotificationStatus::ViewDetached);
+    return update_id;
+  }
+
+  auto& root_impl = *root_shared->pimpl_;
+  if (!root_impl.frame_sync) {
+    root_impl.frame_sync = std::make_shared<ViewFrameSyncState>();
+    root_impl.frame_sync->root_view = root_shared;
+  }
+  auto sync = root_impl.frame_sync;
+  sync->latest_update_id = update_id;
+  sync->waiters.push_back(PendingFrameWaiter{update_id, required_stage, self, pimpl_->id});
+  pimpl_->pending_frame_waiters[update_id] = sync;
+
+  if (IsUpdating()) {
+    if (!sync->deferred_for_batch) {
+      sync->deferred_for_batch = true;
+      InitializeFrameSyncQueue();
+      g_pending_frame_syncs->push_back(sync);
+    }
+  } else {
+    ScheduleFenceKickoff(sync);
+  }
+  return update_id;
+}
+
+bool View::CancelFrameNotification(uint64_t update_id) {
+  if (update_id == 0) {
+    return false;
+  }
+  auto it = pimpl_->pending_frame_waiters.find(update_id);
+  if (it == pimpl_->pending_frame_waiters.end()) {
+    return false;
+  }
+  auto sync = it->second.lock();
+  pimpl_->pending_frame_waiters.erase(it);
+  if (sync) {
+    sync->waiters.erase(
+        std::remove_if(sync->waiters.begin(), sync->waiters.end(),
+                       [update_id](const PendingFrameWaiter& w) {
+                         return w.update_id == update_id;
+                       }),
+        sync->waiters.end());
+    if (sync->waiters.empty()) {
+      ++sync->active_fence_token;
+      sync->fence_in_flight = false;
+      sync->deferred_for_batch = false;
+      if (auto root = sync->root_view.lock()) {
+        ViewInternal::Of(*root).CancelNativeFrameFence();
+      }
+    }
+  }
+  return true;
+}
+
+void View::CancelAllFrameNotifications() {
+  pimpl_->CancelOwnFrameNotifications();
+}
+
+bool View::HasPendingFrameNotifications() const {
+  return !pimpl_->pending_frame_waiters.empty();
+}
+
+void View::Impl::CompleteNativeFrameFence(uint64_t fence_token,
+                                          ViewFrameStage reached_stage,
+                                          ViewFrameNotificationStatus status) {
+  auto sync = frame_sync;
+  if (!sync || !sync->fence_in_flight || fence_token != sync->active_fence_token) {
+    return;
+  }
+  sync->fence_in_flight = false;
+  CancelNativeFrameFence();
+
+  if (IsTerminalAbortStatus(status)) {
+    auto aborted = std::move(sync->waiters);
+    sync->waiters.clear();
+    DeliverTerminalWaitersNow(aborted, status);
+    return;
+  }
+
+  const ViewFrameNotificationStatus win_status = QueryNativeFrameWindowState();
+  if (win_status != ViewFrameNotificationStatus::Completed) {
+    auto aborted = std::move(sync->waiters);
+    sync->waiters.clear();
+    DeliverTerminalWaitersNow(aborted, win_status);
+    return;
+  }
+
+  const uint64_t fence_rev = sync->in_flight_revision;
+  std::vector<PendingFrameWaiter> satisfied;
+  std::vector<PendingFrameWaiter> remaining;
+  satisfied.reserve(sync->waiters.size());
+  for (auto& w : sync->waiters) {
+    if (w.update_id <= fence_rev) {
+      satisfied.push_back(std::move(w));
+    } else {
+      remaining.push_back(std::move(w));
+    }
+  }
+  sync->waiters = std::move(remaining);
+
+  if (!sync->waiters.empty() && !sync->deferred_for_batch) {
+    ScheduleFenceKickoff(sync);
+  }
+
+  for (auto& w : satisfied) {
+    auto target = w.target_view.lock();
+    if (!target) {
+      continue;
+    }
+    auto& target_impl = ViewInternal::Of(*target);
+    if (target_impl.pending_frame_waiters.erase(w.update_id) == 0) {
+      continue;
+    }
+    ViewFrameNotificationStatus waiter_status = ViewFrameNotificationStatus::Completed;
+    uint64_t presented_id = 0;
+    if (FrameStageRank(reached_stage) >= FrameStageRank(w.requested_stage)) {
+      presented_id = fence_rev;
+      waiter_status = (w.update_id < fence_rev) ? ViewFrameNotificationStatus::Coalesced
+                                                : ViewFrameNotificationStatus::Completed;
+    } else {
+      presented_id = (reached_stage != ViewFrameStage::None) ? fence_rev : 0;
+      waiter_status = (status == ViewFrameNotificationStatus::Unsupported ||
+                       status == ViewFrameNotificationStatus::Unavailable)
+                          ? status
+                          : ViewFrameNotificationStatus::Unavailable;
+    }
+    target_impl.Emit(ViewFrameNotificationEvent(w.target_view_id, w.update_id, presented_id,
+                                                target->GetBackend(), w.requested_stage,
+                                                reached_stage, waiter_status));
+  }
+}
+
+void View::Impl::AbortNativeFrameFence(ViewFrameNotificationStatus status) {
+  auto sync = frame_sync;
+  if (!sync) {
+    return;
+  }
+  ++sync->active_fence_token;
+  sync->fence_in_flight = false;
+  sync->deferred_for_batch = false;
+  CancelNativeFrameFence();
+  if (sync->waiters.empty()) {
+    return;
+  }
+  auto aborted = std::move(sync->waiters);
+  sync->waiters.clear();
+  DeliverTerminalWaitersAsync(std::move(aborted), status);
+}
+
+void View::Impl::CancelOwnFrameNotifications() {
+  if (pending_frame_waiters.empty()) {
+    return;
+  }
+  auto pending = std::move(pending_frame_waiters);
+  pending_frame_waiters.clear();
+  std::unordered_set<ViewFrameSyncState*> touched_syncs;
+  std::vector<std::shared_ptr<ViewFrameSyncState>> keep_syncs;
+  for (auto& [update_id, weak_sync] : pending) {
+    if (auto sync = weak_sync.lock()) {
+      sync->waiters.erase(
+          std::remove_if(sync->waiters.begin(), sync->waiters.end(),
+                         [update_id](const PendingFrameWaiter& w) {
+                           return w.update_id == update_id;
+                         }),
+          sync->waiters.end());
+      if (touched_syncs.insert(sync.get()).second) {
+        keep_syncs.push_back(std::move(sync));
+      }
+    }
+  }
+  for (auto& sync : keep_syncs) {
+    if (sync->waiters.empty()) {
+      ++sync->active_fence_token;
+      sync->fence_in_flight = false;
+      sync->deferred_for_batch = false;
+      if (auto root = sync->root_view.lock()) {
+        ViewInternal::Of(*root).CancelNativeFrameFence();
+      }
+    }
+  }
+}
+
+void View::Impl::DetachSubtreeFrameNotifications() {
+  if (!pending_frame_waiters.empty()) {
+    std::vector<PendingFrameWaiter> detached;
+    std::unordered_set<ViewFrameSyncState*> touched_syncs;
+    std::vector<std::shared_ptr<ViewFrameSyncState>> keep_syncs;
+    for (auto& [update_id, weak_sync] : pending_frame_waiters) {
+      if (auto sync = weak_sync.lock()) {
+        for (auto it = sync->waiters.begin(); it != sync->waiters.end();) {
+          if (it->update_id == update_id) {
+            detached.push_back(std::move(*it));
+            it = sync->waiters.erase(it);
+          } else {
+            ++it;
+          }
+        }
+        weak_sync.reset();
+        if (touched_syncs.insert(sync.get()).second) {
+          keep_syncs.push_back(std::move(sync));
+        }
+      }
+    }
+    for (auto& sync : keep_syncs) {
+      if (sync->waiters.empty()) {
+        ++sync->active_fence_token;
+        sync->fence_in_flight = false;
+        sync->deferred_for_batch = false;
+        if (auto root = sync->root_view.lock()) {
+          ViewInternal::Of(*root).CancelNativeFrameFence();
+        }
+      }
+    }
+    if (!detached.empty()) {
+      DeliverTerminalWaitersAsync(std::move(detached), ViewFrameNotificationStatus::ViewDetached);
+    }
+  }
+  for (const auto& child : subviews) {
+    if (child && child->pimpl_) {
+      child->pimpl_->DetachSubtreeFrameNotifications();
+    }
+  }
+}
+
 bool View::Impl::DeliverUpdate(uint64_t generation) {
   if (!update_pending || generation != update_generation)
     return false;
@@ -874,6 +1375,7 @@ bool View::RemoveSubviewAt(size_t index) {
   std::shared_ptr<View> view = subviews[index];
   subviews.erase(subviews.begin() + static_cast<std::ptrdiff_t>(index));
   view->pimpl_->parent.reset();
+  view->pimpl_->DetachSubtreeFrameNotifications();
   pimpl_->RemoveNativeSubview(*view->pimpl_);
   if (!HasOnlyAbsoluteAncestors(pimpl_.get())) {
     pimpl_->RelayoutTree();
@@ -1271,6 +1773,7 @@ void View::StartEventListening() {
 
 void View::StopEventListening() {
   pimpl_->listening_events = false;
+  pimpl_->CancelOwnFrameNotifications();
   pimpl_->StopNativeListening();
   if (!pimpl_->is_root) {
     pimpl_->ObserveNativeResize(false);

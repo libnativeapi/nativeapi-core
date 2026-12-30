@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -581,6 +582,137 @@ class TextViewPasteRequestedEvent : public ViewEvent {
   std::shared_ptr<EventRequest> request_;
 };
 
+/**
+ * @brief Rendering pipeline stage guaranteed or reached for a view update.
+ *
+ * Values are ordered from least to most complete so callers can compare
+ * reached stages against requested stages.
+ */
+enum class ViewFrameStage {
+  /** No rendering stage could be confirmed (unsupported, unavailable, or aborted). */
+  None,
+
+  /** View layout and native geometry/property updates were committed on the UI thread. */
+  LayoutCommitted,
+
+  /** The native toolkit completed its draw/paint pass for the updated view tree. */
+  Painted,
+
+  /** The platform compositor confirmed presentation of the updated frame. */
+  Presented,
+
+  /** The presented frame is committed to the compositor surface and ready to capture. */
+  Capturable
+};
+
+/**
+ * @brief Terminal outcome reported by ViewFrameNotificationEvent.
+ */
+enum class ViewFrameNotificationStatus {
+  /** Neutral default; never emitted for a real frame notification. */
+  None,
+
+  /** The update reached at least the requested stage as the latest committed frame. */
+  Completed,
+
+  /**
+   * A newer update was committed in the same rendered frame before this update
+   * was presented. GetPresentedUpdateId() identifies the newer update whose
+   * pixels are on screen; callers should not attribute that frame to this
+   * superseded update ID.
+   */
+  Coalesced,
+
+  /** The owning window was hidden before the requested stage completed. */
+  WindowHidden,
+
+  /** The owning window was minimized before the requested stage completed. */
+  WindowMinimized,
+
+  /** The owning window was closed or destroyed before completion. */
+  WindowClosed,
+
+  /** The view is not attached to a live window or was removed before completion. */
+  ViewDetached,
+
+  /** The platform or backend does not support confirming the requested stage. */
+  Unsupported,
+
+  /**
+   * The backend normally supports the requested stage, but the native
+   * presentation or display-sync signal is currently unavailable (for example,
+   * DWM composition disabled, asleep/inactive display, or missing frame clock).
+   */
+  Unavailable
+};
+
+/**
+ * @brief Terminal notification for a frame update requested via
+ *        View::RequestFrameNotification().
+ *
+ * Always delivered asynchronously on the owning main/UI thread (never
+ * synchronously inside View::SetFrames(), View::EndUpdates(), or
+ * View::RequestFrameNotification()), and at most once per update ID.
+ *
+ * Callers correlating screenshots (for example, with ScreenCapturer::Capture())
+ * should check `GetStatus() == ViewFrameNotificationStatus::Completed` and
+ * `GetUpdateId() == expected_id` before capturing. When multiple updates are
+ * submitted before a native frame begins painting, earlier updates report
+ * `ViewFrameNotificationStatus::Coalesced` with `GetPresentedUpdateId()` set
+ * to the newer update ID actually rendered, preventing stale-frame attribution.
+ */
+class ViewFrameNotificationEvent : public ViewEvent {
+ public:
+  ViewFrameNotificationEvent(ViewId view_id,
+                             uint64_t update_id,
+                             uint64_t presented_update_id,
+                             ViewBackend backend,
+                             ViewFrameStage requested_stage,
+                             ViewFrameStage reached_stage,
+                             ViewFrameNotificationStatus status)
+      : ViewEvent(view_id),
+        update_id_(update_id),
+        presented_update_id_(presented_update_id),
+        backend_(backend),
+        requested_stage_(requested_stage),
+        reached_stage_(reached_stage),
+        status_(status) {}
+
+  /** @brief Gets the correlation token returned by View::RequestFrameNotification(). */
+  uint64_t GetUpdateId() const { return update_id_; }
+
+  /**
+   * @brief Gets the latest update ID included in the rendered frame.
+   *
+   * Equals GetUpdateId() when status is Completed, is strictly greater than
+   * GetUpdateId() when status is Coalesced, and is 0 when no frame stage was
+   * reached (for example, WindowClosed or Unsupported on an unsupported platform).
+   */
+  uint64_t GetPresentedUpdateId() const { return presented_update_id_; }
+
+  /** @brief Gets the view backend that produced this notification. */
+  ViewBackend GetBackend() const { return backend_; }
+
+  /** @brief Gets the minimum rendering stage requested by the caller. */
+  ViewFrameStage GetRequestedStage() const { return requested_stage_; }
+
+  /** @brief Gets the highest rendering stage natively confirmed by the backend. */
+  ViewFrameStage GetReachedStage() const { return reached_stage_; }
+
+  /** @brief Gets the terminal status of this frame notification. */
+  ViewFrameNotificationStatus GetStatus() const { return status_; }
+
+  std::string GetTypeName() const override { return "ViewFrameNotificationEvent"; }
+
+ private:
+  uint64_t update_id_;
+  uint64_t presented_update_id_;
+  ViewBackend backend_;
+  ViewFrameStage requested_stage_;
+  ViewFrameStage reached_stage_;
+  ViewFrameNotificationStatus status_;
+};
+
 // ---------------------------------------------------------------------------
 // View: the container and the base of every control
 // ---------------------------------------------------------------------------
@@ -806,6 +938,119 @@ class View : public EventEmitter<ViewEvent>,
    * @return true after a successful RequestUpdate until delivery or cancellation.
    */
   bool IsUpdatePending() const;
+
+  /**
+   * @brief Gets the highest rendering stage this view's backend can natively
+   *        guarantee for frame completion notifications in the current runtime.
+   *
+   * Call on the owning UI thread. The returned stage reflects this view's
+   * actual backend (for example, Win32 vs WinUI 3 on Windows) and runtime
+   * compositor availability without using fixed timers or estimates.
+   *
+   * @return The highest guaranteed ViewFrameStage, or ViewFrameStage::None when
+   *         frame notifications are unsupported.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Capturable when an active CoreVideo display is available (AppKit
+   *   layout/display + Core Animation flush + post-commit CVDisplayLink sync);
+   *   Painted if no active display sync is available.
+   * - Windows: ✅ Win32 (Native) and WinUI 3 are tracked independently:
+   *   Capturable when DWM composition is enabled (Win32 RedrawWindow + GdiFlush
+   *   + off-thread DwmFlush; WinUI 3 UpdateLayout + CompositionTarget::Rendering
+   *   + off-thread DwmFlush); Painted when DWM composition is unavailable.
+   * - Linux: ⚠️ Painted (GTK 4 / GTK 3 GdkFrameClock after-paint; may report
+   *   Presented when GdkFrameTimings reports compositor presentation time, but
+   *   Capturable is not guaranteed).
+   * - Android: ❌ None - Views are unsupported.
+   * - iOS: ❌ None - Views are unsupported.
+   * - OpenHarmony: ⚠️ LayoutCommitted - Native ArkUI NDK does not expose a
+   *   public paint/presentation completion signal.
+   */
+  ViewFrameStage GetGuaranteedFrameStage() const;
+
+  /**
+   * @brief Requests a correlated one-shot ViewFrameNotificationEvent for the
+   *        latest update committed to this view's window.
+   *
+   * Call on the owning main/UI thread after mutating views (such as via
+   * View::SetFrames() or property setters), or inside a View::BeginUpdates() /
+   * View::EndUpdates() transaction (in which case waiting begins only after the
+   * outermost EndUpdates() completes). Empty updates (including an empty
+   * View::SetFrames({})) still run a real native barrier and produce a
+   * correlated notification.
+   *
+   * Ordering, coalescing, and fallback semantics:
+   * - Callback thread: ViewFrameNotificationEvent is always delivered
+   *   asynchronously on the owning main/UI thread (never blocking the UI thread
+   *   on compositor waits, and never re-entering synchronously inside this call
+   *   or EndUpdates()). If no main-thread dispatcher exists on the platform,
+   *   fallback notifications are delivered inline rather than silently dropped.
+   * - Correlation & stale-frame protection: Each accepted call returns a unique,
+   *   monotonically increasing non-zero update ID. A native render/present
+   *   cycle captures the latest revision when painting begins and never
+   *   satisfies requests created after that point.
+   * - Coalescing: Multiple updates submitted before the next native paint
+   *   cycle begins share one fence; earlier IDs report
+   *   ViewFrameNotificationStatus::Coalesced with GetPresentedUpdateId() set
+   *   to the newer ID actually rendered, while the latest ID reports Completed.
+   * - Multi-window independence: Tracking and native fences are scoped per
+   *   window root view, so independent windows never block or satisfy each other.
+   * - Fallback when presentation cannot be confirmed: The backend never fakes
+   *   presentation with a fixed delay. If @p required_stage exceeds what the
+   *   backend can natively confirm, the event explicitly reports Unsupported or
+   *   Unavailable along with the highest natively confirmed GetReachedStage().
+   * - Termination: Hiding, minimizing, or closing the owning window, detaching
+   *   the view, cancelling via CancelFrameNotification(), or removing all
+   *   listeners terminates waiting promptly without duplicate callbacks or
+   *   resource leaks.
+   *
+   * @param required_stage Minimum ViewFrameStage required for Completed status
+   *        (defaults to ViewFrameStage::Capturable). ViewFrameStage::None or an
+   *        out-of-range value is rejected and returns 0.
+   * @return A non-zero monotonic update ID correlated with the subsequent
+   *         ViewFrameNotificationEvent, or 0 if @p required_stage is invalid or
+   *         this view does not have shared ownership.
+   *
+   * @see GetGuaranteedFrameStage() for six-platform availability and stage guarantees.
+   */
+  uint64_t RequestFrameNotification(ViewFrameStage required_stage = ViewFrameStage::Capturable);
+
+  /**
+   * @brief Cancels a pending frame notification requested by update ID.
+   *
+   * Silent cancellation: guarantees no ViewFrameNotificationEvent will be
+   * emitted for @p update_id and releases native observers once no pending
+   * requests remain on the owning window.
+   *
+   * @param update_id Correlation token previously returned by
+   *        RequestFrameNotification().
+   * @return true if @p update_id was pending and has been cancelled; false if
+   *         @p update_id is 0, unknown, or already completed/cancelled.
+   *
+   * @see GetGuaranteedFrameStage() for platform availability.
+   */
+  bool CancelFrameNotification(uint64_t update_id);
+
+  /**
+   * @brief Cancels all pending frame notifications requested on this view.
+   *
+   * Guarantees no further ViewFrameNotificationEvent will be emitted for
+   * previously requested update IDs on this view, and tears down native frame
+   * observers once no pending requests remain on the owning window.
+   *
+   * @see CancelFrameNotification() and GetGuaranteedFrameStage().
+   */
+  void CancelAllFrameNotifications();
+
+  /**
+   * @brief Checks if this view has any pending frame notifications awaiting delivery.
+   *
+   * @return true while at least one request from RequestFrameNotification() on
+   *         this view has neither completed nor been cancelled.
+   *
+   * @see GetGuaranteedFrameStage() for platform availability.
+   */
+  bool HasPendingFrameNotifications() const;
 
   /**
    * @brief Creates an empty container.

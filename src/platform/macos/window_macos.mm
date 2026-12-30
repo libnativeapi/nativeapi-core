@@ -1393,6 +1393,8 @@ void Window::Hide() {
   [window orderOut:nil];
   [CATransaction commit];
   window.animationBehavior = saved_anim;
+  [[NSNotificationCenter defaultCenter] postNotificationName:@"NativeApiWindowDidHideNotification"
+                                                      object:window];
 }
 
 bool Window::IsVisible() const {

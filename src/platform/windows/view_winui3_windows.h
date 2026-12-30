@@ -105,6 +105,10 @@ class XamlView {
   void StartListening();
   void StopListening();
   void ObserveResize(bool observe);
+  ViewFrameStage GetGuaranteedFrameStage() const;
+  ViewFrameNotificationStatus QueryFrameWindowState() const;
+  void BeginFrameFence(uint64_t fence_token, ViewFrameStage requested_stage);
+  void CancelFrameFence();
 
   // The controls. Each applies to the kinds that have the property and is
   // ignored by the others.

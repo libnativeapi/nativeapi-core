@@ -14,6 +14,21 @@ bool View::Impl::RequestNativeUpdate() {
   return false;
 }
 
+ViewFrameStage View::Impl::GetGuaranteedNativeFrameStage() const {
+  return ViewFrameStage::None;
+}
+
+ViewFrameNotificationStatus View::Impl::QueryNativeFrameWindowState() const {
+  return ViewFrameNotificationStatus::Unsupported;
+}
+
+void View::Impl::BeginNativeFrameFence(uint64_t fence_token, ViewFrameStage) {
+  CompleteNativeFrameFence(fence_token, ViewFrameStage::None,
+                           ViewFrameNotificationStatus::Unsupported);
+}
+
+void View::Impl::CancelNativeFrameFence() {}
+
 Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
   return MeasureTextFallback(text, options);
 }
