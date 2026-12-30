@@ -8,6 +8,7 @@
 #include <windows.h>
 #include <commctrl.h>
 // clang-format on
+#include <atomic>
 #include <cmath>
 #include <memory>
 #include <optional>
@@ -15,6 +16,7 @@
 #include <vector>
 
 #include "../../image.h"
+#include "../../pixel_rounding.h"
 #include "../../view_impl.h"
 #include "dpi_utils_windows.h"
 #include "string_utils_windows.h"
@@ -99,6 +101,10 @@ struct View::Impl::Platform {
   /// observing window_focused transitions.
   HWND observed_root_window = nullptr;
   int window_activate_handler_id = 0;
+  /// Active native frame notification window-lifecycle handler on root HWND.
+  int frame_window_handler_id = 0;
+  /// Cancellation token for an in-flight off-thread DwmFlush() wait.
+  std::shared_ptr<std::atomic<bool>> frame_dwm_cancel;
   /// Whether the Enter-key subclass is installed on an EDIT control.
   bool subclassed = false;
   /// Whether the custom GDI paint subclass is installed on a STATIC Label.
@@ -181,15 +187,17 @@ struct View::Impl::Platform {
 
 /// The DPI scale of `hwnd`, never zero.
 inline double ScaleFor(HWND hwnd) {
-  const double scale = GetScaleFactorForWindow(hwnd);
-  return scale > 0.0 ? scale : 1.0;
+  return pixel_rounding::SafeScaleFactor(GetScaleFactorForWindow(hwnd));
 }
 
 inline int ToPixels(double points, double scale) {
-  // Half-away-from-zero rounding jumps an extra pixel when an integer
-  // translation crosses zero. Use the same tie direction on both sides;
-  // absorb sub-nanopixel error from equivalent layout arithmetic as well.
-  return static_cast<int>(std::floor(points * scale + 0.5 + 1e-8));
+  return static_cast<int>(pixel_rounding::SnapCoordinateToPixel(points, scale));
+}
+
+inline RECT ToPixelRect(Rectangle rect, double scale) {
+  const auto px = pixel_rounding::SnapRectToPixels(rect, scale);
+  return RECT{static_cast<LONG>(px.left), static_cast<LONG>(px.top), static_cast<LONG>(px.right),
+              static_cast<LONG>(px.bottom)};
 }
 
 inline COLORREF ToColorRef(Color color) {

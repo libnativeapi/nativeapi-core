@@ -19,6 +19,7 @@
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
+#include "../../pixel_rounding.h"
 #include "../../window.h"
 #include "../../window_close_dispatch.h"
 #include "../../window_mobile_helpers.h"
@@ -33,6 +34,9 @@
 #include "window_message_dispatcher.h"
 #include "../../window_property_dispatch.h"
 #include "window_shape_shadow_windows.h"
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+#include "../../system_colors_impl.h"
+#endif
 
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "ole32.lib")
@@ -1772,12 +1776,19 @@ void Window::Blur() {
 }
 
 bool Window::IsFocused() const {
-  if (!pimpl_->hwnd_ || GetForegroundWindow() != pimpl_->hwnd_) return false;
+  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_) || GetForegroundWindow() != pimpl_->hwnd_) {
+    return false;
+  }
   // A foreground window may deliberately have no keyboard focus. Flutter and
   // other hosts put focus on a child HWND, so inspect the whole toplevel.
   HWND focused = FocusedHwndForThread(pimpl_->hwnd_);
   return focused && GetAncestor(focused, GA_ROOT) == pimpl_->hwnd_;
 }
+
+bool Window::IsKeyWindow() const { return false; }
+bool Window::IsKeyWindowSupported() { return false; }
+bool Window::IsMainWindow() const { return false; }
+bool Window::IsMainWindowSupported() { return false; }
 
 uint32_t Window::GetCurrentModifiers() const {
   return ReadCurrentWindowsModifiers();
@@ -1856,7 +1867,18 @@ WindowFocusId Window::SaveFocus() {
 void Window::ClearFocus() {
   HWND focused = (pimpl_->hwnd_ && IsWindow(pimpl_->hwnd_)) ? FocusedHwndForThread(pimpl_->hwnd_)
                                                             : nullptr;
-  if (focused && GetAncestor(focused, GA_ROOT) == pimpl_->hwnd_) {
+  if (!focused || GetAncestor(focused, GA_ROOT) != pimpl_->hwnd_) {
+    return;
+  }
+  // Move keyboard focus from the child control back to the top-level window so
+  // the control blurs without blurring the window itself (matching macOS, Linux,
+  // and XamlView::Blur()). Only clear thread focus to nullptr when the window
+  // itself is non-focusable.
+  if (IsFocusable()) {
+    if (focused != pimpl_->hwnd_) {
+      SetFocus(pimpl_->hwnd_);
+    }
+  } else {
     SetFocus(nullptr);
   }
 }
@@ -2281,8 +2303,9 @@ void Window::SetSize(Size size, bool /*animate*/) {
   if (HWND hwnd = pimpl_->hwnd_) {
     const bool sync_client = RestoreWindowForGeometryChange(*this, hwnd);
     const double scale = SafeScaleFactor(hwnd);
-    SetWindowPos(hwnd, nullptr, 0, 0, static_cast<int>(std::lround(size.width * scale)),
-                 static_cast<int>(std::lround(size.height * scale)),
+    SetWindowPos(hwnd, nullptr, 0, 0,
+                 static_cast<int>(pixel_rounding::SnapSizeToPixels(size.width, scale)),
+                 static_cast<int>(pixel_rounding::SnapSizeToPixels(size.height, scale)),
                  PositionFlags(hwnd, SWP_NOMOVE | SWP_NOZORDER, /*check_exstyle=*/true));
     if (sync_client) SyncFullScreenClientArea(hwnd);
   }
@@ -2307,8 +2330,10 @@ void Window::SetContentSize(Size size) {
     const int borderHeight = (windowRect.bottom - windowRect.top) - clientRect.bottom;
     const double scale = SafeScaleFactor(hwnd);
     SetWindowPos(hwnd, nullptr, 0, 0,
-                 static_cast<int>(std::lround(size.width * scale)) + borderWidth,
-                 static_cast<int>(std::lround(size.height * scale)) + borderHeight,
+                 static_cast<int>(pixel_rounding::SnapSizeToPixels(size.width, scale)) +
+                     borderWidth,
+                 static_cast<int>(pixel_rounding::SnapSizeToPixels(size.height, scale)) +
+                     borderHeight,
                  PositionFlags(hwnd, SWP_NOMOVE | SWP_NOZORDER, /*check_exstyle=*/true));
     if (sync_client) SyncFullScreenClientArea(hwnd);
   }
@@ -2365,8 +2390,8 @@ Rectangle Window::GetContentBounds() const {
 Point Window::ClientToScreen(Point client_point) const {
   if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_)) return {0.0, 0.0};
   const double scale = SafeScaleFactor(pimpl_->hwnd_);
-  POINT pt = {static_cast<LONG>(std::lround(client_point.x * scale)),
-              static_cast<LONG>(std::lround(client_point.y * scale))};
+  POINT pt = {static_cast<LONG>(pixel_rounding::SnapCoordinateToPixel(client_point.x, scale)),
+              static_cast<LONG>(pixel_rounding::SnapCoordinateToPixel(client_point.y, scale))};
   return ::ClientToScreen(pimpl_->hwnd_, &pt) ? PhysicalToLogicalPoint(pt) : Point{0.0, 0.0};
 }
 
@@ -2398,6 +2423,13 @@ EdgeInsets Window::GetFrameInsets() const {
                      scale),
       (std::max)(0.0, static_cast<double>(client_origin.x - window_rect.left) / scale),
   };
+}
+
+double Window::GetScaleFactor() const {
+  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_)) {
+    return 1.0;
+  }
+  return pixel_rounding::SafeScaleFactor(GetScaleFactorForWindow(pimpl_->hwnd_));
 }
 
 // Helper function: resolves the nativeapi Window that owns an HWND via the
@@ -3277,7 +3309,16 @@ bool Window::SetBrightness(Brightness brightness) {
   if (!pimpl_ || !pimpl_->hwnd_) {
     return false;
   }
-  return SetWindowBrightnessOverride(pimpl_->hwnd_, brightness);
+  const bool ok = SetWindowBrightnessOverride(pimpl_->hwnd_, brightness);
+  if (ok) {
+#if defined(NATIVEAPI_ENABLE_WINUI3) && !defined(NATIVEAPI_EXCLUDE_VIEW)
+    XamlView::SyncWindowBrightness(pimpl_->hwnd_);
+#endif
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+    detail::NotifySystemColorsWindowAppearanceChanged(GetId());
+#endif
+  }
+  return ok;
 }
 
 Brightness Window::GetBrightness() const {

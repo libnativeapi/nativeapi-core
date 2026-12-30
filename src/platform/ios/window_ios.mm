@@ -253,6 +253,26 @@ UIStatusBarStyle ToIosStatusBarStyle(Brightness brightness) {
                     NativeApiIosWindowState* strongSelf = weakSelf;
                     if (!strongSelf) return;
                     [strongSelf refreshInsetsAndNotify:YES];
+                    if (strongSelf.windowId != nativeapi::IdAllocator::kInvalidId) {
+                      nativeapi::ios::EmitWindowEvent(
+                          nativeapi::WindowFocusedEvent(strongSelf.windowId));
+                      nativeapi::ios::EmitWindowEvent(
+                          nativeapi::WindowBecameKeyEvent(strongSelf.windowId));
+                    }
+                  }];
+      id winResignKey = [center
+          addObserverForName:UIWindowDidResignKeyNotification
+                      object:window
+                       queue:[NSOperationQueue mainQueue]
+                  usingBlock:^(NSNotification*) {
+                    NativeApiIosWindowState* strongSelf = weakSelf;
+                    if (!strongSelf) return;
+                    if (strongSelf.windowId != nativeapi::IdAllocator::kInvalidId) {
+                      nativeapi::ios::EmitWindowEvent(
+                          nativeapi::WindowResignedKeyEvent(strongSelf.windowId));
+                      nativeapi::ios::EmitWindowEvent(
+                          nativeapi::WindowBlurredEvent(strongSelf.windowId));
+                    }
                   }];
       id orientationChange = [center
           addObserverForName:UIDeviceOrientationDidChangeNotification
@@ -270,6 +290,7 @@ UIStatusBarStyle ToIosStatusBarStyle(Brightness brightness) {
       [_observers addObject:winVisible];
       [_observers addObject:winHidden];
       [_observers addObject:winKey];
+      [_observers addObject:winResignKey];
       [_observers addObject:orientationChange];
     }
   }
@@ -449,6 +470,22 @@ bool Window::IsFocused() const {
   return pimpl_->ui_window_ && [pimpl_->ui_window_ isKeyWindow];
 }
 
+bool Window::IsKeyWindow() const {
+  return pimpl_->ui_window_ && [pimpl_->ui_window_ isKeyWindow];
+}
+
+bool Window::IsKeyWindowSupported() {
+  return true;
+}
+
+bool Window::IsMainWindow() const {
+  return false;
+}
+
+bool Window::IsMainWindowSupported() {
+  return false;
+}
+
 void Window::Show() {
   if (pimpl_->ui_window_) {
     pimpl_->ui_window_.hidden = NO;
@@ -550,6 +587,14 @@ Point Window::ScreenToClient(Point screen_point) const {
   CGRect frame = pimpl_->ui_window_.frame;
   return {screen_point.x - static_cast<double>(frame.origin.x),
           screen_point.y - static_cast<double>(frame.origin.y)};
+}
+
+double Window::GetScaleFactor() const {
+  if (!pimpl_->ui_window_)
+    return 1.0;
+  UIScreen* screen = pimpl_->ui_window_.screen ?: [UIScreen mainScreen];
+  const double scale = screen ? static_cast<double>(screen.scale) : 1.0;
+  return (std::isfinite(scale) && scale > 0.0) ? scale : 1.0;
 }
 
 void Window::SetPosition(Point point) {
@@ -836,6 +881,7 @@ void* Window::GetNativeObjectInternal() const {
 }
 
 #define NATIVEAPI_WINDOW_HAS_SHADOW_DEFAULT true
+#define NATIVEAPI_WINDOW_CUSTOM_KEY_MAIN_WINDOW
 #define NATIVEAPI_WINDOW_CUSTOM_OPACITY
 #define NATIVEAPI_WINDOW_CUSTOM_MOBILE_POLICIES
 #include "../shared/stubs/window_desktop_noop.inl"

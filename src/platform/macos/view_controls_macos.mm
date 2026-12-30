@@ -6,6 +6,7 @@
 #include <cmath>
 #include <string>
 
+#include "font_resolution_macos.h"
 #include "view_internal_macos.h"
 
 @interface NativeApiTextView : NSTextView
@@ -175,65 +176,22 @@ void ApplyMultiline(NSTextField* field, bool multiline) {
   field.lineBreakMode = multiline ? NSLineBreakByWordWrapping : NSLineBreakByClipping;
 }
 
-NSFontWeight ToNSFontWeight(int weight) {
-  if (weight <= 150) return NSFontWeightUltraLight;
-  if (weight <= 250) return NSFontWeightThin;
-  if (weight <= 350) return NSFontWeightLight;
-  if (weight <= 450) return NSFontWeightRegular;
-  if (weight <= 550) return NSFontWeightMedium;
-  if (weight <= 650) return NSFontWeightSemibold;
-  if (weight <= 750) return NSFontWeightBold;
-  if (weight <= 850) return NSFontWeightHeavy;
-  return NSFontWeightBlack;
-}
-
 NSFont* ResolveLabelRunFont(NSFont* fallback_font,
                             const std::optional<std::string>& default_family,
                             double default_size,
                             int default_weight,
                             const TextRun& run) {
-  const CGFloat size =
+  const double size =
       run.font_size > 0.0
-          ? static_cast<CGFloat>(run.font_size)
-          : (default_size > 0.0 ? static_cast<CGFloat>(default_size)
-                                : (fallback_font ? fallback_font.pointSize
-                                                 : [NSFont systemFontSize]));
+          ? run.font_size
+          : (default_size > 0.0 ? default_size
+                                : (fallback_font ? static_cast<double>(fallback_font.pointSize)
+                                                 : static_cast<double>([NSFont systemFontSize])));
   const int weight = run.font_weight > 0 ? std::clamp(run.font_weight, 100, 900)
                                          : (default_weight > 0 ? default_weight : 400);
-  const NSFontWeight ns_weight = ToNSFontWeight(weight);
   const std::string family =
       !run.font_family.empty() ? run.font_family : default_family.value_or("");
-  NSFont* font = nil;
-  if (family.empty() || family == "system-ui" || family == "sans-serif") {
-    font = [NSFont systemFontOfSize:size weight:ns_weight];
-  } else if (family == "monospace" || family == "ui-monospace") {
-    font = [NSFont monospacedSystemFontOfSize:size weight:ns_weight];
-  } else {
-    NSFontDescriptor* desc = [NSFontDescriptor fontDescriptorWithFontAttributes:@{
-      NSFontFamilyAttribute : ToNSString(family),
-      NSFontTraitsAttribute : @{NSFontWeightTrait : @(ns_weight)},
-    }];
-    font = [NSFont fontWithDescriptor:desc size:size];
-  }
-  if (!font) {
-    font = [NSFont systemFontOfSize:size weight:ns_weight];
-  }
-  if (run.italic && font) {
-    NSFont* italic_font =
-        [[NSFontManager sharedFontManager] convertFont:font toHaveTrait:NSItalicFontMask];
-    if (italic_font &&
-        (italic_font.fontDescriptor.symbolicTraits & NSFontDescriptorTraitItalic) != 0) {
-      font = italic_font;
-    } else {
-      NSFontDescriptor* italic_desc = [font.fontDescriptor
-          fontDescriptorWithSymbolicTraits:(font.fontDescriptor.symbolicTraits |
-                                            NSFontDescriptorTraitItalic)];
-      if (NSFont* desc_font = italic_desc ? [NSFont fontWithDescriptor:italic_desc size:size] : nil) {
-        font = desc_font;
-      }
-    }
-  }
-  return font;
+  return macos_font::ResolveMacFont(family, size, weight, run.italic).font;
 }
 
 NSMutableParagraphStyle* MakeLabelParagraphStyle(NSTextField* field,
@@ -316,36 +274,17 @@ void ApplyControlFont(ViewInternal::Impl& impl) {
   NSView* view = impl.platform->view;
   if (![view isKindOfClass:[NSControl class]]) return;
   NSControl* control = (NSControl*)view;
-  const CGFloat default_size =
+  const double default_size =
       [view isKindOfClass:[NSButton class]]
-          ? [NSFont systemFontSizeForControlSize:control.controlSize]
-          : [NSFont systemFontSize];
-  const CGFloat size = impl.font_size > 0.0 ? static_cast<CGFloat>(impl.font_size) : default_size;
-  const bool has_family = impl.font_family.has_value() && !impl.font_family->empty() &&
-                          *impl.font_family != "system-ui";
-  const NSFontWeight ns_weight =
-      impl.font_weight > 0 ? ToNSFontWeight(impl.font_weight) : NSFontWeightRegular;
-
-  NSFont* font = nil;
-  if (!has_family) {
-    font = impl.font_weight > 0 ? [NSFont systemFontOfSize:size weight:ns_weight]
-                                : [NSFont systemFontOfSize:size];
-  } else if (*impl.font_family == "monospace" || *impl.font_family == "ui-monospace") {
-    font = [NSFont monospacedSystemFontOfSize:size weight:ns_weight];
-  } else {
-    NSString* family_name = ToNSString(*impl.font_family);
-    NSDictionary* traits = impl.font_weight > 0 ? @{NSFontWeightTrait : @(ns_weight)} : @{};
-    NSFontDescriptor* desc = [NSFontDescriptor fontDescriptorWithFontAttributes:@{
-      NSFontFamilyAttribute : family_name,
-      NSFontTraitsAttribute : traits,
-    }];
-    font = [NSFont fontWithDescriptor:desc size:size];
-    if (!font) {
-      font = impl.font_weight > 0 ? [NSFont systemFontOfSize:size weight:ns_weight]
-                                  : [NSFont systemFontOfSize:size];
-    }
+          ? static_cast<double>([NSFont systemFontSizeForControlSize:control.controlSize])
+          : static_cast<double>([NSFont systemFontSize]);
+  const double size = impl.font_size > 0.0 ? impl.font_size : default_size;
+  const std::string family = impl.font_family.value_or("");
+  const int weight = impl.font_weight > 0 ? impl.font_weight : 400;
+  NSFont* font = macos_font::ResolveMacFont(family, size, weight, false).font;
+  if (font) {
+    control.font = font;
   }
-  control.font = font;
   ApplyLabelTypography(impl);
 }
 
