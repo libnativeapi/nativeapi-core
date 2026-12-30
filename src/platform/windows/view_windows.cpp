@@ -3418,7 +3418,7 @@ ControlMeasureResult MeasureWin32Control(HWND ref_hwnd,
               ux.get_margins &&
               SUCCEEDED(ux.get_margins(htheme, hdc, kBpCheckBox, cb_state, kTmtContentMargins,
                                        nullptr, &margins));
-          const int left_px = (std::min)(
+          const int left_px = (std::min<int>)(
               nat_w_px, glyph_sz.cx + (has_margins ? margins.cxLeftWidth : 0) +
                             (has_bcm_margin ? text_margin.left : 0));
           const int right_px =
