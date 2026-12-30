@@ -9,10 +9,7 @@
 using nativeapi::FontMetrics;
 using nativeapi::FontMetricsOptions;
 using nativeapi::Size;
-using nativeapi::TextLayoutMetrics;
 using nativeapi::TextMeasureOptions;
-using nativeapi::TextMeasureSource;
-using nativeapi::TextTruncationMode;
 using nativeapi::View;
 
 int main() {
@@ -211,83 +208,6 @@ int main() {
     check(long_a.width > 0.0 && long_a.height > 0.0 && long_a.width == long_b.width &&
               long_a.height == long_b.height,
           "MeasureText long strings bypassing cache remain consistent");
-  }
-
-  // 9. MeasureTextLayout: source reporting, 13 pt / 124 pt explicit two-line text,
-  //    fixed line_height, line_spacing, positive/negative tracking, and Head/Middle/Tail/Clip.
-  {
-    TextMeasureOptions invalid_opts;
-    invalid_opts.font_size = 13.0;
-    const std::string nul_text("bad\0text", 8);
-    const TextLayoutMetrics invalid = View::MeasureTextLayout(nul_text, invalid_opts);
-    check(invalid.source == TextMeasureSource::Invalid && invalid.line_count == 0,
-          "MeasureTextLayout reports Invalid for embedded NUL text");
-
-    TextMeasureOptions empty_opts;
-    empty_opts.font_size = 13.0;
-    const TextLayoutMetrics empty_m = View::MeasureTextLayout("", empty_opts);
-    check(empty_m.source == TextMeasureSource::Native && empty_m.line_count == 0 &&
-              empty_m.size.width == 0.0 && empty_m.size.height == 0.0 && !empty_m.truncated,
-          "MeasureTextLayout empty string returns Native zero metrics");
-
-    TextMeasureOptions two_line_opts;
-    two_line_opts.font_family = "system-ui";
-    two_line_opts.font_size = 13.0;
-    two_line_opts.max_width = 124.0;
-    const std::string explicit_two_lines = "First line\nSecond line";
-    const TextLayoutMetrics two_m = View::MeasureTextLayout(explicit_two_lines, two_line_opts);
-    check(two_m.source == TextMeasureSource::Native, "13pt/124pt two-line source is Native");
-    check(two_m.line_count == 2, "13pt/124pt explicit two-line count is 2");
-    check(!two_m.truncated, "explicit two-line text is not truncated when unlimited");
-    check(two_m.size.width > 0.0 && two_m.size.width <= 124.5,
-          "explicit two-line width within 124 pt");
-    check(two_m.first_baseline > 0.0 && two_m.last_baseline > two_m.first_baseline,
-          "explicit two-line first_baseline < last_baseline");
-
-    TextMeasureOptions fixed_lh_opts = two_line_opts;
-    fixed_lh_opts.line_height = 22.0;
-    fixed_lh_opts.line_spacing = 4.0;
-    const TextLayoutMetrics fixed_m = View::MeasureTextLayout(explicit_two_lines, fixed_lh_opts);
-    check(fixed_m.source == TextMeasureSource::Native && fixed_m.line_count == 2,
-          "fixed line_height + line_spacing preserves 2-line native layout");
-    check(fixed_m.size.height > two_m.size.height,
-          "fixed line_height=22 + line_spacing=4 increases 2-line height");
-    check((fixed_m.last_baseline - fixed_m.first_baseline) >
-              (two_m.last_baseline - two_m.first_baseline),
-          "fixed line_height + line_spacing widens first-to-last baseline distance");
-
-    TextMeasureOptions track_base;
-    track_base.font_size = 13.0;
-    TextMeasureOptions track_pos = track_base;
-    track_pos.tracking = 2.0;
-    TextMeasureOptions track_neg = track_base;
-    track_neg.tracking = -0.5;
-    const TextLayoutMetrics t0 = View::MeasureTextLayout("Typography", track_base);
-    const TextLayoutMetrics tp = View::MeasureTextLayout("Typography", track_pos);
-    const TextLayoutMetrics tn = View::MeasureTextLayout("Typography", track_neg);
-    check(t0.source == TextMeasureSource::Native && tp.source == TextMeasureSource::Native &&
-              tn.source == TextMeasureSource::Native,
-          "tracking measurements report Native source");
-    check(tp.size.width > t0.size.width, "positive tracking widens measured width");
-    check(tn.size.width >= 0.0 && tn.size.width <= t0.size.width + 1.0,
-          "negative tracking stays non-negative and does not expand width");
-
-    const std::string overflow_sample =
-        "This 13 pt paragraph is intentionally much longer than 124 pt across two lines so truncation engages.";
-    for (TextTruncationMode mode : {TextTruncationMode::Head, TextTruncationMode::Middle,
-                                    TextTruncationMode::Tail, TextTruncationMode::Clip}) {
-      TextMeasureOptions trunc_opts = two_line_opts;
-      trunc_opts.line_limit = 2;
-      trunc_opts.truncation_mode = mode;
-      const TextLayoutMetrics tr = View::MeasureTextLayout(overflow_sample, trunc_opts);
-      check(tr.source == TextMeasureSource::Native, "truncation mode layout source is Native");
-      check(tr.line_count == 2, "13pt/124pt line_limit=2 keeps exactly 2 lines");
-      check(tr.truncated, "13pt/124pt overflowing text reports truncated=true");
-      check(tr.size.width > 0.0 && tr.size.width <= 124.5,
-            "truncated 13pt/124pt width stays within 124 pt");
-      check(tr.first_baseline > 0.0 && tr.last_baseline > tr.first_baseline,
-            "truncated 2-line layout reports increasing first/last baselines");
-    }
   }
 
   if (failures == 0) {

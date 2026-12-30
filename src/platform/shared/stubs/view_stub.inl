@@ -14,19 +14,74 @@ bool View::Impl::RequestNativeUpdate() {
   return false;
 }
 
-TextLayoutMetrics View::Impl::MeasureNativeTextLayout(const std::string& text,
-                                                      const TextMeasureOptions& options) {
-  return MeasureTextLayoutFallback(text, options);
+ViewFrameStage View::Impl::GetGuaranteedNativeFrameStage() const {
+  return ViewFrameStage::None;
+}
+
+ViewFrameNotificationStatus View::Impl::QueryNativeFrameWindowState() const {
+  return ViewFrameNotificationStatus::Unsupported;
+}
+
+void View::Impl::BeginNativeFrameFence(uint64_t fence_token, ViewFrameStage) {
+  CompleteNativeFrameFence(fence_token, ViewFrameStage::None,
+                           ViewFrameNotificationStatus::Unsupported);
+}
+
+void View::Impl::CancelNativeFrameFence() {}
+
+Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
+  return MeasureTextFallback(text, options);
+}
+
+TextMetrics View::Impl::MeasureNativeTextMetrics(const std::string&, const TextMeasureOptions&) {
+  return TextMetrics{};
 }
 
 FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions&) {
   return FontMetrics{};
 }
 
+TextLayoutMetrics View::Impl::MeasureNativeTextLayout(const std::string&,
+                                                      const TextLayoutOptions&) {
+  return TextLayoutMetrics{};
+}
+
+TextLayoutMetrics View::Impl::MeasureNativeTextRunsLayout(const std::vector<TextRun>&,
+                                                          const TextLayoutOptions&) {
+  return TextLayoutMetrics{};
+}
+
+TextLayoutMetrics View::Impl::GetNativeLabelTextLayoutMetrics() const {
+  return TextLayoutMetrics{};
+}
+
+uint64_t View::Impl::GetNativeFeatureContextToken(ViewBackend) {
+  return 0;
+}
+
+ViewFeatureSupport View::Impl::QueryNativeBackendFeatureSupport(ViewBackend, ViewFeature) {
+  return ViewFeatureSupport::Unavailable;
+}
+
+ViewFeatureSupport View::Impl::QueryNativeFeatureSupport(ViewFeature) const {
+  return ViewFeatureSupport::Unavailable;
+}
+ControlMeasureResult View::Impl::MeasureNativeControl(const ControlMeasureOptions&,
+                                                      const std::vector<std::string>&,
+                                                      const std::shared_ptr<Window>&) {
+  return ControlMeasureResult{};
+}
+
+void View::Impl::ReleaseNativeControlMeasureResources() {}
+
 struct View::Impl::Platform {};
 
 View::Impl::Impl(View* owner, void* native, bool owned)
-    : owner(owner), native(nullptr), owned(owned), id(IdAllocator::Allocate<View>()) {
+    : owner(owner),
+      native(nullptr),
+      owned(owned),
+      requested_backend(View::GetDefaultBackend()),
+      id(IdAllocator::Allocate<View>()) {
   (void)native;
 }
 
@@ -44,6 +99,16 @@ Rectangle View::Impl::GetNativeFrame() const {
 
 Rectangle View::Impl::GetNativeBoundsInRoot(const Impl&) const {
   return Rectangle{0, 0, 0, 0};
+}
+
+ViewDiagnostics View::Impl::GetNativeDiagnostics() const {
+  ViewDiagnostics diag{};
+  FillSharedDiagnosticsBase(diag);
+  diag.valid = false;
+  diag.mounted = false;
+  diag.backend_name = "Unsupported";
+  FinalizeDiagnostics(diag);
+  return diag;
 }
 
 Size View::Impl::GetNativeIntrinsicSize() const {
@@ -85,6 +150,14 @@ bool View::Impl::IsNativeFocused() const {
   return false;
 }
 
+ViewInteractionState View::Impl::GetNativeInteractionState() const {
+  return ViewInteractionState{};
+}
+
+void View::Impl::ResetNativeTransientInteractionState() {}
+
+void View::Impl::SyncNativeWindowObservation() {}
+
 void View::Impl::StartNativeListening() {}
 
 void View::Impl::StopNativeListening() {}
@@ -93,6 +166,7 @@ void View::Impl::ObserveNativeResize(bool) {}
 void View::Impl::ApplyNativeTextColor() {}
 void View::Impl::ApplyNativeFont() {}
 void View::Impl::ApplyNativeTextAlignment() {}
+void View::Impl::ApplyNativeTextVerticalAlignment() {}
 void View::Impl::ApplyNativeLabelTypography(double) {}
 
 bool View::IsSupported() {

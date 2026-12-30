@@ -13,6 +13,7 @@
 
 #include "../../image.h"
 #include "../../view_impl.h"
+#include "font_resolution_linux.h"
 
 namespace nativeapi {
 
@@ -51,6 +52,19 @@ struct View::Impl::Platform {
   GtkTextBuffer* hooked_buffer = nullptr;
   gulong focus_in_id = 0;
   gulong focus_out_id = 0;
+  gulong state_flags_changed_id = 0;
+  gulong inner_state_flags_changed_id = 0;
+  GtkWidget* inner_state_widget = nullptr;
+  gulong unmap_id = 0;
+  gulong hierarchy_id = 0;
+  GtkWidget* observed_window = nullptr;
+  gulong window_active_id = 0;
+  gulong window_focus_id = 0;
+  bool state_hovered = false;
+  bool state_pressed = false;
+  bool state_press_tracking = false;
+  bool last_window_active = false;
+  bool suppress_stale_prelight = false;
 #if NATIVEAPI_GTK4
   GtkEventController* focus_controller = nullptr;
   GtkWidget* focus_controller_widget = nullptr;
@@ -61,23 +75,31 @@ struct View::Impl::Platform {
   GtkEventController* scroll_controller = nullptr;
   GtkEventController* key_controller = nullptr;
   GtkWidget* input_controller_widget = nullptr;
+  GtkGesture* state_click_gesture = nullptr;
+  GtkEventController* state_motion_controller = nullptr;
+  GtkWidget* state_tracker_widget = nullptr;
   double last_root_x = 0.0;
   double last_root_y = 0.0;
   gulong resize_map_id = 0;
   gulong resize_unmap_id = 0;
   GdkFrameClock* resize_clock = nullptr;  // Held only while mapped.
+  GdkSurface* scale_surface = nullptr;    // Held only while observing scale on GTK 4.12+.
+  gulong surface_scale_id = 0;
 #else
   gulong button_press_id = 0;
   gulong button_release_id = 0;
   gulong motion_notify_id = 0;
   gulong enter_notify_id = 0;
   gulong leave_notify_id = 0;
+  gulong grab_broken_id = 0;
   gulong scroll_event_id = 0;
   gulong key_press_id = 0;
   gulong key_release_id = 0;
   int last_click_count = 1;
 #endif
   gulong size_allocate_id = 0;
+  gulong scale_factor_id = 0;
+  double last_scale = 0.0;
   /// Idle source of a relayout the root's size-allocate asked for; 0 if none.
   guint relayout_source_id = 0;
   gulong draw_id = 0;
@@ -85,6 +107,23 @@ struct View::Impl::Platform {
   /// moved the widget does not lay the tree out again.
   int last_width = -1;
   int last_height = -1;
+
+  // Active native frame notification fence state (root views only).
+  uint64_t frame_fence_token = 0;
+  ViewFrameStage frame_fence_requested = ViewFrameStage::None;
+  GdkFrameClock* frame_fence_clock = nullptr;
+  gulong frame_fence_after_paint_id = 0;
+  GtkWidget* frame_fence_toplevel = nullptr;
+  gulong frame_fence_map_id = 0;
+  gulong frame_fence_hide_id = 0;
+  gulong frame_fence_unmap_id = 0;
+  gulong frame_fence_destroy_id = 0;
+#if NATIVEAPI_GTK4
+  GdkSurface* frame_fence_surface = nullptr;
+  gulong frame_fence_surface_state_id = 0;
+#else
+  gulong frame_fence_window_state_id = 0;
+#endif
 
   // Everything a programmatic change should not report as user input.
   int suppress_changed = 0;
@@ -104,6 +143,7 @@ struct View::Impl::Platform {
   bool css_needs_resize = false;
   std::string label_text;
   int last_label_clamp_width = -1;
+  bool label_display_clamped = false;
   Color background_color{0, 0, 0, 0};
 
   // ImageView: unscaled pixbuf cached from `impl->image`. GtkImage shows a copy
@@ -128,6 +168,12 @@ struct View::Impl::Platform {
   /// (Re)connects the signals that produce ViewEvents on the current widget.
   void HookControl();
   void UnhookControl();
+  /// Installs / removes widget-level state tracking (hover/press/flags/unmap).
+  void InstallStateTrackers();
+  void RemoveStateTrackers();
+  /// Installs / removes toplevel GtkWindow focus & activation observers.
+  void UpdateWindowObservers();
+  void RemoveWindowObservers();
   /// Regenerates and reloads the stylesheet (or defers it while View::IsUpdating()).
   void ApplyCss(bool affects_layout = true);
   /// Immediately flushes any deferred CSS update for this view.
@@ -138,31 +184,20 @@ struct View::Impl::Platform {
   /// into `width` x `height` (the unscaled one when either is zero).
   void ScaleImage(int width, int height);
   /// Label: re-synchronizes displayed text and Pango attributes against
-  /// `label_text`, `text_runs`, `line_limit`, and current frame width.
+  /// `label_text`, `text_runs`, `line_limit`, `truncation_mode`, and current frame width.
   void SyncLabelDisplay();
+  /// Label: keeps GTK/ATK accessible name aligned with explicit accessibility_label
+  /// or full original `label_text` when display text is clamped.
+  void SyncLabelAccessibility();
+  /// Refreshes scale-dependent caches (canvases, labels, images) across this
+  /// view and all descendants after a window scale factor change.
+  void RefreshForScaleChangeRecursive();
 };
 
-/// Maps cross-platform system UI font aliases (such as "Segoe UI" or "SF Pro")
-/// to empty string so Pango measurement and GTK CSS both inherit the exact same
-/// default GTK theme font, and normalizes generic family aliases.
+/// Maps cross-platform system UI font aliases to empty string so Pango
+/// measurement, GTK CSS, and FontManager share the exact same family rules.
 inline std::string NormalizeLinuxFontFamily(const std::string& family) {
-  if (family.empty() || family == "system-ui" || family == "-apple-system" ||
-      family == "BlinkMacSystemFont" || family == "Segoe UI" || family == "SF Pro" ||
-      family == "SF Pro Text" || family == "SF Pro Display" || family == ".AppleSystemUIFont") {
-    return "";
-  }
-  if (family == "monospace" || family == "ui-monospace" || family == "Consolas" ||
-      family == "SF Mono" || family == "Menlo" || family == "Courier New") {
-    return "monospace";
-  }
-  if (family == "serif" || family == "ui-serif" || family == "Georgia" ||
-      family == "New York" || family == "Times New Roman") {
-    return "serif";
-  }
-  if (family == "sans-serif" || family == "ui-sans-serif") {
-    return "sans-serif";
-  }
-  return family;
+  return linux_font::NormalizeLinuxFontFamily(family);
 }
 
 /// Disconnects `id` from `instance` if it is still connected, and zeroes it.
@@ -233,6 +268,20 @@ inline GtkJustification ToGtkJustification(TextAlignment alignment) {
   }
 }
 
+inline PangoEllipsizeMode ToPangoEllipsizeMode(TextTruncationMode mode) {
+  switch (NormalizeTextTruncationMode(mode)) {
+    case TextTruncationMode::Head:
+      return PANGO_ELLIPSIZE_START;
+    case TextTruncationMode::Middle:
+      return PANGO_ELLIPSIZE_MIDDLE;
+    case TextTruncationMode::None:
+      return PANGO_ELLIPSIZE_NONE;
+    case TextTruncationMode::Tail:
+    default:
+      return PANGO_ELLIPSIZE_END;
+  }
+}
+
 inline TextAlignment FromGtkJustification(GtkJustification justification) {
   switch (justification) {
     case GTK_JUSTIFY_CENTER:
@@ -243,5 +292,37 @@ inline TextAlignment FromGtkJustification(GtkJustification justification) {
       return TextAlignment::Start;
   }
 }
+
+inline gfloat ToGtkYAlign(TextVerticalAlignment alignment) {
+  switch (alignment) {
+    case TextVerticalAlignment::Center:
+      return 0.5f;
+    case TextVerticalAlignment::Bottom:
+      return 1.0f;
+    case TextVerticalAlignment::Top:
+    default:
+      return 0.0f;
+  }
+}
+
+inline PangoAlignment ToPangoAlignment(TextAlignment alignment) {
+  switch (alignment) {
+    case TextAlignment::Center:
+      return PANGO_ALIGN_CENTER;
+    case TextAlignment::End:
+      return PANGO_ALIGN_RIGHT;
+    case TextAlignment::Start:
+    default:
+      return PANGO_ALIGN_LEFT;
+  }
+}
+
+/// Measures Pango layout baselines, line count, logical bounds, ink bounds, and
+/// clipping margins for styled text runs using @p context (or the default
+/// shared PangoContext when nullptr).
+TextLayoutMetrics MeasurePangoTextRunsLayout(PangoContext* context,
+                                             const std::vector<TextRun>& runs,
+                                             const TextLayoutOptions& options,
+                                             bool preserve_horizontal_origin);
 
 }  // namespace nativeapi

@@ -533,6 +533,15 @@ Point Window::ScreenToClient(Point screen_point) const {
   return pimpl_->native_window_ ? screen_point : Point{0.0, 0.0};
 }
 
+double Window::GetScaleFactor() const {
+  double density = 1.0;
+  RunWithCurrentActivityOnUi([&](JNIEnv* env, jobject activity) {
+    density = ReadDisplayDensity(env, activity);
+    return true;
+  });
+  return (std::isfinite(density) && density > 0.0) ? density : 1.0;
+}
+
 void Window::SetPosition(Point) {}
 Point Window::GetPosition() const { return Point{0, 0}; }
 void Window::Center() {}

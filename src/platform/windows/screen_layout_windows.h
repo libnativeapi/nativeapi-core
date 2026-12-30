@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "../../foundation/geometry.h"
+#include "../../pixel_rounding.h"
 
 namespace nativeapi {
 namespace screen_layout {
@@ -48,7 +49,7 @@ struct Monitor {
 };
 
 inline double SafeScale(double scale) {
-  return scale > 0.0 ? scale : 1.0;
+  return pixel_rounding::SafeScaleFactor(scale);
 }
 
 // Places `child` against `parent` when their edges touch; false when they
@@ -181,8 +182,8 @@ inline Point ToLogical(const Monitor& m, double x, double y) {
 
 inline void ToPhysical(const Monitor& m, Point point, long* x, long* y) {
   const double s = SafeScale(m.scale);
-  *x = m.physical.left + std::lround((point.x - m.logical.x) * s);
-  *y = m.physical.top + std::lround((point.y - m.logical.y) * s);
+  *x = m.physical.left + pixel_rounding::SnapCoordinateToPixel(point.x - m.logical.x, s);
+  *y = m.physical.top + pixel_rounding::SnapCoordinateToPixel(point.y - m.logical.y, s);
 }
 
 inline Point PhysicalToLogical(const std::vector<Monitor>& monitors, long x, long y) {
@@ -195,8 +196,8 @@ inline void LogicalToPhysical(const std::vector<Monitor>& monitors, Point point,
   if (m) {
     ToPhysical(*m, point, x, y);
   } else {
-    *x = std::lround(point.x);
-    *y = std::lround(point.y);
+    *x = pixel_rounding::SnapCoordinateToPixel(point.x, 1.0);
+    *y = pixel_rounding::SnapCoordinateToPixel(point.y, 1.0);
   }
 }
 

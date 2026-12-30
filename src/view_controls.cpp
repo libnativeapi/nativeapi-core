@@ -13,11 +13,13 @@ namespace detail {
 // Platform seam implemented in platform/<os>/view_controls_ext_<os>.{cpp,mm}.
 ViewInternal::NativeControl CreateNativeToggle(bool is_checked);
 void ApplyNativeToggleChecked(ViewInternal::Impl& impl, bool is_checked);
+bool TryReadNativeToggleChecked(const ViewInternal::Impl& impl, bool* out_checked);
 void HookNativeToggle(ViewInternal::Impl& impl, std::function<void(bool)> on_change);
 
 ViewInternal::NativeControl CreateNativeCheckbox(const std::string& text, bool is_checked);
 void ApplyNativeCheckboxText(ViewInternal::Impl& impl, const std::string& text);
 void ApplyNativeCheckboxChecked(ViewInternal::Impl& impl, bool is_checked);
+bool TryReadNativeCheckboxChecked(const ViewInternal::Impl& impl, bool* out_checked);
 void HookNativeCheckbox(ViewInternal::Impl& impl, std::function<void(bool)> on_change);
 
 ViewInternal::NativeControl CreateNativeSlider(double min_value, double max_value, double value);
@@ -34,6 +36,7 @@ void ApplyNativePickerItems(ViewInternal::Impl& impl,
                             const std::vector<std::string>& items,
                             int selected_index);
 void ApplyNativePickerSelectedIndex(ViewInternal::Impl& impl, int selected_index);
+bool TryReadNativePickerSelectedIndex(const ViewInternal::Impl& impl, int* out_index);
 void HookNativePicker(ViewInternal::Impl& impl, std::function<void(int)> on_change);
 
 ViewInternal::NativeControl CreateNativeProgressBar(double value);
@@ -82,7 +85,10 @@ struct ControlHook {
                const Value next = apply(raw);
                auto keep_alive = owner.weak_from_this().lock();
                auto cb = handler;
-               if (listening) ViewInternal::Of(owner).Emit(Event(owner.GetId(), next));
+               if (listening) {
+                 ViewInternal::Of(owner).Emit(Event(owner.GetId(), next));
+                 ViewInternal::Of(owner).NotifyInteractionStateChanged();
+               }
                if (cb) cb(next);
              });
     } else {
@@ -133,9 +139,17 @@ void Toggle::SetChecked(bool is_checked) {
   control_state_->Suppress([&] {
     detail::ApplyNativeToggleChecked(ViewInternal::Of(*this), is_checked);
   });
+  ViewInternal::Of(*this).NotifyInteractionStateChanged();
 }
 
-bool Toggle::IsChecked() const { return control_state_->checked; }
+bool Toggle::IsChecked() const {
+  bool native_checked = false;
+  if (detail::TryReadNativeToggleChecked(ViewInternal::Of(*const_cast<Toggle*>(this)),
+                                         &native_checked)) {
+    return native_checked;
+  }
+  return control_state_->checked;
+}
 
 void Toggle::SetChangedHandler(std::optional<std::function<void(bool)>> handler) {
   control_state_->handler = handler ? std::move(*handler) : std::function<void(bool)>{};
@@ -192,9 +206,17 @@ void Checkbox::SetChecked(bool is_checked) {
   control_state_->Suppress([&] {
     detail::ApplyNativeCheckboxChecked(ViewInternal::Of(*this), is_checked);
   });
+  ViewInternal::Of(*this).NotifyInteractionStateChanged();
 }
 
-bool Checkbox::IsChecked() const { return control_state_->checked; }
+bool Checkbox::IsChecked() const {
+  bool native_checked = false;
+  if (detail::TryReadNativeCheckboxChecked(ViewInternal::Of(*const_cast<Checkbox*>(this)),
+                                           &native_checked)) {
+    return native_checked;
+  }
+  return control_state_->checked;
+}
 
 void Checkbox::SetChangedHandler(std::optional<std::function<void(bool)>> handler) {
   control_state_->handler = handler ? std::move(*handler) : std::function<void(bool)>{};
@@ -340,6 +362,7 @@ void Picker::SetItems(const std::vector<std::string>& items) {
                                    control_state_->selected_index);
   });
   ViewInternal::Of(*this).InvalidateIntrinsicSize();
+  ViewInternal::Of(*this).NotifyInteractionStateChanged();
 }
 
 std::vector<std::string> Picker::GetItems() const { return control_state_->items; }
@@ -351,9 +374,18 @@ void Picker::SetSelectedIndex(int index) {
   control_state_->Suppress([&] {
     detail::ApplyNativePickerSelectedIndex(ViewInternal::Of(*this), next);
   });
+  ViewInternal::Of(*this).NotifyInteractionStateChanged();
 }
 
-int Picker::GetSelectedIndex() const { return control_state_->selected_index; }
+int Picker::GetSelectedIndex() const {
+  int native_index = -1;
+  if (detail::TryReadNativePickerSelectedIndex(ViewInternal::Of(*const_cast<Picker*>(this)),
+                                               &native_index)) {
+    const int count = static_cast<int>(control_state_->items.size());
+    return (native_index >= 0 && native_index < count) ? native_index : -1;
+  }
+  return control_state_->selected_index;
+}
 
 void Picker::SetSelectionChangedHandler(std::optional<std::function<void(int)>> handler) {
   control_state_->handler = handler ? std::move(*handler) : std::function<void(int)>{};
