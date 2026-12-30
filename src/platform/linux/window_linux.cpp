@@ -3254,6 +3254,11 @@ Brightness Window::GetBrightness() const {
 bool Window::IsBrightnessSupported() { return true; }
 bool Window::IsStatusBarWindow() const { return false; }
 
+bool Window::IsKeyWindow() const { return false; }
+bool Window::IsKeyWindowSupported() { return false; }
+bool Window::IsMainWindow() const { return false; }
+bool Window::IsMainWindowSupported() { return false; }
+
 bool Window::SetContentUnderTitleBar(bool) { return false; }
 bool Window::IsContentUnderTitleBar() const { return false; }
 bool Window::IsContentUnderTitleBarSupported() { return false; }

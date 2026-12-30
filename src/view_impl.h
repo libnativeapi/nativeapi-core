@@ -25,6 +25,7 @@ struct ViewInternal {
   using NativeControl = View::NativeControl;
   /// The shared state of `view`, for library code outside the View classes.
   static Impl& Of(View& view) { return *view.pimpl_; }
+  static const Impl& Of(const View& view) { return *view.pimpl_; }
 };
 
 // Editor callbacks are installed by the native TextView constructor. Only
@@ -235,6 +236,10 @@ class View::Impl {
   /// Measures formatted UTF-8 text with the platform's native text engine.
   static Size MeasureNativeText(const std::string& text, const TextMeasureOptions& options);
   static FontMetrics MeasureNativeFontMetrics(const FontMetricsOptions& options);
+  static ControlMeasureResult MeasureNativeControl(const ControlMeasureOptions& options,
+                                                   const std::vector<std::string>& items,
+                                                   const std::shared_ptr<Window>& window);
+  static void ReleaseNativeControlMeasureResources();
 
   /// Creates the native container for a plain View.
   static void* CreateNativeContainer();

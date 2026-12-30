@@ -53,16 +53,76 @@ void ReportFocus(NSTextField* field, bool focused) {
   }
 }
 
+CATransform3D MakeViewLayerTransform(NSView* view,
+                                     double scale_x,
+                                     double scale_y,
+                                     double rotation_degrees) {
+  if (!view || (scale_x == 1.0 && scale_y == 1.0 && rotation_degrees == 0.0)) {
+    return CATransform3DIdentity;
+  }
+  const CGPoint anchor = view.layer ? view.layer.anchorPoint : CGPointZero;
+  const CGFloat cx = view.bounds.size.width * (0.5 - anchor.x);
+  const CGFloat cy = view.bounds.size.height * (0.5 - anchor.y);
+  const CGFloat radians = static_cast<CGFloat>(rotation_degrees * M_PI / 180.0);
+  CATransform3D t = CATransform3DMakeTranslation(cx, cy, 0.0);
+  t = CATransform3DRotate(t, radians, 0.0, 0.0, 1.0);
+  t = CATransform3DScale(t, static_cast<CGFloat>(scale_x),
+                         static_cast<CGFloat>(scale_y), 1.0);
+  t = CATransform3DTranslate(t, -cx, -cy, 0.0);
+  return t;
+}
+
 }  // namespace
 
 @implementation NativeApiContainerView
 
 - (instancetype)initWithFrame:(NSRect)frameRect {
-  if ((self = [super initWithFrame:frameRect])) _hitTestVisible = YES;
+  if ((self = [super initWithFrame:frameRect])) {
+    _hitTestVisible = YES;
+    _transformScaleX = 1.0;
+    _transformScaleY = 1.0;
+    _transformRotationDegrees = 0.0;
+  }
   return self;
 }
 - (BOOL)isFlipped { return YES; }
 - (NSView*)hitTest:(NSPoint)point { return self.hitTestVisible ? [super hitTest:point] : nil; }
+- (void)reapplyNativeTransform {
+  if (self.transformScaleX == 1.0 && self.transformScaleY == 1.0 &&
+      self.transformRotationDegrees == 0.0) {
+    if (self.layer) {
+      self.layer.transform = CATransform3DIdentity;
+    }
+    return;
+  }
+  self.wantsLayer = YES;
+  if (self.layer) {
+    self.layer.transform = MakeViewLayerTransform(
+        self, self.transformScaleX, self.transformScaleY, self.transformRotationDegrees);
+  }
+}
+- (void)viewWillDraw {
+  [super viewWillDraw];
+  // AppKit can reset the transform when committing the first backing layer.
+  if (self.transformScaleX != 1.0 || self.transformScaleY != 1.0 ||
+      self.transformRotationDegrees != 0.0) {
+    [self reapplyNativeTransform];
+  }
+}
+- (void)layout {
+  [super layout];
+  if (self.transformScaleX != 1.0 || self.transformScaleY != 1.0 ||
+      self.transformRotationDegrees != 0.0) {
+    [self reapplyNativeTransform];
+  }
+}
+- (void)viewDidMoveToWindow {
+  [super viewDidMoveToWindow];
+  if (self.transformScaleX != 1.0 || self.transformScaleY != 1.0 ||
+      self.transformRotationDegrees != 0.0) {
+    [self reapplyNativeTransform];
+  }
+}
 - (void)resetCursorRects {
   [super resetCursorRects];
   ApplyNativeCursorRect(self, self.nativeCursor, self.hitTestVisible);
@@ -638,6 +698,273 @@ FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions& optio
   }
 }
 
+namespace {
+
+struct MacControlMeasureCache {
+  CFTypeRef push_button = nullptr;
+  CFTypeRef checkbox = nullptr;
+  CFTypeRef picker = nullptr;
+
+  void Clear() {
+    if (push_button) {
+      CFRelease(push_button);
+      push_button = nullptr;
+    }
+    if (checkbox) {
+      CFRelease(checkbox);
+      checkbox = nullptr;
+    }
+    if (picker) {
+      CFRelease(picker);
+      picker = nullptr;
+    }
+  }
+
+  ~MacControlMeasureCache() { Clear(); }
+};
+
+MacControlMeasureCache& ThreadMacControlMeasureCache() {
+  thread_local MacControlMeasureCache cache;
+  return cache;
+}
+
+NSFont* ResolveControlMeasureFont(NSControl* control, const ControlMeasureOptions& options) {
+  const CGFloat default_size = [NSFont systemFontSizeForControlSize:control.controlSize];
+  const CGFloat size =
+      options.font_size > 0.0 ? static_cast<CGFloat>(options.font_size) : default_size;
+  const bool default_family = options.font_family.empty() || options.font_family == "system-ui" ||
+                              options.font_family == "sans-serif";
+  if (default_family && options.font_weight <= 0 && !options.italic) {
+    return [NSFont systemFontOfSize:size];
+  }
+  TextMeasureOptions text_opts{};
+  text_opts.font_family = options.font_family;
+  text_opts.font_size = static_cast<double>(size);
+  text_opts.font_weight = options.font_weight > 0 ? options.font_weight : 400;
+  text_opts.italic = options.italic;
+  return ResolveMeasureFont(text_opts) ?: [NSFont systemFontOfSize:size];
+}
+
+}  // namespace
+
+ControlMeasureResult View::Impl::MeasureNativeControl(const ControlMeasureOptions& options,
+                                                      const std::vector<std::string>& items,
+                                                      const std::shared_ptr<Window>& window) {
+  @autoreleasepool {
+    ControlMeasureResult result{};
+    result.backend = ViewBackend::Native;
+
+    NSWindow* ns_window = nil;
+    if (window) {
+      void* native_win = window->GetNativeObject();
+      if (native_win) {
+        NSObject* obj = (__bridge NSObject*)native_win;
+        if ([obj isKindOfClass:[NSWindow class]]) {
+          ns_window = (NSWindow*)obj;
+        }
+      }
+    }
+
+    NSAppearance* appearance =
+        ns_window ? (ns_window.effectiveAppearance ?: [NSApp effectiveAppearance])
+                  : [NSApp effectiveAppearance];
+    CGFloat backing_scale = 0.0;
+    if (ns_window) {
+      backing_scale = ns_window.backingScaleFactor;
+    }
+    if (backing_scale <= 0.0) {
+      NSScreen* screen = [NSScreen mainScreen] ?: [NSScreen screens].firstObject;
+      backing_scale = screen ? screen.backingScaleFactor : 1.0;
+    }
+    result.scale_factor = backing_scale > 0.0 ? static_cast<double>(backing_scale) : 1.0;
+
+    auto& cache = ThreadMacControlMeasureCache();
+    ControlMeasureResult* result_ptr = &result;
+    const ControlMeasureOptions* options_ptr = &options;
+    const std::vector<std::string>* items_ptr = &items;
+    MacControlMeasureCache* cache_ptr = &cache;
+
+    void (^measure_block)(void) = ^{
+      NSControl* control = nil;
+      if (options_ptr->kind == ControlKind::Button) {
+        if (!cache_ptr->push_button) {
+          NSButton* btn = [[NSButton alloc] initWithFrame:NSZeroRect];
+          btn.bezelStyle = NSBezelStyleRounded;
+          [btn setButtonType:NSButtonTypeMomentaryPushIn];
+          cache_ptr->push_button = RetainObjC(btn);
+#if !__has_feature(objc_arc)
+          [btn release];
+#endif
+        }
+        NSButton* btn = (__bridge NSButton*)cache_ptr->push_button;
+        btn.title = [NSString stringWithUTF8String:options_ptr->text.c_str()] ?: @"";
+        btn.font = ResolveControlMeasureFont(btn, *options_ptr);
+        control = btn;
+      } else if (options_ptr->kind == ControlKind::Checkbox) {
+        if (!cache_ptr->checkbox) {
+          NSButton* cb = [[NSButton alloc] initWithFrame:NSZeroRect];
+          [cb setButtonType:NSButtonTypeSwitch];
+          cache_ptr->checkbox = RetainObjC(cb);
+#if !__has_feature(objc_arc)
+          [cb release];
+#endif
+        }
+        NSButton* cb = (__bridge NSButton*)cache_ptr->checkbox;
+        cb.title = [NSString stringWithUTF8String:options_ptr->text.c_str()] ?: @"";
+        cb.state = options_ptr->checked ? NSControlStateValueOn : NSControlStateValueOff;
+        cb.font = ResolveControlMeasureFont(cb, *options_ptr);
+        control = cb;
+      } else if (options_ptr->kind == ControlKind::Picker) {
+        if (!cache_ptr->picker) {
+          NSPopUpButton* popup = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+          popup.autoenablesItems = NO;
+          cache_ptr->picker = RetainObjC(popup);
+#if !__has_feature(objc_arc)
+          [popup release];
+#endif
+        }
+        NSPopUpButton* popup = (__bridge NSPopUpButton*)cache_ptr->picker;
+        NSFont* font = ResolveControlMeasureFont(popup, *options_ptr);
+        popup.font = font;
+        [popup removeAllItems];
+        NSMenu* menu = popup.menu;
+        if (menu) {
+          menu.font = font;
+          for (const auto& item : *items_ptr) {
+            NSString* title = [NSString stringWithUTF8String:item.c_str()] ?: @"";
+            NSMenuItem* menu_item = [[NSMenuItem alloc] initWithTitle:title
+                                                               action:nullptr
+                                                        keyEquivalent:@""];
+            [menu addItem:menu_item];
+#if !__has_feature(objc_arc)
+            [menu_item release];
+#endif
+          }
+        }
+        if (options_ptr->selected_index >= 0 &&
+            options_ptr->selected_index < static_cast<int>(items_ptr->size())) {
+          [popup selectItemAtIndex:static_cast<NSInteger>(options_ptr->selected_index)];
+        } else {
+          [popup selectItem:nil];
+        }
+        control = popup;
+      }
+
+      if (!control) {
+        return;
+      }
+      if (appearance) {
+        control.appearance = appearance;
+      }
+      control.frame = NSZeroRect;
+      [control invalidateIntrinsicContentSize];
+
+      // Natural size matches View::Impl::GetNativeIntrinsicSize().
+      NSSize nat = control.intrinsicContentSize;
+      const NSEdgeInsets align_insets = control.alignmentRectInsets;
+      if (nat.width > 0) {
+        nat.width += align_insets.left + align_insets.right;
+      }
+      if (nat.height > 0) {
+        nat.height += align_insets.top + align_insets.bottom;
+      }
+      const NSSize that_fits = [control sizeThatFits:NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX)];
+      if (nat.width < 0) {
+        nat.width = that_fits.width;
+      }
+      if (nat.height < 0) {
+        nat.height = that_fits.height;
+      }
+      const double nat_w = IntrinsicMetric(nat.width);
+      const double nat_h = IntrinsicMetric(nat.height);
+      if (nat_w <= 0.0 && nat_h <= 0.0) {
+        return;
+      }
+
+      result_ptr->valid = true;
+      result_ptr->natural_size = Size{nat_w, nat_h};
+
+      // Native minimum size via AppKit fittingSize (clamped to natural_size).
+      const NSSize fit = control.fittingSize;
+      if (std::isfinite(fit.width) && std::isfinite(fit.height) && fit.width > 0.0 &&
+          fit.height > 0.0) {
+        result_ptr->has_minimum_size = true;
+        result_ptr->minimum_size =
+            Size{std::min(nat_w, static_cast<double>(fit.width)),
+                 std::min(nat_h, static_cast<double>(fit.height))};
+      }
+
+      // Arrange the offscreen probe control at its natural frame to inspect
+      // NSCell content insets and baseline offset relative to frame top-left.
+      control.frame = NSMakeRect(0.0, 0.0, nat_w, nat_h);
+      const NSRect bounds = control.bounds;
+      if (control.cell && bounds.size.width > 0.0 && bounds.size.height > 0.0) {
+        const NSRect title_rect = [control.cell titleRectForBounds:bounds];
+        const bool non_zero_rect =
+            title_rect.size.width > 0.0 || title_rect.size.height > 0.0 ||
+            title_rect.origin.x > 0.0 || title_rect.origin.y > 0.0;
+        if (non_zero_rect && std::isfinite(title_rect.origin.x) &&
+            std::isfinite(title_rect.origin.y) && std::isfinite(title_rect.size.width) &&
+            std::isfinite(title_rect.size.height)) {
+          const double left = static_cast<double>(title_rect.origin.x);
+          const double right = static_cast<double>(bounds.size.width - NSMaxX(title_rect));
+          const double top = control.isFlipped
+                                 ? static_cast<double>(title_rect.origin.y)
+                                 : static_cast<double>(bounds.size.height - NSMaxY(title_rect));
+          const double bottom = control.isFlipped
+                                    ? static_cast<double>(bounds.size.height - NSMaxY(title_rect))
+                                    : static_cast<double>(title_rect.origin.y);
+          auto clamp_tiny_neg = [](double v) { return (v < 0.0 && v > -1e-3) ? 0.0 : v; };
+          const double ct = clamp_tiny_neg(top);
+          const double cr = clamp_tiny_neg(right);
+          const double cb = clamp_tiny_neg(bottom);
+          const double cl = clamp_tiny_neg(left);
+          if (ct >= 0.0 && cr >= 0.0 && cb >= 0.0 && cl >= 0.0 && cl + cr <= nat_w + 1e-2 &&
+              ct + cb <= nat_h + 1e-2) {
+            result_ptr->has_content_insets = true;
+            result_ptr->content_insets = EdgeInsets{ct, cr, cb, cl};
+          }
+        }
+      }
+
+      // Baseline relative to outer frame top edge: firstBaselineOffsetFromTop
+      // is measured from the top of the alignment rect, so add alignmentRectInsets.top.
+      double baseline = -1.0;
+      const CGFloat from_top = control.firstBaselineOffsetFromTop;
+      if (std::isfinite(from_top) && from_top > 0.0) {
+        baseline = static_cast<double>(align_insets.top + from_top);
+      } else {
+        const CGFloat from_bottom = control.baselineOffsetFromBottom;
+        if (std::isfinite(from_bottom) && from_bottom > 0.0) {
+          baseline = nat_h - static_cast<double>(align_insets.bottom + from_bottom);
+        }
+      }
+      if (std::isfinite(baseline) && baseline > 0.0 && baseline <= nat_h + 0.5) {
+        result_ptr->has_baseline = true;
+        result_ptr->baseline_from_top = std::min(baseline, nat_h);
+      }
+    };
+
+    if (appearance) {
+      if (@available(macOS 11.0, *)) {
+        [appearance performAsCurrentDrawingAppearance:measure_block];
+      } else {
+        measure_block();
+      }
+    } else {
+      measure_block();
+    }
+
+    return result;
+  }
+}
+
+void View::Impl::ReleaseNativeControlMeasureResources() {
+  @autoreleasepool {
+    ThreadMacControlMeasureCache().Clear();
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Platform state
 // ---------------------------------------------------------------------------
@@ -1066,6 +1393,12 @@ void View::Impl::Platform::ApplyTransform() {
   if (!view) {
     return;
   }
+  if ([view isKindOfClass:[NativeApiContainerView class]]) {
+    NativeApiContainerView* container = (NativeApiContainerView*)view;
+    container.transformScaleX = impl->scale_x;
+    container.transformScaleY = impl->scale_y;
+    container.transformRotationDegrees = impl->rotation_degrees;
+  }
   if (impl->scale_x == 1.0 && impl->scale_y == 1.0 && impl->rotation_degrees == 0.0) {
     if (view.layer) {
       view.layer.transform = CATransform3DIdentity;
@@ -1073,15 +1406,10 @@ void View::Impl::Platform::ApplyTransform() {
     return;
   }
   view.wantsLayer = YES;
-  const CGFloat cx = view.bounds.size.width * 0.5;
-  const CGFloat cy = view.bounds.size.height * 0.5;
-  const CGFloat radians = static_cast<CGFloat>(impl->rotation_degrees * M_PI / 180.0);
-  CATransform3D t = CATransform3DMakeTranslation(cx, cy, 0.0);
-  t = CATransform3DRotate(t, radians, 0.0, 0.0, 1.0);
-  t = CATransform3DScale(t, static_cast<CGFloat>(impl->scale_x),
-                         static_cast<CGFloat>(impl->scale_y), 1.0);
-  t = CATransform3DTranslate(t, -cx, -cy, 0.0);
-  view.layer.transform = t;
+  if (view.layer) {
+    view.layer.transform = MakeViewLayerTransform(
+        view, impl->scale_x, impl->scale_y, impl->rotation_degrees);
+  }
 }
 
 void View::Impl::Platform::ApplyVisualProperties() {
@@ -1326,6 +1654,10 @@ void View::Impl::AddNativeSubview(Impl& child, size_t index) {
     [view addSubview:child_view positioned:NSWindowBelow relativeTo:subviews[1]->pimpl_->platform->view];
   } else {
     [view addSubview:child_view];
+  }
+  // AppKit can replace a view's backing layer on attachment.
+  if (child.scale_x != 1.0 || child.scale_y != 1.0 || child.rotation_degrees != 0.0) {
+    child.platform->ApplyTransform();
   }
   if (child.cursor != ViewCursor::Inherit) {
     InvalidateWindowCursorRects(child_view.window, child_view);

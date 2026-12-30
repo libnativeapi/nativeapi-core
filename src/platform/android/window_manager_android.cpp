@@ -68,6 +68,16 @@ std::shared_ptr<Window> WindowManager::GetCurrent() {
   return android::GetOrCreateActivityWindow();
 }
 
+std::shared_ptr<Window> WindowManager::GetFocused() const {
+  for (const auto& window : WindowRegistry::GetInstance().GetAll()) {
+    if (window && window->IsFocused()) {
+      return window;
+    }
+  }
+  auto activity_window = android::GetOrCreateActivityWindow();
+  return (activity_window && activity_window->IsFocused()) ? activity_window : nullptr;
+}
+
 std::shared_ptr<Window> WindowManager::GetWindowAtPoint(Point point, WindowId excluded_window_id) {
   for (const auto& window : GetAll()) {
     if (!window || window->GetId() == excluded_window_id || !window->IsVisible())

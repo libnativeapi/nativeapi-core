@@ -32,6 +32,10 @@ class View;
 @interface NativeApiContainerView : NSView
 @property(nonatomic, assign) BOOL hitTestVisible;
 @property(nonatomic, strong) NSCursor* nativeCursor;
+@property(nonatomic, assign) double transformScaleX;
+@property(nonatomic, assign) double transformScaleY;
+@property(nonatomic, assign) double transformRotationDegrees;
+- (void)reapplyNativeTransform;
 @end
 
 /// Text fields that report focus themselves. The delegate's begin / end editing
