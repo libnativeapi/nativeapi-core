@@ -163,6 +163,10 @@ typedef enum {
   NATIVE_WINDOW_EVENT_TYPE_DISMISS_REQUESTED = 17,
   NATIVE_WINDOW_EVENT_TYPE_MODIFIERS_CHANGED = 18,
   NATIVE_WINDOW_EVENT_TYPE_SAFE_AREA_INSETS_CHANGED = 19,
+  NATIVE_WINDOW_EVENT_TYPE_BECAME_KEY = 20,
+  NATIVE_WINDOW_EVENT_TYPE_RESIGNED_KEY = 21,
+  NATIVE_WINDOW_EVENT_TYPE_BECAME_MAIN = 22,
+  NATIVE_WINDOW_EVENT_TYPE_RESIGNED_MAIN = 23,
 } native_window_event_type_t;
 
 /// One WindowEvent, tagged by its concrete type.
@@ -239,6 +243,18 @@ void native_window_blur(native_window_t window);
 
 FFI_PLUGIN_EXPORT
 bool native_window_is_focused(native_window_t window);
+
+FFI_PLUGIN_EXPORT
+bool native_window_is_key_window(native_window_t window);
+
+FFI_PLUGIN_EXPORT
+bool native_window_is_key_window_supported(void);
+
+FFI_PLUGIN_EXPORT
+bool native_window_is_main_window(native_window_t window);
+
+FFI_PLUGIN_EXPORT
+bool native_window_is_main_window_supported(void);
 
 FFI_PLUGIN_EXPORT
 unsigned int native_window_get_current_modifiers(native_window_t window);
@@ -350,6 +366,9 @@ native_point_t native_window_screen_to_client(native_window_t window, native_poi
 
 FFI_PLUGIN_EXPORT
 native_edge_insets_t native_window_get_frame_insets(native_window_t window);
+
+FFI_PLUGIN_EXPORT
+double native_window_get_scale_factor(native_window_t window);
 
 FFI_PLUGIN_EXPORT
 void native_window_set_size(native_window_t window, native_size_t size, bool animate);
