@@ -2238,7 +2238,11 @@ void View::Impl::Platform::DestroyTooltip() {
 // ---------------------------------------------------------------------------
 
 View::Impl::Impl(View* owner, void* native, bool owned)
-    : owner(owner), native(native), owned(owned), id(IdAllocator::Allocate<View>()) {
+    : owner(owner),
+      native(native),
+      owned(owned),
+      requested_backend(View::GetDefaultBackend()),
+      id(IdAllocator::Allocate<View>()) {
 #ifdef NATIVEAPI_ENABLE_WINUI3
   // The same question the control constructors asked, so a control and its
   // Impl always agree on the backend.
@@ -3686,6 +3690,549 @@ Rectangle View::Impl::GetNativeBoundsInRoot(const Impl& root) const {
   const double scale = ScaleFor(root_hwnd);
   return Rectangle{rect.left / scale, rect.top / scale, (rect.right - rect.left) / scale,
                    (rect.bottom - rect.top) / scale};
+}
+
+namespace {
+
+bool IsWin32GenericFontFamily(const std::string& family) {
+  return family.empty() || family == "system-ui" || family == "-apple-system" ||
+         family == "BlinkMacSystemFont" || family == "sans-serif" || family == "ui-sans-serif" ||
+         family == "monospace" || family == "ui-monospace" || family == "serif" ||
+         family == "ui-serif";
+}
+
+bool AccumulateGdiLineInkPixels(HDC hdc,
+                                const std::wstring& line_text,
+                                int start_x_px,
+                                int baseline_y_px,
+                                int extra_px,
+                                bool& has_ink,
+                                int& min_x,
+                                int& min_y,
+                                int& max_x,
+                                int& max_y) {
+  if (line_text.empty()) {
+    return true;
+  }
+  MAT2 identity{};
+  identity.eM11.value = 1;
+  identity.eM22.value = 1;
+  int pen_x = start_x_px;
+  bool any_measured = false;
+  for (size_t i = 0; i < line_text.size(); ++i) {
+    const wchar_t ch = line_text[i];
+    if (ch == L'\r' || ch == L'\n') {
+      continue;
+    }
+    if (ch == L'\t') {
+      SIZE sp_sz{0, 0};
+      if (GetTextExtentPoint32W(hdc, L"    ", 4, &sp_sz)) {
+        pen_x += static_cast<int>(sp_sz.cx) + 4 * extra_px;
+      }
+      continue;
+    }
+    if (ch < 0x20) {
+      continue;
+    }
+    if (ch >= 0xD800 && ch <= 0xDFFF) {
+      // Surrogate pair (non-BMP): GDI GetGlyphOutlineW only accepts BMP code units.
+      return false;
+    }
+    GLYPHMETRICS gm{};
+    const DWORD res =
+        GetGlyphOutlineW(hdc, static_cast<UINT>(ch), GGO_METRICS, &gm, 0, nullptr, &identity);
+    if (res == GDI_ERROR) {
+      return false;
+    }
+    if (gm.gmBlackBoxX > 0 && gm.gmBlackBoxY > 0) {
+      const int gx0 = pen_x + gm.gmptGlyphOrigin.x;
+      const int gy0 = baseline_y_px - gm.gmptGlyphOrigin.y;
+      const int gx1 = gx0 + static_cast<int>(gm.gmBlackBoxX);
+      const int gy1 = gy0 + static_cast<int>(gm.gmBlackBoxY);
+      if (!has_ink) {
+        min_x = gx0;
+        min_y = gy0;
+        max_x = gx1;
+        max_y = gy1;
+        has_ink = true;
+      } else {
+        min_x = (std::min)(min_x, gx0);
+        min_y = (std::min)(min_y, gy0);
+        max_x = (std::max)(max_x, gx1);
+        max_y = (std::max)(max_y, gy1);
+      }
+      any_measured = true;
+    }
+    pen_x += gm.gmCellIncX + extra_px;
+  }
+  return any_measured || has_ink;
+}
+
+void PopulateWin32GdiTextDiagnostics(const ViewInternal::Impl& impl,
+                                     HWND hwnd,
+                                     double scale,
+                                     ViewDiagnostics& diag) {
+  auto& td = diag.text;
+  td.is_text_control = true;
+  td.available = true;
+  td.is_secure = impl.secure;
+  td.requested_font_family = impl.font_family.value_or("");
+
+  HDC hdc = GetDC(hwnd);
+  if (!hdc) {
+    td.available = false;
+    return;
+  }
+  HFONT hfont = impl.platform->font
+                    ? impl.platform->font
+                    : reinterpret_cast<HFONT>(SendMessageW(hwnd, WM_GETFONT, 0, 0));
+  if (!hfont) {
+    hfont = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+  }
+  HGDIOBJ prev_font = SelectObject(hdc, hfont);
+  const int prev_extra = GetTextCharacterExtra(hdc);
+
+  wchar_t face_buf[LF_FACESIZE] = {};
+  if (GetTextFaceW(hdc, LF_FACESIZE, face_buf) > 0 && face_buf[0] != L'\0') {
+    td.actual_font_family = WStringToString(face_buf);
+    td.has_actual_font_family = !td.actual_font_family.empty();
+  }
+
+  TEXTMETRICW tm{};
+  const bool has_tm = GetTextMetricsW(hdc, &tm) != FALSE;
+  if (has_tm && tm.tmWeight > 0) {
+    td.actual_font_weight = static_cast<int>(tm.tmWeight);
+    td.has_actual_font_weight = true;
+  }
+
+  LOGFONTW lf{};
+  double font_px = 0.0;
+  if (GetObjectW(hfont, sizeof(lf), &lf) > 0 && lf.lfHeight != 0) {
+    if (lf.lfHeight < 0) {
+      font_px = static_cast<double>(-lf.lfHeight);
+    } else if (has_tm && tm.tmHeight > tm.tmInternalLeading) {
+      font_px = static_cast<double>(tm.tmHeight - tm.tmInternalLeading);
+    }
+  } else if (has_tm && tm.tmHeight > tm.tmInternalLeading) {
+    font_px = static_cast<double>(tm.tmHeight - tm.tmInternalLeading);
+  }
+  if (font_px > 0.0 && scale > 0.0) {
+    td.actual_font_size = font_px / scale;
+    td.has_actual_font_size = true;
+  }
+
+  if (!IsWin32GenericFontFamily(td.requested_font_family)) {
+    const std::wstring req_wide = StringToWString(td.requested_font_family);
+    td.has_font_fallback = true;
+    td.is_font_fallback = !td.has_actual_font_family || _wcsicmp(req_wide.c_str(), face_buf) != 0;
+  } else {
+    td.has_font_fallback = true;
+    td.is_font_fallback = false;
+  }
+
+  if (impl.secure) {
+    SetTextCharacterExtra(hdc, prev_extra);
+    if (prev_font) SelectObject(hdc, prev_font);
+    ReleaseDC(hwnd, hdc);
+    return;
+  }
+
+  RECT client{};
+  GetClientRect(hwnd, &client);
+  const int client_w_px = (std::max)(0, static_cast<int>(client.right - client.left));
+  const int client_h_px = (std::max)(0, static_cast<int>(client.bottom - client.top));
+  const double view_w = diag.actual_frame.width > 0.0 ? diag.actual_frame.width
+                                                      : static_cast<double>(client_w_px) / scale;
+  const double view_h = diag.actual_frame.height > 0.0 ? diag.actual_frame.height
+                                                       : static_cast<double>(client_h_px) / scale;
+
+  const std::wstring wide = WindowTextWide(hwnd);
+  if (wide.empty()) {
+    td.has_line_count = true;
+    td.line_count = 0;
+    td.has_baselines = false;
+    td.has_ink_bounds = true;
+    td.ink_bounds = Rectangle{0.0, 0.0, 0.0, 0.0};
+    td.has_layout_bounds = true;
+    td.layout_bounds = Rectangle{0.0, 0.0, 0.0, 0.0};
+    td.has_truncation = true;
+    td.is_truncated = false;
+    diag.has_content_overflow = true;
+    diag.overflows_horizontally = false;
+    diag.overflows_vertically = false;
+    diag.clipped_by_self_overflow = false;
+    SetTextCharacterExtra(hdc, prev_extra);
+    if (prev_font) SelectObject(hdc, prev_font);
+    ReleaseDC(hwnd, hdc);
+    return;
+  }
+
+  const int ascent_px = has_tm ? static_cast<int>(tm.tmAscent) : 0;
+  const int line_h_px =
+      has_tm ? (std::max)(1, static_cast<int>(tm.tmHeight + tm.tmExternalLeading)) : 1;
+  const int edit_line_h_px = has_tm ? (std::max)(1, static_cast<int>(tm.tmHeight)) : 1;
+  const int extra_px =
+      (impl.platform->kind == ViewKind::Label && impl.tracking != 0.0)
+          ? ToPixels(impl.tracking, scale)
+          : 0;
+  if (extra_px != 0) {
+    SetTextCharacterExtra(hdc, extra_px);
+  }
+
+  struct GdiLineInfo {
+    std::wstring text;
+    int x_px = 0;
+    int y_px = 0;
+    int width_px = 0;
+    int height_px = 0;
+  };
+  std::vector<GdiLineInfo> lines;
+  bool truncated_by_limit = false;
+
+  if (impl.platform->kind == ViewKind::TextField) {
+    RECT edit_rc{};
+    SendMessageW(hwnd, EM_GETRECT, 0, reinterpret_cast<LPARAM>(&edit_rc));
+    if (edit_rc.right <= edit_rc.left || edit_rc.bottom <= edit_rc.top) {
+      edit_rc = client;
+    }
+    const int total_lines = (std::max)(1, static_cast<int>(SendMessageW(hwnd, EM_GETLINECOUNT, 0, 0)));
+    const int first_vis =
+        impl.multiline ? static_cast<int>(SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0)) : 0;
+    lines.reserve(static_cast<size_t>(total_lines));
+    for (int i = 0; i < total_lines; ++i) {
+      const int char_idx = static_cast<int>(SendMessageW(hwnd, EM_LINEINDEX, i, 0));
+      const int len = char_idx >= 0 ? static_cast<int>(SendMessageW(hwnd, EM_LINELENGTH, char_idx, 0))
+                                    : 0;
+      std::wstring line_str;
+      if (len > 0) {
+        std::vector<wchar_t> buf(static_cast<size_t>(len) + 2, L'\0');
+        *reinterpret_cast<WORD*>(buf.data()) = static_cast<WORD>((std::min)(len + 1, 0xFFFF));
+        const int copied = static_cast<int>(
+            SendMessageW(hwnd, EM_GETLINE, i, reinterpret_cast<LPARAM>(buf.data())));
+        if (copied > 0) {
+          line_str.assign(buf.data(), static_cast<size_t>(copied));
+        }
+      }
+      SIZE sz{0, edit_line_h_px};
+      if (!line_str.empty()) {
+        GetTextExtentPoint32W(hdc, line_str.c_str(), static_cast<int>(line_str.size()), &sz);
+      }
+      int x = edit_rc.left;
+      const int avail_w = (std::max)(0, static_cast<int>(edit_rc.right - edit_rc.left));
+      if (impl.text_alignment == TextAlignment::Center) {
+        x = edit_rc.left + (std::max)(0, (avail_w - static_cast<int>(sz.cx)) / 2);
+      } else if (impl.text_alignment == TextAlignment::End) {
+        x = edit_rc.right - static_cast<int>(sz.cx);
+      }
+      const int y = edit_rc.top + (i - first_vis) * edit_line_h_px;
+      lines.push_back(GdiLineInfo{std::move(line_str), x, y, static_cast<int>(sz.cx), edit_line_h_px});
+    }
+  } else if (impl.platform->kind == ViewKind::Button) {
+    SIZE sz{0, line_h_px};
+    GetTextExtentPoint32W(hdc, wide.c_str(), static_cast<int>(wide.size()), &sz);
+    const int x = (std::max)(0, (client_w_px - static_cast<int>(sz.cx)) / 2);
+    const int y = (std::max)(0, (client_h_px - static_cast<int>(sz.cy)) / 2);
+    lines.push_back(GdiLineInfo{wide, x, y, static_cast<int>(sz.cx),
+                                (std::max)(line_h_px, static_cast<int>(sz.cy))});
+  } else {
+    // Label: wrap into lines matching Win32 STATIC / LabelPaintSubclassProc.
+    const int avail_w = client_w_px;
+    const int spacing_px = impl.line_spacing != 0.0 ? ToPixels(impl.line_spacing, scale) : 0;
+    auto measure_w = [&](const std::wstring& s) -> int {
+      if (s.empty()) return 0;
+      SIZE sz{0, 0};
+      GetTextExtentPoint32W(hdc, s.c_str(), static_cast<int>(s.size()), &sz);
+      return static_cast<int>(sz.cx);
+    };
+
+    if (impl.line_limit == 1) {
+      std::wstring first_para;
+      for (wchar_t ch : wide) {
+        if (ch == L'\r' || ch == L'\n') {
+          truncated_by_limit = true;
+          break;
+        }
+        first_para.push_back(ch);
+      }
+      const int w = measure_w(first_para);
+      if (avail_w > 0 && w > avail_w) {
+        truncated_by_limit = true;
+      }
+      int x = 0;
+      if (impl.text_alignment == TextAlignment::Center) {
+        x = (std::max)(0, (avail_w - w) / 2);
+      } else if (impl.text_alignment == TextAlignment::End) {
+        x = avail_w - w;
+      }
+      lines.push_back(GdiLineInfo{std::move(first_para), x, 0, w, line_h_px});
+    } else {
+      struct RawLine {
+        std::wstring text;
+        int width = 0;
+      };
+      std::vector<RawLine> wrapped;
+      wrapped.emplace_back();
+      size_t i = 0;
+      while (i < wide.size()) {
+        if (wide[i] == L'\r') {
+          ++i;
+          continue;
+        }
+        if (wide[i] == L'\n') {
+          wrapped.emplace_back();
+          ++i;
+          continue;
+        }
+        const bool is_space = (wide[i] == L' ' || wide[i] == L'\t');
+        size_t j = i + 1;
+        while (j < wide.size() && wide[j] != L'\r' && wide[j] != L'\n' &&
+               ((wide[j] == L' ' || wide[j] == L'\t') == is_space)) {
+          ++j;
+        }
+        const std::wstring tok = wide.substr(i, j - i);
+        const int tok_w = measure_w(tok);
+        if (avail_w > 0 && !wrapped.back().text.empty() && !is_space &&
+            wrapped.back().width + tok_w > avail_w) {
+          wrapped.emplace_back();
+        }
+        if (wrapped.back().text.empty() && is_space && wrapped.size() > 1) {
+          i = j;
+          continue;
+        }
+        wrapped.back().text += tok;
+        wrapped.back().width += tok_w;
+        i = j;
+      }
+      if (impl.line_limit > 0 && wrapped.size() > static_cast<size_t>(impl.line_limit)) {
+        wrapped.resize(static_cast<size_t>(impl.line_limit));
+        truncated_by_limit = true;
+      }
+      int y = 0;
+      lines.reserve(wrapped.size());
+      for (auto& rl : wrapped) {
+        int x = 0;
+        if (impl.text_alignment == TextAlignment::Center) {
+          x = (std::max)(0, (avail_w - rl.width) / 2);
+        } else if (impl.text_alignment == TextAlignment::End) {
+          x = avail_w - rl.width;
+        }
+        lines.push_back(GdiLineInfo{std::move(rl.text), x, y, rl.width, line_h_px});
+        y += line_h_px + spacing_px;
+      }
+    }
+  }
+
+  td.has_line_count = true;
+  td.line_count = static_cast<int>(lines.size());
+
+  if (!lines.empty() && has_tm) {
+    td.has_baselines = true;
+    td.first_baseline = static_cast<double>(lines.front().y_px + ascent_px) / scale;
+    td.last_baseline = static_cast<double>(lines.back().y_px + ascent_px) / scale;
+  }
+
+  if (!lines.empty()) {
+    int lmin_x = lines.front().x_px;
+    int lmin_y = lines.front().y_px;
+    int lmax_x = lines.front().x_px + lines.front().width_px;
+    int lmax_y = lines.front().y_px + lines.front().height_px;
+    bool ink_ok = has_tm;
+    bool has_ink = false;
+    int imin_x = 0, imin_y = 0, imax_x = 0, imax_y = 0;
+    for (const auto& ln : lines) {
+      lmin_x = (std::min)(lmin_x, ln.x_px);
+      lmin_y = (std::min)(lmin_y, ln.y_px);
+      lmax_x = (std::max)(lmax_x, ln.x_px + ln.width_px);
+      lmax_y = (std::max)(lmax_y, ln.y_px + ln.height_px);
+      if (ink_ok && !ln.text.empty()) {
+        if (!AccumulateGdiLineInkPixels(hdc, ln.text, ln.x_px, ln.y_px + ascent_px, extra_px,
+                                        has_ink, imin_x, imin_y, imax_x, imax_y)) {
+          ink_ok = false;
+        }
+      }
+    }
+    td.has_layout_bounds = true;
+    td.layout_bounds = Rectangle{
+        static_cast<double>(lmin_x) / scale,
+        static_cast<double>(lmin_y) / scale,
+        (std::max)(0.0, static_cast<double>(lmax_x - lmin_x) / scale),
+        (std::max)(0.0, static_cast<double>(lmax_y - lmin_y) / scale),
+    };
+    if (ink_ok && has_ink) {
+      td.has_ink_bounds = true;
+      td.ink_bounds = Rectangle{
+          static_cast<double>(imin_x) / scale,
+          static_cast<double>(imin_y) / scale,
+          (std::max)(0.0, static_cast<double>(imax_x - imin_x) / scale),
+          (std::max)(0.0, static_cast<double>(imax_y - imin_y) / scale),
+      };
+    }
+  }
+
+  const bool overflows_h =
+      (view_w > 0.0) &&
+      ((td.has_layout_bounds &&
+        (td.layout_bounds.x + td.layout_bounds.width > view_w + 0.5 ||
+         td.layout_bounds.x < -0.5)) ||
+       (td.has_ink_bounds &&
+        (td.ink_bounds.x + td.ink_bounds.width > view_w + 0.5 || td.ink_bounds.x < -0.5)));
+  const bool overflows_v =
+      (view_h > 0.0) &&
+      ((td.has_layout_bounds &&
+        (td.layout_bounds.y + td.layout_bounds.height > view_h + 0.5 ||
+         td.layout_bounds.y < -0.5)) ||
+       (td.has_ink_bounds &&
+        (td.ink_bounds.y + td.ink_bounds.height > view_h + 0.5 || td.ink_bounds.y < -0.5)));
+
+  diag.has_content_overflow = true;
+  diag.overflows_horizontally = overflows_h;
+  diag.overflows_vertically = overflows_v;
+  diag.clipped_by_self_overflow = overflows_h || overflows_v;
+
+  td.has_truncation = true;
+  td.is_truncated = truncated_by_limit || overflows_h || overflows_v;
+
+  SetTextCharacterExtra(hdc, prev_extra);
+  if (prev_font) SelectObject(hdc, prev_font);
+  ReleaseDC(hwnd, hdc);
+}
+
+}  // namespace
+
+ViewDiagnostics View::Impl::GetNativeDiagnostics() const {
+  NATIVEAPI_VIEW_XAML(*this, GetDiagnostics())
+  ViewDiagnostics diag{};
+  FillSharedDiagnosticsBase(diag);
+  diag.backend_name = "Win32/GDI";
+
+  HWND hwnd = platform ? platform->hwnd : nullptr;
+  if (!hwnd || !IsWindow(hwnd)) {
+    diag.valid = false;
+    FinalizeDiagnostics(diag);
+    return diag;
+  }
+
+  diag.valid = true;
+  HWND host_hwnd = WindowMessageDispatcher::GetInstance().GetHostWindow();
+  HWND root_hwnd = GetAncestor(hwnd, GA_ROOT);
+  diag.mounted = (root_hwnd != nullptr && root_hwnd != host_hwnd && IsWindow(root_hwnd));
+
+  const double scale = ScaleFor(diag.mounted ? root_hwnd : hwnd);
+  if (diag.mounted && scale > 0.0 && std::isfinite(scale)) {
+    diag.has_window_scale_factor = true;
+    diag.window_scale_factor = scale;
+  }
+
+  bool eff_visible = true;
+  if (is_root) {
+    eff_visible = visible;
+  } else {
+    for (HWND cur = hwnd; cur != nullptr && cur != root_hwnd && cur != host_hwnd;
+         cur = GetAncestor(cur, GA_PARENT)) {
+      if ((GetWindowLongPtrW(cur, GWL_STYLE) & WS_VISIBLE) == 0) {
+        eff_visible = false;
+        break;
+      }
+    }
+  }
+  diag.is_visible = eff_visible;
+
+  diag.actual_frame = GetNativeFrame();
+  diag.has_actual_frame = true;
+
+  if (diag.mounted) {
+    if (is_root || hwnd == root_hwnd) {
+      diag.bounds_in_root = Rectangle{0.0, 0.0, diag.actual_frame.width, diag.actual_frame.height};
+    } else {
+      RECT rc{};
+      if (GetWindowRect(hwnd, &rc)) {
+        MapWindowPoints(nullptr, root_hwnd, reinterpret_cast<POINT*>(&rc), 2);
+        diag.bounds_in_root = Rectangle{
+            static_cast<double>(rc.left) / scale,
+            static_cast<double>(rc.top) / scale,
+            (std::max)(0.0, static_cast<double>(rc.right - rc.left) / scale),
+            (std::max)(0.0, static_cast<double>(rc.bottom - rc.top) / scale),
+        };
+      } else {
+        diag.bounds_in_root =
+            Rectangle{0.0, 0.0, diag.actual_frame.width, diag.actual_frame.height};
+      }
+    }
+    diag.has_bounds_in_root = true;
+
+    for (HWND cur = GetAncestor(hwnd, GA_PARENT); cur != nullptr && cur != host_hwnd;
+         cur = GetAncestor(cur, GA_PARENT)) {
+      RECT client{};
+      if (GetClientRect(cur, &client)) {
+        MapWindowPoints(cur, root_hwnd, reinterpret_cast<POINT*>(&client), 2);
+        const Rectangle cur_rect{
+            static_cast<double>(client.left) / scale,
+            static_cast<double>(client.top) / scale,
+            (std::max)(0.0, static_cast<double>(client.right - client.left) / scale),
+            (std::max)(0.0, static_cast<double>(client.bottom - client.top) / scale),
+        };
+        const bool is_scroll = GetPropW(cur, kViewWheelScrollableProperty) != nullptr;
+        if (is_scroll) {
+          diag.inside_scroll_viewport = true;
+          ++diag.scroll_viewport_depth;
+          if (!diag.has_scroll_viewport_bounds) {
+            diag.scroll_viewport_bounds_in_root = cur_rect;
+            diag.has_scroll_viewport_bounds = true;
+          } else {
+            diag.scroll_viewport_bounds_in_root =
+                IntersectRectangles(diag.scroll_viewport_bounds_in_root, cur_rect);
+          }
+        } else {
+          if (!diag.has_parent_clip_bounds) {
+            diag.parent_clip_bounds_in_root = cur_rect;
+            diag.has_parent_clip_bounds = true;
+          } else {
+            diag.parent_clip_bounds_in_root =
+                IntersectRectangles(diag.parent_clip_bounds_in_root, cur_rect);
+          }
+        }
+      }
+      if (cur == root_hwnd) {
+        break;
+      }
+    }
+  } else {
+    diag.bounds_in_root = Rectangle{0.0, 0.0, diag.actual_frame.width, diag.actual_frame.height};
+    diag.has_bounds_in_root = true;
+  }
+
+  if (diag.has_bounds_in_root) {
+    if (diag.has_parent_clip_bounds) {
+      diag.clipped_by_parent = IsRectClippedBy(diag.bounds_in_root, diag.parent_clip_bounds_in_root);
+    }
+    if (diag.has_scroll_viewport_bounds) {
+      diag.clipped_by_scroll_viewport =
+          IsRectClippedBy(diag.bounds_in_root, diag.scroll_viewport_bounds_in_root);
+    }
+    Rectangle vis = diag.bounds_in_root;
+    if (!diag.is_visible) {
+      vis.width = 0.0;
+      vis.height = 0.0;
+    } else {
+      if (diag.has_parent_clip_bounds) {
+        vis = IntersectRectangles(vis, diag.parent_clip_bounds_in_root);
+      }
+      if (diag.has_scroll_viewport_bounds) {
+        vis = IntersectRectangles(vis, diag.scroll_viewport_bounds_in_root);
+      }
+    }
+    diag.visible_bounds_in_root = vis;
+    diag.has_visible_bounds = true;
+  }
+
+  const bool is_text_button = (platform->kind == ViewKind::Button &&
+                               GetPropW(hwnd, kViewToggleSwitchProperty) == nullptr);
+  if (platform->kind == ViewKind::Label || platform->kind == ViewKind::TextField || is_text_button) {
+    PopulateWin32GdiTextDiagnostics(*this, hwnd, scale, diag);
+  }
+
+  FinalizeDiagnostics(diag);
+  return diag;
 }
 
 Size View::Impl::GetNativeIntrinsicSize() const {

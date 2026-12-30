@@ -284,6 +284,211 @@ enum class ViewBackend {
 };
 
 /**
+ * @brief Runtime text layout and resolved font diagnostics for a text-bearing View.
+ *
+ * Populated by View::GetDiagnostics() for text controls (Label, Button,
+ * TextField, TextView) when native inspection is available. Raw text content,
+ * user input, and password values are never included in diagnostics.
+ *
+ * Coordinate space and units:
+ * - All lengths, baselines, and rectangles are in logical points (pt on
+ *   macOS/iOS, DIPs at 96 DPI on Windows, logical pixels on Linux, vp on
+ *   OpenHarmony) with y growing downwards.
+ * - `first_baseline`, `last_baseline`, `ink_bounds`, and `layout_bounds` are
+ *   relative to the view's own top-left corner (`{0, 0}`). Add
+ *   `ViewDiagnostics::bounds_in_root` or `ViewDiagnostics::screen_bounds`
+ *   origins to place them in root or screen space.
+ * - Every metric group has an explicit `has_*` availability flag. When a
+ *   platform backend does not expose a native metric (or masks a secure field),
+ *   the flag is `false` and the field stays at its neutral default.
+ */
+struct ViewTextDiagnostics {
+  /** True when this view is a text-bearing control (Label, Button, TextField, TextView). */
+  bool is_text_control = false;
+  /** True when native text/font diagnostics were queried from the control. */
+  bool available = false;
+  /**
+   * True when the control masks sensitive input (e.g. a secure TextField).
+   * Secure controls never report input content or glyph/line/ink geometry.
+   */
+  bool is_secure = false;
+
+  /** Requested font family name, or empty string when using the platform default font. */
+  std::string requested_font_family;
+  /** True when `actual_font_family` was read from the native font/text engine. */
+  bool has_actual_font_family = false;
+  /** Actual resolved font family name used by the native renderer (empty if unavailable). */
+  std::string actual_font_family;
+  /** True when font fallback status was determined natively. */
+  bool has_font_fallback = false;
+  /** True when an explicit requested font family fell back to another family or glyph fallback occurred. */
+  bool is_font_fallback = false;
+
+  /** True when `actual_font_weight` was read from the native font/text engine. */
+  bool has_actual_font_weight = false;
+  /** Actual resolved numeric font weight in 100..900 (0 if unavailable). */
+  int actual_font_weight = 0;
+
+  /** True when `actual_font_size` was read from the native font/text engine. */
+  bool has_actual_font_size = false;
+  /** Actual effective font size in logical points (0.0 if unavailable). */
+  double actual_font_size = 0.0;
+
+  /** True when `line_count` was read natively. */
+  bool has_line_count = false;
+  /** Number of laid-out visual lines (0 when empty or unavailable). */
+  int line_count = 0;
+
+  /** True when `first_baseline` and `last_baseline` were read natively. */
+  bool has_baselines = false;
+  /** Distance from the view's top edge to the first line's baseline in logical points. */
+  double first_baseline = 0.0;
+  /** Distance from the view's top edge to the last line's baseline in logical points. */
+  double last_baseline = 0.0;
+
+  /** True when `ink_bounds` (tight glyph ink bounding box) was read natively. */
+  bool has_ink_bounds = false;
+  /** Tight glyph ink bounding box relative to the view's top-left corner in logical points. */
+  Rectangle ink_bounds = {0.0, 0.0, 0.0, 0.0};
+
+  /** True when `layout_bounds` (typographic text layout box) was read natively. */
+  bool has_layout_bounds = false;
+  /** Typographic text layout bounds relative to the view's top-left corner in logical points. */
+  Rectangle layout_bounds = {0.0, 0.0, 0.0, 0.0};
+
+  /** True when `is_truncated` was determined natively. */
+  bool has_truncation = false;
+  /** True when laid-out text is truncated by line limit, ellipsization, or view bounds clipping. */
+  bool is_truncated = false;
+};
+
+/**
+ * @brief Runtime geometry, backend, clipping, and text diagnostics for a View.
+ *
+ * Returned by View::GetDiagnostics(). Captures a read-only snapshot without
+ * triggering native layout, focus changes, or input events.
+ *
+ * Coordinate origins and units:
+ * - All coordinates and sizes are in logical points (pt on macOS/iOS, DIPs at
+ *   96 DPI on Windows, logical pixels on Linux, vp on OpenHarmony) with y
+ *   growing downwards.
+ * - `requested_frame` and `actual_frame`: origin at the parent view's top-left
+ *   corner (matching View::GetFrame()).
+ * - `bounds_in_root`, `visible_bounds_in_root`, `parent_clip_bounds_in_root`,
+ *   and `scroll_viewport_bounds_in_root`: origin at the owning window's content
+ *   area top-left corner (matching View::GetBoundsInRoot()).
+ * - `screen_bounds` and `visible_screen_bounds`: origin at the primary display's
+ *   top-left corner in virtual-desktop logical coordinates (matching
+ *   Window::ClientToScreen()).
+ * - `text` baselines and ink/layout rectangles: origin at this view's own
+ *   top-left corner.
+ *
+ * Clipping attribution:
+ * - `clipped_by_parent`: trimmed by a non-scroll clipping ancestor (such as
+ *   SetClipToBounds(true), Win32 parent HWND client bounds, or window content
+ *   bounds).
+ * - `clipped_by_scroll_viewport`: trimmed by one or more enclosing scroll
+ *   viewports (including nested ScrollView containers).
+ * - `clipped_by_self_overflow`: this view's own content (such as height-limited
+ *   text or scrollable content) exceeds `actual_frame`.
+ *
+ * Windows backend separation:
+ * - `requested_backend` records the default backend active when the view was
+ *   created; `actual_backend` records the backend actually backing the view.
+ *   If WinUI 3 initialization failed and fell back to Win32/GDI,
+ *   `backend_fell_back` is `true`, `actual_backend` is `ViewBackend::Native`,
+ *   `backend_name` is `"Win32/GDI"`, and all diagnostics reflect the Win32/GDI
+ *   path rather than WinUI 3.
+ */
+struct ViewDiagnostics {
+  /** True when the view currently wraps a live native object. */
+  bool valid = false;
+  /** True when the view is mounted inside a live window hierarchy (including inside scroll views). */
+  bool mounted = false;
+  /** True when this view and its ancestors in the window are visible. */
+  bool is_visible = false;
+  /** Unique identifier of the inspected view. */
+  ViewId view_id = IdAllocator::kInvalidId;
+
+  /** Backend requested when this view was created. */
+  ViewBackend requested_backend = ViewBackend::Native;
+  /** Backend actually backing this view at runtime. */
+  ViewBackend actual_backend = ViewBackend::Native;
+  /** True when `requested_backend != actual_backend` (for example WinUI 3 fell back to Win32). */
+  bool backend_fell_back = false;
+  /**
+   * Concrete native rendering path name: `"AppKit"`, `"Win32/GDI"`,
+   * `"WinUI3"`, `"GTK4"`, `"GTK3"`, `"ArkUI"`, or `"Unsupported"`.
+   */
+  std::string backend_name;
+
+  /** True when `window_scale_factor` was read from the owning window. */
+  bool has_window_scale_factor = false;
+  /** Backing display scale factor of the owning window (e.g. 2.0 on Retina, 1.5 at 150% DPI; 0.0 if unmounted). */
+  double window_scale_factor = 0.0;
+
+  /** True when `requested_frame` is known (from SetFrame(), Row/Column layout, or root content size). */
+  bool has_requested_frame = false;
+  /** Last requested frame in parent-local logical points (parent top-left origin, y down). */
+  Rectangle requested_frame = {0.0, 0.0, 0.0, 0.0};
+
+  /** True when `actual_frame` was read from the native view. */
+  bool has_actual_frame = false;
+  /** Actual placed frame in parent-local logical points (parent top-left origin, y down). */
+  Rectangle actual_frame = {0.0, 0.0, 0.0, 0.0};
+
+  /** True when `bounds_in_root` was resolved relative to the root view. */
+  bool has_bounds_in_root = false;
+  /** Actual drawn bounds in window content-root logical points (root top-left origin, y down). */
+  Rectangle bounds_in_root = {0.0, 0.0, 0.0, 0.0};
+
+  /** True when `visible_bounds_in_root` was computed. */
+  bool has_visible_bounds = false;
+  /** Visible portion of `bounds_in_root` after parent and scroll viewport clipping (root top-left origin, y down). */
+  Rectangle visible_bounds_in_root = {0.0, 0.0, 0.0, 0.0};
+
+  /** True when `screen_bounds` was mapped via the owning window. */
+  bool has_screen_bounds = false;
+  /** Actual drawn bounds in virtual-desktop screen logical coordinates (primary display top-left, y down). */
+  Rectangle screen_bounds = {0.0, 0.0, 0.0, 0.0};
+
+  /** True when `visible_screen_bounds` was mapped via the owning window. */
+  bool has_visible_screen_bounds = false;
+  /** Visible region in virtual-desktop screen logical coordinates (primary display top-left, y down). */
+  Rectangle visible_screen_bounds = {0.0, 0.0, 0.0, 0.0};
+
+  /** True when a non-scroll clipping ancestor or the window content area trims `bounds_in_root`. */
+  bool clipped_by_parent = false;
+  /** True when `parent_clip_bounds_in_root` is populated. */
+  bool has_parent_clip_bounds = false;
+  /** Intersection of enclosing non-scroll clipping ancestors in root logical points. */
+  Rectangle parent_clip_bounds_in_root = {0.0, 0.0, 0.0, 0.0};
+
+  /** True when this view lies inside one or more scroll viewports. */
+  bool inside_scroll_viewport = false;
+  /** Number of enclosing scroll viewports (for example 2 inside nested ScrollViews). */
+  int scroll_viewport_depth = 0;
+  /** True when enclosing scroll viewport(s) trim `bounds_in_root`. */
+  bool clipped_by_scroll_viewport = false;
+  /** True when `scroll_viewport_bounds_in_root` is populated. */
+  bool has_scroll_viewport_bounds = false;
+  /** Intersection of all enclosing scroll viewports in root logical points. */
+  Rectangle scroll_viewport_bounds_in_root = {0.0, 0.0, 0.0, 0.0};
+
+  /** True when self content overflow could be evaluated for this view. */
+  bool has_content_overflow = false;
+  /** True when this view's own content overflows its own `actual_frame` horizontally or vertically. */
+  bool clipped_by_self_overflow = false;
+  /** True when this view's own content exceeds `actual_frame.width`. */
+  bool overflows_horizontally = false;
+  /** True when this view's own content exceeds `actual_frame.height`. */
+  bool overflows_vertically = false;
+
+  /** Runtime text layout and resolved font diagnostics (populated for text controls). */
+  ViewTextDiagnostics text;
+};
+
+/**
  * @brief Native control kind supported by View::MeasureControl().
  */
 enum class ControlKind {
@@ -1429,6 +1634,57 @@ class View : public EventEmitter<ViewEvent>,
    * - OpenHarmony: ⚠️ Accumulates native layout offsets along the parent chain
    */
   Rectangle GetBoundsInRoot() const;
+
+  /**
+   * @brief Captures a read-only snapshot of runtime geometry, backend,
+   * clipping, and text/font diagnostics for this view.
+   *
+   * Reports requested vs. actual placed geometry, visible region after parent
+   * and scroll viewport clipping, owning window scale factor, requested and
+   * actual backends, and (for text controls) resolved font family, weight,
+   * line count, first/last baselines, tight ink bounds, layout bounds, and
+   * truncation.
+   *
+   * Coordinate origins and units:
+   * - All coordinates and dimensions are in logical points (pt / DIPs / vp),
+   *   with y growing downwards.
+   * - `requested_frame` and `actual_frame` use the parent top-left origin.
+   * - `*_in_root` rectangles use the owning window content area top-left origin.
+   * - `screen_bounds` and `visible_screen_bounds` use the virtual-desktop
+   *   primary display top-left origin (via Window::ClientToScreen()).
+   * - `text` baselines and ink/layout rectangles use this view's top-left origin.
+   *
+   * Safety and privacy guarantees:
+   * - Strictly read-only: never triggers native layout passes, focus changes,
+   *   or synthetic input events.
+   * - Never outputs raw text content, user input, or passwords. Secure fields
+   *   report `text.is_secure == true` and omit line/baseline/ink/truncation metrics.
+   * - Safe on detached, hidden, unsupported, or closed-window views: returns
+   *   `valid == false` or `mounted == false` with unavailable fields explicitly
+   *   marked via `has_* == false`.
+   *
+   * @return Runtime diagnostics snapshot for this view.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - AppKit NSView / NSScrollView / NSWindow
+   *   geometry and CoreText / TextKit font, baseline, ink-bounds, and truncation
+   *   diagnostics.
+   * - Windows: ✅ Fully supported - Independent paths for classic Win32/GDI
+   *   (HWND / GDI HFONT / GetTextFaceW / GetGlyphOutlineW) and WinUI 3
+   *   (XAML VisualTree / TransformToVisual / XamlRoot scale / TextBlock /
+   *   DirectWrite). Records both requested and actual backends so Win32
+   *   fallbacks are never misattributed to WinUI 3.
+   * - Linux: ✅ Fully supported - GTK 4 / GTK 3 widget bounds, GtkScrolledWindow
+   *   viewport clipping, window scale factor, and live Pango font, baseline,
+   *   ink-bounds, and ellipsization diagnostics.
+   * - Android: ❌ Not applicable - Views are unsupported; returns `valid == false`.
+   * - iOS: ❌ Not applicable - Views are unsupported; returns `valid == false`.
+   * - OpenHarmony: ⚠️ Geometry, mount state, window scale factor, and parent
+   *   clipping are reported from ArkUI nodes; text font/baseline/ink diagnostics
+   *   are explicitly marked unavailable (`has_* == false`) because the public
+   *   ArkUI C NDK does not expose resolved glyph layout metrics.
+   */
+  ViewDiagnostics GetDiagnostics() const;
 
   /**
    * @brief Sets the size a Row or Column parent should give this view.
