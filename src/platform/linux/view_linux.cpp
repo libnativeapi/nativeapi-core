@@ -692,8 +692,35 @@ static void nativeapi_fixed_snapshot(GtkWidget* widget, GtkSnapshot* snapshot) {
   }
 }
 
+static void nativeapi_fixed_measure(GtkWidget* widget,
+                                    GtkOrientation orientation,
+                                    int for_size,
+                                    int* minimum,
+                                    int* natural,
+                                    int* minimum_baseline,
+                                    int* natural_baseline) {
+  int req_w = -1;
+  int req_h = -1;
+  gtk_widget_get_size_request(widget, &req_w, &req_h);
+  const int req = (orientation == GTK_ORIENTATION_HORIZONTAL) ? req_w : req_h;
+  if (req >= 0) {
+    // Keep explicitly framed containers at their requested frame size so
+    // overflowing children never stretch the parent's background, border, or
+    // rounded clip region.
+    if (minimum) *minimum = 0;
+    if (natural) *natural = 0;
+    if (minimum_baseline) *minimum_baseline = -1;
+    if (natural_baseline) *natural_baseline = -1;
+    return;
+  }
+  GTK_WIDGET_CLASS(nativeapi_fixed_parent_class)
+      ->measure(widget, orientation, for_size, minimum, natural, minimum_baseline,
+                natural_baseline);
+}
+
 static void nativeapi_fixed_class_init(NativeApiFixedClass* klass) {
   GtkWidgetClass* widget_class = GTK_WIDGET_CLASS(klass);
+  widget_class->measure = nativeapi_fixed_measure;
   widget_class->snapshot = nativeapi_fixed_snapshot;
 }
 
@@ -1265,12 +1292,14 @@ void OnRootSizeAllocate(GtkWidget*, GtkAllocation* allocation, gpointer data) {
   }
 }
 
-/// GtkFixed paints no background of its own; render the one the stylesheet
-/// gives it (nothing while the colour is transparent) before the children.
+/// GtkFixed paints no background or border of its own; render the ones the
+/// stylesheet gives it (nothing while transparent/borderless) before children.
 gboolean OnDrawContainerBackground(GtkWidget* widget, cairo_t* cr, gpointer) {
-  gtk_render_background(gtk_widget_get_style_context(widget), cr, 0, 0,
-                        gtk_widget_get_allocated_width(widget),
-                        gtk_widget_get_allocated_height(widget));
+  GtkStyleContext* ctx = gtk_widget_get_style_context(widget);
+  const int w = gtk_widget_get_allocated_width(widget);
+  const int h = gtk_widget_get_allocated_height(widget);
+  gtk_render_background(ctx, cr, 0, 0, w, h);
+  gtk_render_frame(ctx, cr, 0, 0, w, h);
   return FALSE;  // the default handler draws the children
 }
 #endif
@@ -1693,13 +1722,16 @@ void View::Impl::Platform::ApplyCssNow() {
   }
 #if NATIVEAPI_GTK4
   if (impl->scale_x != 1.0 || impl->scale_y != 1.0 || impl->rotation_degrees != 0.0) {
-    declarations += "transform: scale(";
+    // CSS applies transform functions right-to-left: `rotate(...) scale(...)`
+    // scales first along local axes and then rotates clockwise around centre,
+    // matching CoreAnimation CATransform3D, WinUI 3 CompositeTransform, and ArkUI.
+    declarations += "transform: rotate(";
+    AppendDouble(declarations, impl->rotation_degrees);
+    declarations += "deg) scale(";
     AppendDouble(declarations, impl->scale_x);
     declarations += ", ";
     AppendDouble(declarations, impl->scale_y);
-    declarations += ") rotate(";
-    AppendDouble(declarations, impl->rotation_degrees);
-    declarations += "deg); ";
+    declarations += "); ";
   }
 #endif
   std::string css;
@@ -2405,6 +2437,9 @@ void View::Impl::SetNativeBackgroundColor(Color color) {
   }
   platform->background_color = color;
   platform->ApplyCss(false);
+  if (GTK_IS_DRAWING_AREA(platform->widget)) {
+    gtk_widget_queue_draw(platform->widget);
+  }
 }
 
 void View::Impl::SetNativeBorder(Color color, double width) {
@@ -2416,6 +2451,9 @@ void View::Impl::SetNativeBorder(Color color, double width) {
   const bool affects_layout =
       has_border != platform->last_has_border || width_cpx != platform->last_border_width_cpx;
   platform->ApplyCss(affects_layout);
+  if (GTK_IS_DRAWING_AREA(platform->widget)) {
+    gtk_widget_queue_draw(platform->widget);
+  }
 }
 
 void View::Impl::SetNativeCornerRadius(double radius) {
@@ -2431,11 +2469,9 @@ void View::Impl::SetNativeCornerRadius(double radius) {
   (void)radius;
 #endif
   platform->ApplyCss(false);
-#if NATIVEAPI_GTK4
   if (GTK_IS_DRAWING_AREA(platform->widget)) {
     gtk_widget_queue_draw(platform->widget);
   }
-#endif
 }
 
 void View::Impl::SetNativeOpacity(double value) {
@@ -2457,6 +2493,9 @@ void View::Impl::SetNativeClipToBounds(bool is_clip_to_bounds) {
 #else
   (void)is_clip_to_bounds;
 #endif
+  if (GTK_IS_DRAWING_AREA(platform->widget)) {
+    gtk_widget_queue_draw(platform->widget);
+  }
 }
 
 void View::Impl::SetNativeHitTestVisible(bool is_hit_test_visible) {

@@ -118,6 +118,28 @@ Gdiplus::Color ToGdipColor(Color c) {
   return Gdiplus::Color(c.a, c.r, c.g, c.b);
 }
 
+void AddRoundedRectGdipPath(Gdiplus::GraphicsPath& path,
+                            float x,
+                            float y,
+                            float w,
+                            float h,
+                            float r) {
+  if (w <= 0.0f || h <= 0.0f) {
+    return;
+  }
+  const float radius = (std::min)(r, (std::min)(w, h) * 0.5f);
+  if (radius <= 0.5f) {
+    path.AddRectangle(Gdiplus::RectF(x, y, w, h));
+    return;
+  }
+  const float d = radius * 2.0f;
+  path.AddArc(x, y, d, d, 180.0f, 90.0f);
+  path.AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
+  path.AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
+  path.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
+  path.CloseFigure();
+}
+
 void BuildGdipPath(Gdiplus::GraphicsPath& path,
                    const std::vector<PathCommand>& commands,
                    float width_px,
@@ -531,19 +553,62 @@ void CanvasView::AttachNativeCanvas() {
       HWND hwnd = view_impl.platform ? view_impl.platform->hwnd : nullptr;
       const COLORREF bg = hwnd ? EffectiveBackgroundBehind(hwnd) : GetSysColor(COLOR_WINDOW);
       g.Clear(Gdiplus::Color(255, GetRValue(bg), GetGValue(bg), GetBValue(bg)));
-    }
-    const double op = transparent_bg ? 1.0 : (std::clamp)(view_impl.opacity, 0.0, 1.0);
-    auto color_with_op = [op](Color c) {
-      if (op >= 1.0) {
-        return ToGdipColor(c);
+      const double op = (std::clamp)(view_impl.opacity, 0.0, 1.0);
+      if (op < 1.0) {
+        if (op > 0.0) {
+          Gdiplus::Bitmap layer(width_px, height_px, PixelFormat32bppPARGB);
+          auto* h = static_cast<CanvasWin32Host*>(self->state_->platform_data);
+          if (h && h->render_bitmap_fn) {
+            h->render_bitmap_fn(self, layer, width_px, height_px, scale,
+                                /*transparent_bg=*/true);
+            Gdiplus::ColorMatrix cm = {{
+                {1.0f, 0.0f, 0.0f, 0.0f, 0.0f},
+                {0.0f, 1.0f, 0.0f, 0.0f, 0.0f},
+                {0.0f, 0.0f, 1.0f, 0.0f, 0.0f},
+                {0.0f, 0.0f, 0.0f, static_cast<Gdiplus::REAL>(op), 0.0f},
+                {0.0f, 0.0f, 0.0f, 0.0f, 1.0f},
+            }};
+            Gdiplus::ImageAttributes attrs;
+            attrs.SetColorMatrix(&cm, Gdiplus::ColorMatrixFlagsDefault,
+                                 Gdiplus::ColorAdjustTypeBitmap);
+            g.DrawImage(&layer, Gdiplus::Rect(0, 0, width_px, height_px), 0, 0, width_px,
+                        height_px, Gdiplus::UnitPixel, &attrs);
+          }
+        }
+        return;
       }
-      const auto a = static_cast<BYTE>((std::clamp)(std::lround(c.a * op), 0L, 255L));
-      return Gdiplus::Color(a, c.r, c.g, c.b);
-    };
+    }
+    const double op = 1.0;
+    auto color_with_op = [](Color c) { return ToGdipColor(c); };
+
+    const float fw = static_cast<float>(width_px);
+    const float fh = static_cast<float>(height_px);
+    const float raw_r =
+        static_cast<float>((std::max)(0.0, view_impl.corner_radius) * (scale > 0.0 ? scale : 1.0));
+    const float eff_r = (std::min)(raw_r, (std::min)(fw, fh) * 0.5f);
+
+    if (view_impl.background_color.a > 0) {
+      Gdiplus::SolidBrush bg_brush(ToGdipColor(view_impl.background_color));
+      if (eff_r > 0.5f) {
+        Gdiplus::GraphicsPath bg_path;
+        AddRoundedRectGdipPath(bg_path, 0.0f, 0.0f, fw, fh, eff_r);
+        g.FillPath(&bg_brush, &bg_path);
+      } else {
+        g.FillRectangle(&bg_brush, 0.0f, 0.0f, fw, fh);
+      }
+    }
+
+    const bool clip_rounded = view_impl.clip_to_bounds && eff_r > 0.5f;
+    Gdiplus::GraphicsState content_saved = 0;
+    if (clip_rounded) {
+      content_saved = g.Save();
+      Gdiplus::GraphicsPath clip_path;
+      AddRoundedRectGdipPath(clip_path, 0.0f, 0.0f, fw, fh, eff_r);
+      g.SetClip(&clip_path, Gdiplus::CombineModeIntersect);
+    }
 
     Gdiplus::GraphicsPath path(s.even_odd ? Gdiplus::FillModeAlternate : Gdiplus::FillModeWinding);
-    BuildGdipPath(path, s.commands, static_cast<float>(width_px), static_cast<float>(height_px),
-                  static_cast<float>(scale));
+    BuildGdipPath(path, s.commands, fw, fh, static_cast<float>(scale));
 
     if (s.fill_kind == State::kFillSolid && s.fill_color.a > 0) {
       Gdiplus::SolidBrush brush(color_with_op(s.fill_color));
@@ -621,7 +686,7 @@ void CanvasView::AttachNativeCanvas() {
       }
       if (grad_ptr) {
         Gdiplus::GraphicsState saved = g.Save();
-        g.SetClip(&path, Gdiplus::CombineModeReplace);
+        g.SetClip(&path, Gdiplus::CombineModeIntersect);
         g.DrawImage(grad_ptr, 0, 0, width_px, height_px);
         g.Restore(saved);
       }
@@ -630,6 +695,21 @@ void CanvasView::AttachNativeCanvas() {
     if (s.has_stroke && s.stroke_width > 0.0 && s.stroke_color.a > 0) {
       Gdiplus::Pen pen(color_with_op(s.stroke_color), static_cast<float>(s.stroke_width * scale));
       g.DrawPath(&pen, &path);
+    }
+
+    if (clip_rounded) {
+      g.Restore(content_saved);
+    }
+
+    if (view_impl.border_width > 0.0 && view_impl.border_color.a > 0) {
+      const float pen_w = (std::max)(1.0f, static_cast<float>(view_impl.border_width * scale));
+      const float half = pen_w * 0.5f;
+      const float stroke_r = (std::max)(0.0f, eff_r - half);
+      Gdiplus::Pen border_pen(ToGdipColor(view_impl.border_color), pen_w);
+      Gdiplus::GraphicsPath border_path;
+      AddRoundedRectGdipPath(border_path, half, half, (std::max)(0.0f, fw - pen_w),
+                             (std::max)(0.0f, fh - pen_w), stroke_r);
+      g.DrawPath(&border_pen, &border_path);
     }
   };
   host->paint_direct_fn = [](CanvasView* self, HDC hdc, int width_px, int height_px, double scale) {
@@ -681,13 +761,23 @@ void CanvasView::AttachNativeCanvas() {
         (s.fill_kind == State::kFillSolid && s.fill_color.a > 0);
     const bool has_visible_stroke =
         s.has_stroke && s.stroke_width > 0.0 && s.stroke_color.a > 0;
+    const bool has_view_bg = view_impl.background_color.a > 0;
+    const bool has_view_border =
+        view_impl.border_width > 0.0 && view_impl.border_color.a > 0;
     const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
 
-    const bool is_background_canvas = has_visible_fill && HasOverlappingSiblingAbove(hwnd);
+    const bool is_background_canvas =
+        (has_visible_fill || has_view_bg) && HasOverlappingSiblingAbove(hwnd);
     HANDLE prev_bg_prop = GetPropW(hwnd, kViewBackgroundProperty);
     if (is_background_canvas && s.fill_kind == State::kFillSolid && s.fill_color.a > 0) {
       HANDLE next_bg_prop = reinterpret_cast<HANDLE>(EncodeArgbColor(s.fill_color));
+      if (prev_bg_prop != next_bg_prop) {
+        SetPropW(hwnd, kViewBackgroundProperty, next_bg_prop);
+        detail::NotifyWin32BackgroundTreeChanged();
+      }
+    } else if (is_background_canvas && has_view_bg) {
+      HANDLE next_bg_prop = reinterpret_cast<HANDLE>(EncodeArgbColor(view_impl.background_color));
       if (prev_bg_prop != next_bg_prop) {
         SetPropW(hwnd, kViewBackgroundProperty, next_bg_prop);
         detail::NotifyWin32BackgroundTreeChanged();
@@ -795,12 +885,12 @@ void CanvasView::AttachNativeCanvas() {
     if (style & WS_CLIPSIBLINGS) {
       SetWindowLongPtrW(hwnd, GWL_STYLE, style & ~WS_CLIPSIBLINGS);
     }
-    if (!has_visible_fill && !has_visible_stroke) {
+    if (!has_visible_fill && !has_visible_stroke && !has_view_bg && !has_view_border) {
       HRGN empty_rgn = CreateRectRgn(0, 0, 0, 0);
       if (empty_rgn) {
         SetWindowRgn(hwnd, empty_rgn, TRUE);
       }
-    } else if (!has_visible_fill && has_visible_stroke) {
+    } else if (!has_visible_fill && has_visible_stroke && !has_view_bg && !has_view_border) {
       EnsureGdiPlus();
       const double scale = ScaleFor(hwnd);
       Gdiplus::GraphicsPath stroke_path(s.even_odd ? Gdiplus::FillModeAlternate

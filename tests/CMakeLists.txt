@@ -188,6 +188,16 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NA
   add_test(NAME canvas_view_test COMMAND canvas_view_test)
   set_tests_properties(canvas_view_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
 
+  add_executable(view_clipping_bounds_test view_clipping_bounds_test.cpp)
+  target_link_libraries(view_clipping_bounds_test PRIVATE nativeapi)
+  if(WIN32 AND NATIVEAPI_ENABLE_WINUI3)
+    target_sources(view_clipping_bounds_test PRIVATE "../cmake/winui3-example.manifest")
+    target_compile_definitions(view_clipping_bounds_test PRIVATE NATIVEAPI_TEST_WINUI3)
+    nativeapi_deploy_winui3(view_clipping_bounds_test)
+  endif()
+  add_test(NAME view_clipping_bounds_test COMMAND view_clipping_bounds_test)
+  set_tests_properties(view_clipping_bounds_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
+
   add_executable(view_cursor_test view_cursor_test.cpp)
   target_link_libraries(view_cursor_test PRIVATE nativeapi)
   add_test(NAME view_cursor_test COMMAND view_cursor_test)
@@ -213,6 +223,10 @@ if(WIN32)
   target_link_libraries(view_updates_windows_test PRIVATE nativeapi comctl32)
   add_test(NAME view_updates_windows_test COMMAND view_updates_windows_test)
   set_tests_properties(view_updates_windows_test PROPERTIES TIMEOUT 30)
+  add_executable(view_clipping_bounds_windows_test view_clipping_bounds_windows_test.cpp)
+  target_link_libraries(view_clipping_bounds_windows_test PRIVATE nativeapi)
+  add_test(NAME view_clipping_bounds_windows_test COMMAND view_clipping_bounds_windows_test)
+  set_tests_properties(view_clipping_bounds_windows_test PROPERTIES TIMEOUT 20)
   # Explicit interactive-desktop integration; never run under session-0 CTest.
   add_executable(screen_capture_windows_smoke screen_capture_windows_smoke.cpp)
   target_link_libraries(screen_capture_windows_smoke PRIVATE nativeapi propsys)
@@ -569,6 +583,19 @@ if(WIN32 AND NATIVEAPI_ENABLE_WINUI3)
   add_test(NAME winui3_root_key_and_backdrop_windows_test
            COMMAND winui3_root_key_and_backdrop_windows_test)
   set_tests_properties(winui3_root_key_and_backdrop_windows_test
+                       PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+  add_executable(view_clipping_bounds_winui3_windows_test
+                 view_clipping_bounds_winui3_windows_test.cpp ../cmake/winui3-example.manifest)
+  add_dependencies(view_clipping_bounds_winui3_windows_test nativeapi_winui3_projection)
+  target_include_directories(view_clipping_bounds_winui3_windows_test PRIVATE
+                             "${CMAKE_BINARY_DIR}/src/winui3-projection"
+                             "${NATIVEAPI_WINAPPSDK_DIR}/include")
+  target_compile_definitions(view_clipping_bounds_winui3_windows_test PRIVATE NOMINMAX)
+  target_link_libraries(view_clipping_bounds_winui3_windows_test PRIVATE nativeapi windowsapp)
+  nativeapi_deploy_winui3(view_clipping_bounds_winui3_windows_test)
+  add_test(NAME view_clipping_bounds_winui3_windows_test
+           COMMAND view_clipping_bounds_winui3_windows_test)
+  set_tests_properties(view_clipping_bounds_winui3_windows_test
                        PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
 endif()
 
@@ -991,6 +1018,13 @@ if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   target_compile_options(view_input_macos_test PRIVATE -fobjc-arc)
   target_link_libraries(view_input_macos_test PRIVATE nativeapi "-framework Cocoa")
   add_test(NAME view_input_macos_test COMMAND view_input_macos_test)
+
+  add_executable(view_clipping_bounds_macos_test view_clipping_bounds_macos_test.mm)
+  target_compile_options(view_clipping_bounds_macos_test PRIVATE -fobjc-arc)
+  target_link_libraries(view_clipping_bounds_macos_test PRIVATE nativeapi "-framework Cocoa"
+                        "-framework QuartzCore")
+  add_test(NAME view_clipping_bounds_macos_test COMMAND view_clipping_bounds_macos_test)
+  set_tests_properties(view_clipping_bounds_macos_test PROPERTIES TIMEOUT 20)
 
   add_executable(menu_roles_macos_test menu_roles_macos_test.mm)
   target_compile_options(menu_roles_macos_test PRIVATE -fobjc-arc)

@@ -748,6 +748,7 @@ struct XamlView::State {
   C::Grid container_host{nullptr};      // owned container root: [shadow_host?, container_border]
   C::Canvas shadow_host{nullptr};       // lazily created behind container_border; hosts DropShadow
   C::Border container_border{nullptr};  // owned container wrapper for border/cornerRadius
+  C::Border canvas_border{nullptr};     // lazily created top border overlay for ViewKind::Canvas
   C::UserControl accessible_container{nullptr};
   C::Canvas canvas{nullptr};            // container and root
 
@@ -813,6 +814,9 @@ struct XamlView::State {
   double scale_y = 1.0;
   double rotation_degrees = 0.0;
   M::RectangleGeometry clip_geometry{nullptr};
+  winrt::Microsoft::UI::Composition::CompositionRoundedRectangleGeometry clip_comp_geometry{nullptr};
+  winrt::Microsoft::UI::Composition::CompositionGeometricClip clip_comp{nullptr};
+  X::UIElement clip_target_element{nullptr};
   M::CompositeTransform render_transform{nullptr};
   ViewCursor cached_cursor = ViewCursor::Inherit;
   bool has_cached_text = false;
@@ -995,6 +999,9 @@ struct XamlView::State {
       if (canvas) {
         canvas.InvalidateMeasure();
         canvas.InvalidateArrange();
+      }
+      if (clip_to_bounds) {
+        UpdateClip();
       }
       if (canvas && canvas.IsLoaded()) {
         layout_dirty = true;
@@ -1293,13 +1300,148 @@ struct XamlView::State {
     }
   }
 
-  void ApplyCornerRadius() {
-    double effective = corner_radius;
-    if (has_frame && frame.width > 0.0 && frame.height > 0.0) {
+  Size CurrentLogicalSize() const {
+    if (window) {
+      RECT rect{};
+      GetClientRect(window, &rect);
+      const double scale = ScaleFor(window);
+      return Size{(std::max)(0.0, (rect.right - rect.left) / scale),
+                  (std::max)(0.0, (rect.bottom - rect.top) / scale)};
+    }
+    if (has_frame) {
+      return Size{(std::max)(0.0, frame.width), (std::max)(0.0, frame.height)};
+    }
+    if (element) {
+      return Size{(std::max)(0.0, element.ActualWidth()),
+                  (std::max)(0.0, element.ActualHeight())};
+    }
+    return Size{0.0, 0.0};
+  }
+
+  double EffectiveCornerRadius(double w, double h) const {
+    if (corner_radius <= 0.0) {
+      return 0.0;
+    }
+    if (w > 0.0 && h > 0.0) {
       // WinUI 3 Border scales radii > min(w, h)/2 proportionally into a football
       // ellipse rather than clamping to a stadium capsule; clamp explicitly.
-      effective = (std::min)(effective, (std::min)(frame.width, frame.height) * 0.5);
+      return (std::min)(corner_radius, (std::min)(w, h) * 0.5);
     }
+    return has_frame ? 0.0 : corner_radius;
+  }
+
+  void ClearCompositionClip() {
+    if (clip_target_element) {
+      if (auto visual = H::ElementCompositionPreview::GetElementVisual(clip_target_element)) {
+        visual.Clip(nullptr);
+      }
+      clip_target_element.Clip(nullptr);
+      clip_target_element = nullptr;
+    }
+    if (clip_comp) {
+      clip_comp.Geometry(nullptr);
+      clip_comp.Close();
+      clip_comp = nullptr;
+    }
+    if (clip_comp_geometry) {
+      clip_comp_geometry.Close();
+      clip_comp_geometry = nullptr;
+    }
+    clip_geometry = nullptr;
+  }
+
+  void UpdateClip() {
+    if (!element || !clip_to_bounds) {
+      ClearCompositionClip();
+      return;
+    }
+    const Size sz = CurrentLogicalSize();
+    const double eff_r = EffectiveCornerRadius(sz.width, sz.height);
+
+    // For containers and labels wrapped in a Border, clip the inner Canvas
+    // (inset by BorderThickness) so the outer Border stroke stays visible and
+    // is never obscured by overflowing children, while container_host's
+    // RenderTransform still runs after clipping.
+    X::UIElement target{nullptr};
+    double clip_w = sz.width;
+    double clip_h = sz.height;
+    double clip_r = eff_r;
+    if (container_border && canvas) {
+      target = canvas;
+      const double bw = cached_border_width;
+      clip_w = (std::max)(0.0, sz.width - 2.0 * bw);
+      clip_h = (std::max)(0.0, sz.height - 2.0 * bw);
+      clip_r = (std::min)((std::max)(0.0, eff_r - bw), (std::min)(clip_w, clip_h) * 0.5);
+    } else if (label_border && label_border.Child()) {
+      target = label_border.Child();
+      const double bw = cached_border_width;
+      clip_w = (std::max)(0.0, sz.width - 2.0 * bw);
+      clip_h = (std::max)(0.0, sz.height - 2.0 * bw);
+      clip_r = (std::min)((std::max)(0.0, eff_r - bw), (std::min)(clip_w, clip_h) * 0.5);
+    } else {
+      target = element;
+      clip_r = (std::min)(eff_r, (std::min)(clip_w, clip_h) * 0.5);
+    }
+    if (!target) {
+      ClearCompositionClip();
+      return;
+    }
+    if (clip_target_element && !Same(clip_target_element, target)) {
+      ClearCompositionClip();
+    }
+    if (!clip_geometry) {
+      clip_geometry = M::RectangleGeometry();
+    }
+    clip_geometry.Rect(winrt::Windows::Foundation::Rect{
+        0.0f, 0.0f, static_cast<float>(clip_w), static_cast<float>(clip_h)});
+    target.Clip(clip_geometry);
+    clip_target_element = target;
+
+    auto visual = H::ElementCompositionPreview::GetElementVisual(target);
+    if (clip_r > 0.0 && visual) {
+      auto compositor = visual.Compositor();
+      if ((clip_comp && clip_comp.Compositor() != compositor) ||
+          (clip_comp_geometry && clip_comp_geometry.Compositor() != compositor)) {
+        visual.Clip(nullptr);
+        if (clip_comp) {
+          clip_comp.Geometry(nullptr);
+          clip_comp.Close();
+          clip_comp = nullptr;
+        }
+        if (clip_comp_geometry) {
+          clip_comp_geometry.Close();
+          clip_comp_geometry = nullptr;
+        }
+      }
+      if (!clip_comp_geometry) {
+        clip_comp_geometry = compositor.CreateRoundedRectangleGeometry();
+      }
+      clip_comp_geometry.Offset({0.0f, 0.0f});
+      clip_comp_geometry.Size({static_cast<float>(clip_w), static_cast<float>(clip_h)});
+      clip_comp_geometry.CornerRadius({static_cast<float>(clip_r), static_cast<float>(clip_r)});
+      if (!clip_comp) {
+        clip_comp = compositor.CreateGeometricClip(clip_comp_geometry);
+      }
+      visual.Clip(clip_comp);
+    } else {
+      if (visual) {
+        visual.Clip(nullptr);
+      }
+      if (clip_comp) {
+        clip_comp.Geometry(nullptr);
+        clip_comp.Close();
+        clip_comp = nullptr;
+      }
+      if (clip_comp_geometry) {
+        clip_comp_geometry.Close();
+        clip_comp_geometry = nullptr;
+      }
+    }
+  }
+
+  void ApplyCornerRadius() {
+    const Size sz = CurrentLogicalSize();
+    const double effective = EffectiveCornerRadius(sz.width, sz.height);
     if (effective == applied_corner_radius) {
       return;
     }
@@ -1310,6 +1452,14 @@ struct XamlView::State {
     }
     if (label_border) {
       label_border.CornerRadius(cr);
+    }
+    if (kind == ViewKind::Canvas) {
+      if (auto grid = element.try_as<C::Grid>()) {
+        grid.CornerRadius(cr);
+      }
+      if (canvas_border) {
+        canvas_border.CornerRadius(cr);
+      }
     }
     for (auto& control : Controls()) {
       control.CornerRadius(cr);
@@ -2057,7 +2207,9 @@ XamlView::~XamlView() {
     s.shadow_when_loaded.revoke();
     s.text_box_loaded.revoke();
     s.password_box_loaded.revoke();
+    s.ClearCompositionClip();
     s.ClearCompositionShadow();
+    s.canvas_border = nullptr;
     // Leave the parent's children, so nothing refers to a dead element.
     if (s.owned && s.element) {
       if (auto parent = M::VisualTreeHelper::GetParent(s.element).try_as<C::Panel>()) {
@@ -2140,21 +2292,15 @@ void XamlView::SetFrame(Rectangle frame) {
       }
     }
     if (size_changed) {
+      if (s.corner_radius > 0.0 || s.applied_corner_radius > 0.0) {
+        s.ApplyCornerRadius();
+      }
       if (s.clip_to_bounds) {
-        if (!s.clip_geometry) {
-          s.clip_geometry = M::RectangleGeometry();
-          s.element.Clip(s.clip_geometry);
-        }
-        s.clip_geometry.Rect(winrt::Windows::Foundation::Rect{
-            0.0f, 0.0f, static_cast<float>((std::max)(0.0, frame.width)),
-            static_cast<float>((std::max)(0.0, frame.height))});
+        s.UpdateClip();
       }
       if ((s.kind == ViewKind::ScrollView || s.clip_to_bounds) && s.element.IsLoaded()) {
         s.element.InvalidateMeasure();
         s.element.InvalidateArrange();
-      }
-      if (s.corner_radius > 0.0) {
-        s.ApplyCornerRadius();
       }
       if (s.has_shadow) {
         s.RefreshShadow();
@@ -2472,6 +2618,14 @@ void XamlView::SetBackgroundColor(Color color) {
       // Keep Label Border hit-testable when transparent (matching container_border)
       // so .onTapGesture on labels / checkbox text rows reliably reaches hostView.
       s.label_border.Background(Brush(none ? Color{0, 0, 0, 0} : color));
+    } else if (s.kind == ViewKind::Canvas) {
+      if (auto grid = s.element.try_as<C::Grid>()) {
+        if (none) {
+          grid.Background(nullptr);
+        } else {
+          grid.Background(Brush(color));
+        }
+      }
     } else if (s.kind == ViewKind::Toggle && s.generic_control) {
       // Apply Toggle tint to the native ToggleSwitch ON-track resource brushes
       // rather than painting a rectangular background behind the pill.
@@ -2539,6 +2693,33 @@ void XamlView::SetBorder(Color color, double width) {
     apply_border(s.container_border);
     apply_border(s.label_border);
     if (s.label_text) s.SyncLabelTextWidth();
+    if (s.kind == ViewKind::Canvas) {
+      if (auto grid = s.element.try_as<C::Grid>()) {
+        if (!visible_border) {
+          if (s.canvas_border) {
+            uint32_t idx = 0;
+            if (grid.Children().IndexOf(s.canvas_border, idx)) {
+              grid.Children().RemoveAt(idx);
+            }
+            s.canvas_border = nullptr;
+          }
+        } else {
+          if (!s.canvas_border) {
+            s.canvas_border = C::Border();
+            s.canvas_border.IsHitTestVisible(false);
+            s.canvas_border.Background(nullptr);
+            s.canvas_border.HorizontalAlignment(X::HorizontalAlignment::Stretch);
+            s.canvas_border.VerticalAlignment(X::VerticalAlignment::Stretch);
+            grid.Children().Append(s.canvas_border);
+          }
+          const Size sz = s.CurrentLogicalSize();
+          const double eff_r = s.EffectiveCornerRadius(sz.width, sz.height);
+          s.canvas_border.CornerRadius(X::CornerRadius{eff_r, eff_r, eff_r, eff_r});
+          s.canvas_border.BorderBrush(Brush(color));
+          s.canvas_border.BorderThickness(thickness);
+        }
+      }
+    }
     for (auto& control : s.Controls()) {
       if (!visible_border) {
         if (s.kind == ViewKind::TextField && !s.bordered) {
@@ -2553,6 +2734,9 @@ void XamlView::SetBorder(Color color, double width) {
         control.BorderThickness(thickness);
       }
     }
+    if (s.clip_to_bounds) {
+      s.UpdateClip();
+    }
     s.MarkVisualDirty();
   });
 }
@@ -2566,6 +2750,9 @@ void XamlView::SetCornerRadius(double radius) {
   s.corner_radius = clamped;
   Guard("SetCornerRadius", [&] {
     s.ApplyCornerRadius();
+    if (s.clip_to_bounds) {
+      s.UpdateClip();
+    }
     if (s.has_shadow) {
       s.RefreshShadow();
     }
@@ -2590,21 +2777,7 @@ void XamlView::SetClipToBounds(bool is_clip_to_bounds) {
   if (s.clip_to_bounds == is_clip_to_bounds) return;
   s.clip_to_bounds = is_clip_to_bounds;
   Guard("SetClipToBounds", [&] {
-    if (!s.element) return;
-    if (!is_clip_to_bounds) {
-      s.element.Clip(nullptr);
-      s.clip_geometry = nullptr;
-      s.MarkVisualDirty();
-      return;
-    }
-    const Rectangle f = GetFrame();
-    if (!s.clip_geometry) {
-      s.clip_geometry = M::RectangleGeometry();
-    }
-    s.clip_geometry.Rect(winrt::Windows::Foundation::Rect{
-        0.0f, 0.0f, static_cast<float>((std::max)(0.0, f.width)),
-        static_cast<float>((std::max)(0.0, f.height))});
-    s.element.Clip(s.clip_geometry);
+    s.UpdateClip();
     s.MarkVisualDirty();
   });
 }

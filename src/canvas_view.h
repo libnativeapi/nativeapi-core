@@ -60,10 +60,33 @@ struct GradientStop {
  * (x increasing right, y increasing down). Every method must be called on the
  * main thread.
  *
+ * Inherited View appearance and boundary properties apply as follows:
+ * - SetBackgroundColor(), SetBorder(), and SetCornerRadius() round the canvas
+ *   background and inset border using the clamped corner radius
+ *   `min(radius, min(width, height) / 2)`.
+ * - SetClipToBounds(true) clips drawn vector fills, gradients, and strokes to
+ *   the effective rounded or rectangular bounds while keeping the border outer
+ *   edge visible. On macOS, classic Win32, and Linux, the canvas backing
+ *   surface itself is inherently bounded by the CanvasView's own frame rect;
+ *   when hosted inside a parent View, parent SetClipToBounds() controls
+ *   whether an overflowing CanvasView is clipped to the parent's bounds.
+ * - SetOpacity() composites the entire CanvasView once without double-applying
+ *   alpha to fills, gradients, or strokes.
+ * - SetTransform() scales then rotates the CanvasView around its centre after
+ *   local clipping on backends that support view transforms.
+ *
  * @note Platform availability:
- * - macOS: ✅ Fully supported - CoreGraphics (`CGContext`) path, stroke, and linear/radial/angular gradients.
- * - Windows: ✅ Fully supported - GDI+ vector rendering (and WinUI 3 XAML surface when `NATIVEAPI_ENABLE_WINUI3` is enabled).
- * - Linux: ✅ Fully supported - Cairo rendering on `GtkDrawingArea` (GTK 4 and GTK 3).
+ * - macOS: ✅ Fully supported - CoreGraphics (`CGContext`) path, stroke, and
+ *   linear/radial/angular gradients; CoreAnimation cornerRadius/masksToBounds/
+ *   transform/alphaValue.
+ * - Windows: ✅ WinUI 3: XAML Path / WriteableBitmap with Grid background,
+ *   cornerRadius, top border overlay, Composition rounded clip, RenderTransform,
+ *   and Opacity. Classic Win32: GDI+ vector rendering with rounded background,
+ *   border, rounded path clipping, and single-pass group opacity (no 2D
+ *   transform on Win32 child HWNDs).
+ * - Linux: ✅ Fully supported - Cairo rendering on `GtkDrawingArea` (GTK 4 and
+ *   GTK 3) with rounded background/border/clip and single-pass widget opacity;
+ *   GTK 4 also applies CSS transform.
  * - Android: ❌ Not applicable - State is recorded; no native drawing surface is created.
  * - iOS: ❌ Not applicable - State is recorded; no native drawing surface is created.
  * - OpenHarmony: ⚠️ Recorded state on an ArkUI container node; custom drawing is not rendered natively.
