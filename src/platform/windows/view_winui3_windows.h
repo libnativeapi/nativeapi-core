@@ -64,6 +64,16 @@ class XamlView {
                           const TextMeasureOptions& options,
                           Size* out_size);
 
+  /// Measures a reusable WinUI 3 TextBlock's unrounded layout box, rounded
+  /// MeasureText() size, baseline offset (when available), and truncation flag
+  /// independently from Win32/GDI.
+  static bool MeasureTextLayout(const std::string& text,
+                                const TextMeasureOptions& options,
+                                Size* out_layout_size,
+                                Size* out_measured_size,
+                                double* out_first_baseline,
+                                bool* out_is_truncated);
+
   /// A new XAML control of `kind` showing `text` (ignored for ImageView), as an
   /// IInspectable* carrying one reference for View(NativeControl) to take over.
   /// nullptr if it could not be created.

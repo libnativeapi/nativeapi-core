@@ -18,6 +18,10 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
   return MeasureTextFallback(text, options);
 }
 
+TextMetrics View::Impl::MeasureNativeTextMetrics(const std::string&, const TextMeasureOptions&) {
+  return TextMetrics{};
+}
+
 FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions&) {
   return FontMetrics{};
 }
