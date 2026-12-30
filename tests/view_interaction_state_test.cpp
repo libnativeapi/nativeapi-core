@@ -96,27 +96,27 @@ void RunBackendSuite(ViewBackend requested_backend,
   const bool is_winui3 = (actual_backend == ViewBackend::WinUI3);
 
   auto container = std::make_shared<View>();
-  container->SetFrame(Rectangle{0, 0, 480, 360});
+  container->SetFrame(nativeapi::Rectangle{0, 0, 480, 360});
   root->AddSubview(container);
 
   auto label = std::make_shared<Label>("Status");
-  label->SetFrame(Rectangle{10, 10, 120, 24});
+  label->SetFrame(nativeapi::Rectangle{10, 10, 120, 24});
   container->AddSubview(label);
 
   auto button = std::make_shared<Button>("Action");
-  button->SetFrame(Rectangle{10, 44, 120, 32});
+  button->SetFrame(nativeapi::Rectangle{10, 44, 120, 32});
   container->AddSubview(button);
 
   auto checkbox = std::make_shared<Checkbox>("Accept", false);
-  checkbox->SetFrame(Rectangle{10, 86, 140, 28});
+  checkbox->SetFrame(nativeapi::Rectangle{10, 86, 140, 28});
   container->AddSubview(checkbox);
 
   auto toggle = std::make_shared<Toggle>(false);
-  toggle->SetFrame(Rectangle{10, 124, 60, 28});
+  toggle->SetFrame(nativeapi::Rectangle{10, 124, 60, 28});
   container->AddSubview(toggle);
 
   auto picker = std::make_shared<Picker>();
-  picker->SetFrame(Rectangle{10, 162, 160, 32});
+  picker->SetFrame(nativeapi::Rectangle{10, 162, 160, 32});
   picker->SetItems({"Alpha", "Beta", "Gamma"});
   picker->SetSelectedIndex(0);
   container->AddSubview(picker);
@@ -349,7 +349,7 @@ void RunBackendSuite(ViewBackend requested_backend,
   // 5. Control reuse across containers & safe listener cancellation (including self-removal).
   {
     auto second_container = std::make_shared<View>();
-    second_container->SetFrame(Rectangle{200, 0, 260, 360});
+    second_container->SetFrame(nativeapi::Rectangle{200, 0, 260, 360});
     root->AddSubview(second_container);
 
     container->RemoveSubview(checkbox);
@@ -389,7 +389,7 @@ void RunBackendSuite(ViewBackend requested_backend,
     int after_destroy_calls = 0;
     {
       auto ephemeral = std::make_shared<Button>("Ephemeral");
-      ephemeral->SetFrame(Rectangle{220, 40, 100, 28});
+      ephemeral->SetFrame(nativeapi::Rectangle{220, 40, 100, 28});
       container->AddSubview(ephemeral);
       (void)ephemeral->AddListener<ViewInteractionStateChangedEvent>(
           [&](const ViewInteractionStateChangedEvent&) { ++after_destroy_calls; });
