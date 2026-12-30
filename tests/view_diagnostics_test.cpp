@@ -44,7 +44,7 @@ bool Near(double actual, double expected, double tolerance = 1.5) {
   return std::isfinite(actual) && std::fabs(actual - expected) <= tolerance;
 }
 
-bool RectNear(const Rectangle& a, const Rectangle& b, double tolerance = 1.5) {
+bool RectNear(const nativeapi::Rectangle& a, const nativeapi::Rectangle& b, double tolerance = 1.5) {
   return Near(a.x, b.x, tolerance) && Near(a.y, b.y, tolerance) &&
          Near(a.width, b.width, tolerance) && Near(a.height, b.height, tolerance);
 }
@@ -69,12 +69,12 @@ void RunBackendSuite(int& failures, const char* tag) {
   // 2. Detached view reports valid=true, mounted=false, and requested/actual frames.
   {
     auto detached = std::make_shared<View>();
-    detached->SetFrame(Rectangle{12.0, 18.0, 140.0, 64.0});
+    detached->SetFrame(nativeapi::Rectangle{12.0, 18.0, 140.0, 64.0});
     const ViewDiagnostics d = detached->GetDiagnostics();
     check(d.valid && !d.mounted && !d.has_window_scale_factor && !d.has_screen_bounds &&
               !d.has_visible_screen_bounds,
           "detached view is valid but not mounted and has no window scale/screen bounds");
-    check(d.has_requested_frame && RectNear(d.requested_frame, Rectangle{12.0, 18.0, 140.0, 64.0}),
+    check(d.has_requested_frame && RectNear(d.requested_frame, nativeapi::Rectangle{12.0, 18.0, 140.0, 64.0}),
           "detached view requested_frame matches SetFrame");
     check(d.has_actual_frame && Near(d.actual_frame.width, 140.0) &&
               Near(d.actual_frame.height, 64.0),
@@ -100,7 +100,7 @@ void RunBackendSuite(int& failures, const char* tag) {
   {
     auto box = std::make_shared<View>();
     root->AddSubview(box);
-    box->SetFrame(Rectangle{30.0, 40.0, 160.0, 80.0});
+    box->SetFrame(nativeapi::Rectangle{30.0, 40.0, 160.0, 80.0});
     const ViewDiagnostics d = box->GetDiagnostics();
 
     check(d.valid && d.mounted && d.is_visible && d.view_id == box->GetId(),
@@ -124,11 +124,11 @@ void RunBackendSuite(int& failures, const char* tag) {
               d.actual_backend == ViewBackend::Native && !d.backend_fell_back,
           "Linux reports GTK4 or GTK3 Native backend");
 #endif
-    check(d.has_requested_frame && RectNear(d.requested_frame, Rectangle{30.0, 40.0, 160.0, 80.0}),
+    check(d.has_requested_frame && RectNear(d.requested_frame, nativeapi::Rectangle{30.0, 40.0, 160.0, 80.0}),
           "mounted box requested_frame matches SetFrame");
     check(d.has_actual_frame && RectNear(d.actual_frame, box->GetFrame()),
           "mounted box actual_frame matches GetFrame()");
-    check(d.has_bounds_in_root && RectNear(d.bounds_in_root, Rectangle{30.0, 40.0, 160.0, 80.0}),
+    check(d.has_bounds_in_root && RectNear(d.bounds_in_root, nativeapi::Rectangle{30.0, 40.0, 160.0, 80.0}),
           "mounted box bounds_in_root matches expected root placement");
     check(d.has_visible_bounds && RectNear(d.visible_bounds_in_root, d.bounds_in_root),
           "unclipped box visible_bounds_in_root equals bounds_in_root");
@@ -162,20 +162,20 @@ void RunBackendSuite(int& failures, const char* tag) {
     auto child = std::make_shared<View>();
     clip_parent->AddSubview(child);
     root->AddSubview(clip_parent);
-    clip_parent->SetFrame(Rectangle{20.0, 20.0, 100.0, 60.0});
-    child->SetFrame(Rectangle{60.0, 10.0, 80.0, 30.0});
+    clip_parent->SetFrame(nativeapi::Rectangle{20.0, 20.0, 100.0, 60.0});
+    child->SetFrame(nativeapi::Rectangle{60.0, 10.0, 80.0, 30.0});
 
     const ViewDiagnostics d = child->GetDiagnostics();
     check(d.valid && d.mounted, "clipped child is valid and mounted");
-    check(d.has_bounds_in_root && RectNear(d.bounds_in_root, Rectangle{80.0, 30.0, 80.0, 30.0}),
+    check(d.has_bounds_in_root && RectNear(d.bounds_in_root, nativeapi::Rectangle{80.0, 30.0, 80.0, 30.0}),
           "clipped child bounds_in_root is unclipped placement");
     check(d.clipped_by_parent && !d.clipped_by_scroll_viewport && !d.inside_scroll_viewport,
           "clipped child attributes clipping to parent, not scroll viewport");
     check(d.has_parent_clip_bounds &&
-              RectNear(d.parent_clip_bounds_in_root, Rectangle{20.0, 20.0, 100.0, 60.0}),
+              RectNear(d.parent_clip_bounds_in_root, nativeapi::Rectangle{20.0, 20.0, 100.0, 60.0}),
           "parent_clip_bounds_in_root matches clipping ancestor");
     check(d.has_visible_bounds &&
-              RectNear(d.visible_bounds_in_root, Rectangle{80.0, 30.0, 40.0, 30.0}),
+              RectNear(d.visible_bounds_in_root, nativeapi::Rectangle{80.0, 30.0, 40.0, 30.0}),
           "visible_bounds_in_root is trimmed to parent clip boundary");
     root->RemoveSubview(clip_parent);
   }
@@ -186,7 +186,7 @@ void RunBackendSuite(int& failures, const char* tag) {
     outer->SetScrollAxes(true, true);
     outer->SetContentSize(Size{400.0, 500.0});
     root->AddSubview(outer);
-    outer->SetFrame(Rectangle{20.0, 20.0, 220.0, 160.0});
+    outer->SetFrame(nativeapi::Rectangle{20.0, 20.0, 220.0, 160.0});
 
     const ViewDiagnostics outer_d = outer->GetDiagnostics();
     check(outer_d.has_content_overflow && outer_d.overflows_horizontally &&
@@ -197,11 +197,11 @@ void RunBackendSuite(int& failures, const char* tag) {
     inner->SetScrollAxes(true, true);
     inner->SetContentSize(Size{300.0, 400.0});
     outer->GetContentView()->AddSubview(inner);
-    inner->SetFrame(Rectangle{10.0, 30.0, 180.0, 110.0});
+    inner->SetFrame(nativeapi::Rectangle{10.0, 30.0, 180.0, 110.0});
 
     auto item = std::make_shared<View>();
     inner->GetContentView()->AddSubview(item);
-    item->SetFrame(Rectangle{10.0, 90.0, 120.0, 40.0});
+    item->SetFrame(nativeapi::Rectangle{10.0, 90.0, 120.0, 40.0});
 
     // At offset (0, 0): inner viewport is y in [50, 160], item is y in [140, 180] -> clipped to 20pt.
     const ViewDiagnostics before_scroll = item->GetDiagnostics();
@@ -213,10 +213,10 @@ void RunBackendSuite(int& failures, const char* tag) {
           "nested scroll item clipped by scroll viewport, not parent clip");
     check(before_scroll.has_scroll_viewport_bounds &&
               RectNear(before_scroll.scroll_viewport_bounds_in_root,
-                       Rectangle{30.0, 50.0, 180.0, 110.0}, 2.0),
+                       nativeapi::Rectangle{30.0, 50.0, 180.0, 110.0}, 2.0),
           "nested scroll viewport bounds equals intersection of outer and inner viewports");
     check(before_scroll.has_visible_bounds &&
-              RectNear(before_scroll.visible_bounds_in_root, Rectangle{40.0, 140.0, 120.0, 20.0},
+              RectNear(before_scroll.visible_bounds_in_root, nativeapi::Rectangle{40.0, 140.0, 120.0, 20.0},
                        2.0),
           "nested scroll item visible_bounds_in_root trimmed to 20pt height");
 
@@ -248,7 +248,7 @@ void RunBackendSuite(int& failures, const char* tag) {
     auto tall_label = std::make_shared<Label>("Single line");
     tall_label->SetFontSize(14.0);
     root->AddSubview(tall_label);
-    tall_label->SetFrame(Rectangle{10.0, 10.0, 220.0, 40.0});
+    tall_label->SetFrame(nativeapi::Rectangle{10.0, 10.0, 220.0, 40.0});
     const ViewDiagnostics single_d = tall_label->GetDiagnostics();
     check(single_d.text.is_text_control && single_d.text.available && !single_d.text.is_secure,
           "single-line Label reports text diagnostics available");
@@ -281,7 +281,7 @@ void RunBackendSuite(int& failures, const char* tag) {
     short_label->SetFontSize(16.0);
     short_label->SetFontWeight(700);
     root->AddSubview(short_label);
-    short_label->SetFrame(Rectangle{10.0, 60.0, 220.0, 22.0});
+    short_label->SetFrame(nativeapi::Rectangle{10.0, 60.0, 220.0, 22.0});
     const ViewDiagnostics clipped_d = short_label->GetDiagnostics();
     check(clipped_d.text.has_actual_font_weight && clipped_d.text.actual_font_weight >= 600,
           "bold height-limited Label reports bold actual_font_weight");
@@ -306,7 +306,7 @@ void RunBackendSuite(int& failures, const char* tag) {
     limit_label->SetFontSize(14.0);
     limit_label->SetLineLimit(1);
     root->AddSubview(limit_label);
-    limit_label->SetFrame(Rectangle{10.0, 100.0, 80.0, 24.0});
+    limit_label->SetFrame(nativeapi::Rectangle{10.0, 100.0, 80.0, 24.0});
     const ViewDiagnostics limit_d = limit_label->GetDiagnostics();
     check(limit_d.text.has_line_count && limit_d.text.line_count == 1,
           "line_limit=1 Label reports line_count == 1");
@@ -317,7 +317,7 @@ void RunBackendSuite(int& failures, const char* tag) {
     // Empty label.
     auto empty_label = std::make_shared<Label>("");
     root->AddSubview(empty_label);
-    empty_label->SetFrame(Rectangle{10.0, 130.0, 120.0, 24.0});
+    empty_label->SetFrame(nativeapi::Rectangle{10.0, 130.0, 120.0, 24.0});
     const ViewDiagnostics empty_d = empty_label->GetDiagnostics();
     check(empty_d.text.is_text_control && empty_d.text.has_actual_font_family &&
               empty_d.text.has_line_count && empty_d.text.line_count == 0 &&
@@ -333,7 +333,7 @@ void RunBackendSuite(int& failures, const char* tag) {
     missing_font_label->SetFontFamily("NonExistentNativeApiDiagFont_247");
     missing_font_label->SetFontSize(15.0);
     root->AddSubview(missing_font_label);
-    missing_font_label->SetFrame(Rectangle{10.0, 160.0, 200.0, 30.0});
+    missing_font_label->SetFrame(nativeapi::Rectangle{10.0, 160.0, 200.0, 30.0});
     const ViewDiagnostics fb_d = missing_font_label->GetDiagnostics();
     check(fb_d.text.requested_font_family == "NonExistentNativeApiDiagFont_247",
           "fallback Label records requested_font_family");
@@ -349,7 +349,7 @@ void RunBackendSuite(int& failures, const char* tag) {
     known_font_label->SetFontFamily("Helvetica");
     known_font_label->SetFontSize(15.0);
     root->AddSubview(known_font_label);
-    known_font_label->SetFrame(Rectangle{10.0, 195.0, 200.0, 30.0});
+    known_font_label->SetFrame(nativeapi::Rectangle{10.0, 195.0, 200.0, 30.0});
     const ViewDiagnostics ok_d = known_font_label->GetDiagnostics();
     check(ok_d.text.has_actual_font_family && ok_d.text.actual_font_family == "Helvetica" &&
               ok_d.text.has_font_fallback && !ok_d.text.is_font_fallback,
@@ -360,7 +360,7 @@ void RunBackendSuite(int& failures, const char* tag) {
     known_font_label->SetFontFamily("Segoe UI");
     known_font_label->SetFontSize(15.0);
     root->AddSubview(known_font_label);
-    known_font_label->SetFrame(Rectangle{10.0, 195.0, 200.0, 30.0});
+    known_font_label->SetFrame(nativeapi::Rectangle{10.0, 195.0, 200.0, 30.0});
     const ViewDiagnostics ok_d = known_font_label->GetDiagnostics();
     check(ok_d.text.has_actual_font_family && !ok_d.text.actual_font_family.empty() &&
               ok_d.text.has_font_fallback && !ok_d.text.is_font_fallback,
@@ -375,7 +375,7 @@ void RunBackendSuite(int& failures, const char* tag) {
     field->SetSecure(true);
     field->SetFontSize(14.0);
     root->AddSubview(field);
-    field->SetFrame(Rectangle{10.0, 230.0, 220.0, 32.0});
+    field->SetFrame(nativeapi::Rectangle{10.0, 230.0, 220.0, 32.0});
 
     int event_count = 0;
     field->AddListener<ViewResizedEvent>([&](const ViewResizedEvent&) { ++event_count; });
@@ -410,7 +410,7 @@ void RunBackendSuite(int& failures, const char* tag) {
     auto editor = std::make_shared<TextView>("Alpha\nBeta\nGamma");
     editor->SetFontSize(14.0);
     root->AddSubview(editor);
-    editor->SetFrame(Rectangle{10.0, 270.0, 220.0, 70.0});
+    editor->SetFrame(nativeapi::Rectangle{10.0, 270.0, 220.0, 70.0});
     int tv_events = 0;
     editor->AddListener<TextViewChangedEvent>([&](const TextViewChangedEvent&) { ++tv_events; });
     editor->AddListener<TextViewContentHeightChangedEvent>(
@@ -425,7 +425,7 @@ void RunBackendSuite(int& failures, const char* tag) {
 
     auto button = std::make_shared<Button>("Confirm");
     root->AddSubview(button);
-    button->SetFrame(Rectangle{250.0, 270.0, 120.0, 32.0});
+    button->SetFrame(nativeapi::Rectangle{250.0, 270.0, 120.0, 32.0});
     const ViewDiagnostics btn_d = button->GetDiagnostics();
     check(btn_d.valid && btn_d.mounted && btn_d.text.is_text_control &&
               btn_d.text.has_actual_font_family && btn_d.text.has_line_count &&
@@ -437,7 +437,7 @@ void RunBackendSuite(int& failures, const char* tag) {
   // 9. Detach and post-close / invalidated window safety.
   auto detached_child = std::make_shared<Label>("Detached label");
   root->AddSubview(detached_child);
-  detached_child->SetFrame(Rectangle{10.0, 10.0, 120.0, 24.0});
+  detached_child->SetFrame(nativeapi::Rectangle{10.0, 10.0, 120.0, 24.0});
   check(detached_child->GetDiagnostics().mounted, "child mounted before RemoveSubview");
   root->RemoveSubview(detached_child);
   const ViewDiagnostics after_detach = detached_child->GetDiagnostics();
@@ -447,7 +447,7 @@ void RunBackendSuite(int& failures, const char* tag) {
 
   auto surviving = std::make_shared<Label>("Surviving label");
   root->AddSubview(surviving);
-  surviving->SetFrame(Rectangle{10.0, 10.0, 120.0, 24.0});
+  surviving->SetFrame(nativeapi::Rectangle{10.0, 10.0, 120.0, 24.0});
   check(surviving->GetDiagnostics().mounted, "surviving label mounted before window close");
 
   window->Close();
