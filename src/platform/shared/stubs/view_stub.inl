@@ -33,6 +33,10 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
   return MeasureTextFallback(text, options);
 }
 
+TextMetrics View::Impl::MeasureNativeTextMetrics(const std::string&, const TextMeasureOptions&) {
+  return TextMetrics{};
+}
+
 FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions&) {
   return FontMetrics{};
 }
@@ -51,6 +55,17 @@ TextLayoutMetrics View::Impl::GetNativeLabelTextLayoutMetrics() const {
   return TextLayoutMetrics{};
 }
 
+uint64_t View::Impl::GetNativeFeatureContextToken(ViewBackend) {
+  return 0;
+}
+
+ViewFeatureSupport View::Impl::QueryNativeBackendFeatureSupport(ViewBackend, ViewFeature) {
+  return ViewFeatureSupport::Unavailable;
+}
+
+ViewFeatureSupport View::Impl::QueryNativeFeatureSupport(ViewFeature) const {
+  return ViewFeatureSupport::Unavailable;
+}
 ControlMeasureResult View::Impl::MeasureNativeControl(const ControlMeasureOptions&,
                                                       const std::vector<std::string>&,
                                                       const std::shared_ptr<Window>&) {
@@ -134,6 +149,14 @@ void View::Impl::NativeBlur() {}
 bool View::Impl::IsNativeFocused() const {
   return false;
 }
+
+ViewInteractionState View::Impl::GetNativeInteractionState() const {
+  return ViewInteractionState{};
+}
+
+void View::Impl::ResetNativeTransientInteractionState() {}
+
+void View::Impl::SyncNativeWindowObservation() {}
 
 void View::Impl::StartNativeListening() {}
 

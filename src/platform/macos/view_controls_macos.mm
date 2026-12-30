@@ -89,12 +89,22 @@
 
 - (BOOL)becomeFirstResponder {
   BOOL ok = [super becomeFirstResponder];
-  if (ok && _editor) _editor->impl->Emit(nativeapi::ViewFocusedEvent(_editor->impl->id));
+  if (ok && _editor) {
+    _editor->impl->platform->becoming_focus = true;
+    _editor->impl->Emit(nativeapi::ViewFocusedEvent(_editor->impl->id));
+    _editor->impl->NotifyInteractionStateChanged();
+    _editor->impl->platform->becoming_focus = false;
+  }
   return ok;
 }
 - (BOOL)resignFirstResponder {
   BOOL ok = [super resignFirstResponder];
-  if (ok && _editor) _editor->impl->Emit(nativeapi::ViewBlurredEvent(_editor->impl->id));
+  if (ok && _editor) {
+    _editor->impl->platform->resigning_focus = true;
+    _editor->impl->Emit(nativeapi::ViewBlurredEvent(_editor->impl->id));
+    _editor->impl->NotifyInteractionStateChanged();
+    _editor->impl->platform->resigning_focus = false;
+  }
   return ok;
 }
 
@@ -462,7 +472,8 @@ void Label::ClearTextRuns() {
 // ---------------------------------------------------------------------------
 
 Button::Button(const std::string& text) : View(Adopt([&] {
-  NSButton* button = [[NSButton alloc] initWithFrame:NSZeroRect];
+  NativeApiButton* button = [[NativeApiButton alloc] initWithFrame:NSZeroRect];
+  button.isCheckbox = NO;
   button.title = ToNSString(text);
   button.bezelStyle = NSBezelStyleRounded;
   [button setButtonType:NSButtonTypeMomentaryPushIn];

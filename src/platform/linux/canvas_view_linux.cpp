@@ -100,6 +100,54 @@ gboolean OnDrawGtk3(GtkWidget* widget, cairo_t* cr, gpointer user_data) {
 }
 #endif
 
+void BuildRoundedRectCairoPath(cairo_t* cr,
+                               double x,
+                               double y,
+                               double w,
+                               double h,
+                               double r) {
+  cairo_new_path(cr);
+  if (w <= 0.0 || h <= 0.0) {
+    return;
+  }
+  const double radius = std::clamp(r, 0.0, std::min(w, h) * 0.5);
+  if (radius <= 0.0) {
+    cairo_rectangle(cr, x, y, w, h);
+    return;
+  }
+  constexpr double kHalfPi = 1.57079632679489661923;
+  constexpr double kPi = 3.14159265358979323846;
+  cairo_arc(cr, x + w - radius, y + radius, radius, -kHalfPi, 0.0);
+  cairo_arc(cr, x + w - radius, y + h - radius, radius, 0.0, kHalfPi);
+  cairo_arc(cr, x + radius, y + h - radius, radius, kHalfPi, kPi);
+  cairo_arc(cr, x + radius, y + radius, radius, kPi, kPi + kHalfPi);
+  cairo_close_path(cr);
+}
+
+cairo_line_cap_t ToCairoLineCap(StrokeLineCap cap) {
+  switch (cap) {
+    case StrokeLineCap::Round:
+      return CAIRO_LINE_CAP_ROUND;
+    case StrokeLineCap::Square:
+      return CAIRO_LINE_CAP_SQUARE;
+    case StrokeLineCap::Butt:
+    default:
+      return CAIRO_LINE_CAP_BUTT;
+  }
+}
+
+cairo_line_join_t ToCairoLineJoin(StrokeLineJoin join) {
+  switch (join) {
+    case StrokeLineJoin::Round:
+      return CAIRO_LINE_JOIN_ROUND;
+    case StrokeLineJoin::Bevel:
+      return CAIRO_LINE_JOIN_BEVEL;
+    case StrokeLineJoin::Miter:
+    default:
+      return CAIRO_LINE_JOIN_MITER;
+  }
+}
+
 void BuildCairoPath(cairo_t* cr,
                     const std::vector<PathCommand>& commands,
                     int width,
@@ -167,8 +215,29 @@ void CanvasView::AttachNativeCanvas() {
       return;
     }
     const auto& s = *self->state_;
+    const auto& view_impl = ViewInternal::Of(*self);
+    const double fw = static_cast<double>(width);
+    const double fh = static_cast<double>(height);
+    const double eff_r = std::clamp(view_impl.corner_radius, 0.0, std::min(fw, fh) * 0.5);
+
+    if (view_impl.background_color.a > 0) {
+      cairo_save(cr);
+      BuildRoundedRectCairoPath(cr, 0.0, 0.0, fw, fh, eff_r);
+      cairo_set_source_rgba(cr, view_impl.background_color.r / 255.0,
+                            view_impl.background_color.g / 255.0,
+                            view_impl.background_color.b / 255.0,
+                            view_impl.background_color.a / 255.0);
+      cairo_fill(cr);
+      cairo_restore(cr);
+    }
+
     cairo_save(cr);
+    if (view_impl.clip_to_bounds) {
+      BuildRoundedRectCairoPath(cr, 0.0, 0.0, fw, fh, eff_r);
+      cairo_clip(cr);
+    }
     cairo_set_antialias(cr, s.antialiased ? CAIRO_ANTIALIAS_DEFAULT : CAIRO_ANTIALIAS_NONE);
+
     BuildCairoPath(cr, s.commands, width, height);
     cairo_set_fill_rule(cr, s.even_odd ? CAIRO_FILL_RULE_EVEN_ODD : CAIRO_FILL_RULE_WINDING);
 
@@ -271,14 +340,40 @@ void CanvasView::AttachNativeCanvas() {
     }
 
     if (s.has_stroke && s.stroke_width > 0.0 && s.stroke_color.a > 0) {
+      cairo_save(cr);
       cairo_set_source_rgba(cr, s.stroke_color.r / 255.0, s.stroke_color.g / 255.0,
                             s.stroke_color.b / 255.0, s.stroke_color.a / 255.0);
       cairo_set_line_width(cr, s.stroke_width);
+      cairo_set_line_cap(cr, ToCairoLineCap(s.stroke_line_cap));
+      cairo_set_line_join(cr, ToCairoLineJoin(s.stroke_line_join));
+      cairo_set_miter_limit(cr, s.stroke_miter_limit);
+      if (!s.stroke_dashes.empty()) {
+        cairo_set_dash(cr, s.stroke_dashes.data(), static_cast<int>(s.stroke_dashes.size()),
+                       s.stroke_dash_phase);
+      } else {
+        cairo_set_dash(cr, nullptr, 0, 0.0);
+      }
       cairo_stroke(cr);
+      cairo_restore(cr);
     } else {
       cairo_new_path(cr);
     }
+
     cairo_restore(cr);
+
+    if (view_impl.border_width > 0.0 && view_impl.border_color.a > 0) {
+      cairo_save(cr);
+      const double bw = view_impl.border_width;
+      const double half = bw * 0.5;
+      const double stroke_r = std::max(0.0, eff_r - half);
+      BuildRoundedRectCairoPath(cr, half, half, std::max(0.0, fw - bw), std::max(0.0, fh - bw),
+                                stroke_r);
+      cairo_set_source_rgba(cr, view_impl.border_color.r / 255.0, view_impl.border_color.g / 255.0,
+                            view_impl.border_color.b / 255.0, view_impl.border_color.a / 255.0);
+      cairo_set_line_width(cr, bw);
+      cairo_stroke(cr);
+      cairo_restore(cr);
+    }
   };
   state_->platform_data = host;
   g_object_set_data(G_OBJECT(impl.platform->widget), "nativeapi-canvas-host", host);

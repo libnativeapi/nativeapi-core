@@ -52,6 +52,19 @@ struct View::Impl::Platform {
   GtkTextBuffer* hooked_buffer = nullptr;
   gulong focus_in_id = 0;
   gulong focus_out_id = 0;
+  gulong state_flags_changed_id = 0;
+  gulong inner_state_flags_changed_id = 0;
+  GtkWidget* inner_state_widget = nullptr;
+  gulong unmap_id = 0;
+  gulong hierarchy_id = 0;
+  GtkWidget* observed_window = nullptr;
+  gulong window_active_id = 0;
+  gulong window_focus_id = 0;
+  bool state_hovered = false;
+  bool state_pressed = false;
+  bool state_press_tracking = false;
+  bool last_window_active = false;
+  bool suppress_stale_prelight = false;
 #if NATIVEAPI_GTK4
   GtkEventController* focus_controller = nullptr;
   GtkWidget* focus_controller_widget = nullptr;
@@ -62,6 +75,9 @@ struct View::Impl::Platform {
   GtkEventController* scroll_controller = nullptr;
   GtkEventController* key_controller = nullptr;
   GtkWidget* input_controller_widget = nullptr;
+  GtkGesture* state_click_gesture = nullptr;
+  GtkEventController* state_motion_controller = nullptr;
+  GtkWidget* state_tracker_widget = nullptr;
   double last_root_x = 0.0;
   double last_root_y = 0.0;
   gulong resize_map_id = 0;
@@ -75,6 +91,7 @@ struct View::Impl::Platform {
   gulong motion_notify_id = 0;
   gulong enter_notify_id = 0;
   gulong leave_notify_id = 0;
+  gulong grab_broken_id = 0;
   gulong scroll_event_id = 0;
   gulong key_press_id = 0;
   gulong key_release_id = 0;
@@ -150,6 +167,12 @@ struct View::Impl::Platform {
   /// (Re)connects the signals that produce ViewEvents on the current widget.
   void HookControl();
   void UnhookControl();
+  /// Installs / removes widget-level state tracking (hover/press/flags/unmap).
+  void InstallStateTrackers();
+  void RemoveStateTrackers();
+  /// Installs / removes toplevel GtkWindow focus & activation observers.
+  void UpdateWindowObservers();
+  void RemoveWindowObservers();
   /// Regenerates and reloads the stylesheet (or defers it while View::IsUpdating()).
   void ApplyCss(bool affects_layout = true);
   /// Immediately flushes any deferred CSS update for this view.
