@@ -47,7 +47,9 @@
 
 #include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
+#include "../../screen_capture_backend.h"
 #include "application_theme_windows.h"
+#include "image_windows.h"
 #include "view_internal_windows.h"
 #include "view_winui3_windows.h"
 #include "window_message_dispatcher.h"
@@ -3657,6 +3659,567 @@ void XamlView::SetImage(const std::shared_ptr<Image>& image) {
     commit_source(target, static_cast<int64_t>(width) * height);
   });
   s.impl->InvalidateIntrinsicSize();
+}
+
+namespace {
+
+HWND FindOwningWinUI3Hwnd(const XamlView::State& s,
+                          X::UIElement& out_target_root,
+                          double& out_scale) {
+  out_target_root = nullptr;
+  out_scale = 1.0;
+  if (s.window) {
+    if (!IsWindow(s.window)) {
+      return nullptr;
+    }
+    if (s.root_grid) {
+      out_target_root = s.root_grid;
+    } else if (s.canvas) {
+      out_target_root = s.canvas;
+    }
+    if (s.canvas) {
+      if (auto xr = s.canvas.XamlRoot()) {
+        const double rs = xr.RasterizationScale();
+        out_scale = rs > 0.0 ? rs : ScaleFor(s.window);
+        if (auto content = xr.Content()) {
+          out_target_root = content;
+        }
+        return s.window;
+      }
+    }
+    out_scale = ScaleFor(s.window);
+    return s.window;
+  }
+  if (!s.element || !s.element.IsLoaded()) {
+    return nullptr;
+  }
+  auto xr = s.element.XamlRoot();
+  if (!xr) {
+    return nullptr;
+  }
+  out_target_root = xr.Content();
+  const double rs = xr.RasterizationScale();
+  out_scale = rs > 0.0 ? rs : 1.0;
+
+  for (XamlView::State* root : g_root_views) {
+    if (!root || !root->window || !IsWindow(root->window)) {
+      continue;
+    }
+    if ((root->canvas && root->canvas.XamlRoot() == xr) ||
+        (root->root_grid && root->root_grid.XamlRoot() == xr)) {
+      if (!out_target_root) {
+        out_target_root = root->root_grid ? X::UIElement(root->root_grid)
+                                          : X::UIElement(root->canvas);
+      }
+      if (out_scale <= 0.0) {
+        out_scale = ScaleFor(root->window);
+      }
+      return root->window;
+    }
+  }
+  if (s.impl && s.impl->owner) {
+    if (auto win = s.impl->owner->GetWindow()) {
+      HWND hwnd = static_cast<HWND>(win->GetNativeObject());
+      if (hwnd && IsWindow(hwnd)) {
+        if (out_scale <= 0.0) {
+          out_scale = ScaleFor(hwnd);
+        }
+        return hwnd;
+      }
+    }
+  }
+  return nullptr;
+}
+
+}  // namespace
+
+bool XamlView::IsMountedForCapture() const {
+  if (!state_) {
+    return false;
+  }
+  bool mounted = false;
+  Guard("IsMountedForCapture", [&] {
+    X::UIElement target_root{nullptr};
+    double scale = 1.0;
+    HWND hwnd = FindOwningWinUI3Hwnd(*state_, target_root, scale);
+    mounted = (hwnd != nullptr && IsWindow(hwnd) && target_root != nullptr);
+  });
+  return mounted;
+}
+
+ViewCaptureStatus XamlView::ResolveCaptureInfo(const ViewCaptureOptions& options,
+                                               bool was_mounted,
+                                               WinUI3ViewCaptureInfo& out_info,
+                                               std::string& out_error) const {
+  if (!state_) {
+    out_error = was_mounted ? "Owning WinUI 3 window was destroyed"
+                            : "WinUI 3 view is not mounted";
+    return was_mounted ? ViewCaptureStatus::WindowDestroyed : ViewCaptureStatus::NotMounted;
+  }
+  auto& s = *state_;
+  ViewCaptureStatus result_status = ViewCaptureStatus::Failed;
+  Guard("ResolveCaptureInfo", [&] {
+    X::UIElement target_root{nullptr};
+    double scale = 1.0;
+    HWND hwnd = FindOwningWinUI3Hwnd(s, target_root, scale);
+    if (!hwnd || !IsWindow(hwnd) || !target_root) {
+      out_error = was_mounted ? "Owning WinUI 3 window was destroyed before capture completed"
+                              : "Target WinUI 3 view is not mounted in a window";
+      result_status =
+          was_mounted ? ViewCaptureStatus::WindowDestroyed : ViewCaptureStatus::NotMounted;
+      return;
+    }
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+      out_error = "Owning WinUI 3 window is hidden or minimized";
+      result_status = ViewCaptureStatus::Hidden;
+      return;
+    }
+    if (!s.visible || (s.impl && !s.impl->visible)) {
+      out_error = "Target WinUI 3 view is hidden";
+      result_status = ViewCaptureStatus::Hidden;
+      return;
+    }
+    if (!s.window && s.element) {
+      X::DependencyObject cur = s.element;
+      while (cur) {
+        if (auto ui = cur.try_as<X::UIElement>()) {
+          if (ui.Visibility() != X::Visibility::Visible) {
+            out_error = "Target WinUI 3 view or an ancestor element is hidden";
+            result_status = ViewCaptureStatus::Hidden;
+            return;
+          }
+          if (Same(ui, target_root)) {
+            break;
+          }
+        }
+        cur = M::VisualTreeHelper::GetParent(cur);
+      }
+    }
+    if (s.impl && s.impl->owner) {
+      for (auto cur = s.impl->owner->GetParent(); cur; cur = cur->GetParent()) {
+        if (!cur->IsVisible()) {
+          out_error = "An ancestor view is hidden";
+          result_status = ViewCaptureStatus::Hidden;
+          return;
+        }
+      }
+    }
+
+    XamlView::FlushRoots();
+    if (auto root_fe = target_root.try_as<X::FrameworkElement>()) {
+      root_fe.UpdateLayout();
+    }
+
+    RECT client_rc{};
+    GetClientRect(hwnd, &client_rc);
+    const double client_w = static_cast<double>(client_rc.right - client_rc.left) / scale;
+    const double client_h = static_cast<double>(client_rc.bottom - client_rc.top) / scale;
+
+    double elem_w = 0.0;
+    double elem_h = 0.0;
+    if (s.window) {
+      elem_w = client_w;
+      elem_h = client_h;
+    } else if (s.element) {
+      elem_w = s.element.ActualWidth();
+      elem_h = s.element.ActualHeight();
+      if (elem_w <= 0.0 && elem_h <= 0.0 && s.has_frame) {
+        elem_w = s.frame.width;
+        elem_h = s.frame.height;
+      }
+    }
+
+    Rectangle local_region{0.0, 0.0, 0.0, 0.0};
+    const ViewCaptureStatus region_status = detail::ResolveViewLocalRegion(
+        Size{elem_w, elem_h}, options, local_region, out_error);
+    if (region_status != ViewCaptureStatus::Succeeded) {
+      result_status = region_status;
+      return;
+    }
+
+    Rectangle effective = local_region;
+    Point origin_in_root{0.0, 0.0};
+    Point center_in_root{elem_w * 0.5, elem_h * 0.5};
+    if (!s.window && s.element && !Same(s.element, target_root)) {
+      auto transform = s.element.TransformToVisual(target_root);
+      const winrt::Windows::Foundation::Rect lr{
+          static_cast<float>(local_region.x), static_cast<float>(local_region.y),
+          static_cast<float>(local_region.width), static_cast<float>(local_region.height)};
+      const auto tb = transform.TransformBounds(lr);
+      effective = Rectangle{tb.X, tb.Y, tb.Width, tb.Height};
+      const auto orig = transform.TransformPoint(winrt::Windows::Foundation::Point{0.0f, 0.0f});
+      origin_in_root = Point{orig.X, orig.Y};
+      const auto ctr = transform.TransformPoint(winrt::Windows::Foundation::Point{
+          static_cast<float>(elem_w * 0.5), static_cast<float>(elem_h * 0.5)});
+      center_in_root = Point{ctr.X, ctr.Y};
+    }
+
+    if (options.clip_to_ancestors) {
+      if (!s.window && s.element) {
+        X::DependencyObject anc = M::VisualTreeHelper::GetParent(s.element);
+        while (anc) {
+          if (auto anc_ui = anc.try_as<X::UIElement>()) {
+            const bool is_root_el = Same(anc_ui, target_root);
+            const bool has_clip = anc_ui.Clip() != nullptr;
+            const bool is_scroll = (anc_ui.try_as<C::ScrollViewer>() != nullptr) ||
+                                   (anc_ui.try_as<C::ScrollContentPresenter>() != nullptr);
+            if (is_root_el || has_clip || is_scroll) {
+              Rectangle anc_rect{0.0, 0.0, 0.0, 0.0};
+              bool valid_anc = false;
+              if (auto clip_geo = anc_ui.Clip().try_as<M::RectangleGeometry>()) {
+                const auto cr = clip_geo.Rect();
+                if (is_root_el) {
+                  anc_rect = Rectangle{cr.X, cr.Y, cr.Width, cr.Height};
+                } else {
+                  const auto tb = anc_ui.TransformToVisual(target_root).TransformBounds(cr);
+                  anc_rect = Rectangle{tb.X, tb.Y, tb.Width, tb.Height};
+                }
+                valid_anc = true;
+              } else if (auto anc_fe = anc_ui.try_as<X::FrameworkElement>()) {
+                const winrt::Windows::Foundation::Rect ar{
+                    0.0f, 0.0f, static_cast<float>(anc_fe.ActualWidth()),
+                    static_cast<float>(anc_fe.ActualHeight())};
+                if (is_root_el) {
+                  anc_rect = Rectangle{0.0, 0.0, ar.Width, ar.Height};
+                } else {
+                  const auto tb = anc_ui.TransformToVisual(target_root).TransformBounds(ar);
+                  anc_rect = Rectangle{tb.X, tb.Y, tb.Width, tb.Height};
+                }
+                valid_anc = true;
+              }
+              if (valid_anc && !detail::IntersectLogicalRect(effective, anc_rect, effective)) {
+                out_error = "Target WinUI 3 view is completely clipped by an ancestor or ScrollViewer";
+                result_status = ViewCaptureStatus::EmptyRegion;
+                return;
+              }
+            }
+            if (is_root_el) {
+              break;
+            }
+          }
+          anc = M::VisualTreeHelper::GetParent(anc);
+        }
+      }
+      const Rectangle client_rect{0.0, 0.0, client_w, client_h};
+      if (!detail::IntersectLogicalRect(effective, client_rect, effective)) {
+        out_error = "Target WinUI 3 view lies outside the owning window client area";
+        result_status = ViewCaptureStatus::EmptyRegion;
+        return;
+      }
+    }
+
+    out_info.owning_hwnd = hwnd;
+    out_info.local_region = local_region;
+    out_info.effective_content_rect = effective;
+    out_info.element_origin_in_root = origin_in_root;
+    out_info.element_center_in_root = center_in_root;
+    out_info.scale_factor = scale;
+    out_info.element_width = elem_w;
+    out_info.element_height = elem_h;
+    out_info.opacity = s.opacity;
+    out_info.scale_x = s.scale_x;
+    out_info.scale_y = s.scale_y;
+    out_info.rotation_degrees = s.rotation_degrees;
+    out_info.has_transform =
+        (s.scale_x != 1.0 || s.scale_y != 1.0 || s.rotation_degrees != 0.0);
+    result_status = ViewCaptureStatus::Succeeded;
+  });
+  return result_status;
+}
+
+void XamlView::CaptureDirectSnapshot(
+    const ViewCaptureOptions& options,
+    bool was_mounted,
+    std::shared_ptr<std::atomic<bool>> cancel,
+    std::function<void(std::function<void()>)> set_cancel_hook,
+    std::function<void(ViewCaptureResult)> finish) {
+  auto fail = [&](ViewCaptureStatus status, const std::string& message) {
+    ViewCaptureResult r;
+    r.status = status;
+    r.method = ViewCaptureMethod::DirectSnapshot;
+    r.view_backend = ViewBackend::WinUI3;
+    r.error_message = message;
+    finish(std::move(r));
+  };
+
+  if (cancel->load()) {
+    fail(ViewCaptureStatus::Cancelled, "View capture was cancelled");
+    return;
+  }
+
+  WinUI3ViewCaptureInfo info;
+  std::string error;
+  const ViewCaptureStatus status = ResolveCaptureInfo(options, was_mounted, info, error);
+  if (status != ViewCaptureStatus::Succeeded) {
+    fail(status, error);
+    return;
+  }
+
+  auto& s = *state_;
+  X::UIElement render_target = s.window ? X::UIElement(s.canvas) : X::UIElement(s.element);
+  if (!render_target) {
+    fail(ViewCaptureStatus::NotMounted, "WinUI 3 render element is unavailable");
+    return;
+  }
+
+  HWND hwnd = static_cast<HWND>(info.owning_hwnd);
+  RECT client_rc{};
+  GetClientRect(hwnd, &client_rc);
+  const int client_px_w = options.clip_to_ancestors ? (client_rc.right - client_rc.left) : 0;
+  const int client_px_h = options.clip_to_ancestors ? (client_rc.bottom - client_rc.top) : 0;
+  Rectangle out_pixel_rect{0.0, 0.0, 0.0, 0.0};
+  if (!detail::LogicalRectToPixelRect(info.effective_content_rect, info.scale_factor,
+                                      client_px_w, client_px_h, out_pixel_rect)) {
+    fail(ViewCaptureStatus::EmptyRegion, "Target WinUI 3 view rounded to an empty pixel region");
+    return;
+  }
+
+  struct AsyncHolder {
+    std::mutex mutex;
+    winrt::Windows::Foundation::IAsyncInfo active{nullptr};
+  };
+  auto holder = std::make_shared<AsyncHolder>();
+  set_cancel_hook([holder, cancel]() {
+    cancel->store(true);
+    std::lock_guard<std::mutex> lock(holder->mutex);
+    if (holder->active) {
+      try {
+        holder->active.Cancel();
+      } catch (...) {
+      }
+    }
+  });
+
+  try {
+    M::Imaging::RenderTargetBitmap rtb;
+    const int32_t target_px_w = (std::max)(
+        1, static_cast<int32_t>(std::ceil(info.element_width * info.scale_factor - 1e-9)));
+    const int32_t target_px_h = (std::max)(
+        1, static_cast<int32_t>(std::ceil(info.element_height * info.scale_factor - 1e-9)));
+    auto render_op = rtb.RenderAsync(render_target, target_px_w, target_px_h);
+    {
+      std::lock_guard<std::mutex> lock(holder->mutex);
+      holder->active = render_op;
+    }
+
+    render_op.Completed([rtb, info, options, out_pixel_rect, hwnd, cancel, holder,
+                         finish = std::move(finish)](
+                            auto const& op,
+                            winrt::Windows::Foundation::AsyncStatus async_status) mutable {
+      auto fail_async = [&](ViewCaptureStatus st, const std::string& msg) {
+        ViewCaptureResult r;
+        r.status = st;
+        r.method = ViewCaptureMethod::DirectSnapshot;
+        r.view_backend = ViewBackend::WinUI3;
+        r.error_message = msg;
+        finish(std::move(r));
+      };
+      if (cancel->load() || async_status == winrt::Windows::Foundation::AsyncStatus::Canceled) {
+        fail_async(ViewCaptureStatus::Cancelled, "WinUI 3 RenderTargetBitmap was cancelled");
+        return;
+      }
+      if (!IsWindow(hwnd)) {
+        fail_async(ViewCaptureStatus::WindowDestroyed,
+                   "Owning WinUI 3 window was destroyed during RenderTargetBitmap");
+        return;
+      }
+      if (async_status != winrt::Windows::Foundation::AsyncStatus::Completed) {
+        try {
+          op.GetResults();
+        } catch (const winrt::hresult_error& e) {
+          fail_async(ViewCaptureStatus::Failed, winrt::to_string(e.message()));
+          return;
+        } catch (...) {
+        }
+        fail_async(ViewCaptureStatus::Failed, "WinUI 3 RenderTargetBitmap::RenderAsync failed");
+        return;
+      }
+      const int32_t rtb_w = rtb.PixelWidth();
+      const int32_t rtb_h = rtb.PixelHeight();
+      if (rtb_w <= 0 || rtb_h <= 0) {
+        fail_async(ViewCaptureStatus::EmptyRegion, "RenderTargetBitmap produced empty dimensions");
+        return;
+      }
+      try {
+        auto pixels_op = rtb.GetPixelsAsync();
+        {
+          std::lock_guard<std::mutex> lock(holder->mutex);
+          holder->active = pixels_op;
+        }
+        pixels_op.Completed([rtb_w, rtb_h, info, options, out_pixel_rect, hwnd, cancel, holder,
+                             finish = std::move(finish)](
+                                auto const& px_op,
+                                winrt::Windows::Foundation::AsyncStatus px_status) mutable {
+          {
+            std::lock_guard<std::mutex> lock(holder->mutex);
+            holder->active = nullptr;
+          }
+          auto fail_px = [&](ViewCaptureStatus st, const std::string& msg) {
+            ViewCaptureResult r;
+            r.status = st;
+            r.method = ViewCaptureMethod::DirectSnapshot;
+            r.view_backend = ViewBackend::WinUI3;
+            r.error_message = msg;
+            finish(std::move(r));
+          };
+          if (cancel->load() ||
+              px_status == winrt::Windows::Foundation::AsyncStatus::Canceled) {
+            fail_px(ViewCaptureStatus::Cancelled, "WinUI 3 pixel readback was cancelled");
+            return;
+          }
+          if (!IsWindow(hwnd)) {
+            fail_px(ViewCaptureStatus::WindowDestroyed,
+                    "Owning WinUI 3 window was destroyed during pixel readback");
+            return;
+          }
+          if (px_status != winrt::Windows::Foundation::AsyncStatus::Completed) {
+            fail_px(ViewCaptureStatus::Failed, "RenderTargetBitmap::GetPixelsAsync failed");
+            return;
+          }
+          try {
+            auto buffer = px_op.GetResults();
+            const size_t expected_bytes =
+                static_cast<size_t>(rtb_w) * static_cast<size_t>(rtb_h) * 4;
+            if (!buffer || buffer.Length() < expected_bytes) {
+              fail_px(ViewCaptureStatus::Failed, "RenderTargetBitmap returned truncated pixels");
+              return;
+            }
+            const uint8_t* raw = buffer.data();
+            const double actual_scale =
+                info.element_width > 0.0
+                    ? static_cast<double>(rtb_w) / info.element_width
+                    : info.scale_factor;
+
+            int final_w = 0;
+            int final_h = 0;
+            std::vector<uint8_t> final_bgra;
+            Rectangle reported_pixel_rect = out_pixel_rect;
+
+            if (!info.has_transform) {
+              // Crop RenderTargetBitmap directly to the effective visible local sub-region.
+              Rectangle local_crop{
+                  info.effective_content_rect.x - info.element_origin_in_root.x,
+                  info.effective_content_rect.y - info.element_origin_in_root.y,
+                  info.effective_content_rect.width,
+                  info.effective_content_rect.height,
+              };
+              Rectangle local_px{0.0, 0.0, 0.0, 0.0};
+              if (!detail::LogicalRectToPixelRect(local_crop, actual_scale, rtb_w, rtb_h,
+                                                  local_px)) {
+                fail_px(ViewCaptureStatus::EmptyRegion,
+                        "Cropped WinUI 3 view bounds resolved to an empty pixel region");
+                return;
+              }
+              const int cx = static_cast<int>(local_px.x);
+              const int cy = static_cast<int>(local_px.y);
+              final_w = static_cast<int>(local_px.width);
+              final_h = static_cast<int>(local_px.height);
+              final_bgra.resize(static_cast<size_t>(final_w) * static_cast<size_t>(final_h) * 4);
+              const size_t row_bytes = static_cast<size_t>(final_w) * 4;
+              for (int y = 0; y < final_h; ++y) {
+                std::memcpy(
+                    final_bgra.data() + static_cast<size_t>(y) * row_bytes,
+                    raw + (static_cast<size_t>(y + cy) * static_cast<size_t>(rtb_w) +
+                           static_cast<size_t>(cx)) *
+                              4,
+                    row_bytes);
+              }
+              reported_pixel_rect = Rectangle{
+                  out_pixel_rect.x, out_pixel_rect.y,
+                  static_cast<double>(final_w), static_cast<double>(final_h)};
+            } else {
+              // Apply the element's own CompositeTransform (scale + rotation around center)
+              // onto a transparent PARGB surface sized to the clipped pixel bounds.
+              if (!EnsureGdiPlusStarted()) {
+                fail_px(ViewCaptureStatus::Failed, "GDI+ unavailable for transformed WinUI 3 snapshot");
+                return;
+              }
+              std::vector<uint8_t> src_copy(raw, raw + expected_bytes);
+              final_w = static_cast<int>(out_pixel_rect.width);
+              final_h = static_cast<int>(out_pixel_rect.height);
+              Gdiplus::Bitmap src_bmp(rtb_w, rtb_h, rtb_w * 4, PixelFormat32bppPARGB,
+                                      src_copy.data());
+              Gdiplus::Bitmap dst_bmp(final_w, final_h, PixelFormat32bppPARGB);
+              {
+                Gdiplus::Graphics g(&dst_bmp);
+                g.Clear(Gdiplus::Color(0, 0, 0, 0));
+                g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+                g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+                // Element center in content pixel coordinates (exact even when clipped):
+                const float orig_cx = static_cast<float>(
+                    info.element_center_in_root.x * actual_scale - out_pixel_rect.x);
+                const float orig_cy = static_cast<float>(
+                    info.element_center_in_root.y * actual_scale - out_pixel_rect.y);
+                g.TranslateTransform(orig_cx, orig_cy);
+                g.RotateTransform(static_cast<Gdiplus::REAL>(info.rotation_degrees));
+                g.ScaleTransform(static_cast<Gdiplus::REAL>(info.scale_x),
+                                 static_cast<Gdiplus::REAL>(info.scale_y));
+                g.TranslateTransform(-static_cast<float>(rtb_w) * 0.5f,
+                                     -static_cast<float>(rtb_h) * 0.5f);
+                g.DrawImage(&src_bmp, 0, 0, rtb_w, rtb_h);
+              }
+              Gdiplus::Rect lock_rc(0, 0, final_w, final_h);
+              Gdiplus::BitmapData bd{};
+              if (dst_bmp.LockBits(&lock_rc, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB,
+                                   &bd) != Gdiplus::Ok) {
+                fail_px(ViewCaptureStatus::Failed, "Failed to read transformed WinUI 3 bitmap");
+                return;
+              }
+              final_bgra.resize(static_cast<size_t>(final_w) * static_cast<size_t>(final_h) * 4);
+              const size_t row_bytes = static_cast<size_t>(final_w) * 4;
+              const auto* scan = static_cast<const uint8_t*>(bd.Scan0);
+              for (int y = 0; y < final_h; ++y) {
+                std::memcpy(final_bgra.data() + static_cast<size_t>(y) * row_bytes,
+                            scan + static_cast<ptrdiff_t>(y) * bd.Stride, row_bytes);
+              }
+              dst_bmp.UnlockBits(&bd);
+            }
+
+            const size_t pixel_count =
+                static_cast<size_t>(final_w) * static_cast<size_t>(final_h);
+            if (info.opacity < 1.0) {
+              detail::ScalePremultipliedBgraAlpha(final_bgra.data(), pixel_count, info.opacity);
+            }
+            detail::UnpremultiplyBgraToStraight(final_bgra.data(), pixel_count);
+
+            auto image = detail::CreateImageFromBgraPixels(final_bgra.data(), final_w, final_h,
+                                                           final_w * 4, "PNG");
+            if (!image) {
+              fail_px(ViewCaptureStatus::Failed, "Failed to create Image from WinUI 3 pixels");
+              return;
+            }
+            ViewCaptureResult result;
+            result.status = ViewCaptureStatus::Succeeded;
+            result.method = ViewCaptureMethod::DirectSnapshot;
+            result.view_backend = ViewBackend::WinUI3;
+            result.image = std::move(image);
+            result.pixel_size =
+                Size{static_cast<double>(final_w), static_cast<double>(final_h)};
+            result.scale_factor = actual_scale;
+            result.pixel_format = ViewCapturePixelFormat::Bgra8Straight;
+            result.color_space = ViewCaptureColorSpace::Srgb;
+            result.occlusion_behavior = ViewCaptureOcclusionBehavior::Excluded;
+            result.logical_bounds = info.effective_content_rect;
+            result.pixel_bounds = reported_pixel_rect;
+            result.preserves_transparency = true;
+            finish(std::move(result));
+          } catch (const winrt::hresult_error& e) {
+            fail_px(ViewCaptureStatus::Failed, winrt::to_string(e.message()));
+          } catch (...) {
+            fail_px(ViewCaptureStatus::Failed, "Unexpected error reading WinUI 3 pixels");
+          }
+        });
+      } catch (const winrt::hresult_error& e) {
+        fail_async(ViewCaptureStatus::Failed, winrt::to_string(e.message()));
+      } catch (...) {
+        fail_async(ViewCaptureStatus::Failed, "Unexpected error initiating WinUI 3 pixel readback");
+      }
+    });
+  } catch (const winrt::hresult_error& e) {
+    fail(ViewCaptureStatus::Failed, winrt::to_string(e.message()));
+  } catch (...) {
+    fail(ViewCaptureStatus::Failed, "Unexpected error starting WinUI 3 RenderTargetBitmap");
+  }
 }
 
 namespace {
