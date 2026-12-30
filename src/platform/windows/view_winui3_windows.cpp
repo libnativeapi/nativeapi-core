@@ -6,6 +6,7 @@
 #include <combaseapi.h>
 #include "gdiplus_compat.h"
 #include <d3d11.h>
+#include <dwrite_1.h>
 #include <dxgi.h>
 #include <dwmapi.h>
 // clang-format on
@@ -2235,6 +2236,706 @@ Rectangle XamlView::GetBoundsInRoot(const XamlView* root) const {
     return Rectangle{0.0, 0.0, own.width, own.height};
   }
   return s.impl->AccumulateBoundsInRoot(*root->state_->impl);
+}
+
+namespace {
+
+IDWriteFactory* GetWinUI3DirectWriteFactory() {
+  static IDWriteFactory* factory = []() -> IDWriteFactory* {
+    HMODULE module = LoadLibraryW(L"dwrite.dll");
+    if (!module) {
+      return nullptr;
+    }
+    using DWriteCreateFactoryFn = HRESULT(WINAPI*)(DWRITE_FACTORY_TYPE, REFIID, IUnknown**);
+    auto create_fn =
+        reinterpret_cast<DWriteCreateFactoryFn>(GetProcAddress(module, "DWriteCreateFactory"));
+    if (!create_fn) {
+      return nullptr;
+    }
+    IUnknown* unknown = nullptr;
+    if (FAILED(create_fn(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), &unknown)) ||
+        !unknown) {
+      return nullptr;
+    }
+    return static_cast<IDWriteFactory*>(unknown);
+  }();
+  return factory;
+}
+
+bool IsWinUI3GenericFamily(const std::string& family) {
+  return family.empty() || family == "system-ui" || family == "-apple-system" ||
+         family == "BlinkMacSystemFont" || family == "sans-serif" || family == "ui-sans-serif" ||
+         family == "monospace" || family == "ui-monospace" || family == "serif" ||
+         family == "ui-serif";
+}
+
+std::wstring ResolveWinUI3DWriteFamily(IDWriteFactory* factory,
+                                       const std::optional<std::string>& requested,
+                                       bool* out_is_fallback,
+                                       std::string* out_resolved_utf8) {
+  if (out_is_fallback) *out_is_fallback = false;
+  if (out_resolved_utf8) out_resolved_utf8->clear();
+
+  const std::string req_str = requested.value_or("");
+  std::wstring target;
+  if (IsWindowsSystemUIFont(req_str)) {
+    target = L"Segoe UI Variable Text";
+  } else {
+    const winrt::hstring mapped = ResolveCustomWinUI3FontName(req_str);
+    target.assign(mapped.c_str(), mapped.size());
+  }
+
+  IDWriteFontCollection* collection = nullptr;
+  if (!factory || FAILED(factory->GetSystemFontCollection(&collection, FALSE)) || !collection) {
+    if (out_resolved_utf8) *out_resolved_utf8 = WStringToString(target);
+    return target;
+  }
+
+  UINT32 idx = 0;
+  BOOL exists = FALSE;
+  if (FAILED(collection->FindFamilyName(target.c_str(), &idx, &exists)) || !exists) {
+    if (!IsWinUI3GenericFamily(req_str) && out_is_fallback) {
+      *out_is_fallback = true;
+    }
+    if (FAILED(collection->FindFamilyName(L"Segoe UI Variable Text", &idx, &exists)) || !exists) {
+      if (FAILED(collection->FindFamilyName(L"Segoe UI", &idx, &exists)) || !exists) {
+        idx = 0;
+        exists = collection->GetFontFamilyCount() > 0 ? TRUE : FALSE;
+      }
+    }
+  }
+
+  std::wstring resolved = target;
+  if (exists) {
+    IDWriteFontFamily* fam = nullptr;
+    if (SUCCEEDED(collection->GetFontFamily(idx, &fam)) && fam) {
+      IDWriteLocalizedStrings* names = nullptr;
+      if (SUCCEEDED(fam->GetFamilyNames(&names)) && names) {
+        UINT32 name_idx = 0;
+        BOOL has_en = FALSE;
+        if (FAILED(names->FindLocaleName(L"en-US", &name_idx, &has_en)) || !has_en) {
+          name_idx = 0;
+        }
+        UINT32 len = 0;
+        if (SUCCEEDED(names->GetStringLength(name_idx, &len)) && len > 0) {
+          std::wstring buf(len + 1, L'\0');
+          if (SUCCEEDED(names->GetString(name_idx, buf.data(), len + 1))) {
+            buf.resize(len);
+            resolved = buf;
+          }
+        }
+        names->Release();
+      }
+      fam->Release();
+    }
+  }
+  collection->Release();
+  if (out_resolved_utf8) {
+    *out_resolved_utf8 = WStringToString(resolved);
+  }
+  return resolved;
+}
+
+void InspectWinUI3TextWithDirectWrite(const std::wstring& wide_text,
+                                      const std::wstring& resolved_family,
+                                      double font_size,
+                                      int font_weight,
+                                      bool italic,
+                                      double tracking,
+                                      double line_height,
+                                      int max_lines,
+                                      bool wrap,
+                                      double offset_x,
+                                      double offset_y,
+                                      double layout_width,
+                                      double view_width,
+                                      double view_height,
+                                      bool has_live_baseline,
+                                      double live_baseline,
+                                      bool live_is_trimmed,
+                                      ViewTextDiagnostics& td,
+                                      ViewDiagnostics& diag) {
+  if (wide_text.empty()) {
+    td.has_line_count = true;
+    td.line_count = 0;
+    td.has_baselines = false;
+    td.has_ink_bounds = true;
+    td.ink_bounds = Rectangle{0.0, 0.0, 0.0, 0.0};
+    td.has_layout_bounds = true;
+    td.layout_bounds = Rectangle{0.0, 0.0, 0.0, 0.0};
+    td.has_truncation = true;
+    td.is_truncated = false;
+    diag.has_content_overflow = true;
+    diag.overflows_horizontally = false;
+    diag.overflows_vertically = false;
+    diag.clipped_by_self_overflow = false;
+    return;
+  }
+
+  IDWriteFactory* factory = GetWinUI3DirectWriteFactory();
+  if (!factory) {
+    if (has_live_baseline) {
+      td.has_baselines = true;
+      td.first_baseline = live_baseline;
+      td.last_baseline = live_baseline;
+    }
+    td.has_truncation = true;
+    td.is_truncated = live_is_trimmed;
+    return;
+  }
+
+  const FLOAT sz = static_cast<FLOAT>(font_size > 0.0 ? font_size : 14.0);
+  const auto wt = static_cast<DWRITE_FONT_WEIGHT>(
+      font_weight > 0 ? (std::clamp)(font_weight, 100, 900) : 400);
+  const DWRITE_FONT_STYLE style =
+      italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
+  IDWriteTextFormat* format = nullptr;
+  if (FAILED(factory->CreateTextFormat(resolved_family.c_str(), nullptr, wt, style,
+                                       DWRITE_FONT_STRETCH_NORMAL, sz, L"", &format)) ||
+      !format) {
+    return;
+  }
+  format->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+  if (line_height > 0.0) {
+    format->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, static_cast<FLOAT>(line_height),
+                           static_cast<FLOAT>(line_height * 0.8));
+  }
+
+  const FLOAT max_w = (wrap && layout_width > 0.0)
+                          ? static_cast<FLOAT>(layout_width)
+                          : 1.0e5f;
+  const FLOAT max_h = 1.0e5f;
+  IDWriteTextLayout* layout = nullptr;
+  const HRESULT layout_hr = factory->CreateTextLayout(
+      wide_text.c_str(), static_cast<UINT32>(wide_text.size()), format, max_w, max_h, &layout);
+  format->Release();
+  if (FAILED(layout_hr) || !layout) {
+    return;
+  }
+
+  if (tracking != 0.0) {
+    IDWriteTextLayout1* layout1 = nullptr;
+    if (SUCCEEDED(layout->QueryInterface(__uuidof(IDWriteTextLayout1),
+                                         reinterpret_cast<void**>(&layout1))) &&
+        layout1) {
+      const DWRITE_TEXT_RANGE range{0, static_cast<UINT32>(wide_text.size())};
+      layout1->SetCharacterSpacing(0.0f, static_cast<FLOAT>(tracking), 0.0f, range);
+      layout1->Release();
+    }
+  }
+
+  DWRITE_TEXT_METRICS tm{};
+  bool has_metrics = SUCCEEDED(layout->GetMetrics(&tm));
+  if (has_metrics) {
+    // Tighten layoutHeight (and unwrapped layoutWidth) to finite content bounds
+    // so GetOverhangMetrics returns exact tight ink edges without large-float loss.
+    const FLOAT tight_h = (std::max)(1.0f, tm.height);
+    layout->SetMaxHeight(tight_h);
+    if (!wrap) {
+      const FLOAT tight_w =
+          (std::max)(1.0f, (std::max)(tm.width, tm.widthIncludingTrailingWhitespace));
+      layout->SetMaxWidth(tight_w);
+    }
+    has_metrics = SUCCEEDED(layout->GetMetrics(&tm));
+  }
+  bool truncated_by_limit = live_is_trimmed;
+
+  if (has_metrics) {
+    UINT32 total_lines = tm.lineCount;
+    UINT32 effective_lines = total_lines;
+    std::vector<DWRITE_LINE_METRICS> line_metrics(total_lines);
+    UINT32 actual_count = 0;
+    const bool has_lines =
+        total_lines > 0 &&
+        SUCCEEDED(layout->GetLineMetrics(line_metrics.data(), total_lines, &actual_count)) &&
+        actual_count > 0;
+
+    if (has_lines) {
+      if (max_lines > 0 && actual_count > static_cast<UINT32>(max_lines)) {
+        effective_lines = static_cast<UINT32>(max_lines);
+        truncated_by_limit = true;
+      } else {
+        effective_lines = actual_count;
+      }
+      td.has_line_count = true;
+      td.line_count = static_cast<int>(effective_lines);
+
+      double first_bl = static_cast<double>(line_metrics[0].baseline);
+      double y_acc = 0.0;
+      for (UINT32 i = 0; i + 1 < effective_lines; ++i) {
+        y_acc += static_cast<double>(line_metrics[i].height);
+      }
+      double last_bl = y_acc + static_cast<double>(line_metrics[effective_lines - 1].baseline);
+      double baseline_shift = 0.0;
+      if (has_live_baseline && live_baseline > 0.0) {
+        baseline_shift = live_baseline - (offset_y + first_bl);
+        first_bl = live_baseline - offset_y;
+        last_bl += baseline_shift;
+      }
+      td.has_baselines = true;
+      td.first_baseline = offset_y + first_bl;
+      td.last_baseline = offset_y + last_bl;
+
+      double total_h = 0.0;
+      for (UINT32 i = 0; i < effective_lines; ++i) {
+        total_h += static_cast<double>(line_metrics[i].height);
+      }
+      const double box_w = tm.width > 0.0f ? static_cast<double>(tm.width)
+                                           : static_cast<double>(tm.widthIncludingTrailingWhitespace);
+      td.has_layout_bounds = true;
+      td.layout_bounds = Rectangle{
+          offset_x + static_cast<double>(tm.left),
+          offset_y + static_cast<double>(tm.top),
+          (std::max)(0.0, box_w),
+          (std::max)(0.0, total_h),
+      };
+
+      DWRITE_OVERHANG_METRICS oh{};
+      if (SUCCEEDED(layout->GetOverhangMetrics(&oh))) {
+        const double l_ref_w = static_cast<double>(tm.layoutWidth);
+        const double l_ref_h = static_cast<double>(tm.layoutHeight);
+        // Overhangs are relative to layout box edges when layout box is finite.
+        const double ink_l = offset_x - static_cast<double>(oh.left);
+        const double ink_t = offset_y - static_cast<double>(oh.top);
+        const double ink_r = (l_ref_w < 1.0e6)
+                                 ? (offset_x + l_ref_w + static_cast<double>(oh.right))
+                                 : (td.layout_bounds.x + td.layout_bounds.width);
+        const double ink_b =
+            (effective_lines == actual_count && l_ref_h < 1.0e6)
+                ? (offset_y + l_ref_h + static_cast<double>(oh.bottom))
+                : (td.layout_bounds.y + td.layout_bounds.height);
+        if (std::isfinite(ink_l) && std::isfinite(ink_t) && std::isfinite(ink_r) &&
+            std::isfinite(ink_b) && ink_r >= ink_l && ink_b >= ink_t) {
+          td.has_ink_bounds = true;
+          td.ink_bounds = Rectangle{ink_l, ink_t, ink_r - ink_l, ink_b - ink_t};
+        }
+      }
+    }
+  }
+
+  layout->Release();
+
+  if (max_lines == 1 && layout_width > 0.0 && td.has_layout_bounds &&
+      td.layout_bounds.width > layout_width + 0.5) {
+    truncated_by_limit = true;
+  }
+
+  const bool overflows_h =
+      (view_width > 0.0) &&
+      ((td.has_layout_bounds &&
+        (td.layout_bounds.x + td.layout_bounds.width > view_width + 0.5 ||
+         td.layout_bounds.x < -0.5)) ||
+       (td.has_ink_bounds &&
+        (td.ink_bounds.x + td.ink_bounds.width > view_width + 0.5 || td.ink_bounds.x < -0.5)));
+  const bool overflows_v =
+      (view_height > 0.0) &&
+      ((td.has_layout_bounds &&
+        (td.layout_bounds.y + td.layout_bounds.height > view_height + 0.5 ||
+         td.layout_bounds.y < -0.5)) ||
+       (td.has_ink_bounds &&
+        (td.ink_bounds.y + td.ink_bounds.height > view_height + 0.5 || td.ink_bounds.y < -0.5)));
+
+  diag.has_content_overflow = true;
+  diag.overflows_horizontally = overflows_h;
+  diag.overflows_vertically = overflows_v;
+  diag.clipped_by_self_overflow = overflows_h || overflows_v;
+
+  td.has_truncation = true;
+  td.is_truncated = truncated_by_limit || overflows_h || overflows_v;
+}
+
+}  // namespace
+
+ViewDiagnostics XamlView::GetDiagnostics() const {
+  auto& s = *state_;
+  ViewDiagnostics diag{};
+  if (s.impl) {
+    s.impl->FillSharedDiagnosticsBase(diag);
+  }
+  diag.backend_name = "WinUI3";
+
+  if (!s.element && !s.window) {
+    diag.valid = false;
+    if (s.impl) s.impl->FinalizeDiagnostics(diag);
+    return diag;
+  }
+
+  Guard("GetDiagnostics", [&] {
+    diag.valid = true;
+
+    HWND owner_hwnd = s.window;
+    if (!owner_hwnd && s.impl) {
+      if (auto w = s.impl->OwningWindow()) {
+        owner_hwnd = static_cast<HWND>(w->GetNativeObject());
+      }
+    }
+    const bool hwnd_alive = (owner_hwnd != nullptr && IsWindow(owner_hwnd) != FALSE);
+    const bool is_loaded = s.element && s.element.IsLoaded();
+    if (s.window) {
+      diag.mounted = hwnd_alive && (s.source != nullptr);
+    } else {
+      diag.mounted = is_loaded || (hwnd_alive && s.impl && s.impl->OwningWindow() != nullptr);
+    }
+
+    if (diag.mounted) {
+      double scale = 0.0;
+      if (s.element) {
+        if (auto xr = s.element.XamlRoot(); xr) {
+          scale = xr.RasterizationScale();
+        }
+      }
+      if (scale <= 0.0 && hwnd_alive) {
+        scale = ScaleFor(owner_hwnd);
+      }
+      if (scale > 0.0 && std::isfinite(scale)) {
+        diag.has_window_scale_factor = true;
+        diag.window_scale_factor = scale;
+      }
+    }
+
+    // Effective visibility along the logical chain / XAML element.
+    bool eff_visible = s.visible && (!s.element || s.element.Visibility() == X::Visibility::Visible);
+    if (eff_visible && s.impl) {
+      for (View* anc = s.impl->LogicalParent(); anc != nullptr;
+           anc = ViewInternal::Of(*anc).LogicalParent()) {
+        if (!ViewInternal::Of(*anc).visible) {
+          eff_visible = false;
+          break;
+        }
+      }
+    }
+    diag.is_visible = eff_visible;
+
+    // Actual frame (read-only: never invokes Measure/Arrange/UpdateLayout).
+    if (s.window) {
+      diag.actual_frame = GetFrame();
+    } else if (is_loaded && s.element &&
+               (s.element.ActualWidth() > 0.0 || s.element.ActualHeight() > 0.0)) {
+      double x = C::Canvas::GetLeft(s.element);
+      double y = C::Canvas::GetTop(s.element);
+      if (!std::isfinite(x)) x = s.has_frame ? s.frame.x : 0.0;
+      if (!std::isfinite(y)) y = s.has_frame ? s.frame.y : 0.0;
+      double w = s.element.ActualWidth();
+      double h = s.element.ActualHeight();
+      if ((s.kind == ViewKind::Toggle || s.kind == ViewKind::Slider) && s.has_frame &&
+          h > s.frame.height) {
+        y += (h - s.frame.height) * 0.5;
+        h = s.frame.height;
+      }
+      diag.actual_frame = Rectangle{x, y, w, h};
+    } else {
+      diag.actual_frame = GetFrame();
+    }
+    diag.has_actual_frame = true;
+
+    X::UIElement target_root{nullptr};
+    if (s.element) {
+      if (auto xr = s.element.XamlRoot(); xr) {
+        target_root = xr.Content();
+      }
+    }
+    const XamlView* root_xaml = nullptr;
+    if (s.impl) {
+      View* lr = s.impl->LogicalRoot();
+      if (lr && ViewInternal::Of(*lr).platform && ViewInternal::Of(*lr).platform->xaml) {
+        root_xaml = ViewInternal::Of(*lr).platform->xaml.get();
+        if (!target_root) {
+          target_root = root_xaml->state_->element;
+        }
+      }
+    }
+
+    auto compute_logical_bounds = [](const ViewInternal::Impl& node) -> Rectangle {
+      const Rectangle own = node.GetNativeFrame();
+      if (node.is_root || !node.LogicalParent()) {
+        return Rectangle{0.0, 0.0, own.width, own.height};
+      }
+      double x = own.x;
+      double y = own.y;
+      const ViewInternal::Impl* prev = &node;
+      for (View* cur = node.LogicalParent(); cur != nullptr;) {
+        const auto& ci = ViewInternal::Of(*cur);
+        if (ci.is_scroll_viewport && ci.platform && ci.platform->xaml &&
+            ci.platform->xaml->state_->element && prev->scroll_host == cur) {
+          if (auto sv = ci.platform->xaml->state_->element.try_as<C::ScrollViewer>()) {
+            x -= (std::max)(0.0, sv.HorizontalOffset());
+            y -= (std::max)(0.0, sv.VerticalOffset());
+          }
+        }
+        if (ci.is_root || !ci.LogicalParent()) {
+          break;
+        }
+        const Rectangle cf = ci.GetNativeFrame();
+        x += cf.x;
+        y += cf.y;
+        prev = &ci;
+        cur = ci.LogicalParent();
+      }
+      return Rectangle{x, y, own.width, own.height};
+    };
+
+    if (is_loaded && target_root) {
+      diag.bounds_in_root = GetBoundsInRoot(root_xaml);
+    } else if (s.impl) {
+      diag.bounds_in_root = compute_logical_bounds(*s.impl);
+    } else {
+      diag.bounds_in_root = Rectangle{0.0, 0.0, diag.actual_frame.width, diag.actual_frame.height};
+    }
+    diag.has_bounds_in_root = true;
+
+    // Ancestor clipping & nested scroll viewport inspection.
+    if (is_loaded && s.element && target_root && !Same(s.element, target_root)) {
+      for (X::DependencyObject cur = M::VisualTreeHelper::GetParent(s.element); cur != nullptr;
+           cur = M::VisualTreeHelper::GetParent(cur)) {
+        if (auto sv = cur.try_as<C::ScrollViewer>(); sv && sv.Name() != L"ContentElement") {
+          auto transform = sv.TransformToVisual(target_root);
+          auto origin = transform.TransformPoint(winrt::Windows::Foundation::Point{0.0f, 0.0f});
+          const double vw = sv.ViewportWidth() > 0.0 ? sv.ViewportWidth() : sv.ActualWidth();
+          const double vh = sv.ViewportHeight() > 0.0 ? sv.ViewportHeight() : sv.ActualHeight();
+          const Rectangle vp{origin.X, origin.Y, (std::max)(0.0, vw), (std::max)(0.0, vh)};
+          diag.inside_scroll_viewport = true;
+          ++diag.scroll_viewport_depth;
+          if (!diag.has_scroll_viewport_bounds) {
+            diag.scroll_viewport_bounds_in_root = vp;
+            diag.has_scroll_viewport_bounds = true;
+          } else {
+            diag.scroll_viewport_bounds_in_root =
+                ViewInternal::Impl::IntersectRectangles(diag.scroll_viewport_bounds_in_root, vp);
+          }
+        } else if (auto ui = cur.try_as<X::UIElement>()) {
+          if (Same(ui, target_root)) {
+            double rw = 0.0;
+            double rh = 0.0;
+            if (auto fe = ui.try_as<X::FrameworkElement>()) {
+              rw = fe.ActualWidth();
+              rh = fe.ActualHeight();
+            }
+            if ((rw <= 0.0 || rh <= 0.0) && root_xaml) {
+              const Rectangle rf = root_xaml->GetFrame();
+              rw = rf.width;
+              rh = rf.height;
+            }
+            const Rectangle root_rect{0.0, 0.0, (std::max)(0.0, rw), (std::max)(0.0, rh)};
+            if (!diag.has_parent_clip_bounds) {
+              diag.parent_clip_bounds_in_root = root_rect;
+              diag.has_parent_clip_bounds = true;
+            } else {
+              diag.parent_clip_bounds_in_root = ViewInternal::Impl::IntersectRectangles(
+                  diag.parent_clip_bounds_in_root, root_rect);
+            }
+            break;
+          }
+          if (auto clip = ui.Clip()) {
+            const auto cb = clip.Bounds();
+            auto transform = ui.TransformToVisual(target_root);
+            auto origin = transform.TransformPoint(winrt::Windows::Foundation::Point{cb.X, cb.Y});
+            const Rectangle clip_r{origin.X, origin.Y, (std::max)(0.0, static_cast<double>(cb.Width)),
+                                   (std::max)(0.0, static_cast<double>(cb.Height))};
+            if (!diag.has_parent_clip_bounds) {
+              diag.parent_clip_bounds_in_root = clip_r;
+              diag.has_parent_clip_bounds = true;
+            } else {
+              diag.parent_clip_bounds_in_root = ViewInternal::Impl::IntersectRectangles(
+                  diag.parent_clip_bounds_in_root, clip_r);
+            }
+          }
+        }
+      }
+    } else if (s.impl) {
+      for (View* anc = s.impl->LogicalParent(); anc != nullptr;
+           anc = ViewInternal::Of(*anc).LogicalParent()) {
+        const auto& ai = ViewInternal::Of(*anc);
+        const Rectangle anc_rect = compute_logical_bounds(ai);
+        if (ai.is_scroll_viewport) {
+          diag.inside_scroll_viewport = true;
+          ++diag.scroll_viewport_depth;
+          if (!diag.has_scroll_viewport_bounds) {
+            diag.scroll_viewport_bounds_in_root = anc_rect;
+            diag.has_scroll_viewport_bounds = true;
+          } else {
+            diag.scroll_viewport_bounds_in_root =
+                ViewInternal::Impl::IntersectRectangles(diag.scroll_viewport_bounds_in_root, anc_rect);
+          }
+        } else if (ai.clip_to_bounds || ai.is_root) {
+          Rectangle clip_r = anc_rect;
+          if (ai.is_root) {
+            clip_r.x = 0.0;
+            clip_r.y = 0.0;
+          }
+          if (!diag.has_parent_clip_bounds) {
+            diag.parent_clip_bounds_in_root = clip_r;
+            diag.has_parent_clip_bounds = true;
+          } else {
+            diag.parent_clip_bounds_in_root =
+                ViewInternal::Impl::IntersectRectangles(diag.parent_clip_bounds_in_root, clip_r);
+          }
+        }
+      }
+    }
+
+    if (diag.has_bounds_in_root) {
+      if (diag.has_parent_clip_bounds) {
+        diag.clipped_by_parent = ViewInternal::Impl::IsRectClippedBy(
+            diag.bounds_in_root, diag.parent_clip_bounds_in_root);
+      }
+      if (diag.has_scroll_viewport_bounds) {
+        diag.clipped_by_scroll_viewport = ViewInternal::Impl::IsRectClippedBy(
+            diag.bounds_in_root, diag.scroll_viewport_bounds_in_root);
+      }
+      Rectangle vis = diag.bounds_in_root;
+      if (!diag.is_visible) {
+        vis.width = 0.0;
+        vis.height = 0.0;
+      } else {
+        if (diag.has_parent_clip_bounds) {
+          vis = ViewInternal::Impl::IntersectRectangles(vis, diag.parent_clip_bounds_in_root);
+        }
+        if (diag.has_scroll_viewport_bounds) {
+          vis = ViewInternal::Impl::IntersectRectangles(vis, diag.scroll_viewport_bounds_in_root);
+        }
+      }
+      diag.visible_bounds_in_root = vis;
+      diag.has_visible_bounds = true;
+    }
+
+    // Text control diagnostics (WinUI 3 + DirectWrite, strictly read-only).
+    IDWriteFactory* dw_factory = GetWinUI3DirectWriteFactory();
+    const std::optional<std::string> req_family = s.impl ? s.impl->font_family : std::nullopt;
+    if (s.kind == ViewKind::Label && s.label_text) {
+      diag.text.is_text_control = true;
+      diag.text.available = true;
+      diag.text.is_secure = false;
+      diag.text.requested_font_family = req_family.value_or("");
+
+      bool fell_back = false;
+      std::string resolved_utf8;
+      const std::wstring resolved_w =
+          ResolveWinUI3DWriteFamily(dw_factory, req_family, &fell_back, &resolved_utf8);
+      if (!resolved_utf8.empty()) {
+        diag.text.actual_font_family = resolved_utf8;
+        diag.text.has_actual_font_family = true;
+      }
+      diag.text.has_font_fallback = true;
+      diag.text.is_font_fallback = fell_back;
+
+      const double fs = s.label_text.FontSize();
+      if (fs > 0.0) {
+        diag.text.actual_font_size = fs;
+        diag.text.has_actual_font_size = true;
+      }
+      const int fw = static_cast<int>(s.label_text.FontWeight().Weight);
+      if (fw > 0) {
+        diag.text.actual_font_weight = fw;
+        diag.text.has_actual_font_weight = true;
+      }
+
+      const auto htext = s.label_text.Text();
+      const std::wstring wide(htext.c_str(), htext.size());
+      const double live_bl = s.label_text.IsLoaded() ? s.label_text.BaselineOffset() : 0.0;
+      const bool live_trimmed = s.label_text.IsLoaded() ? s.label_text.IsTextTrimmed() : false;
+      const double layout_w =
+          s.label_text.ActualWidth() > 0.0 ? s.label_text.ActualWidth() : diag.actual_frame.width;
+      const bool wrap = s.label_text.TextWrapping() != X::TextWrapping::NoWrap;
+      InspectWinUI3TextWithDirectWrite(
+          wide, resolved_w, fs, fw,
+          s.label_text.FontStyle() == winrt::Windows::UI::Text::FontStyle::Italic, s.tracking,
+          s.EffectiveLineHeight(), s.line_limit, wrap, 0.0, 0.0, layout_w, diag.actual_frame.width,
+          diag.actual_frame.height, live_bl > 0.0, live_bl, live_trimmed, diag.text, diag);
+    } else if (s.kind == ViewKind::Button && s.button) {
+      diag.text.is_text_control = true;
+      diag.text.available = true;
+      diag.text.is_secure = false;
+      diag.text.requested_font_family = req_family.value_or("");
+
+      bool fell_back = false;
+      std::string resolved_utf8;
+      const std::wstring resolved_w =
+          ResolveWinUI3DWriteFamily(dw_factory, req_family, &fell_back, &resolved_utf8);
+      if (!resolved_utf8.empty()) {
+        diag.text.actual_font_family = resolved_utf8;
+        diag.text.has_actual_font_family = true;
+      }
+      diag.text.has_font_fallback = true;
+      diag.text.is_font_fallback = fell_back;
+
+      const double fs = s.button.FontSize();
+      if (fs > 0.0) {
+        diag.text.actual_font_size = fs;
+        diag.text.has_actual_font_size = true;
+      }
+      const int fw = static_cast<int>(s.button.FontWeight().Weight);
+      if (fw > 0) {
+        diag.text.actual_font_weight = fw;
+        diag.text.has_actual_font_weight = true;
+      }
+      const auto htext =
+          winrt::unbox_value_or<winrt::hstring>(s.button.Content(), winrt::hstring{});
+      const std::wstring wide(htext.c_str(), htext.size());
+      const auto pad = s.button.Padding();
+      InspectWinUI3TextWithDirectWrite(
+          wide, resolved_w, fs, fw, false, 0.0, 0.0, 1, false, pad.Left, pad.Top,
+          (std::max)(0.0, diag.actual_frame.width - pad.Left - pad.Right), diag.actual_frame.width,
+          diag.actual_frame.height, false, 0.0, false, diag.text, diag);
+    } else if (s.kind == ViewKind::TextField && s.text_box) {
+      diag.text.is_text_control = true;
+      diag.text.available = true;
+      diag.text.is_secure = s.secure;
+      diag.text.requested_font_family = req_family.value_or("");
+
+      bool fell_back = false;
+      std::string resolved_utf8;
+      const std::wstring resolved_w =
+          ResolveWinUI3DWriteFamily(dw_factory, req_family, &fell_back, &resolved_utf8);
+      if (!resolved_utf8.empty()) {
+        diag.text.actual_font_family = resolved_utf8;
+        diag.text.has_actual_font_family = true;
+      }
+      diag.text.has_font_fallback = true;
+      diag.text.is_font_fallback = fell_back;
+
+      C::Control active = s.secure ? C::Control(s.password_box) : C::Control(s.text_box);
+      const double fs = active.FontSize();
+      if (fs > 0.0) {
+        diag.text.actual_font_size = fs;
+        diag.text.has_actual_font_size = true;
+      }
+      const int fw = static_cast<int>(active.FontWeight().Weight);
+      if (fw > 0) {
+        diag.text.actual_font_weight = fw;
+        diag.text.has_actual_font_weight = true;
+      }
+      if (!s.secure) {
+        const auto htext = s.text_box.Text();
+        const std::wstring wide(htext.c_str(), htext.size());
+        const auto pad = s.text_box.Padding();
+        const bool wrap = s.multiline && s.text_box.TextWrapping() != X::TextWrapping::NoWrap;
+        const double inner_w = (std::max)(0.0, diag.actual_frame.width - pad.Left - pad.Right);
+        InspectWinUI3TextWithDirectWrite(
+            wide, resolved_w, fs, fw, false, 0.0,
+            (s.impl && s.impl->editor) ? s.impl->editor->line_height : 0.0,
+            s.multiline ? 0 : 1, wrap, pad.Left, pad.Top, inner_w, diag.actual_frame.width,
+            diag.actual_frame.height, false, 0.0, false, diag.text, diag);
+        if (s.text_box.IsLoaded()) {
+          if (auto inner_sv =
+                  FindDescendantByName(s.text_box, L"ContentElement").try_as<C::ScrollViewer>()) {
+            if (inner_sv.ExtentWidth() > inner_sv.ViewportWidth() + 0.5) {
+              diag.overflows_horizontally = true;
+              diag.clipped_by_self_overflow = true;
+            }
+            if (inner_sv.ExtentHeight() > inner_sv.ViewportHeight() + 0.5) {
+              diag.overflows_vertically = true;
+              diag.clipped_by_self_overflow = true;
+            }
+          }
+        }
+      }
+    }
+  });
+
+  if (s.impl) {
+    s.impl->FinalizeDiagnostics(diag);
+  }
+  return diag;
 }
 
 Size XamlView::GetIntrinsicSize() const {

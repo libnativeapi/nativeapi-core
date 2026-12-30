@@ -82,6 +82,7 @@ class XamlView {
   void SetFrame(Rectangle frame);
   Rectangle GetFrame() const;
   Rectangle GetBoundsInRoot(const XamlView* root) const;
+  ViewDiagnostics GetDiagnostics() const;
   Size GetIntrinsicSize() const;
   void AddSubview(XamlView* child, size_t index);
   void RemoveSubview(XamlView* child);

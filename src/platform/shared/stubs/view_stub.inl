@@ -25,7 +25,11 @@ FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions&) {
 struct View::Impl::Platform {};
 
 View::Impl::Impl(View* owner, void* native, bool owned)
-    : owner(owner), native(nullptr), owned(owned), id(IdAllocator::Allocate<View>()) {
+    : owner(owner),
+      native(nullptr),
+      owned(owned),
+      requested_backend(View::GetDefaultBackend()),
+      id(IdAllocator::Allocate<View>()) {
   (void)native;
 }
 
@@ -43,6 +47,16 @@ Rectangle View::Impl::GetNativeFrame() const {
 
 Rectangle View::Impl::GetNativeBoundsInRoot(const Impl&) const {
   return Rectangle{0, 0, 0, 0};
+}
+
+ViewDiagnostics View::Impl::GetNativeDiagnostics() const {
+  ViewDiagnostics diag{};
+  FillSharedDiagnosticsBase(diag);
+  diag.valid = false;
+  diag.mounted = false;
+  diag.backend_name = "Unsupported";
+  FinalizeDiagnostics(diag);
+  return diag;
 }
 
 Size View::Impl::GetNativeIntrinsicSize() const {

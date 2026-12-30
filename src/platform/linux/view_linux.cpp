@@ -2009,7 +2009,11 @@ void View::Impl::Platform::ReplaceWidget(GtkWidget* replacement,
 // ---------------------------------------------------------------------------
 
 View::Impl::Impl(View* owner, void* native, bool owned)
-    : owner(owner), native(native), owned(owned), id(IdAllocator::Allocate<View>()) {
+    : owner(owner),
+      native(native),
+      owned(owned),
+      requested_backend(View::GetDefaultBackend()),
+      id(IdAllocator::Allocate<View>()) {
   if (!this->native && owned) {
     this->native = CreateNativeContainer();
   }
@@ -2231,6 +2235,684 @@ Rectangle View::Impl::GetNativeBoundsInRoot(const Impl& root) const {
   }
 #endif
   return AccumulateBoundsInRoot(root);
+}
+
+namespace {
+
+bool IsLinuxGenericFamily(const std::string& family) {
+  return family.empty() || family == "system-ui" || family == "-apple-system" ||
+         family == "BlinkMacSystemFont" || family == "sans-serif" || family == "ui-sans-serif" ||
+         family == "sans" || family == "monospace" || family == "ui-monospace" ||
+         family == "serif" || family == "ui-serif" || family == "Segoe UI" ||
+         family == "SF Pro" || family == "SF Pro Text" || family == "SF Pro Display" ||
+         family == ".AppleSystemUIFont";
+}
+
+double PangoFontSizeToLogicalPx(const PangoFontDescription* desc, PangoContext* ctx) {
+  if (!desc) {
+    return 0.0;
+  }
+  const int raw = pango_font_description_get_size(desc);
+  if (raw <= 0) {
+    return 0.0;
+  }
+  const double value = static_cast<double>(raw) / static_cast<double>(PANGO_SCALE);
+  if (pango_font_description_get_size_is_absolute(desc)) {
+    return value;
+  }
+  double dpi = ctx ? pango_cairo_context_get_resolution(ctx) : -1.0;
+  if (dpi <= 0.0) {
+    dpi = 96.0;
+  }
+  return value * dpi / 72.0;
+}
+
+void PopulatePangoFontFromResolved(PangoFont* font,
+                                   PangoContext* ctx,
+                                   PangoFontMap* font_map,
+                                   const std::optional<std::string>& requested_family,
+                                   ViewTextDiagnostics& td) {
+  td.requested_font_family = requested_family.value_or("");
+  if (font) {
+    if (PangoFontDescription* desc = pango_font_describe(font)) {
+      if (const char* fam = pango_font_description_get_family(desc); fam && *fam) {
+        td.actual_font_family = fam;
+        td.has_actual_font_family = true;
+      }
+      const int w = static_cast<int>(pango_font_description_get_weight(desc));
+      if (w > 0) {
+        td.actual_font_weight = w;
+        td.has_actual_font_weight = true;
+      }
+      const double sz = PangoFontSizeToLogicalPx(desc, ctx);
+      if (sz > 0.0 && std::isfinite(sz)) {
+        td.actual_font_size = sz;
+        td.has_actual_font_size = true;
+      }
+      pango_font_description_free(desc);
+    }
+  }
+  const bool is_generic = IsLinuxGenericFamily(td.requested_font_family);
+  const std::string norm_req = NormalizeLinuxFontFamily(td.requested_font_family);
+  if (!is_generic && !norm_req.empty()) {
+    bool fell_back = false;
+    if (font_map) {
+      fell_back = !FontMapHasFamilyCached(GetMeasureTextCache(), font_map, norm_req);
+    }
+    if (!fell_back && td.has_actual_font_family) {
+      fell_back = (AsciiLower(td.actual_font_family) != AsciiLower(norm_req));
+    }
+    td.has_font_fallback = true;
+    td.is_font_fallback = fell_back;
+  } else {
+    td.has_font_fallback = true;
+    td.is_font_fallback = false;
+  }
+}
+
+void InspectPangoLayout(PangoLayout* layout,
+                        double off_x,
+                        double off_y,
+                        double view_width,
+                        double view_height,
+                        const std::optional<std::string>& requested_family,
+                        bool extra_truncated,
+                        ViewTextDiagnostics& td,
+                        ViewDiagnostics& diag) {
+  if (!layout) {
+    return;
+  }
+  PangoContext* ctx = pango_layout_get_context(layout);
+  PangoFontMap* font_map = ctx ? pango_context_get_font_map(ctx) : nullptr;
+  if (!font_map) {
+    font_map = pango_cairo_font_map_get_default();
+  }
+
+  const char* raw_text = pango_layout_get_text(layout);
+  const bool has_text = (raw_text && raw_text[0] != '\0');
+
+  PangoFont* primary_font = nullptr;
+  bool owns_primary_font = false;
+  bool glyph_fallback = false;
+  const std::string norm_req = NormalizeLinuxFontFamily(requested_family.value_or(""));
+  const bool check_run_fallback = !IsLinuxGenericFamily(requested_family.value_or("")) &&
+                                  !norm_req.empty();
+  const std::string req_lower = AsciiLower(norm_req);
+
+  if (has_text) {
+    PangoLayoutIter* iter = pango_layout_get_iter(layout);
+    if (iter) {
+      do {
+        PangoLayoutRun* run = pango_layout_iter_get_run_readonly(iter);
+        if (run && run->item && run->item->analysis.font) {
+          PangoFont* rf = run->item->analysis.font;
+          if (!primary_font) {
+            primary_font = rf;
+          }
+          if (check_run_fallback && !glyph_fallback) {
+            if (PangoFontDescription* rdesc = pango_font_describe(rf)) {
+              const char* rfam = pango_font_description_get_family(rdesc);
+              if (rfam && *rfam && AsciiLower(rfam) != req_lower) {
+                glyph_fallback = true;
+              }
+              pango_font_description_free(rdesc);
+            }
+          }
+        }
+      } while (pango_layout_iter_next_run(iter));
+      pango_layout_iter_free(iter);
+    }
+  }
+
+  if (!primary_font && font_map && ctx) {
+    const PangoFontDescription* desc = pango_layout_get_font_description(layout);
+    if (!desc) {
+      desc = pango_context_get_font_description(ctx);
+    }
+    if (desc) {
+      primary_font = pango_font_map_load_font(font_map, ctx, desc);
+      owns_primary_font = (primary_font != nullptr);
+    }
+  }
+
+  PopulatePangoFontFromResolved(primary_font, ctx, font_map, requested_family, td);
+  if (glyph_fallback) {
+    td.has_font_fallback = true;
+    td.is_font_fallback = true;
+  }
+  if (owns_primary_font && primary_font) {
+    g_object_unref(primary_font);
+  }
+
+  if (!has_text) {
+    td.has_line_count = true;
+    td.line_count = 0;
+    td.has_baselines = false;
+    td.has_ink_bounds = true;
+    td.ink_bounds = Rectangle{0.0, 0.0, 0.0, 0.0};
+    td.has_layout_bounds = true;
+    td.layout_bounds = Rectangle{0.0, 0.0, 0.0, 0.0};
+    td.has_truncation = true;
+    td.is_truncated = false;
+    diag.has_content_overflow = true;
+    diag.overflows_horizontally = false;
+    diag.overflows_vertically = false;
+    diag.clipped_by_self_overflow = false;
+    return;
+  }
+
+  const int line_count = pango_layout_get_line_count(layout);
+  td.has_line_count = true;
+  td.line_count = std::max(0, line_count);
+
+  if (line_count > 0) {
+    PangoLayoutIter* iter = pango_layout_get_iter(layout);
+    if (iter) {
+      const int first_bl = pango_layout_iter_get_baseline(iter);
+      int last_bl = first_bl;
+      while (pango_layout_iter_next_line(iter)) {
+        last_bl = pango_layout_iter_get_baseline(iter);
+      }
+      pango_layout_iter_free(iter);
+      td.has_baselines = true;
+      td.first_baseline = off_y + static_cast<double>(first_bl) / static_cast<double>(PANGO_SCALE);
+      td.last_baseline = off_y + static_cast<double>(last_bl) / static_cast<double>(PANGO_SCALE);
+    }
+  }
+
+  PangoRectangle ink{};
+  PangoRectangle logical{};
+  pango_layout_get_extents(layout, &ink, &logical);
+  td.has_ink_bounds = true;
+  td.ink_bounds = Rectangle{
+      off_x + static_cast<double>(ink.x) / static_cast<double>(PANGO_SCALE),
+      off_y + static_cast<double>(ink.y) / static_cast<double>(PANGO_SCALE),
+      std::max(0.0, static_cast<double>(ink.width) / static_cast<double>(PANGO_SCALE)),
+      std::max(0.0, static_cast<double>(ink.height) / static_cast<double>(PANGO_SCALE)),
+  };
+  td.has_layout_bounds = true;
+  td.layout_bounds = Rectangle{
+      off_x + static_cast<double>(logical.x) / static_cast<double>(PANGO_SCALE),
+      off_y + static_cast<double>(logical.y) / static_cast<double>(PANGO_SCALE),
+      std::max(0.0, static_cast<double>(logical.width) / static_cast<double>(PANGO_SCALE)),
+      std::max(0.0, static_cast<double>(logical.height) / static_cast<double>(PANGO_SCALE)),
+  };
+
+  const bool overflows_h =
+      (view_width > 0.0) &&
+      ((td.layout_bounds.x + td.layout_bounds.width > view_width + 0.5) ||
+       (td.ink_bounds.x + td.ink_bounds.width > view_width + 0.5));
+  const bool overflows_v =
+      (view_height > 0.0) &&
+      ((td.layout_bounds.y + td.layout_bounds.height > view_height + 0.5) ||
+       (td.ink_bounds.y + td.ink_bounds.height > view_height + 0.5));
+
+  diag.has_content_overflow = true;
+  diag.overflows_horizontally = overflows_h;
+  diag.overflows_vertically = overflows_v;
+  diag.clipped_by_self_overflow = overflows_h || overflows_v;
+
+  const bool ellipsized = pango_layout_is_ellipsized(layout) != FALSE;
+  td.has_truncation = true;
+  td.is_truncated = ellipsized || extra_truncated || overflows_h || overflows_v;
+}
+
+PangoFontDescription* BuildWidgetFontDesc(PangoContext* ctx, const ViewInternal::Impl& impl) {
+  MeasureTextCache& cache = GetMeasureTextCache();
+  EnsureBaseFontDescription(cache);
+  const PangoFontDescription* base = ctx ? pango_context_get_font_description(ctx) : nullptr;
+  PangoFontDescription* desc =
+      base ? pango_font_description_copy(base) : pango_font_description_copy(cache.base_desc);
+  if (impl.font_family) {
+    const std::string norm = NormalizeLinuxFontFamily(*impl.font_family);
+    if (!norm.empty()) {
+      pango_font_description_set_family(desc, norm.c_str());
+    }
+  }
+  const double effective_size =
+      impl.editor ? impl.editor->font_size : impl.font_size;
+  if (effective_size > 0.0) {
+    pango_font_description_set_absolute_size(
+        desc, static_cast<gint>(std::lround(effective_size * PANGO_SCALE)));
+  }
+  if (impl.font_weight > 0) {
+    pango_font_description_set_weight(
+        desc, static_cast<PangoWeight>(std::clamp(impl.font_weight, 100, 900)));
+  }
+  return desc;
+}
+
+}  // namespace
+
+ViewDiagnostics View::Impl::GetNativeDiagnostics() const {
+  ViewDiagnostics diag{};
+  FillSharedDiagnosticsBase(diag);
+#if NATIVEAPI_GTK4
+  diag.backend_name = "GTK4";
+#else
+  diag.backend_name = "GTK3";
+#endif
+
+  GtkWidget* widget = platform ? platform->widget : nullptr;
+  if (!widget || !GTK_IS_WIDGET(widget)) {
+    diag.valid = false;
+    FinalizeDiagnostics(diag);
+    return diag;
+  }
+#if !NATIVEAPI_GTK4
+  if (gtk_widget_in_destruction(widget)) {
+    diag.valid = false;
+    FinalizeDiagnostics(diag);
+    return diag;
+  }
+#endif
+
+  GtkWindow* gtk_win = nullptr;
+  GtkWidget* root_widget = nullptr;
+#if NATIVEAPI_GTK4
+  if (GtkRoot* gtk_root = gtk_widget_get_root(widget); gtk_root && GTK_IS_WINDOW(gtk_root)) {
+    gtk_win = GTK_WINDOW(gtk_root);
+    root_widget = gtk_window_get_child(gtk_win);
+  }
+#else
+  GtkWidget* toplevel = gtk_widget_get_toplevel(widget);
+  if (toplevel && GTK_IS_WINDOW(toplevel) && !gtk_widget_in_destruction(toplevel)) {
+    gtk_win = GTK_WINDOW(toplevel);
+    root_widget = gtk_bin_get_child(GTK_BIN(gtk_win));
+  }
+#endif
+
+  diag.valid = true;
+  diag.mounted = (gtk_win != nullptr);
+
+  if (gtk_win) {
+    double scale = 0.0;
+#if NATIVEAPI_GTK4 && GTK_CHECK_VERSION(4, 12, 0)
+    if (GdkSurface* surface = gtk_native_get_surface(GTK_NATIVE(gtk_win))) {
+      scale = gdk_surface_get_scale(surface);
+    }
+#endif
+    if (scale <= 0.0) {
+      scale = static_cast<double>(gtk_widget_get_scale_factor(GTK_WIDGET(gtk_win)));
+    }
+    if (scale > 0.0 && std::isfinite(scale)) {
+      diag.has_window_scale_factor = true;
+      diag.window_scale_factor = scale;
+    }
+  }
+
+  bool eff_visible = gtk_widget_get_visible(widget) != FALSE;
+  if (eff_visible) {
+    for (GtkWidget* cur = gtk_widget_get_parent(widget);
+         cur != nullptr && cur != reinterpret_cast<GtkWidget*>(gtk_win);
+         cur = gtk_widget_get_parent(cur)) {
+      if (!gtk_widget_get_visible(cur)) {
+        eff_visible = false;
+        break;
+      }
+      if (cur == root_widget) {
+        break;
+      }
+    }
+  }
+  diag.is_visible = eff_visible;
+
+  if (!is_root && IsAllocated(widget)) {
+    int fx = 0;
+    int fy = 0;
+    GetFixedPosition(widget, &fx, &fy);
+#if NATIVEAPI_GTK4
+    diag.actual_frame = Rectangle{static_cast<double>(fx), static_cast<double>(fy),
+                                  static_cast<double>(gtk_widget_get_width(widget)),
+                                  static_cast<double>(gtk_widget_get_height(widget))};
+#else
+    GtkAllocation alloc{};
+    gtk_widget_get_allocation(widget, &alloc);
+    diag.actual_frame = Rectangle{static_cast<double>(fx), static_cast<double>(fy),
+                                  static_cast<double>(alloc.width),
+                                  static_cast<double>(alloc.height)};
+#endif
+  } else {
+    diag.actual_frame = GetNativeFrame();
+  }
+  diag.has_actual_frame = true;
+
+  auto try_native_bounds_in_root = [&](GtkWidget* target, Rectangle* out_rect) -> bool {
+    if (!target || !root_widget || !out_rect) {
+      return false;
+    }
+    if (target == root_widget) {
+#if NATIVEAPI_GTK4
+      GtkWidget* sz_w = RootSizeWidget(target);
+      if (IsAllocated(sz_w)) {
+        *out_rect = Rectangle{0.0, 0.0, static_cast<double>(gtk_widget_get_width(sz_w)),
+                              static_cast<double>(gtk_widget_get_height(sz_w))};
+        return true;
+      }
+#else
+      if (IsAllocated(target)) {
+        GtkAllocation alloc{};
+        gtk_widget_get_allocation(target, &alloc);
+        *out_rect = Rectangle{0.0, 0.0, static_cast<double>(alloc.width),
+                              static_cast<double>(alloc.height)};
+        return true;
+      }
+#endif
+      return false;
+    }
+#if NATIVEAPI_GTK4
+#if GTK_CHECK_VERSION(4, 12, 0)
+    graphene_rect_t gb{};
+    if (gtk_widget_get_realized(target) && gtk_widget_get_realized(root_widget) &&
+        IsAllocated(target) && IsAllocated(root_widget) &&
+        gtk_widget_compute_bounds(target, root_widget, &gb) &&
+        (gb.size.width > 0.0f || gb.size.height > 0.0f)) {
+      *out_rect = Rectangle{static_cast<double>(gb.origin.x), static_cast<double>(gb.origin.y),
+                            static_cast<double>(gb.size.width),
+                            static_cast<double>(gb.size.height)};
+      return true;
+    }
+#else
+    double dx = 0.0;
+    double dy = 0.0;
+    if (gtk_widget_get_realized(target) && gtk_widget_get_realized(root_widget) &&
+        IsAllocated(target) && IsAllocated(root_widget) &&
+        gtk_widget_translate_coordinates(target, root_widget, 0.0, 0.0, &dx, &dy)) {
+      *out_rect = Rectangle{dx, dy, static_cast<double>(gtk_widget_get_width(target)),
+                            static_cast<double>(gtk_widget_get_height(target))};
+      return true;
+    }
+#endif
+#else
+    gint dx = 0;
+    gint dy = 0;
+    if (IsAllocated(target) && IsAllocated(root_widget) &&
+        gtk_widget_translate_coordinates(target, root_widget, 0, 0, &dx, &dy)) {
+      GtkAllocation alloc{};
+      gtk_widget_get_allocation(target, &alloc);
+      *out_rect = Rectangle{static_cast<double>(dx), static_cast<double>(dy),
+                            static_cast<double>(alloc.width), static_cast<double>(alloc.height)};
+      return true;
+    }
+#endif
+    return false;
+  };
+
+  auto compute_logical_bounds_in_root = [](const Impl& node) -> Rectangle {
+    const Rectangle own = node.GetNativeFrame();
+    if (node.is_root || !node.LogicalParent()) {
+      return Rectangle{0.0, 0.0, own.width, own.height};
+    }
+    double x = own.x;
+    double y = own.y;
+    const Impl* prev = &node;
+    for (View* cur = node.LogicalParent(); cur != nullptr;) {
+      const auto& ci = ViewInternal::Of(*cur);
+      if (ci.is_scroll_viewport && ci.platform && ci.platform->widget &&
+          GTK_IS_SCROLLED_WINDOW(ci.platform->widget) && prev->scroll_host == cur) {
+        GtkAdjustment* hadj =
+            gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(ci.platform->widget));
+        GtkAdjustment* vadj =
+            gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(ci.platform->widget));
+        if (hadj) x -= std::max(0.0, gtk_adjustment_get_value(hadj));
+        if (vadj) y -= std::max(0.0, gtk_adjustment_get_value(vadj));
+      }
+      if (ci.is_root || !ci.LogicalParent()) {
+        break;
+      }
+      const Rectangle cf = ci.GetNativeFrame();
+      x += cf.x;
+      y += cf.y;
+      prev = &ci;
+      cur = ci.LogicalParent();
+    }
+    return Rectangle{x, y, own.width, own.height};
+  };
+
+  Rectangle root_bounds{};
+  if (try_native_bounds_in_root(widget, &root_bounds)) {
+    diag.bounds_in_root = root_bounds;
+  } else {
+    diag.bounds_in_root = compute_logical_bounds_in_root(*this);
+  }
+  diag.has_bounds_in_root = true;
+
+  // Walk logical ancestors for reliable clipping & nested scroll viewports both
+  // before and after GTK allocation/realization.
+  for (View* anc = LogicalParent(); anc != nullptr; anc = ViewInternal::Of(*anc).LogicalParent()) {
+    const auto& ai = ViewInternal::Of(*anc);
+    GtkWidget* aw = ai.platform ? ai.platform->widget : nullptr;
+    Rectangle anc_rect{};
+    if (!try_native_bounds_in_root(aw, &anc_rect)) {
+      anc_rect = compute_logical_bounds_in_root(ai);
+    }
+    if (ai.is_scroll_viewport || (aw && GTK_IS_SCROLLED_WINDOW(aw))) {
+      diag.inside_scroll_viewport = true;
+      ++diag.scroll_viewport_depth;
+      if (!diag.has_scroll_viewport_bounds) {
+        diag.scroll_viewport_bounds_in_root = anc_rect;
+        diag.has_scroll_viewport_bounds = true;
+      } else {
+        diag.scroll_viewport_bounds_in_root =
+            IntersectRectangles(diag.scroll_viewport_bounds_in_root, anc_rect);
+      }
+    } else if (ai.is_root) {
+      Rectangle r_rect = anc_rect;
+      r_rect.x = 0.0;
+      r_rect.y = 0.0;
+      if (!diag.has_parent_clip_bounds) {
+        diag.parent_clip_bounds_in_root = r_rect;
+        diag.has_parent_clip_bounds = true;
+      } else {
+        diag.parent_clip_bounds_in_root =
+            IntersectRectangles(diag.parent_clip_bounds_in_root, r_rect);
+      }
+    } else {
+      bool clips = ai.clip_to_bounds;
+#if NATIVEAPI_GTK4
+      if (!clips && aw && GTK_IS_WIDGET(aw)) {
+        clips = (gtk_widget_get_overflow(aw) == GTK_OVERFLOW_HIDDEN);
+      }
+#endif
+      if (clips) {
+        if (!diag.has_parent_clip_bounds) {
+          diag.parent_clip_bounds_in_root = anc_rect;
+          diag.has_parent_clip_bounds = true;
+        } else {
+          diag.parent_clip_bounds_in_root =
+              IntersectRectangles(diag.parent_clip_bounds_in_root, anc_rect);
+        }
+      }
+    }
+  }
+
+  if (diag.has_parent_clip_bounds) {
+    diag.clipped_by_parent = IsRectClippedBy(diag.bounds_in_root, diag.parent_clip_bounds_in_root);
+  }
+  if (diag.has_scroll_viewport_bounds) {
+    diag.clipped_by_scroll_viewport =
+        IsRectClippedBy(diag.bounds_in_root, diag.scroll_viewport_bounds_in_root);
+  }
+  Rectangle vis = diag.bounds_in_root;
+  if (!diag.is_visible) {
+    vis.width = 0.0;
+    vis.height = 0.0;
+  } else {
+    if (diag.has_parent_clip_bounds) {
+      vis = IntersectRectangles(vis, diag.parent_clip_bounds_in_root);
+    }
+    if (diag.has_scroll_viewport_bounds) {
+      vis = IntersectRectangles(vis, diag.scroll_viewport_bounds_in_root);
+    }
+  }
+  diag.visible_bounds_in_root = vis;
+  diag.has_visible_bounds = true;
+
+  // Text control diagnostics via live or read-only Pango layouts (never mutates widget).
+  if (GTK_IS_LABEL(widget)) {
+    diag.text.is_text_control = true;
+    diag.text.available = true;
+    diag.text.is_secure = false;
+
+    const char* shown_text = gtk_label_get_text(GTK_LABEL(widget));
+    const std::string shown_str = shown_text ? shown_text : "";
+    const bool multipara_clamped =
+        (line_limit > 0 && !platform->label_text.empty() && shown_str != platform->label_text);
+
+    if (gtk_widget_get_realized(widget) && IsAllocated(widget) && !platform->css_dirty) {
+      PangoLayout* live_layout = gtk_label_get_layout(GTK_LABEL(widget));
+      gint ox = 0;
+      gint oy = 0;
+      gtk_label_get_layout_offsets(GTK_LABEL(widget), &ox, &oy);
+#if !NATIVEAPI_GTK4
+      GtkAllocation alloc{};
+      gtk_widget_get_allocation(widget, &alloc);
+      ox -= alloc.x;
+      oy -= alloc.y;
+#endif
+      InspectPangoLayout(live_layout, static_cast<double>(ox), static_cast<double>(oy),
+                         diag.actual_frame.width, diag.actual_frame.height, font_family,
+                         multipara_clamped, diag.text, diag);
+    } else {
+      PangoContext* ctx = gtk_widget_get_pango_context(widget);
+      PangoLayout* tmp = ctx ? pango_layout_new(ctx) : nullptr;
+      if (tmp) {
+        PangoFontDescription* desc = BuildWidgetFontDesc(ctx, *this);
+        pango_layout_set_font_description(tmp, desc);
+        pango_font_description_free(desc);
+        pango_layout_set_wrap(tmp, PANGO_WRAP_WORD_CHAR);
+        if (diag.actual_frame.width > 0.0) {
+          pango_layout_set_width(
+              tmp, static_cast<int>(std::lround(diag.actual_frame.width * PANGO_SCALE)));
+        }
+        if (line_limit > 0) {
+          pango_layout_set_height(tmp, -line_limit);
+          pango_layout_set_ellipsize(tmp, PANGO_ELLIPSIZE_END);
+        }
+        if (line_spacing != 0.0) {
+          pango_layout_set_spacing(tmp, static_cast<int>(std::lround(line_spacing * PANGO_SCALE)));
+        }
+        if (PangoAttrList* attrs = gtk_label_get_attributes(GTK_LABEL(widget))) {
+          pango_layout_set_attributes(tmp, attrs);
+        }
+        pango_layout_set_text(tmp, shown_str.c_str(), static_cast<int>(shown_str.size()));
+        InspectPangoLayout(tmp, 0.0, 0.0, diag.actual_frame.width, diag.actual_frame.height,
+                           font_family, multipara_clamped, diag.text, diag);
+        g_object_unref(tmp);
+      }
+    }
+  } else if (GTK_IS_BUTTON(widget)) {
+    diag.text.is_text_control = true;
+    diag.text.available = true;
+    diag.text.is_secure = false;
+#if NATIVEAPI_GTK4
+    GtkWidget* child = gtk_button_get_child(GTK_BUTTON(widget));
+#else
+    GtkWidget* child = gtk_bin_get_child(GTK_BIN(widget));
+#endif
+    if (child && GTK_IS_LABEL(child)) {
+      if (gtk_widget_get_realized(child) && IsAllocated(child) && !platform->css_dirty) {
+        PangoLayout* live_layout = gtk_label_get_layout(GTK_LABEL(child));
+        gint ox = 0;
+        gint oy = 0;
+        gtk_label_get_layout_offsets(GTK_LABEL(child), &ox, &oy);
+        double dx = static_cast<double>(ox);
+        double dy = static_cast<double>(oy);
+#if NATIVEAPI_GTK4
+        graphene_point_t in_pt = GRAPHENE_POINT_INIT(0.0f, 0.0f);
+        graphene_point_t out_pt{};
+        if (gtk_widget_compute_point(child, widget, &in_pt, &out_pt)) {
+          dx += static_cast<double>(out_pt.x);
+          dy += static_cast<double>(out_pt.y);
+        }
+#else
+        GtkAllocation alloc{};
+        gtk_widget_get_allocation(widget, &alloc);
+        dx -= static_cast<double>(alloc.x);
+        dy -= static_cast<double>(alloc.y);
+#endif
+        InspectPangoLayout(live_layout, dx, dy, diag.actual_frame.width, diag.actual_frame.height,
+                           font_family, false, diag.text, diag);
+      } else {
+        PangoContext* ctx = gtk_widget_get_pango_context(child);
+        PangoLayout* tmp = ctx ? pango_layout_new(ctx) : nullptr;
+        if (tmp) {
+          PangoFontDescription* desc = BuildWidgetFontDesc(ctx, *this);
+          pango_layout_set_font_description(tmp, desc);
+          pango_font_description_free(desc);
+          const char* title = gtk_label_get_text(GTK_LABEL(child));
+          pango_layout_set_text(tmp, title ? title : "", -1);
+          InspectPangoLayout(tmp, 0.0, 0.0, diag.actual_frame.width, diag.actual_frame.height,
+                             font_family, false, diag.text, diag);
+          g_object_unref(tmp);
+        }
+      }
+    }
+  } else if (GTK_IS_ENTRY(widget) || platform->text_view != nullptr) {
+    diag.text.is_text_control = true;
+    diag.text.available = true;
+    diag.text.is_secure = secure;
+
+    GtkWidget* target_w =
+        platform->text_view ? GTK_WIDGET(platform->text_view) : widget;
+    PangoContext* ctx = gtk_widget_get_pango_context(target_w);
+    if (secure) {
+      PangoFontMap* font_map = ctx ? pango_context_get_font_map(ctx) : nullptr;
+      if (!font_map) font_map = pango_cairo_font_map_get_default();
+      PangoFontDescription* desc = BuildWidgetFontDesc(ctx, *this);
+      PangoFont* resolved = (font_map && ctx && desc)
+                                ? pango_font_map_load_font(font_map, ctx, desc)
+                                : nullptr;
+      PopulatePangoFontFromResolved(resolved, ctx, font_map, font_family, diag.text);
+      if (resolved) g_object_unref(resolved);
+      if (desc) pango_font_description_free(desc);
+    } else if (!platform->text_view && GTK_IS_ENTRY(widget)) {
+#if !NATIVEAPI_GTK4
+      if (gtk_widget_get_realized(widget) && IsAllocated(widget) && !platform->css_dirty) {
+        PangoLayout* live_layout = gtk_entry_get_layout(GTK_ENTRY(widget));
+        gint ox = 0;
+        gint oy = 0;
+        gtk_entry_get_layout_offsets(GTK_ENTRY(widget), &ox, &oy);
+        InspectPangoLayout(live_layout, static_cast<double>(ox), static_cast<double>(oy),
+                           diag.actual_frame.width, diag.actual_frame.height, font_family, false,
+                           diag.text, diag);
+      } else
+#endif
+      {
+        PangoLayout* tmp = ctx ? pango_layout_new(ctx) : nullptr;
+        if (tmp) {
+          PangoFontDescription* desc = BuildWidgetFontDesc(ctx, *this);
+          pango_layout_set_font_description(tmp, desc);
+          pango_font_description_free(desc);
+          const std::string entry_text = ReadWidgetText(widget, nullptr);
+          pango_layout_set_text(tmp, entry_text.c_str(), static_cast<int>(entry_text.size()));
+          InspectPangoLayout(tmp, 0.0, 0.0, diag.actual_frame.width, diag.actual_frame.height,
+                             font_family, false, diag.text, diag);
+          g_object_unref(tmp);
+        }
+      }
+    } else if (platform->text_view != nullptr) {
+      PangoLayout* tmp = ctx ? pango_layout_new(ctx) : nullptr;
+      if (tmp) {
+        PangoFontDescription* desc = BuildWidgetFontDesc(ctx, *this);
+        pango_layout_set_font_description(tmp, desc);
+        pango_font_description_free(desc);
+        pango_layout_set_wrap(tmp, PANGO_WRAP_WORD_CHAR);
+        if (diag.actual_frame.width > 0.0) {
+          pango_layout_set_width(
+              tmp, static_cast<int>(std::lround(diag.actual_frame.width * PANGO_SCALE)));
+        }
+        const std::string doc_text = ReadWidgetText(nullptr, platform->text_view);
+        pango_layout_set_text(tmp, doc_text.c_str(), static_cast<int>(doc_text.size()));
+        InspectPangoLayout(tmp, 0.0, 0.0, diag.actual_frame.width, diag.actual_frame.height,
+                           font_family, false, diag.text, diag);
+        g_object_unref(tmp);
+      }
+    }
+  }
+
+  FinalizeDiagnostics(diag);
+  return diag;
 }
 
 Size View::Impl::GetNativeIntrinsicSize() const {

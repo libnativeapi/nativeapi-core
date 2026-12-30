@@ -15,6 +15,7 @@
 #include "image.h"
 #include "view_impl.h"
 #include "view_layout.h"
+#include "window_close_dispatch.h"
 
 namespace nativeapi {
 
@@ -270,6 +271,149 @@ View* View::Impl::Root() const {
   return view;
 }
 
+View* View::Impl::LogicalParent() const {
+  if (auto p = parent.lock()) {
+    return p.get();
+  }
+  return scroll_host;
+}
+
+View* View::Impl::LogicalRoot() const {
+  View* view = owner;
+  for (int depth = 0; view && depth < 256; ++depth) {
+    View* next = view->pimpl_->LogicalParent();
+    if (!next || next == view) {
+      break;
+    }
+    view = next;
+  }
+  return view;
+}
+
+std::shared_ptr<Window> View::Impl::OwningWindow() const {
+  View* root = LogicalRoot();
+  return (root && root->pimpl_) ? root->pimpl_->window.lock() : nullptr;
+}
+
+Rectangle View::Impl::IntersectRectangles(Rectangle a, Rectangle b) {
+  const double a_w = std::max(0.0, a.width);
+  const double a_h = std::max(0.0, a.height);
+  const double b_w = std::max(0.0, b.width);
+  const double b_h = std::max(0.0, b.height);
+  const double left = std::max(a.x, b.x);
+  const double top = std::max(a.y, b.y);
+  const double right = std::min(a.x + a_w, b.x + b_w);
+  const double bottom = std::min(a.y + a_h, b.y + b_h);
+  if (right <= left || bottom <= top) {
+    return Rectangle{left, top, 0.0, 0.0};
+  }
+  return Rectangle{left, top, right - left, bottom - top};
+}
+
+bool View::Impl::IsRectClippedBy(Rectangle original, Rectangle clip_rect, double eps) {
+  if (original.width <= eps || original.height <= eps) {
+    return false;
+  }
+  const Rectangle clipped = IntersectRectangles(original, clip_rect);
+  return clipped.width < original.width - eps || clipped.height < original.height - eps ||
+         clipped.x > original.x + eps || clipped.y > original.y + eps;
+}
+
+void View::Impl::FillSharedDiagnosticsBase(ViewDiagnostics& out) const {
+  out.view_id = id;
+  out.requested_backend = requested_backend;
+  out.actual_backend = backend;
+  out.backend_fell_back = (requested_backend != backend);
+  if (has_requested_frame) {
+    out.has_requested_frame = true;
+    out.requested_frame = requested_frame;
+  } else if (has_frame) {
+    out.has_requested_frame = true;
+    out.requested_frame = frame;
+  } else if (is_root) {
+    if (auto w = window.lock()) {
+      const Size content = w->GetContentSize();
+      out.has_requested_frame = true;
+      out.requested_frame = Rectangle{0.0, 0.0, content.width, content.height};
+    }
+  }
+}
+
+void View::Impl::FinalizeDiagnostics(ViewDiagnostics& out) const {
+  out.view_id = id;
+  out.requested_backend = requested_backend;
+  out.actual_backend = backend;
+  out.backend_fell_back = (requested_backend != backend);
+
+  if (!out.valid) {
+    out.mounted = false;
+    out.is_visible = false;
+    out.has_window_scale_factor = false;
+    out.window_scale_factor = 0.0;
+    out.has_screen_bounds = false;
+    out.has_visible_screen_bounds = false;
+    return;
+  }
+
+  if (is_scroll_viewport && out.has_actual_frame && !out.has_content_overflow) {
+    out.has_content_overflow = true;
+    out.overflows_horizontally = scroll_content_size.width > out.actual_frame.width + 0.5;
+    out.overflows_vertically = scroll_content_size.height > out.actual_frame.height + 0.5;
+    out.clipped_by_self_overflow = out.overflows_horizontally || out.overflows_vertically;
+  }
+
+  // Defense-in-depth: secure fields never disclose glyph/line/ink/truncation geometry.
+  if (out.text.is_secure) {
+    out.text.has_line_count = false;
+    out.text.line_count = 0;
+    out.text.has_baselines = false;
+    out.text.first_baseline = 0.0;
+    out.text.last_baseline = 0.0;
+    out.text.has_ink_bounds = false;
+    out.text.ink_bounds = Rectangle{0.0, 0.0, 0.0, 0.0};
+    out.text.has_layout_bounds = false;
+    out.text.layout_bounds = Rectangle{0.0, 0.0, 0.0, 0.0};
+    out.text.has_truncation = false;
+    out.text.is_truncated = false;
+  }
+
+  if (out.mounted) {
+    if (auto w = OwningWindow()) {
+      if (w->GetNativeObject() == nullptr || !detail::IsWindowCloseStateAlive(w->GetId())) {
+        out.mounted = false;
+      }
+    } else {
+      // The native host can outlive the last Window wrapper during teardown.
+      out.mounted = false;
+    }
+  }
+
+  if (!out.mounted) {
+    out.has_window_scale_factor = false;
+    out.window_scale_factor = 0.0;
+    out.has_screen_bounds = false;
+    out.screen_bounds = Rectangle{0.0, 0.0, 0.0, 0.0};
+    out.has_visible_screen_bounds = false;
+    out.visible_screen_bounds = Rectangle{0.0, 0.0, 0.0, 0.0};
+    return;
+  }
+
+  if (auto w = OwningWindow()) {
+    if (out.has_bounds_in_root && !out.has_screen_bounds) {
+      const Point tl = w->ClientToScreen(Point{out.bounds_in_root.x, out.bounds_in_root.y});
+      out.screen_bounds = Rectangle{tl.x, tl.y, out.bounds_in_root.width, out.bounds_in_root.height};
+      out.has_screen_bounds = true;
+    }
+    if (out.has_visible_bounds && !out.has_visible_screen_bounds) {
+      const Point vtl =
+          w->ClientToScreen(Point{out.visible_bounds_in_root.x, out.visible_bounds_in_root.y});
+      out.visible_screen_bounds =
+          Rectangle{vtl.x, vtl.y, out.visible_bounds_in_root.width, out.visible_bounds_in_root.height};
+      out.has_visible_screen_bounds = true;
+    }
+  }
+}
+
 void View::Impl::RelayoutTree() {
   // Walk up only through contiguous Row/Column ancestors; an Absolute parent
   // ignores its children's intrinsic sizes and only needs relayout itself if
@@ -444,6 +588,8 @@ void View::Impl::Relayout() {
         ComputeStackLayout(layout, Size{own.width, own.height}, padding, spacing, children);
     for (size_t i = 0; i < subviews.size(); ++i) {
       if (children[i].visible) {
+        subviews[i]->pimpl_->requested_frame = frames[i];
+        subviews[i]->pimpl_->has_requested_frame = true;
         subviews[i]->pimpl_->SetNativeFrame(frames[i]);
         subviews[i]->pimpl_->EmitResizedIfNeeded();
       }
@@ -920,6 +1066,8 @@ void View::SetFrame(Rectangle frame) {
   }
   pimpl_->frame = frame;
   pimpl_->has_frame = true;
+  pimpl_->requested_frame = frame;
+  pimpl_->has_requested_frame = true;
   auto parent = pimpl_->parent.lock();
   if (!parent || parent->pimpl_->layout == ViewLayout::Absolute) {
     const auto before = pimpl_->GetNativeFrame();
@@ -948,6 +1096,13 @@ Rectangle View::GetBoundsInRoot() const {
     return Rectangle{0.0, 0.0, 0.0, 0.0};
   }
   return pimpl_->GetNativeBoundsInRoot(*root->pimpl_);
+}
+
+ViewDiagnostics View::GetDiagnostics() const {
+  if (!pimpl_) {
+    return ViewDiagnostics{};
+  }
+  return pimpl_->GetNativeDiagnostics();
 }
 
 void View::SetPreferredSize(Size size) {

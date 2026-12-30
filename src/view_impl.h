@@ -94,6 +94,17 @@ class View::Impl {
   void RequestLayout();
   /// The top of this view's tree (itself when detached).
   View* Root() const;
+  /// Immediate logical parent: `parent` if set, otherwise `scroll_host`
+  /// (for a ScrollView's content canvas or a VirtualList slot view).
+  View* LogicalParent() const;
+  /// Top of the logical ancestor chain (traversing ScrollView/VirtualList hosts).
+  View* LogicalRoot() const;
+  /// Owning Window resolved through LogicalRoot().
+  std::shared_ptr<Window> OwningWindow() const;
+  static Rectangle IntersectRectangles(Rectangle a, Rectangle b);
+  static bool IsRectClippedBy(Rectangle original, Rectangle clip_rect, double eps = 0.5);
+  void FillSharedDiagnosticsBase(ViewDiagnostics& out) const;
+  void FinalizeDiagnostics(ViewDiagnostics& out) const;
   /// Called by the platform when the native frame of an observed view changed.
   void OnNativeResized();
   /// Emits ViewResizedEvent when event listening is active and size changed.
@@ -148,8 +159,15 @@ class View::Impl {
   bool is_root = false;
   /// Set by the platform in the constructor; views of one tree share it.
   ViewBackend backend = ViewBackend::Native;
+  /// Default backend active when this view was constructed (before any fallback).
+  ViewBackend requested_backend = ViewBackend::Native;
   ViewId id = IdAllocator::kInvalidId;
   std::weak_ptr<View> parent;
+  /// Non-owning link from a ScrollView content canvas or VirtualList slot view
+  /// back to its enclosing scroll container (cleared on detach/destruction).
+  View* scroll_host = nullptr;
+  bool is_scroll_viewport = false;
+  Size scroll_content_size{0.0, 0.0};
   std::weak_ptr<Window> window;  // root views only
   /// Set by a host other than a window (a tray icon) on the detached root it
   /// shows: called at the start of every layout pass of the tree, so the host
@@ -166,6 +184,9 @@ class View::Impl {
   /// The frame last requested through SetFrame(); what an Absolute parent uses.
   Rectangle frame{0.0, 0.0, 0.0, 0.0};
   bool has_frame = false;
+  /// The frame last requested via SetFrame() or computed by a Row/Column parent.
+  Rectangle requested_frame{0.0, 0.0, 0.0, 0.0};
+  bool has_requested_frame = false;
   /// The frame an Absolute parent gives this view: `frame` once SetFrame() was
   /// called, otherwise the intrinsic size at the origin.
   Rectangle AbsoluteFrame() const;
@@ -234,6 +255,8 @@ class View::Impl {
   /// Measures this view's actual bounds relative to `root`'s top-left corner
   /// in logical points.
   Rectangle GetNativeBoundsInRoot(const Impl& root) const;
+  /// Captures a read-only runtime diagnostics snapshot from the native view.
+  ViewDiagnostics GetNativeDiagnostics() const;
   /// The size the native control wants; zero for a container, whose size
   /// comes from its content instead (IntrinsicSize()).
   Size GetNativeIntrinsicSize() const;
