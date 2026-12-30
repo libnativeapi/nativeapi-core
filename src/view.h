@@ -284,6 +284,142 @@ enum class ViewBackend {
 };
 
 /**
+ * @brief Indicates how glyph ink bounds in TextMetrics were obtained.
+ */
+enum class TextInkMetricsSource {
+  /**
+   * Glyph ink bounds are unavailable on this platform/backend or could not
+   * be resolved. Do not interpret `ink_bounds` as a valid ink measurement.
+   */
+  Unavailable,
+
+  /**
+   * Measured directly from native glyph outlines or font-engine ink extents
+   * (CoreText glyph path bounds on macOS, Pango ink extents on Linux,
+   * DirectWrite glyph metrics on Windows WinUI 3 / DirectWrite, or Win32 GDI
+   * rendered glyph extents on classic Win32).
+   */
+  NativeGlyphBounds,
+
+  /**
+   * Measured from native text-layout overhang metrics rather than per-glyph
+   * tight bounding boxes.
+   */
+  NativeOverhang
+};
+
+/**
+ * @brief Separate text layout box, glyph ink bounds, and anti-clipping safety
+ *        margin returned by View::MeasureTextMetrics().
+ *
+ * Coordinate system and logical units:
+ * - All coordinates, sizes, baselines, and insets are in unrounded logical
+ *   points (pt on macOS, DIPs at 96 DPI on Windows, logical pixels on Linux),
+ *   matching View::MeasureText() and View::MeasureFontMetrics().
+ * - The coordinate origin `(0, 0)` is the top-left corner of the laid-out text
+ *   layout box, with `+x` increasing to the right and `+y` increasing downward.
+ * - `layout_bounds` always has `x == 0.0`, `y == 0.0`, `width >= 0.0`, and
+ *   `height >= 0.0`. It represents the unrounded native typographic layout box
+ *   (including leading/trailing spaces on unwrapped lines, line height, and
+ *   inter-line `line_spacing`) without backend control protection padding.
+ *
+ * Ink bounds, negative offsets, and whitespace:
+ * - `ink_bounds` is the unrounded tight bounding box of visible glyph ink in
+ *   the same layout-box coordinate space, BEFORE control-frame clipping.
+ * - Negative offsets are preserved: `ink_bounds.x < 0.0` when glyphs overhang
+ *   to the left of the layout origin (for example italic `f` or `j`), and
+ *   `ink_bounds.y < 0.0` when glyphs rise above the top edge of the layout box.
+ * - Similarly, `ink_bounds.x + ink_bounds.width > layout_bounds.width` and
+ *   `ink_bounds.y + ink_bounds.height > layout_bounds.height` indicate right
+ *   and bottom (descender) overhang beyond the layout box.
+ * - Text that occupies layout space without drawing visible ink (such as
+ *   `"   "`, tabs, or empty strings) reports `has_ink == false` and
+ *   `ink_bounds == {0, 0, 0, 0}` while preserving the non-zero `layout_bounds`
+ *   for whitespace-only strings.
+ * - When glyph ink cannot be measured natively on the active platform/backend,
+ *   `ink_source == TextInkMetricsSource::Unavailable`, `has_ink == false`, and
+ *   `ink_bounds == {0, 0, 0, 0}`.
+ *
+ * Pre-draw vs post-draw clipping semantics:
+ * - `ink_bounds` reports pre-clip glyph ink of the laid-out lines after
+ *   applying `max_width` wrapping and `line_limit` truncation (glyphs on lines
+ *   dropped by `line_limit` are excluded).
+ * - `ink_overhang` reports the non-negative protrusion of `ink_bounds` outside
+ *   `layout_bounds` on each edge (`top`, `right`, `bottom`, `left`). If a
+ *   control clips strictly to `layout_bounds`, clipping occurs iff any edge of
+ *   `ink_overhang` is greater than zero, and `clipped_ink_bounds` is the
+ *   post-clip intersection of `ink_bounds` with `layout_bounds`.
+ * - `safety_margin` reports the recommended non-negative extra anti-clipping
+ *   insets around `layout_bounds` (`ink_overhang` plus the active backend's
+ *   control protection cushion: `{0, 2, 1, 0}` on classic Win32/GDI,
+ *   `{0, 0.5, 0, 0}` on active WinUI 3 XAML TextBlock, `{0, 0, 0, 0}` on pure
+ *   DirectWrite and macOS, `{0, 3, 0, 0}` on Linux Pango/GTK; zero for empty
+ *   text).
+ *
+ * Rounding rules and MeasureText() compatibility:
+ * - `layout_bounds`, `ink_bounds`, `clipped_ink_bounds`, `ink_overhang`,
+ *   `first_baseline`, and `last_baseline` are unrounded logical-point values.
+ * - `measured_size` holds the exact rounded/padded size returned by
+ *   View::MeasureText() for the same inputs (`ceil(w) + 3` on Linux Pango,
+ *   `ceil(w) + 2` / `ceil(h) + 1` on classic Win32/GDI, `ceil(w + 0.5)` /
+ *   `ceil(h)` on WinUI 3 XAML, unrounded `usedRect` on macOS, each clamped to
+ *   `max_width` when `max_width > 0`).
+ *
+ * Rasterization tolerances:
+ * - Independent pixel scanning of rendered glyphs may differ from analytical
+ *   outline/metric `ink_bounds` by ~0.5-1.5 device pixels (typically up to
+ *   1-2 logical points at 1x scale, smaller at 2x HiDPI) due to anti-aliasing
+ *   fringes, ClearType subpixel filtering, hinting, and synthetic oblique/bold
+ *   rasterization.
+ */
+struct TextMetrics {
+  /** Whether native text layout measurement succeeded. */
+  bool valid = false;
+  /** Actual view backend that produced these metrics (Native vs WinUI3). */
+  ViewBackend backend = ViewBackend::Native;
+  /** Provenance of `ink_bounds` (Unavailable when native ink metrics are unsupported). */
+  TextInkMetricsSource ink_source = TextInkMetricsSource::Unavailable;
+  /** True when at least one visible glyph produced non-empty ink bounds. */
+  bool has_ink = false;
+  /** True when `options.line_limit` truncated one or more laid-out lines. */
+  bool is_truncated = false;
+  /** Number of laid-out lines included in the measurement (0 for empty text). */
+  int line_count = 0;
+  /** First laid-out line baseline offset below `layout_bounds.y` in logical points (>= 0). */
+  double first_baseline = 0.0;
+  /** Last laid-out line baseline offset below `layout_bounds.y` in logical points (>= 0). */
+  double last_baseline = 0.0;
+  /** Unrounded native typographic layout box in logical points (`x == 0`, `y == 0`). */
+  Rectangle layout_bounds = {0.0, 0.0, 0.0, 0.0};
+  /**
+   * Unrounded pre-clip visible glyph ink bounds in layout-box coordinates
+   * (may carry negative `x`/`y` or extend past `layout_bounds`). Zero when `!has_ink`.
+   */
+  Rectangle ink_bounds = {0.0, 0.0, 0.0, 0.0};
+  /**
+   * Post-clip visible glyph ink bounds intersected with `layout_bounds`.
+   * Zero when `!has_ink` or when ink lies entirely outside `layout_bounds`.
+   */
+  Rectangle clipped_ink_bounds = {0.0, 0.0, 0.0, 0.0};
+  /**
+   * Non-negative protrusion of `ink_bounds` outside `layout_bounds` on each
+   * edge (`top`, `right`, `bottom`, `left`) in logical points.
+   */
+  EdgeInsets ink_overhang = {0.0, 0.0, 0.0, 0.0};
+  /**
+   * Recommended non-negative anti-clipping extra protection margin around
+   * `layout_bounds` (`ink_overhang` + active backend control protection cushion)
+   * in logical points.
+   */
+  EdgeInsets safety_margin = {0.0, 0.0, 0.0, 0.0};
+  /**
+   * Rounded/padded size matching View::MeasureText() for backward-compatibility
+   * comparison.
+   */
+  Size measured_size = {0.0, 0.0};
+};
+
+/**
  * @brief Individual rendering or host capability queried on a View or ViewBackend.
  */
 enum class ViewFeature {
@@ -1478,6 +1614,43 @@ class View : public EventEmitter<ViewEvent>,
    *   deterministic fallback estimation otherwise
    */
   static Size MeasureText(const std::string& text, const TextMeasureOptions& options);
+
+  /**
+   * @brief Separately measures text layout box, tight glyph ink bounds,
+   *        overhang, baseline offsets, and anti-clipping safety margin.
+   *
+   * Uses the active backend's native text engine without altering
+   * View::MeasureText() compatibility. All coordinates and dimensions are in
+   * unrounded logical points relative to the top-left `(0, 0)` of the layout
+   * box (`+x` right, `+y` down). See TextMetrics for coordinate, negative
+   * offset, pre-draw/post-draw clipping, rounding, and rasterization tolerance
+   * contracts.
+   *
+   * On Windows, classic Win32/GDI (`ViewBackend::Native`) and WinUI 3
+   * (`ViewBackend::WinUI3`) are measured independently and report their own
+   * backend, layout box, ink bounds, and protection margins without mixing
+   * Win32 GDI padding into WinUI 3.
+   *
+   * On platforms or backends where native text layout or glyph ink inspection
+   * is unavailable, this method reports `valid == false` or
+   * `ink_source == TextInkMetricsSource::Unavailable` explicitly rather than
+   * fabricating estimated ink bounds.
+   *
+   * @param text UTF-8 text to measure.
+   * @param options Font, wrapping, line limit, spacing, and tracking options.
+   * @return Structured layout, ink, baseline, overhang, and safety-margin metrics.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - AppKit NSLayoutManager layout + CoreText glyph path ink bounds
+   * - Windows: ✅ Fully supported - Independent Win32/GDI (`Native`) and WinUI 3 / DirectWrite (`WinUI3`) paths
+   * - Linux: ✅ Fully supported - Pango layout logical & ink extents (`pango_layout_iter_get_line_extents`)
+   * - Android: ❌ Not implemented - Returns invalid TextMetrics (`valid == false`, `ink_source == Unavailable`)
+   * - iOS: ❌ Not implemented - Returns invalid TextMetrics (`valid == false`, `ink_source == Unavailable`)
+   * - OpenHarmony: ⚠️ Layout box via ArkUI `measureTextSize` when UI host is active; glyph ink bounds unavailable (`ink_source == Unavailable`)
+   *
+   * @see MeasureText(), MeasureFontMetrics(), TextMetrics
+   */
+  static TextMetrics MeasureTextMetrics(const std::string& text, const TextMeasureOptions& options);
 
   /**
    * @brief Queries baseline, ascent, descent, and leading metrics for a font.
