@@ -22,6 +22,46 @@ bool View::Impl::RequestNativeUpdate() { return PostUpdate(); }
 
 void View::Impl::BeginNativeUpdates() {}
 void View::Impl::EndNativeUpdates(bool) {}
+
+ViewFrameStage View::Impl::GetGuaranteedNativeFrameStage() const {
+  return View::IsSupported() ? ViewFrameStage::LayoutCommitted : ViewFrameStage::None;
+}
+
+ViewFrameNotificationStatus View::Impl::QueryNativeFrameWindowState() const {
+  if (!View::IsSupported() || !native) {
+    return ViewFrameNotificationStatus::Unsupported;
+  }
+  auto w = owner ? owner->GetWindow() : nullptr;
+  auto state = w ? ohos::FindWindowState(w->GetNativeObject()) : nullptr;
+  if (!w || !state || !state->alive || state->destroying) {
+    return ViewFrameNotificationStatus::WindowClosed;
+  }
+  if (w->IsMinimized()) {
+    return ViewFrameNotificationStatus::WindowMinimized;
+  }
+  if (!w->IsVisible()) {
+    return ViewFrameNotificationStatus::WindowHidden;
+  }
+  return ViewFrameNotificationStatus::Completed;
+}
+
+void View::Impl::BeginNativeFrameFence(uint64_t fence_token, ViewFrameStage requested_stage) {
+  const ViewFrameNotificationStatus state = QueryNativeFrameWindowState();
+  if (state != ViewFrameNotificationStatus::Completed) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::None, state);
+    return;
+  }
+  if (requested_stage == ViewFrameStage::LayoutCommitted) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::LayoutCommitted,
+                             ViewFrameNotificationStatus::Completed);
+    return;
+  }
+  // ArkUI C NDK does not expose a public paint/presentation completion signal.
+  CompleteNativeFrameFence(fence_token, ViewFrameStage::LayoutCommitted,
+                           ViewFrameNotificationStatus::Unsupported);
+}
+
+void View::Impl::CancelNativeFrameFence() {}
 namespace {
 using Impl = ViewInternal::Impl;
 using ohos::NodeApi;
@@ -322,6 +362,7 @@ View::Impl::Impl(View* owner, void* value, bool owned)
     : owner(owner),
       native(value ? value : CreateNativeContainer()),
       owned(owned),
+      requested_backend(View::GetDefaultBackend()),
       id(IdAllocator::Allocate<View>()),
       platform(std::make_unique<Platform>()) {
   if (!Main() || !native) {
@@ -403,6 +444,125 @@ Rectangle View::Impl::GetNativeBoundsInRoot(const Impl& root) const {
     return {};
   return AccumulateBoundsInRoot(root);
 }
+
+ViewDiagnostics View::Impl::GetNativeDiagnostics() const {
+  ViewDiagnostics diag{};
+  FillSharedDiagnosticsBase(diag);
+  diag.backend_name = "ArkUI";
+  if (!Main() || !native) {
+    diag.valid = false;
+    FinalizeDiagnostics(diag);
+    return diag;
+  }
+  diag.valid = true;
+
+  auto win = OwningWindow();
+  diag.mounted = (win != nullptr);
+  if (win) {
+    const double scale = ohos::WindowScale(ohos::FindWindowState(win->GetNativeObject()));
+    if (scale > 0.0 && std::isfinite(scale)) {
+      diag.has_window_scale_factor = true;
+      diag.window_scale_factor = scale;
+    }
+  }
+
+  bool eff_visible = visible;
+  for (View* cur = LogicalParent(); cur != nullptr; cur = ViewInternal::Of(*cur).LogicalParent()) {
+    if (!ViewInternal::Of(*cur).visible) {
+      eff_visible = false;
+      break;
+    }
+  }
+  diag.is_visible = eff_visible;
+
+  diag.actual_frame = GetNativeFrame();
+  diag.has_actual_frame = true;
+
+  auto compute_in_root = [](const Impl& node) -> Rectangle {
+    const Rectangle own = node.GetNativeFrame();
+    if (node.is_root || !node.LogicalParent()) {
+      return Rectangle{0.0, 0.0, own.width, own.height};
+    }
+    double x = own.x;
+    double y = own.y;
+    for (View* cur = node.LogicalParent(); cur != nullptr;) {
+      const auto& ci = ViewInternal::Of(*cur);
+      if (ci.is_root || !ci.LogicalParent()) {
+        break;
+      }
+      const Rectangle cf = ci.GetNativeFrame();
+      x += cf.x;
+      y += cf.y;
+      cur = ci.LogicalParent();
+    }
+    return Rectangle{x, y, own.width, own.height};
+  };
+
+  diag.bounds_in_root = compute_in_root(*this);
+  diag.has_bounds_in_root = true;
+
+  for (View* anc = LogicalParent(); anc != nullptr; anc = ViewInternal::Of(*anc).LogicalParent()) {
+    const auto& ai = ViewInternal::Of(*anc);
+    const Rectangle anc_rect = compute_in_root(ai);
+    if (ai.is_scroll_viewport) {
+      diag.inside_scroll_viewport = true;
+      ++diag.scroll_viewport_depth;
+      if (!diag.has_scroll_viewport_bounds) {
+        diag.scroll_viewport_bounds_in_root = anc_rect;
+        diag.has_scroll_viewport_bounds = true;
+      } else {
+        diag.scroll_viewport_bounds_in_root =
+            IntersectRectangles(diag.scroll_viewport_bounds_in_root, anc_rect);
+      }
+    } else if (ai.clip_to_bounds || ai.is_root) {
+      if (!diag.has_parent_clip_bounds) {
+        diag.parent_clip_bounds_in_root = anc_rect;
+        diag.has_parent_clip_bounds = true;
+      } else {
+        diag.parent_clip_bounds_in_root =
+            IntersectRectangles(diag.parent_clip_bounds_in_root, anc_rect);
+      }
+    }
+  }
+
+  if (diag.has_parent_clip_bounds) {
+    diag.clipped_by_parent = IsRectClippedBy(diag.bounds_in_root, diag.parent_clip_bounds_in_root);
+  }
+  if (diag.has_scroll_viewport_bounds) {
+    diag.clipped_by_scroll_viewport =
+        IsRectClippedBy(diag.bounds_in_root, diag.scroll_viewport_bounds_in_root);
+  }
+  Rectangle vis = diag.bounds_in_root;
+  if (!diag.is_visible) {
+    vis.width = 0.0;
+    vis.height = 0.0;
+  } else {
+    if (diag.has_parent_clip_bounds) {
+      vis = IntersectRectangles(vis, diag.parent_clip_bounds_in_root);
+    }
+    if (diag.has_scroll_viewport_bounds) {
+      vis = IntersectRectangles(vis, diag.scroll_viewport_bounds_in_root);
+    }
+  }
+  diag.visible_bounds_in_root = vis;
+  diag.has_visible_bounds = true;
+
+  const ArkUI_NodeType node_type = platform ? platform->type : ARKUI_NODE_STACK;
+  if (node_type == ARKUI_NODE_TEXT || node_type == ARKUI_NODE_BUTTON ||
+      node_type == ARKUI_NODE_TEXT_INPUT || node_type == ARKUI_NODE_TEXT_AREA) {
+    diag.text.is_text_control = true;
+    diag.text.is_secure = secure;
+    if (font_family) {
+      diag.text.requested_font_family = *font_family;
+    }
+    // Public ArkUI C NDK does not expose resolved font family, baselines,
+    // tight ink bounds, or native line truncation; keep fields explicitly unavailable.
+    diag.text.available = false;
+  }
+
+  FinalizeDiagnostics(diag);
+  return diag;
+}
 Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
   if (Main() && text.find('\0') == text.npos &&
       options.font_family.find('\0') == options.font_family.npos) {
@@ -458,6 +618,14 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
 FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions&) {
   return FontMetrics{};
 }
+
+ControlMeasureResult View::Impl::MeasureNativeControl(const ControlMeasureOptions&,
+                                                      const std::vector<std::string>&,
+                                                      const std::shared_ptr<Window>&) {
+  return ControlMeasureResult{};
+}
+
+void View::Impl::ReleaseNativeControlMeasureResources() {}
 Size View::Impl::GetNativeIntrinsicSize() const {
   if (!Main() || !native)
     return {};

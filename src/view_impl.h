@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "view.h"
@@ -19,12 +20,15 @@ struct View::NativeControl {
   void* native;
 };
 
+struct ViewFrameSyncState;
+
 /// Lets the platform files name the protected types without being members.
 struct ViewInternal {
   using Impl = View::Impl;
   using NativeControl = View::NativeControl;
   /// The shared state of `view`, for library code outside the View classes.
   static Impl& Of(View& view) { return *view.pimpl_; }
+  static const Impl& Of(const View& view) { return *view.pimpl_; }
 };
 
 // Editor callbacks are installed by the native TextView constructor. Only
@@ -94,12 +98,48 @@ class View::Impl {
   void RequestLayout();
   /// The top of this view's tree (itself when detached).
   View* Root() const;
+  /// Immediate logical parent: `parent` if set, otherwise `scroll_host`
+  /// (for a ScrollView's content canvas or a VirtualList slot view).
+  View* LogicalParent() const;
+  /// Top of the logical ancestor chain (traversing ScrollView/VirtualList hosts).
+  View* LogicalRoot() const;
+  /// Owning Window resolved through LogicalRoot().
+  std::shared_ptr<Window> OwningWindow() const;
+  static Rectangle IntersectRectangles(Rectangle a, Rectangle b);
+  static bool IsRectClippedBy(Rectangle original, Rectangle clip_rect, double eps = 0.5);
+  void FillSharedDiagnosticsBase(ViewDiagnostics& out) const;
+  void FinalizeDiagnostics(ViewDiagnostics& out) const;
   /// Called by the platform when the native frame of an observed view changed.
   void OnNativeResized();
+  /// Called by the platform on a root view when the owning window's backing
+  /// scale factor changed (e.g. moving across monitors or changing display
+  /// DPI). Invalidates cached intrinsic measurements across the subtree and
+  /// re-applies stored logical frames at the new scale without drift.
+  void OnNativeScaleChanged();
+  /// Clears cached intrinsic measurements and editor heights across the subtree.
+  void InvalidateTreeForScaleChange();
+  /// Re-applies stored logical frames across Absolute subtrees and relays out
+  /// stack containers after a backing scale factor change.
+  void ReapplyFramesForScaleChange();
+  /// Notifies multiline TextEditors in the subtree to re-measure their height.
+  void RefreshTextEditorHeightsRecursive();
   /// Emits ViewResizedEvent when event listening is active and size changed.
   void EmitResizedIfNeeded();
   bool PostUpdate();
   bool DeliverUpdate(uint64_t generation);
+  /// Called by the platform seam on the owning main/UI thread when an active
+  /// native frame fence completes or fails.
+  void CompleteNativeFrameFence(uint64_t fence_token,
+                                ViewFrameStage reached_stage,
+                                ViewFrameNotificationStatus status);
+  /// Called by platform window-lifecycle hooks (hide/minimize/close) to abort
+  /// every pending frame notification on this root asynchronously on the UI thread.
+  void AbortNativeFrameFence(ViewFrameNotificationStatus status);
+  /// Silently cancels every pending frame notification requested on this view.
+  void CancelOwnFrameNotifications();
+  /// Terminates pending frame notifications on this view and its descendants
+  /// with ViewDetached when removed from a window tree.
+  void DetachSubtreeFrameNotifications();
   /// Marks `view` as a window's root: it wraps the window's content view,
   /// follows its size and answers GetWindow(). Called by Window::GetContentView.
   static void InitializeRoot(const std::shared_ptr<View>& view, std::weak_ptr<Window> window);
@@ -149,8 +189,15 @@ class View::Impl {
   bool is_canvas = false;
   /// Set by the platform in the constructor; views of one tree share it.
   ViewBackend backend = ViewBackend::Native;
+  /// Default backend active when this view was constructed (before any fallback).
+  ViewBackend requested_backend = ViewBackend::Native;
   ViewId id = IdAllocator::kInvalidId;
   std::weak_ptr<View> parent;
+  /// Non-owning link from a ScrollView content canvas or VirtualList slot view
+  /// back to its enclosing scroll container (cleared on detach/destruction).
+  View* scroll_host = nullptr;
+  bool is_scroll_viewport = false;
+  Size scroll_content_size{0.0, 0.0};
   std::weak_ptr<Window> window;  // root views only
   /// Set by a host other than a window (a tray icon) on the detached root it
   /// shows: called at the start of every layout pass of the tree, so the host
@@ -167,12 +214,19 @@ class View::Impl {
   /// The frame last requested through SetFrame(); what an Absolute parent uses.
   Rectangle frame{0.0, 0.0, 0.0, 0.0};
   bool has_frame = false;
+  /// The frame last requested via SetFrame() or computed by a Row/Column parent.
+  Rectangle requested_frame{0.0, 0.0, 0.0, 0.0};
+  bool has_requested_frame = false;
   /// The frame an Absolute parent gives this view: `frame` once SetFrame() was
   /// called, otherwise the intrinsic size at the origin.
   Rectangle AbsoluteFrame() const;
   bool visible = true;
   bool update_pending = false;
   uint64_t update_generation = 0;
+  /// Per-root frame-notification coordinator (created lazily on root views).
+  std::shared_ptr<ViewFrameSyncState> frame_sync;
+  /// Pending frame notification IDs requested on this view -> owning root sync.
+  std::unordered_map<uint64_t, std::weak_ptr<ViewFrameSyncState>> pending_frame_waiters;
   /// IntrinsicSize() of the layout pass numbered `measured_pass` (view.cpp).
   mutable Size measured{0.0, 0.0};
   mutable uint64_t measured_pass = 0;
@@ -221,6 +275,18 @@ class View::Impl {
   static void BeginNativeUpdates();
   static void EndNativeUpdates(bool redraw);
   bool RequestNativeUpdate();
+  /// Highest rendering stage this view's actual backend can natively guarantee.
+  ViewFrameStage GetGuaranteedNativeFrameStage() const;
+  /// Checks whether this root view's owning native window is currently alive,
+  /// visible, and not minimized. Returns Completed when displayable, otherwise
+  /// WindowHidden, WindowMinimized, WindowClosed, ViewDetached, or Unsupported.
+  ViewFrameNotificationStatus QueryNativeFrameWindowState() const;
+  /// Starts a one-shot native paint/presentation fence on this root view.
+  /// Must eventually invoke CompleteNativeFrameFence() or AbortNativeFrameFence()
+  /// on the owning UI thread unless cancelled by CancelNativeFrameFence().
+  void BeginNativeFrameFence(uint64_t fence_token, ViewFrameStage requested_stage);
+  /// Cancels any active native frame fence and releases its native observers.
+  void CancelNativeFrameFence();
   /// Measures formatted UTF-8 text with the platform's native text engine.
   static Size MeasureNativeText(const std::string& text, const TextMeasureOptions& options);
   static FontMetrics MeasureNativeFontMetrics(const FontMetricsOptions& options);
@@ -233,6 +299,10 @@ class View::Impl {
                                                              ViewFeature feature);
   /// Evaluates instance-level support on this live view/control.
   ViewFeatureSupport QueryNativeFeatureSupport(ViewFeature feature) const;
+  static ControlMeasureResult MeasureNativeControl(const ControlMeasureOptions& options,
+                                                   const std::vector<std::string>& items,
+                                                   const std::shared_ptr<Window>& window);
+  static void ReleaseNativeControlMeasureResources();
 
   /// Creates the native container for a plain View.
   static void* CreateNativeContainer();
@@ -244,6 +314,8 @@ class View::Impl {
   /// Measures this view's actual bounds relative to `root`'s top-left corner
   /// in logical points.
   Rectangle GetNativeBoundsInRoot(const Impl& root) const;
+  /// Captures a read-only runtime diagnostics snapshot from the native view.
+  ViewDiagnostics GetNativeDiagnostics() const;
   /// The size the native control wants; zero for a container, whose size
   /// comes from its content instead (IntrinsicSize()).
   Size GetNativeIntrinsicSize() const;

@@ -14,6 +14,21 @@ bool View::Impl::RequestNativeUpdate() {
   return false;
 }
 
+ViewFrameStage View::Impl::GetGuaranteedNativeFrameStage() const {
+  return ViewFrameStage::None;
+}
+
+ViewFrameNotificationStatus View::Impl::QueryNativeFrameWindowState() const {
+  return ViewFrameNotificationStatus::Unsupported;
+}
+
+void View::Impl::BeginNativeFrameFence(uint64_t fence_token, ViewFrameStage) {
+  CompleteNativeFrameFence(fence_token, ViewFrameStage::None,
+                           ViewFrameNotificationStatus::Unsupported);
+}
+
+void View::Impl::CancelNativeFrameFence() {}
+
 Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
   return MeasureTextFallback(text, options);
 }
@@ -33,11 +48,22 @@ ViewFeatureSupport View::Impl::QueryNativeBackendFeatureSupport(ViewBackend, Vie
 ViewFeatureSupport View::Impl::QueryNativeFeatureSupport(ViewFeature) const {
   return ViewFeatureSupport::Unavailable;
 }
+ControlMeasureResult View::Impl::MeasureNativeControl(const ControlMeasureOptions&,
+                                                      const std::vector<std::string>&,
+                                                      const std::shared_ptr<Window>&) {
+  return ControlMeasureResult{};
+}
+
+void View::Impl::ReleaseNativeControlMeasureResources() {}
 
 struct View::Impl::Platform {};
 
 View::Impl::Impl(View* owner, void* native, bool owned)
-    : owner(owner), native(nullptr), owned(owned), id(IdAllocator::Allocate<View>()) {
+    : owner(owner),
+      native(nullptr),
+      owned(owned),
+      requested_backend(View::GetDefaultBackend()),
+      id(IdAllocator::Allocate<View>()) {
   (void)native;
 }
 
@@ -55,6 +81,16 @@ Rectangle View::Impl::GetNativeFrame() const {
 
 Rectangle View::Impl::GetNativeBoundsInRoot(const Impl&) const {
   return Rectangle{0, 0, 0, 0};
+}
+
+ViewDiagnostics View::Impl::GetNativeDiagnostics() const {
+  ViewDiagnostics diag{};
+  FillSharedDiagnosticsBase(diag);
+  diag.valid = false;
+  diag.mounted = false;
+  diag.backend_name = "Unsupported";
+  FinalizeDiagnostics(diag);
+  return diag;
 }
 
 Size View::Impl::GetNativeIntrinsicSize() const {

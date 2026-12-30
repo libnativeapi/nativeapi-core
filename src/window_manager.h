@@ -153,6 +153,78 @@ class WindowManager : public EventEmitter<WindowEvent> {
   std::shared_ptr<Window> GetCurrent();
 
   /**
+   * @brief Gets the window of this application that currently holds keyboard focus.
+   *
+   * Unlike GetCurrent(), this query never falls back to an unfocused, last-active,
+   * or primary window: it returns `nullptr` whenever no window of this application
+   * currently has keyboard focus (`Window::IsFocused() == true`). This query is
+   * strictly read-only and never activates the application or steals focus.
+   *
+   * @return Shared pointer to the currently focused Window, or `nullptr` if no
+   *         window of this application is focused.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Returns the non-closed AppKit `keyWindow`, or
+   *   `nullptr` when no window of this app is key.
+   * - Windows: ✅ Fully supported - Returns this process's foreground top-level
+   *   window when it holds focus (for both Classic Win32 and WinUI 3 windows),
+   *   or `nullptr` otherwise.
+   * - Linux: ✅ Fully supported - Returns the top-level `GtkWindow` reporting
+   *   `gtk_window_is_active()`, or `nullptr` when none is active.
+   * - Android: ⚠️ Partial - Returns the registered window reporting
+   *   `IsFocused() == true`, or `nullptr`.
+   * - iOS: ✅ Fully supported - Returns the key `UIWindow` (`isKeyWindow == YES`),
+   *   or `nullptr` when none is key.
+   * - OpenHarmony: ✅ Supported - Returns the focused attached window, or
+   *   `nullptr` (without falling back to the primary window).
+   */
+  std::shared_ptr<Window> GetFocused() const;
+
+  /**
+   * @brief Gets the application's native key window on platforms that define one.
+   *
+   * On platforms where `Window::IsKeyWindowSupported()` is false, this method
+   * always returns `nullptr` rather than aliasing `GetFocused()` or `GetCurrent()`.
+   * This query is strictly read-only and never activates the application or
+   * steals focus.
+   *
+   * @return Shared pointer to the native key Window, or `nullptr` when no window
+   *         is key or when key windows are unsupported on this platform.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Returns the non-closed AppKit `keyWindow`, or `nullptr`.
+   * - Windows: ❌ Not supported - Always returns `nullptr`.
+   * - Linux: ❌ Not supported - Always returns `nullptr`.
+   * - Android: ❌ Not supported - Always returns `nullptr`.
+   * - iOS: ✅ Fully supported - Returns the key `UIWindow` (`isKeyWindow == YES`), or `nullptr`.
+   * - OpenHarmony: ❌ Not supported - Always returns `nullptr`.
+   */
+  std::shared_ptr<Window> GetKeyWindow() const;
+
+  /**
+   * @brief Gets the application's native main window on platforms that define one.
+   *
+   * On macOS, returns the AppKit `mainWindow` (which remains the document window
+   * even while a floating/non-activating panel holds key focus). Distinct from
+   * `Application::GetPrimaryWindow()` and `GetFocused()`. On platforms where
+   * `Window::IsMainWindowSupported()` is false, always returns `nullptr` rather
+   * than fabricating a fallback. This query is strictly read-only and never
+   * activates the application or steals focus.
+   *
+   * @return Shared pointer to the native main Window, or `nullptr` when no window
+   *         is main or when main windows are unsupported on this platform.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Returns the non-closed AppKit `mainWindow`, or `nullptr`.
+   * - Windows: ❌ Not supported - Always returns `nullptr`.
+   * - Linux: ❌ Not supported - Always returns `nullptr`.
+   * - Android: ❌ Not supported - Always returns `nullptr`.
+   * - iOS: ❌ Not supported - Always returns `nullptr`.
+   * - OpenHarmony: ❌ Not supported - Always returns `nullptr`.
+   */
+  std::shared_ptr<Window> GetMainWindow() const;
+
+  /**
    * @brief Get this application's topmost window at a screen point
    *
    * Hit-tests the window stack from front to back and returns the first

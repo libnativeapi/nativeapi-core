@@ -295,6 +295,11 @@ bool Application::IsVisible() const {
   ohos::WithEnvironment([&](napi_env) { result = Visible(pimpl_->state); });
   return result;
 }
+bool Application::IsActive() const {
+  bool result = false;
+  ohos::WithEnvironment([&](napi_env) { result = Visible(pimpl_->state); });
+  return result;
+}
 bool Application::IsSingleInstance() const {
   bool result = false;
   ohos::WithContext([&](napi_env env, napi_value context) {
@@ -453,6 +458,7 @@ std::vector<std::shared_ptr<Window>> Application::GetAllWindows() const {
 #define NATIVEAPI_APPLICATION_CUSTOM_RUNNING
 #define NATIVEAPI_APPLICATION_CUSTOM_SINGLE_INSTANCE
 #define NATIVEAPI_APPLICATION_CUSTOM_VISIBILITY
+#define NATIVEAPI_APPLICATION_CUSTOM_ACTIVE
 #define NATIVEAPI_APPLICATION_CUSTOM_ICON
 #define NATIVEAPI_APPLICATION_CUSTOM_BADGE
 #define NATIVEAPI_APPLICATION_CUSTOM_BRIGHTNESS
