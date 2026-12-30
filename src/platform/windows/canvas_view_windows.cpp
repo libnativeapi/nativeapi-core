@@ -246,6 +246,32 @@ struct CanvasWin32Host {
 #endif
 };
 
+#ifdef NATIVEAPI_ENABLE_WINUI3
+struct LiveWinUI3Canvases {
+  std::vector<CanvasWin32Host*> entries;
+  static inline thread_local LiveWinUI3Canvases* current = nullptr;
+
+  LiveWinUI3Canvases() { current = this; }
+  ~LiveWinUI3Canvases() { current = nullptr; }
+
+  static std::vector<CanvasWin32Host*>& Ensure() {
+    thread_local LiveWinUI3Canvases list;
+    return list.entries;
+  }
+  static void Add(CanvasWin32Host* host) {
+    auto& v = Ensure();
+    if (std::find(v.begin(), v.end(), host) == v.end()) {
+      v.push_back(host);
+    }
+  }
+  static void Erase(CanvasWin32Host* host) {
+    if (!current) return;
+    auto& v = current->entries;
+    v.erase(std::remove(v.begin(), v.end(), host), v.end());
+  }
+};
+#endif
+
 template <int Tag>
 struct DirtyCanvasQueue {
   std::vector<CanvasWin32Host*> entries;
@@ -899,6 +925,7 @@ void CanvasView::AttachNativeCanvas() {
           host->deferred_paint = false;
           InvalidateNativeCanvas();
         });
+        LiveWinUI3Canvases::Add(host);
       }
     } catch (...) {
     }
@@ -920,6 +947,7 @@ void CanvasView::DetachNativeCanvas() {
 #ifdef NATIVEAPI_ENABLE_WINUI3
   g_winui3_canvas_hosts.erase(this);
   if (host) {
+    LiveWinUI3Canvases::Erase(host);
     if (host->pending_paint) {
       host->pending_paint = false;
       WinUI3CanvasQueue::Erase(host);
@@ -1004,6 +1032,30 @@ void FlushPendingWinUI3Canvases() {
     if (host->owner && host->flush_winui3_fn) host->flush_winui3_fn(host->owner);
   }
   WinUI3CanvasQueue::flushing = false;
+}
+
+void RefreshWinUI3CanvasesForScale() {
+  if (!LiveWinUI3Canvases::current || LiveWinUI3Canvases::current->entries.empty()) {
+    return;
+  }
+  auto snapshot = LiveWinUI3Canvases::current->entries;
+  for (CanvasWin32Host* host : snapshot) {
+    if (!host || !host->owner || !host->flush_winui3_fn || !host->xaml_root) continue;
+    if (!IsWinUI3CanvasAttached(host)) {
+      host->deferred_paint = true;
+      continue;
+    }
+    try {
+      double current_scale = 0.0;
+      if (auto xr = host->xaml_root.XamlRoot(); xr) {
+        current_scale = (std::clamp)(xr.RasterizationScale(), 1.0, 4.0);
+      }
+      if (current_scale > 0.0 && std::fabs(current_scale - host->last_raster_scale) > 1e-4) {
+        host->flush_winui3_fn(host->owner);
+      }
+    } catch (...) {
+    }
+  }
 }
 
 void ClearWinUI3CanvasBrushCache() {

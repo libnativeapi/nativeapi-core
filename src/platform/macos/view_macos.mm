@@ -367,6 +367,9 @@ static void TrackingEventToRoot(NSWindow* win,
 
 namespace nativeapi {
 
+namespace detail {
+void InvalidateViewTextMetricsCache();
+}  // namespace detail
 struct MacFrameFenceState {
   std::weak_ptr<View> root_view;
   uint64_t fence_token = 0;
@@ -1175,6 +1178,7 @@ View::Impl::Platform::~Platform() {
   RemoveInputMonitor();
   UnhookControl();
   RemoveFrameObserver(frame_observer);
+  RemoveFrameObserver(backing_observer);
 #if !__has_feature(objc_arc)
   [bridge release];
   [view release];
@@ -2068,6 +2072,18 @@ void View::Impl::StopNativeListening() {
   platform->UnhookControl();
 }
 
+namespace {
+
+void MarkSubtreeNeedsDisplay(NSView* view) {
+  if (!view) return;
+  [view setNeedsDisplay:YES];
+  for (NSView* sub in view.subviews) {
+    MarkSubtreeNeedsDisplay(sub);
+  }
+}
+
+}  // namespace
+
 void View::Impl::ObserveNativeResize(bool observe) {
   NSView* view = platform->view;
   if (!view) {
@@ -2086,12 +2102,29 @@ void View::Impl::ObserveNativeResize(bool observe) {
 #if !__has_feature(objc_arc)
     [platform->frame_observer retain];
 #endif
-  } else if (!observe && platform->frame_observer) {
-    [[NSNotificationCenter defaultCenter] removeObserver:platform->frame_observer];
+    if (!platform->backing_observer) {
+      NSWindow* observed_window = view.window;
+      platform->backing_observer = [[NSNotificationCenter defaultCenter]
+          addObserverForName:NSWindowDidChangeBackingPropertiesNotification
+                      object:observed_window
+                       queue:[NSOperationQueue mainQueue]
+                  usingBlock:^(NSNotification* note) {
+                    NSView* current_view = self->platform ? self->platform->view : nil;
+                    if (!current_view || !current_view.window ||
+                        note.object != current_view.window) {
+                      return;
+                    }
+                    detail::InvalidateViewTextMetricsCache();
+                    MarkSubtreeNeedsDisplay(current_view);
+                    self->OnNativeScaleChanged();
+                  }];
 #if !__has_feature(objc_arc)
-    [platform->frame_observer release];
+      [platform->backing_observer retain];
 #endif
-    platform->frame_observer = nil;
+    }
+  } else if (!observe) {
+    RemoveFrameObserver(platform->frame_observer);
+    RemoveFrameObserver(platform->backing_observer);
   }
 }
 

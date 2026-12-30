@@ -712,6 +712,64 @@ void View::Impl::Relayout() {
   }
 }
 
+void View::Impl::InvalidateTreeForScaleChange() {
+  measured_pass = 0;
+  if (editor) {
+    editor->last_height = -1;
+  }
+  for (const auto& subview : subviews) {
+    if (subview && subview->pimpl_) {
+      subview->pimpl_->InvalidateTreeForScaleChange();
+    }
+  }
+}
+
+void View::Impl::ReapplyFramesForScaleChange() {
+  if (g_pending_layouts)
+    g_pending_layouts->erase(this);
+  if (layout == ViewLayout::Absolute) {
+    for (const auto& subview : subviews) {
+      if (!subview || !subview->pimpl_) continue;
+      auto& child = *subview->pimpl_;
+      // Always re-apply from the unquantized logical `frame` (or freshly
+      // measured intrinsic size) so physical pixels match the new scale on
+      // frame 1 and repeated scale transitions never accumulate drift.
+      child.SetNativeFrame(child.AbsoluteFrame());
+      child.EmitResizedIfNeeded();
+      child.ReapplyFramesForScaleChange();
+    }
+    return;
+  }
+  Relayout();
+}
+
+void View::Impl::RefreshTextEditorHeightsRecursive() {
+  if (editor) {
+    editor->ReportHeight();
+  }
+  for (const auto& subview : subviews) {
+    if (subview && subview->pimpl_) {
+      subview->pimpl_->RefreshTextEditorHeightsRecursive();
+    }
+  }
+}
+
+void View::Impl::OnNativeScaleChanged() {
+  auto keep_alive = owner ? owner->weak_from_this().lock() : nullptr;
+  View::BeginUpdates();
+  InvalidateTreeForScaleChange();
+  if (host_layout) {
+    host_layout();
+  }
+  {
+    LayoutPass pass;
+    ReapplyFramesForScaleChange();
+  }
+  RefreshTextEditorHeightsRecursive();
+  EmitResizedIfNeeded();
+  View::EndUpdates();
+}
+
 void View::Impl::InitializeRoot(const std::shared_ptr<View>& view, std::weak_ptr<Window> window) {
   auto& impl = *view->pimpl_;
   impl.is_root = true;

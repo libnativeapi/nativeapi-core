@@ -359,6 +359,9 @@ EdgeInsets Window::GetFrameInsets() const {
   auto s = pimpl_->State();
   return {s ? s->TitleInset() : 0, 0, 0, 0};
 }
+double Window::GetScaleFactor() const {
+  return 1.0;
+}
 void Window::SetMinimumSize(Size size) {
   auto s = pimpl_->State();
   if (!s || !std::isfinite(size.width) || !std::isfinite(size.height) || size.width < 0 ||

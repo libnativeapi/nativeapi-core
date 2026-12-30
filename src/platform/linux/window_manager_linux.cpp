@@ -1,6 +1,7 @@
 #include "../../window_close_dispatch.h"
 #include <fcntl.h>
 #include <unistd.h>
+#include <cmath>
 #include <cstring>
 #include <iostream>
 #include <map>
@@ -221,12 +222,28 @@ struct TrackedWindow {
   bool shown = false;
   int width = 0;
   int height = 0;
-  int scale = 1;
+  double scale = 1.0;
   guint resize_idle_id = 0;
   GdkSurface* surface = nullptr;
   std::vector<gulong> window_handlers;
   std::vector<gulong> surface_handlers;
 };
+
+static double EffectiveGtk4Scale(GtkWidget* widget) {
+  if (!widget || !GTK_IS_WIDGET(widget)) return 1.0;
+#if GTK_CHECK_VERSION(4, 12, 0)
+  if (GTK_IS_NATIVE(widget)) {
+    if (GdkSurface* surface = gtk_native_get_surface(GTK_NATIVE(widget))) {
+      const double fractional = gdk_surface_get_scale(surface);
+      if (std::isfinite(fractional) && fractional > 0.0) {
+        return fractional;
+      }
+    }
+  }
+#endif
+  const int integer_scale = gtk_widget_get_scale_factor(widget);
+  return integer_scale > 0 ? static_cast<double>(integer_scale) : 1.0;
+}
 
 static std::map<GtkWindow*, TrackedWindow> g_tracked_windows;
 static gulong g_toplevels_changed_id = 0;
@@ -292,17 +309,26 @@ static void OnGtk4WindowFullscreenedChanged(GtkWindow* win, GParamSpec*, gpointe
   }
 }
 
-static void OnGtk4WindowScaleChanged(GtkWidget* widget, GParamSpec*, gpointer) {
-  auto* win = GTK_WINDOW(widget);
+static void EmitGtk4WindowScaleIfChanged(GtkWindow* win) {
   auto it = g_tracked_windows.find(win);
   if (it == g_tracked_windows.end()) return;
-  const int scale = gtk_widget_get_scale_factor(widget);
-  if (scale == it->second.scale) return;
+  const double scale = EffectiveGtk4Scale(GTK_WIDGET(win));
+  if (std::fabs(scale - it->second.scale) <= 1e-4) return;
   it->second.scale = scale;
   if (g_window_signal_fn && g_window_signal_context) {
     g_window_signal_fn(g_window_signal_context, it->second.id, "scale_factor_changed");
   }
 }
+
+static void OnGtk4WindowScaleChanged(GtkWidget* widget, GParamSpec*, gpointer) {
+  EmitGtk4WindowScaleIfChanged(GTK_WINDOW(widget));
+}
+
+#if GTK_CHECK_VERSION(4, 12, 0)
+static void OnGtk4SurfaceScaleChanged(GdkSurface*, GParamSpec*, gpointer data) {
+  EmitGtk4WindowScaleIfChanged(static_cast<GtkWindow*>(data));
+}
+#endif
 
 static void OnGtk4SurfaceStateChanged(GdkToplevel* toplevel, GParamSpec*, gpointer data) {
   auto* win = static_cast<GtkWindow*>(data);
@@ -382,6 +408,10 @@ static void AttachSurfaceHandlers(GtkWindow* win, TrackedWindow& info) {
       g_signal_connect(surface, "notify::width", G_CALLBACK(OnGtk4SurfaceSizeChanged), win));
   info.surface_handlers.push_back(
       g_signal_connect(surface, "notify::height", G_CALLBACK(OnGtk4SurfaceSizeChanged), win));
+#if GTK_CHECK_VERSION(4, 12, 0)
+  info.surface_handlers.push_back(
+      g_signal_connect(surface, "notify::scale", G_CALLBACK(OnGtk4SurfaceScaleChanged), win));
+#endif
 }
 
 static void OnGtk4WindowMap(GtkWidget* widget, gpointer) {
@@ -407,7 +437,7 @@ static void TrackGtk4Window(GtkWindow* win, bool seed_existing) {
   info.active = gtk_window_is_active(win) != FALSE;
   info.maximized = gtk_window_is_maximized(win) != FALSE;
   info.fullscreened = gtk_window_is_fullscreen(win) != FALSE;
-  info.scale = gtk_widget_get_scale_factor(GTK_WIDGET(win));
+  info.scale = EffectiveGtk4Scale(GTK_WIDGET(win));
   GetGtk4WindowSize(win, info.width, info.height);
   info.shown = seed_existing && gtk_widget_get_mapped(GTK_WIDGET(win)) != FALSE;
   info.window_handlers.push_back(
@@ -937,12 +967,12 @@ class WindowManager::Impl {
     } else if (event_type == "scale_factor_changed") {
       WindowHandle handle = FindWindowHandleById(window_id);
 #if NATIVEAPI_GTK4
-      const int raw_scale = handle ? gtk_widget_get_scale_factor(GTK_WIDGET(handle)) : 1;
+      const double scale = handle ? EffectiveGtk4Scale(GTK_WIDGET(handle)) : 1.0;
 #else
       const int raw_scale = handle ? gdk_window_get_scale_factor(handle) : 1;
+      const double scale = raw_scale > 0 ? static_cast<double>(raw_scale) : 1.0;
 #endif
-      manager_->DispatchWindowEvent(WindowScaleFactorChangedEvent(
-          window_id, raw_scale > 0 ? static_cast<double>(raw_scale) : 1.0));
+      manager_->DispatchWindowEvent(WindowScaleFactorChangedEvent(window_id, scale));
     }
   }
 

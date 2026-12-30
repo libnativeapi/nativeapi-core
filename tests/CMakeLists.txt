@@ -23,7 +23,7 @@ if(WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
   add_test(NAME wasi_clipboard_test COMMAND wasi_clipboard_test)
 
   # These tests exercise shared arithmetic without desktop APIs or threads.
-  foreach(test window_shape view_layout view_frame_notification screen_layout positioning_strategy ohos_window_mask window_shadow_blur menu_backend_support secure_storage in_app_review window_mobile biometric_auth contact_picker)
+  foreach(test window_shape view_layout pixel_rounding view_frame_notification screen_layout positioning_strategy ohos_window_mask window_shadow_blur menu_backend_support secure_storage in_app_review window_mobile biometric_auth contact_picker)
     add_executable(${test}_test ${test}_test.cpp)
     target_link_libraries(${test}_test PRIVATE nativeapi)
     add_test(NAME ${test}_test COMMAND ${test}_test)
@@ -216,6 +216,29 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NA
   add_test(NAME window_geometry_test COMMAND window_geometry_test)
   set_tests_properties(window_geometry_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
 
+  if(WIN32)
+    # Windows dual-backend separation: validate classic Win32 and WinUI 3 independently.
+    add_executable(window_scale_geometry_win32_test window_scale_geometry_test.cpp)
+    target_link_libraries(window_scale_geometry_win32_test PRIVATE nativeapi)
+    add_test(NAME window_scale_geometry_win32_test COMMAND window_scale_geometry_win32_test)
+    set_tests_properties(window_scale_geometry_win32_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+
+    if(NATIVEAPI_ENABLE_WINUI3)
+      add_executable(window_scale_geometry_winui3_test window_scale_geometry_test.cpp)
+      target_link_libraries(window_scale_geometry_winui3_test PRIVATE nativeapi)
+      target_sources(window_scale_geometry_winui3_test PRIVATE "../cmake/winui3-example.manifest")
+      target_compile_definitions(window_scale_geometry_winui3_test PRIVATE NATIVEAPI_TEST_WINUI3)
+      nativeapi_deploy_winui3(window_scale_geometry_winui3_test)
+      add_test(NAME window_scale_geometry_winui3_test COMMAND window_scale_geometry_winui3_test)
+      set_tests_properties(window_scale_geometry_winui3_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+    endif()
+  else()
+    add_executable(window_scale_geometry_test window_scale_geometry_test.cpp)
+    target_link_libraries(window_scale_geometry_test PRIVATE nativeapi)
+    add_test(NAME window_scale_geometry_test COMMAND window_scale_geometry_test)
+    set_tests_properties(window_scale_geometry_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+  endif()
+
   add_executable(view_controls_test view_controls_test.cpp)
   target_link_libraries(view_controls_test PRIVATE nativeapi)
   add_test(NAME view_controls_test COMMAND view_controls_test)
@@ -272,7 +295,11 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NA
   set_tests_properties(view_capture_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
 endif()
 
-# Plain arithmetic behind the Windows screen coordinates; runs everywhere.
+# Plain arithmetic behind pixel rounding and Windows screen coordinates; runs everywhere.
+add_executable(pixel_rounding_test pixel_rounding_test.cpp)
+target_link_libraries(pixel_rounding_test PRIVATE nativeapi)
+add_test(NAME pixel_rounding_test COMMAND pixel_rounding_test)
+
 add_executable(screen_layout_test screen_layout_test.cpp)
 target_link_libraries(screen_layout_test PRIVATE nativeapi)
 add_test(NAME screen_layout_test COMMAND screen_layout_test)

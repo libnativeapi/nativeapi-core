@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "../../image.h"
+#include "../../pixel_rounding.h"
 #include "../../view_impl.h"
 #include "dpi_utils_windows.h"
 #include "string_utils_windows.h"
@@ -178,15 +179,17 @@ struct View::Impl::Platform {
 
 /// The DPI scale of `hwnd`, never zero.
 inline double ScaleFor(HWND hwnd) {
-  const double scale = GetScaleFactorForWindow(hwnd);
-  return scale > 0.0 ? scale : 1.0;
+  return pixel_rounding::SafeScaleFactor(GetScaleFactorForWindow(hwnd));
 }
 
 inline int ToPixels(double points, double scale) {
-  // Half-away-from-zero rounding jumps an extra pixel when an integer
-  // translation crosses zero. Use the same tie direction on both sides;
-  // absorb sub-nanopixel error from equivalent layout arithmetic as well.
-  return static_cast<int>(std::floor(points * scale + 0.5 + 1e-8));
+  return static_cast<int>(pixel_rounding::SnapCoordinateToPixel(points, scale));
+}
+
+inline RECT ToPixelRect(Rectangle rect, double scale) {
+  const auto px = pixel_rounding::SnapRectToPixels(rect, scale);
+  return RECT{static_cast<LONG>(px.left), static_cast<LONG>(px.top), static_cast<LONG>(px.right),
+              static_cast<LONG>(px.bottom)};
 }
 
 inline COLORREF ToColorRef(Color color) {

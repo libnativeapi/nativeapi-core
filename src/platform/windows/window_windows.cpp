@@ -19,6 +19,7 @@
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
+#include "../../pixel_rounding.h"
 #include "../../window.h"
 #include "../../window_close_dispatch.h"
 #include "../../window_mobile_helpers.h"
@@ -2302,8 +2303,9 @@ void Window::SetSize(Size size, bool /*animate*/) {
   if (HWND hwnd = pimpl_->hwnd_) {
     const bool sync_client = RestoreWindowForGeometryChange(*this, hwnd);
     const double scale = SafeScaleFactor(hwnd);
-    SetWindowPos(hwnd, nullptr, 0, 0, static_cast<int>(std::lround(size.width * scale)),
-                 static_cast<int>(std::lround(size.height * scale)),
+    SetWindowPos(hwnd, nullptr, 0, 0,
+                 static_cast<int>(pixel_rounding::SnapSizeToPixels(size.width, scale)),
+                 static_cast<int>(pixel_rounding::SnapSizeToPixels(size.height, scale)),
                  PositionFlags(hwnd, SWP_NOMOVE | SWP_NOZORDER, /*check_exstyle=*/true));
     if (sync_client) SyncFullScreenClientArea(hwnd);
   }
@@ -2328,8 +2330,10 @@ void Window::SetContentSize(Size size) {
     const int borderHeight = (windowRect.bottom - windowRect.top) - clientRect.bottom;
     const double scale = SafeScaleFactor(hwnd);
     SetWindowPos(hwnd, nullptr, 0, 0,
-                 static_cast<int>(std::lround(size.width * scale)) + borderWidth,
-                 static_cast<int>(std::lround(size.height * scale)) + borderHeight,
+                 static_cast<int>(pixel_rounding::SnapSizeToPixels(size.width, scale)) +
+                     borderWidth,
+                 static_cast<int>(pixel_rounding::SnapSizeToPixels(size.height, scale)) +
+                     borderHeight,
                  PositionFlags(hwnd, SWP_NOMOVE | SWP_NOZORDER, /*check_exstyle=*/true));
     if (sync_client) SyncFullScreenClientArea(hwnd);
   }
@@ -2386,8 +2390,8 @@ Rectangle Window::GetContentBounds() const {
 Point Window::ClientToScreen(Point client_point) const {
   if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_)) return {0.0, 0.0};
   const double scale = SafeScaleFactor(pimpl_->hwnd_);
-  POINT pt = {static_cast<LONG>(std::lround(client_point.x * scale)),
-              static_cast<LONG>(std::lround(client_point.y * scale))};
+  POINT pt = {static_cast<LONG>(pixel_rounding::SnapCoordinateToPixel(client_point.x, scale)),
+              static_cast<LONG>(pixel_rounding::SnapCoordinateToPixel(client_point.y, scale))};
   return ::ClientToScreen(pimpl_->hwnd_, &pt) ? PhysicalToLogicalPoint(pt) : Point{0.0, 0.0};
 }
 
@@ -2419,6 +2423,13 @@ EdgeInsets Window::GetFrameInsets() const {
                      scale),
       (std::max)(0.0, static_cast<double>(client_origin.x - window_rect.left) / scale),
   };
+}
+
+double Window::GetScaleFactor() const {
+  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_)) {
+    return 1.0;
+  }
+  return pixel_rounding::SafeScaleFactor(GetScaleFactorForWindow(pimpl_->hwnd_));
 }
 
 // Helper function: resolves the nativeapi Window that owns an HWND via the

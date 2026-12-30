@@ -22,6 +22,7 @@ struct CanvasLinuxHost {
   cairo_surface_t* cached_angular_surface = nullptr;
   int cached_w = 0;
   int cached_h = 0;
+  double cached_scale = 0.0;
   Point cached_center{0.0, 0.0};
   double cached_start_angle = 0.0;
   double cached_end_angle = 0.0;
@@ -36,17 +37,19 @@ struct CanvasLinuxHost {
     }
     cached_w = 0;
     cached_h = 0;
+    cached_scale = 0.0;
   }
 
   bool MatchesAngularCache(int w,
                            int h,
+                           double scale,
                            Point center,
                            double a0,
                            double a1,
                            const std::vector<GradientStop>& stops) const {
     if (!cached_angular_surface || cached_w != w || cached_h != h ||
-        cached_center.x != center.x || cached_center.y != center.y ||
-        cached_start_angle != a0 || cached_end_angle != a1 ||
+        std::fabs(cached_scale - scale) > 1e-4 || cached_center.x != center.x ||
+        cached_center.y != center.y || cached_start_angle != a0 || cached_end_angle != a1 ||
         cached_stops.size() != stops.size()) {
       return false;
     }
@@ -59,6 +62,24 @@ struct CanvasLinuxHost {
     return true;
   }
 };
+
+double CanvasWidgetScale(GtkWidget* widget) {
+  if (!widget || !GTK_IS_WIDGET(widget)) {
+    return 1.0;
+  }
+#if NATIVEAPI_GTK4 && GTK_CHECK_VERSION(4, 12, 0)
+  if (GtkRoot* root = gtk_widget_get_root(widget); root && GTK_IS_NATIVE(root)) {
+    if (GdkSurface* surface = gtk_native_get_surface(GTK_NATIVE(root))) {
+      const double fractional = gdk_surface_get_scale(surface);
+      if (std::isfinite(fractional) && fractional > 0.0) {
+        return std::clamp(fractional, 1.0, 4.0);
+      }
+    }
+  }
+#endif
+  const int integer_scale = gtk_widget_get_scale_factor(widget);
+  return integer_scale > 0 ? std::clamp(static_cast<double>(integer_scale), 1.0, 4.0) : 1.0;
+}
 
 #if NATIVEAPI_GTK4
 void OnDrawGtk4(GtkDrawingArea*, cairo_t* cr, int width, int height, gpointer user_data) {
@@ -177,28 +198,39 @@ void CanvasView::AttachNativeCanvas() {
       }
     } else if (s.fill_kind == State::kFillAngular && !s.gradient_stops.empty()) {
       auto* h = static_cast<CanvasLinuxHost*>(s.platform_data);
-      const int clamped_w = std::clamp(width, 1, 2048);
-      const int clamped_h = std::clamp(height, 1, 2048);
+      auto& view_impl = ViewInternal::Of(*self);
+      const double scale =
+          CanvasWidgetScale(view_impl.platform ? view_impl.platform->widget : nullptr);
+      const int clamped_w =
+          std::clamp(static_cast<int>(std::ceil(static_cast<double>(width) * scale)), 1, 2048);
+      const int clamped_h =
+          std::clamp(static_cast<int>(std::ceil(static_cast<double>(height) * scale)), 1, 2048);
+      const double eff_scale_x = static_cast<double>(clamped_w) / static_cast<double>(width);
+      const double eff_scale_y = static_cast<double>(clamped_h) / static_cast<double>(height);
       cairo_surface_t* surface = nullptr;
       bool owns_surface = false;
-      if (h && h->MatchesAngularCache(clamped_w, clamped_h, s.gradient_center,
+      if (h && h->MatchesAngularCache(clamped_w, clamped_h, scale, s.gradient_center,
                                       s.gradient_start_angle, s.gradient_end_angle,
                                       s.gradient_stops)) {
         surface = h->cached_angular_surface;
       } else {
         surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, clamped_w, clamped_h);
         if (surface && cairo_surface_status(surface) == CAIRO_STATUS_SUCCESS) {
+          cairo_surface_set_device_scale(surface, eff_scale_x, eff_scale_y);
           uint32_t lut[CanvasView::kGradientLutSize];
           BuildPremultipliedGradientLut(s.gradient_stops, 1.0, /*bgra_order=*/true, lut);
           constexpr double kLutScale = static_cast<double>(CanvasView::kGradientLutSize - 1);
+          const double inv_scale_x = 1.0 / eff_scale_x;
+          const double inv_scale_y = 1.0 / eff_scale_y;
           cairo_surface_flush(surface);
           uint8_t* data = cairo_image_surface_get_data(surface);
           const int stride = cairo_image_surface_get_stride(surface);
           for (int py = 0; py < clamped_h; ++py) {
             auto* row = reinterpret_cast<uint32_t*>(data + py * stride);
-            const double dy = (static_cast<double>(py) + 0.5) - s.gradient_center.y;
+            const double dy = (static_cast<double>(py) + 0.5) * inv_scale_y - s.gradient_center.y;
             for (int px = 0; px < clamped_w; ++px) {
-              const double dx = (static_cast<double>(px) + 0.5) - s.gradient_center.x;
+              const double dx =
+                  (static_cast<double>(px) + 0.5) * inv_scale_x - s.gradient_center.x;
               const double frac =
                   AngularFraction(dx, dy, s.gradient_start_angle, s.gradient_end_angle);
               const size_t idx =
@@ -213,6 +245,7 @@ void CanvasView::AttachNativeCanvas() {
             h->cached_angular_surface = surface;
             h->cached_w = clamped_w;
             h->cached_h = clamped_h;
+            h->cached_scale = scale;
             h->cached_center = s.gradient_center;
             h->cached_start_angle = s.gradient_start_angle;
             h->cached_end_angle = s.gradient_end_angle;
