@@ -69,14 +69,15 @@ inline double ContrastRatioOver(Color fg, Color bg) {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-// Canonical WinUI 3 Fluent placeholder colors matching XamlControlsResources:
-// - Dark:  TextFillColorSecondary (#C5FFFFFF), Tertiary (#8BFFFFFF), Disabled (#5DFFFFFF)
+// On dark surfaces the default secondary brush is nearly as bright as
+// entered text. Use 55% white for idle/hover hints while retaining Fluent
+// focused and disabled colors and the standard light palette.
 // - Light: TextFillColorSecondary (#9E000000), Tertiary (#72000000), Disabled (#5C000000)
 inline PlaceholderPalette DefaultPlaceholderPalette(bool is_dark) {
   if (is_dark) {
     return PlaceholderPalette{
-        Color::FromRGBA(255, 255, 255, 0xC5),
-        Color::FromRGBA(255, 255, 255, 0xC5),
+        Color::FromRGBA(255, 255, 255, 0x8C),
+        Color::FromRGBA(255, 255, 255, 0x8C),
         Color::FromRGBA(255, 255, 255, 0x8B),
         Color::FromRGBA(255, 255, 255, 0x5D),
     };
@@ -102,6 +103,13 @@ inline Color SelectPlaceholderColor(std::optional<Color> candidate,
     return fallback;
   }
   const Color c = *candidate;
+  // XamlControlsResources can supply TextFillColorSecondary directly or
+  // via TextControlPlaceholderForeground. Only remap that stock token.
+  // Preserve custom theme colors that pass the existing contrast checks.
+  if (is_dark && role == PlaceholderRole::Normal && c.r == 255 && c.g == 255 &&
+      c.b == 255 && c.a == 0xC5) {
+    return fallback;
+  }
   unsigned char min_alpha = 0x70;
   double min_dark_contrast = 4.5;
   double min_light_contrast = 4.5;

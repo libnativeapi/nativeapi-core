@@ -118,6 +118,19 @@ int main() {
           "light mode rejects leaked dark placeholders");
   }
 
+  // The stock secondary token should give the same hint as no override.
+  {
+    const Color stock = Color::FromRGBA(255, 255, 255, 0xC5);
+    const auto dark = ResolvePlaceholderPalette(true, stock, stock, std::nullopt, std::nullopt);
+    const Color plain = CompositeOver(dark.normal, kBlack);
+    Check(ColorLuma(plain) == 140 && SameColor(dark.normal, dark.pointer_over),
+          "dark idle and hover hints use 55% white over black");
+    Check(ColorLuma(CompositeOver(dark.normal, kDarkControlBg)) <= 155,
+          "dark bordered hints remain distinct from entered text");
+    Check(dark.focused.a == 0x8B && dark.disabled.a == 0x5D,
+          "focused and disabled fallback colors are unchanged");
+  }
+
   // 5. Valid custom/native Fluent candidates passing contrast checks are preserved.
   {
     const Color custom_dark_normal = Color::FromRGBA(230, 232, 240, 0xC8);
