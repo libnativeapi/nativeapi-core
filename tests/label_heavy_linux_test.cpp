@@ -71,16 +71,42 @@ int main(int argc, char** argv) {
     label->SetFontWeight(weight);
     return Sample(widget);
   };
-  const auto bold = measure(700);
-  const auto heavy = measure(800);
-  const auto black = measure(900);
-  const auto restored = measure(700);
+  const auto initial = measure(800);
+  auto check = [&](const Color& color) {
+    label->SetTextColor(color);
+    const auto bold = measure(700);
+    const auto heavy = measure(800);
+    const auto black = measure(900);
+    const auto restored = measure(700);
+    std::cout << family << " ink " << bold.second << " " << heavy.second << " " << black.second
+              << " restored " << restored.second << std::endl;
+    if (bold.first <= 0 || bold.first != heavy.first || heavy.first != black.first ||
+        bold.second <= 0 || bold.second >= heavy.second || heavy.second >= black.second ||
+        restored != bold) {
+      return std::pair<int, int>{0, 0};
+    }
+    return std::make_pair(heavy.second, black.second);
+  };
+  const auto dark = check(Color::FromRGBA(0, 0, 0, 217));
+  const auto light = check(Color::FromRGBA(255, 255, 255, 217));
+
+  // A reused label must drop the additional pass, including when the
+  // foreground reverts to the inherited theme color.
+  label->SetFontWeight(800);
+  label->SetTextColor(Color::Transparent);
+  const auto reset = Sample(widget);
+  TextRun run;
+  run.text = "Heavy text 42";
+  run.font_weight = 700;
+  label->SetTextRuns({run});
+  const auto rich = Sample(widget);
+  const auto rich_bold = measure(700);
+  label->SetFontWeight(800);
+  label->SetText(run.text);
+  const auto plain = Sample(widget);
   window->Close();
-  std::cout << family << " ink " << bold.second << " " << heavy.second << " " << black.second
-            << " restored " << restored.second << std::endl;
-  return bold.first > 0 && bold.first == heavy.first && heavy.first == black.first &&
-                 bold.second > 0 && bold.second < heavy.second && heavy.second < black.second &&
-                 restored == bold
+  return dark.first > 0 && light.first > dark.first && light.second > dark.second &&
+                 reset == initial && rich.second > 0 && rich == rich_bold && plain == initial
              ? 0
              : 1;
 #endif

@@ -2959,15 +2959,27 @@ void View::Impl::Platform::ApplyCssNow() {
   declarations += font_declarations;
 #if defined(NATIVEAPI_LINUX_GTK4)
   // Pango maps both extra-bold and black to the same bold face in a
-  // two-weight family. Reinforce antialiased edges with a second pass at
+  // two-weight family. Reinforce antialiased edges with extra passes at
   // the same origin, without widening advances or moving the baseline.
-  if (GTK_IS_LABEL(target) && impl->font_weight >= 800 && impl->font_family) {
+  if (GTK_IS_LABEL(target) && impl->font_weight >= 800 && impl->font_family &&
+      impl->text_runs.empty()) {
     const auto& family = *impl->font_family;
     const auto caps = FontManager::GetInstance().GetFamilyCapabilities(family);
     if (caps.is_available && caps.resolved_family == family && caps.max_weight == 700 &&
         caps.weight_matching_mode == FontWeightMatchingMode::DiscreteFaces) {
-      declarations += impl->font_weight >= 900 ? "text-shadow: 0 0 currentColor; "
-                                               : "text-shadow: 0 0 alpha(currentColor, 0.9); ";
+      // Light foregrounds need more edge coverage on dark surfaces. Only
+      // adapt to an explicit color. Reading the widget's computed color here
+      // would pick up a stale override when the label is reused.
+      const auto& color = impl->text_color;
+      const bool light = color.a != 0 && 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b >= 192;
+      declarations += "text-shadow: ";
+      if (light) declarations += "0 0 currentColor, ";
+      if (impl->font_weight >= 900) {
+        declarations += "0 0 currentColor; ";
+      } else {
+        declarations += light ? "0 0 alpha(currentColor, 0.9); "
+                              : "0 0 alpha(currentColor, 0.97); ";
+      }
     }
   }
 #endif

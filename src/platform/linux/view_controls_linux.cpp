@@ -893,9 +893,15 @@ void Label::SetText(const std::string& text) {
   GtkWidget* widget = pimpl_->platform->widget;
   if (!widget || !GTK_IS_LABEL(widget)) return;
   if (pimpl_->text_runs.empty() && pimpl_->platform->label_text == text) return;
+  [[maybe_unused]] const bool had_runs = !pimpl_->text_runs.empty();
   pimpl_->text_runs.clear();
   pimpl_->platform->label_text = text;
   pimpl_->platform->SyncLabelDisplay();
+#if NATIVEAPI_GTK4
+  if (had_runs && pimpl_->font_weight >= 800) {
+    pimpl_->platform->ApplyCss(false);
+  }
+#endif
   pimpl_->InvalidateIntrinsicSize();
 }
 
@@ -911,10 +917,16 @@ std::string Label::GetText() const {
 }
 
 void Label::SetTextRuns(const std::vector<TextRun>& runs) {
+  [[maybe_unused]] const bool was_empty = pimpl_->text_runs.empty();
   pimpl_->text_runs = runs;
   pimpl_->platform->label_text.clear();
   for (const auto& run : runs) pimpl_->platform->label_text += run.text;
   pimpl_->platform->SyncLabelDisplay();
+#if NATIVEAPI_GTK4
+  if (was_empty != pimpl_->text_runs.empty() && pimpl_->font_weight >= 800) {
+    pimpl_->platform->ApplyCss(false);
+  }
+#endif
   pimpl_->InvalidateIntrinsicSize();
 }
 
@@ -922,6 +934,11 @@ void Label::ClearTextRuns() {
   if (pimpl_->text_runs.empty()) return;
   pimpl_->text_runs.clear();
   pimpl_->platform->SyncLabelDisplay();
+#if NATIVEAPI_GTK4
+  if (pimpl_->font_weight >= 800) {
+    pimpl_->platform->ApplyCss(false);
+  }
+#endif
   pimpl_->InvalidateIntrinsicSize();
 }
 
