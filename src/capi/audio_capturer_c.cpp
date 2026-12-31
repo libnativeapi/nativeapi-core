@@ -5,33 +5,9 @@
 #include "event_delivery.h"
 #define NATIVEAPI_CAPI_HAS_EVENT_DELIVERY 1
 #include "capi_helpers.h"
-#include "../image.h"
-#include "image_c.h"
+#include "../application.h"
+#include "application_c.h"
 #include "../audio_capturer.h"
-
-unsigned long native_running_application_get_process_id(native_running_application_t running_application) {
-  return nativeapi::capi::WithHandle<nativeapi::RunningApplication, unsigned long>(running_application, "native_running_application_get_process_id", 0, [&](const auto& self) -> unsigned long { return self->GetProcessId(); });
-}
-
-char* native_running_application_get_identifier(native_running_application_t running_application) {
-  return nativeapi::capi::WithHandle<nativeapi::RunningApplication, char*>(running_application, "native_running_application_get_identifier", nullptr, [&](const auto& self) -> char* { return to_c_str(self->GetIdentifier()); });
-}
-
-char* native_running_application_get_name(native_running_application_t running_application) {
-  return nativeapi::capi::WithHandle<nativeapi::RunningApplication, char*>(running_application, "native_running_application_get_name", nullptr, [&](const auto& self) -> char* { return to_c_str(self->GetName()); });
-}
-
-native_image_t native_running_application_get_icon(native_running_application_t running_application) {
-  return nativeapi::capi::WithHandle<nativeapi::RunningApplication, native_image_t>(running_application, "native_running_application_get_icon", 0, [&](const auto& self) -> native_image_t { return nativeapi::capi::Insert(self->GetIcon()); });
-}
-
-bool native_running_application_is_frontmost(native_running_application_t running_application) {
-  return nativeapi::capi::WithHandle<nativeapi::RunningApplication, bool>(running_application, "native_running_application_is_frontmost", false, [&](const auto& self) -> bool { return self->IsFrontmost(); });
-}
-
-void native_running_application_free(native_running_application_t running_application) { nativeapi::capi::Release(running_application); }
-void native_running_application_list_free(native_running_application_list_t* list) { nativeapi::capi::FreeHandleList<native_running_application_list_t, native_running_application_t, &native_running_application_list_t::running_applications>(list); }
-void native_running_application_list_release(native_running_application_list_t* list) { nativeapi::capi::ReleaseHandleList<native_running_application_list_t, native_running_application_t, &native_running_application_list_t::running_applications>(list); }
 
 native_audio_capturer_t native_audio_capturer_create(void) {
   return nativeapi::capi::Call<native_audio_capturer_t>("native_audio_capturer_create", 0, [&]() -> native_audio_capturer_t { return nativeapi::capi::Insert(std::make_shared<nativeapi::AudioCapturer>()); });

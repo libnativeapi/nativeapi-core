@@ -6,6 +6,7 @@
 #include <dwmapi.h>
 #include <wtsapi32.h>
 // clang-format on
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -13,15 +14,19 @@
 #include <iostream>
 #include <mutex>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "../../application.h"
 #include "../../foundation/dispatcher.h"
 #include "../../foundation/log.h"
+#include "../../image.h"
 #include "../../menu.h"
+#include "../../running_application_internal.h"
 #include "../../window_manager.h"
 #include "application_theme_windows.h"
 #include "dpi_utils_windows.h"
+#include "image_windows.h"
 #include "single_instance_windows.h"
 #include "string_utils_windows.h"
 #include "window_identity_windows.h"
@@ -392,6 +397,38 @@ class Application::Impl {
     }
   }
 
+  bool ApplyWindowIcons(HICON big_icon, HICON small_icon) {
+    // Windows has no application-wide icon besides the executable's resource:
+    // set it on every top-level window of this process.
+    struct Icons {
+      HICON big_icon, small_icon;
+      int windows;
+    } icons{big_icon, small_icon, 0};
+    ::EnumWindows(
+        [](HWND hwnd, LPARAM data) -> BOOL {
+          DWORD process = 0;
+          GetWindowThreadProcessId(hwnd, &process);
+          if (process != GetCurrentProcessId() || GetWindow(hwnd, GW_OWNER)) return TRUE;
+          auto* icons = reinterpret_cast<Icons*>(data);
+          SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icons->big_icon));
+          SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icons->small_icon));
+          ++icons->windows;
+          return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&icons));
+    if (!icons.windows) {
+      if (big_icon) DestroyIcon(big_icon);
+      if (small_icon) DestroyIcon(small_icon);
+      return false;
+    }
+    // The windows now hold the new icons; the ones this replaced are free.
+    if (big_icon_) DestroyIcon(big_icon_);
+    if (small_icon_) DestroyIcon(small_icon_);
+    big_icon_ = big_icon;
+    small_icon_ = small_icon;
+    return true;
+  }
+
   bool SetIcon(const std::string& icon_path) {
     if (icon_path.empty()) {
       return false;
@@ -413,34 +450,44 @@ class Application::Impl {
       if (small_icon) DestroyIcon(small_icon);
       return false;
     }
-    // Windows has no application-wide icon besides the executable's resource:
-    // set it on every top-level window of this process.
-    struct Icons {
-      HICON big_icon, small_icon;
-      int windows;
-    } icons{big_icon, small_icon, 0};
+    return ApplyWindowIcons(big_icon, small_icon);
+  }
+
+  bool SetIconImage(std::shared_ptr<Image> image) {
+    if (!image) {
+      return ResetIcon();
+    }
+    HICON big_icon =
+        ImageToHICON(image.get(), GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON));
+    HICON small_icon =
+        ImageToHICON(image.get(), GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+    if (!big_icon || !small_icon) {
+      if (big_icon) DestroyIcon(big_icon);
+      if (small_icon) DestroyIcon(small_icon);
+      return false;
+    }
+    return ApplyWindowIcons(big_icon, small_icon);
+  }
+
+  bool ResetIcon() {
     ::EnumWindows(
-        [](HWND hwnd, LPARAM data) -> BOOL {
+        [](HWND hwnd, LPARAM) -> BOOL {
           DWORD process = 0;
           GetWindowThreadProcessId(hwnd, &process);
           if (process != GetCurrentProcessId() || GetWindow(hwnd, GW_OWNER)) return TRUE;
-          auto* icons = reinterpret_cast<Icons*>(data);
-          SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icons->big_icon));
-          SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icons->small_icon));
-          ++icons->windows;
+          SendMessageW(hwnd, WM_SETICON, ICON_BIG, 0);
+          SendMessageW(hwnd, WM_SETICON, ICON_SMALL, 0);
           return TRUE;
         },
-        reinterpret_cast<LPARAM>(&icons));
-    if (!icons.windows) {
-      DestroyIcon(big_icon);
-      DestroyIcon(small_icon);
-      return false;
+        0);
+    if (big_icon_) {
+      DestroyIcon(big_icon_);
+      big_icon_ = nullptr;
     }
-    // The windows now hold the new icons; the ones this replaced are free.
-    if (big_icon_) DestroyIcon(big_icon_);
-    if (small_icon_) DestroyIcon(small_icon_);
-    big_icon_ = big_icon;
-    small_icon_ = small_icon;
+    if (small_icon_) {
+      DestroyIcon(small_icon_);
+      small_icon_ = nullptr;
+    }
     return true;
   }
 
@@ -891,6 +938,14 @@ bool Application::SetIcon(const std::string& icon_path) {
   return pimpl_->SetIcon(icon_path);
 }
 
+bool Application::SetIconImage(std::shared_ptr<Image> image) {
+  return pimpl_->SetIconImage(std::move(image));
+}
+
+bool Application::ResetIcon() {
+  return pimpl_->ResetIcon();
+}
+
 bool Application::SetTerminateAfterLastWindowClosed(bool is_enabled) {
   pimpl_->terminate_after_close = is_enabled;
   return true;
@@ -970,6 +1025,202 @@ FrontmostApplication Application::GetFrontmostApplication() const {
     CloseHandle(process);
   }
   return info;
+}
+
+namespace {
+
+std::shared_ptr<Image> IconHandleToImage(HICON hicon) {
+  if (!hicon) return nullptr;
+  const int width = GetSystemMetrics(SM_CXICON);
+  const int height = GetSystemMetrics(SM_CYICON);
+  if (width <= 0 || height <= 0) return nullptr;
+
+  BITMAPINFO bmi{};
+  bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bmi.bmiHeader.biWidth = width;
+  bmi.bmiHeader.biHeight = -height;  // top-down BGRA
+  bmi.bmiHeader.biPlanes = 1;
+  bmi.bmiHeader.biBitCount = 32;
+  bmi.bmiHeader.biCompression = BI_RGB;
+
+  void* bits = nullptr;
+  HDC screen_dc = GetDC(nullptr);
+  HDC mem_dc = CreateCompatibleDC(screen_dc);
+  HBITMAP dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+  if (screen_dc) ReleaseDC(nullptr, screen_dc);
+  if (!mem_dc || !dib || !bits) {
+    if (dib) DeleteObject(dib);
+    if (mem_dc) DeleteDC(mem_dc);
+    return nullptr;
+  }
+  std::memset(bits, 0, static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
+  HGDIOBJ old = SelectObject(mem_dc, dib);
+  DrawIconEx(mem_dc, 0, 0, hicon, width, height, 0, nullptr, DI_NORMAL);
+  SelectObject(mem_dc, old);
+  auto img = detail::CreateImageFromBgraPixels(static_cast<const uint8_t*>(bits), width, height,
+                                               width * 4, "PNG");
+  DeleteObject(dib);
+  DeleteDC(mem_dc);
+  return img;
+}
+
+std::shared_ptr<Image> ExtractShellIconForPath(const std::wstring& path) {
+  if (path.empty()) return nullptr;
+  SHFILEINFOW sfi{};
+  if (!SHGetFileInfoW(path.c_str(), 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON) ||
+      !sfi.hIcon) {
+    return nullptr;
+  }
+  auto img = IconHandleToImage(sfi.hIcon);
+  DestroyIcon(sfi.hIcon);
+  return img;
+}
+
+std::string ReadFileDisplayName(const std::wstring& path) {
+  DWORD handle = 0;
+  const DWORD size = GetFileVersionInfoSizeW(path.c_str(), &handle);
+  if (size > 0) {
+    std::vector<BYTE> buf(size);
+    if (GetFileVersionInfoW(path.c_str(), 0, size, buf.data())) {
+      struct LangCodePage {
+        WORD language;
+        WORD code_page;
+      };
+      LangCodePage* translate = nullptr;
+      UINT translate_len = 0;
+      if (VerQueryValueW(buf.data(), L"\\VarFileInfo\\Translation",
+                         reinterpret_cast<LPVOID*>(&translate), &translate_len) &&
+          translate && translate_len >= sizeof(LangCodePage)) {
+        for (const wchar_t* field : {L"FileDescription", L"ProductName"}) {
+          wchar_t subblock[128]{};
+          swprintf(subblock, 128, L"\\StringFileInfo\\%04x%04x\\%ls", translate[0].language,
+                   translate[0].code_page, field);
+          wchar_t* val = nullptr;
+          UINT val_len = 0;
+          if (VerQueryValueW(buf.data(), subblock, reinterpret_cast<LPVOID*>(&val), &val_len) &&
+              val && val_len > 1) {
+            std::string str = WStringToString(std::wstring(val));
+            if (!str.empty()) return str;
+          }
+        }
+      }
+    }
+  }
+  std::filesystem::path p(path);
+  return WStringToString(p.stem().wstring());
+}
+
+std::wstring LowerWide(std::wstring s) {
+  std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) { return towlower(c); });
+  return s;
+}
+
+}  // namespace
+
+std::vector<std::shared_ptr<RunningApplication>> Application::GetRunningApplications() const {
+  struct Collector {
+    DWORD foreground = 0;
+    std::unordered_set<DWORD> seen;
+    std::vector<std::shared_ptr<RunningApplication>> apps;
+  } collector;
+  if (HWND fg = GetForegroundWindow()) {
+    GetWindowThreadProcessId(fg, &collector.foreground);
+  }
+  ::EnumWindows(
+      [](HWND hwnd, LPARAM param) -> BOOL {
+        auto& col = *reinterpret_cast<Collector*>(param);
+        if (!IsWindowVisible(hwnd) || GetWindow(hwnd, GW_OWNER) ||
+            (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)) {
+          return TRUE;
+        }
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        wchar_t title[512]{};
+        if (!pid || !GetWindowTextW(hwnd, title, 512) || !col.seen.insert(pid).second) {
+          return TRUE;
+        }
+        detail::RunningApplicationData data;
+        data.pid = static_cast<uint32_t>(pid);
+        data.name = WStringToString(title);
+        data.frontmost = (pid == col.foreground);
+        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (process) {
+          std::wstring path(32768, L'\0');
+          DWORD sz = static_cast<DWORD>(path.size());
+          if (QueryFullProcessImageNameW(process, 0, path.data(), &sz) && sz > 0) {
+            path.resize(sz);
+            std::filesystem::path fs_path(path);
+            data.identifier = WStringToString(fs_path.filename().wstring());
+            data.icon = ExtractShellIconForPath(path);
+          }
+          CloseHandle(process);
+        }
+        col.apps.push_back(MakeRunningApplication(std::move(data)));
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(&collector));
+  return collector.apps;
+}
+
+ApplicationMetadata Application::ResolveAppMetadata(const std::string& identifier_or_path) const {
+  ApplicationMetadata meta;
+  if (identifier_or_path.empty()) return meta;
+
+  std::wstring winput = StringToWString(identifier_or_path);
+  std::wstring resolved_path;
+
+  if (GetFileAttributesW(winput.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    resolved_path = winput;
+  } else {
+    // Search running processes for a matching executable filename or path.
+    struct SearchState {
+      std::wstring target_lower;
+      std::wstring found_path;
+    } state{LowerWide(winput), {}};
+    ::EnumWindows(
+        [](HWND hwnd, LPARAM param) -> BOOL {
+          auto& st = *reinterpret_cast<SearchState*>(param);
+          if (!st.found_path.empty()) return FALSE;
+          DWORD pid = 0;
+          GetWindowThreadProcessId(hwnd, &pid);
+          if (!pid) return TRUE;
+          HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+          if (!proc) return TRUE;
+          std::wstring path(32768, L'\0');
+          DWORD sz = static_cast<DWORD>(path.size());
+          if (QueryFullProcessImageNameW(proc, 0, path.data(), &sz) && sz > 0) {
+            path.resize(sz);
+            std::filesystem::path p(path);
+            if (LowerWide(path) == st.target_lower ||
+                LowerWide(p.filename().wstring()) == st.target_lower ||
+                LowerWide(p.stem().wstring()) == st.target_lower) {
+              st.found_path = path;
+              CloseHandle(proc);
+              return FALSE;
+            }
+          }
+          CloseHandle(proc);
+          return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&state));
+    if (!state.found_path.empty()) {
+      resolved_path = state.found_path;
+    } else {
+      wchar_t searched[32768]{};
+      if (SearchPathW(nullptr, winput.c_str(), L".exe", 32768, searched, nullptr) > 0) {
+        resolved_path = searched;
+      }
+    }
+  }
+
+  if (resolved_path.empty()) {
+    return meta;
+  }
+  std::filesystem::path fs_path(resolved_path);
+  meta.identifier = WStringToString(fs_path.filename().wstring());
+  meta.name = ReadFileDisplayName(resolved_path);
+  meta.icon = ExtractShellIconForPath(resolved_path);
+  return meta;
 }
 
 static void ScheduleMonitoringSync(Application* app, bool start, std::function<void()> fn) {

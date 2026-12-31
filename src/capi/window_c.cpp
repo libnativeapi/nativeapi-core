@@ -448,6 +448,10 @@ void native_window_center(native_window_t window) {
   nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_center", [&](const auto& self) { self->Center(); });
 }
 
+void native_window_center_on_active_display(native_window_t window) {
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_center_on_active_display", [&](const auto& self) { self->CenterOnActiveDisplay(); });
+}
+
 void native_window_set_title(native_window_t window, const char* title) {
   nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_title", [&](const auto& self) { self->SetTitle(std::string(title ? title : "")); });
 }

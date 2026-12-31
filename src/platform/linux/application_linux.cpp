@@ -4,23 +4,29 @@
 #include "gtk_compat_linux.h"
 #include <sys/stat.h>
 #include <unistd.h>
+#include <algorithm>
+#include <atomic>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "../../application.h"
-#include "../../foundation/log.h"
 #include "../../foundation/dispatcher.h"
+#include "../../foundation/log.h"
+#include "../../image.h"
 #include "../../menu.h"
+#include "../../running_application_internal.h"
 #include "../../window_manager.h"
 #include "../single_instance_posix.h"
 #include "application_system_events_linux.h"
 #include "gtk_x11_compat_linux.h"
-#include <atomic>
-#include <fstream>
 #ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
 #include "../../system_colors_impl.h"
 #endif
@@ -220,6 +226,27 @@ class Application::Impl {
 #endif
 
     g_object_unref(pixbuf);
+    return true;
+  }
+
+  bool SetIconImage(std::shared_ptr<Image> image) {
+    if (!image) {
+      return ResetIcon();
+    }
+    auto* pixbuf = static_cast<GdkPixbuf*>(image->GetNativeObject());
+    if (!pixbuf) {
+      return false;
+    }
+#if !NATIVEAPI_GTK4
+    gtk_window_set_default_icon(pixbuf);
+#endif
+    return true;
+  }
+
+  bool ResetIcon() {
+#if !NATIVEAPI_GTK4
+    gtk_window_set_default_icon(nullptr);
+#endif
     return true;
   }
 
@@ -957,6 +984,14 @@ bool Application::SetIcon(const std::string& icon_path) {
   return pimpl_->SetIcon(icon_path);
 }
 
+bool Application::SetIconImage(std::shared_ptr<Image> image) {
+  return pimpl_->SetIconImage(std::move(image));
+}
+
+bool Application::ResetIcon() {
+  return pimpl_->ResetIcon();
+}
+
 bool Application::SetTerminateAfterLastWindowClosed(bool is_enabled) {
   pimpl_->resident = !is_enabled;
   if (pimpl_->window_loop) pimpl_->UpdateResidentHold(pimpl_->resident);
@@ -1110,6 +1145,276 @@ FrontmostApplication Application::GetFrontmostApplication() const {
   }
 #endif
   return info;
+}
+
+namespace {
+
+std::string LowerAscii(std::string s) {
+  std::transform(s.begin(), s.end(), s.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return s;
+}
+
+std::string TrimWhitespace(const std::string& s) {
+  size_t start = 0;
+  while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) ++start;
+  size_t end = s.size();
+  while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) --end;
+  return s.substr(start, end - start);
+}
+
+std::shared_ptr<Image> ResolveLinuxIcon(const std::string& icon_name) {
+  if (icon_name.empty()) return nullptr;
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  if (icon_name[0] == '/' && fs::is_regular_file(icon_name, ec)) {
+    return Image::FromFile(icon_name);
+  }
+  const std::vector<std::string> dirs = {
+      "/usr/share/icons/hicolor/64x64/apps",
+      "/usr/share/icons/hicolor/128x128/apps",
+      "/usr/share/icons/hicolor/48x48/apps",
+      "/usr/share/icons/hicolor/256x256/apps",
+      "/usr/share/icons/hicolor/scalable/apps",
+      "/usr/share/pixmaps",
+  };
+  for (const auto& dir : dirs) {
+    for (const char* ext : {".png", ".svg", ".xpm", ""}) {
+      fs::path candidate = fs::path(dir) / (icon_name + ext);
+      if (fs::is_regular_file(candidate, ec)) {
+        if (auto img = Image::FromFile(candidate.string())) {
+          return img;
+        }
+      }
+    }
+  }
+  return nullptr;
+}
+
+struct DesktopEntryInfo {
+  std::string desktop_id;
+  std::string name;
+  std::string icon;
+  std::string wm_class;
+  std::string exec_base;
+};
+
+bool ParseDesktopFile(const std::filesystem::path& path, DesktopEntryInfo& out) {
+  std::ifstream in(path);
+  if (!in) return false;
+  out = {};
+  out.desktop_id = path.filename().string();
+  bool in_entry = false;
+  std::string line;
+  while (std::getline(in, line)) {
+    line = TrimWhitespace(line);
+    if (line.empty() || line[0] == '#') continue;
+    if (line.front() == '[' && line.back() == ']') {
+      in_entry = (line == "[Desktop Entry]");
+      continue;
+    }
+    if (!in_entry) continue;
+    auto eq = line.find('=');
+    if (eq == std::string::npos) continue;
+    std::string key = TrimWhitespace(line.substr(0, eq));
+    std::string val = TrimWhitespace(line.substr(eq + 1));
+    if (key == "Name" && out.name.empty()) {
+      out.name = val;
+    } else if (key == "Icon" && out.icon.empty()) {
+      out.icon = val;
+    } else if (key == "StartupWMClass" && out.wm_class.empty()) {
+      out.wm_class = val;
+    } else if (key == "Exec" && out.exec_base.empty()) {
+      // First whitespace-delimited token (strip surrounding quotes if any).
+      std::string tok;
+      if (!val.empty() && val.front() == '"') {
+        auto close = val.find('"', 1);
+        tok = close != std::string::npos ? val.substr(1, close - 1) : val.substr(1);
+      } else {
+        auto sp = val.find_first_of(" \t");
+        tok = sp != std::string::npos ? val.substr(0, sp) : val;
+      }
+      out.exec_base = std::filesystem::path(tok).filename().string();
+    }
+  }
+  return !out.name.empty();
+}
+
+ApplicationMetadata ResolveDesktopMetadata(const std::string& query) {
+  ApplicationMetadata meta;
+  if (query.empty()) return meta;
+  namespace fs = std::filesystem;
+  std::error_code ec;
+
+  // Direct .desktop file path.
+  if (query[0] == '/' && fs::is_regular_file(query, ec)) {
+    DesktopEntryInfo info;
+    if (fs::path(query).extension() == ".desktop" && ParseDesktopFile(query, info)) {
+      meta.identifier = info.desktop_id;
+      meta.name = info.name;
+      meta.icon = ResolveLinuxIcon(info.icon);
+      return meta;
+    }
+  }
+
+  std::vector<fs::path> search_dirs;
+  if (const char* xdg_data_home = std::getenv("XDG_DATA_HOME");
+      xdg_data_home && *xdg_data_home) {
+    search_dirs.push_back(fs::path(xdg_data_home) / "applications");
+  } else if (const char* home = std::getenv("HOME"); home && *home) {
+    search_dirs.push_back(fs::path(home) / ".local/share/applications");
+  }
+  search_dirs.emplace_back("/usr/local/share/applications");
+  search_dirs.emplace_back("/usr/share/applications");
+
+  const std::string query_lower = LowerAscii(query);
+  const std::string query_stem =
+      LowerAscii(fs::path(query).filename().string());
+  const std::string query_desktop =
+      query_lower.size() > 8 && query_lower.substr(query_lower.size() - 8) == ".desktop"
+          ? query_lower
+          : query_lower + ".desktop";
+
+  for (const auto& dir : search_dirs) {
+    if (!fs::is_directory(dir, ec)) continue;
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+      if (!entry.is_regular_file(ec) || entry.path().extension() != ".desktop") continue;
+      DesktopEntryInfo info;
+      if (!ParseDesktopFile(entry.path(), info)) continue;
+      const std::string id_lower = LowerAscii(info.desktop_id);
+      const std::string wm_lower = LowerAscii(info.wm_class);
+      const std::string exec_lower = LowerAscii(info.exec_base);
+      const std::string name_lower = LowerAscii(info.name);
+      if (id_lower == query_desktop || id_lower == query_lower ||
+          (!wm_lower.empty() && wm_lower == query_lower) ||
+          (!exec_lower.empty() && (exec_lower == query_lower || exec_lower == query_stem)) ||
+          name_lower == query_lower) {
+        meta.identifier = info.desktop_id;
+        meta.name = info.name;
+        meta.icon = ResolveLinuxIcon(info.icon);
+        return meta;
+      }
+    }
+  }
+
+  if (query[0] == '/' && fs::exists(query, ec)) {
+    fs::path p(query);
+    meta.identifier = p.filename().string();
+    meta.name = p.stem().string();
+  }
+  return meta;
+}
+
+}  // namespace
+
+std::vector<std::shared_ptr<RunningApplication>> Application::GetRunningApplications() const {
+  std::vector<std::shared_ptr<RunningApplication>> result;
+#ifdef GDK_WINDOWING_X11
+  GdkDisplay* display = gdk_display_get_default();
+  if (!display || !GDK_IS_X11_DISPLAY(display)) {
+    return result;
+  }
+  ::Display* xdisplay = gdk_x11_display_get_xdisplay(display);
+  if (!xdisplay) {
+    return result;
+  }
+  const ::Window root = DefaultRootWindow(xdisplay);
+  Atom client_list_atom = XInternAtom(xdisplay, "_NET_CLIENT_LIST", True);
+  if (client_list_atom == 0) {
+    return result;
+  }
+
+  ::Window active_window = 0;
+  Atom active_atom = XInternAtom(xdisplay, "_NET_ACTIVE_WINDOW", True);
+  if (active_atom != 0) {
+    Atom actual_type = 0;
+    int actual_format = 0;
+    unsigned long item_count = 0;
+    unsigned long bytes_after = 0;
+    unsigned char* prop_data = nullptr;
+    if (XGetWindowProperty(xdisplay, root, active_atom, 0, 1, False, XA_WINDOW, &actual_type,
+                           &actual_format, &item_count, &bytes_after, &prop_data) == Success &&
+        prop_data != nullptr) {
+      if (actual_format == 32 && item_count >= 1) {
+        active_window = *reinterpret_cast<::Window*>(prop_data);
+      }
+      XFree(prop_data);
+    }
+  }
+
+  Atom actual_type = 0;
+  int actual_format = 0;
+  unsigned long item_count = 0;
+  unsigned long bytes_after = 0;
+  unsigned char* list_data = nullptr;
+  if (XGetWindowProperty(xdisplay, root, client_list_atom, 0, 4096, False, XA_WINDOW, &actual_type,
+                         &actual_format, &item_count, &bytes_after, &list_data) != Success ||
+      !list_data) {
+    return result;
+  }
+
+  Atom pid_atom = XInternAtom(xdisplay, "_NET_WM_PID", True);
+  std::unordered_set<uint32_t> seen_pids;
+  auto* windows = reinterpret_cast<::Window*>(list_data);
+  for (unsigned long i = 0; i < item_count; ++i) {
+    const ::Window win = windows[i];
+    uint32_t pid = 0;
+    if (pid_atom != 0) {
+      unsigned char* pid_data = nullptr;
+      Atom p_type = 0;
+      int p_fmt = 0;
+      unsigned long p_cnt = 0;
+      unsigned long p_after = 0;
+      if (XGetWindowProperty(xdisplay, win, pid_atom, 0, 1, False, XA_CARDINAL, &p_type, &p_fmt,
+                             &p_cnt, &p_after, &pid_data) == Success &&
+          pid_data != nullptr) {
+        if (p_fmt == 32 && p_cnt >= 1) {
+          pid = static_cast<uint32_t>(*reinterpret_cast<unsigned long*>(pid_data));
+        }
+        XFree(pid_data);
+      }
+    }
+    if (pid == 0 || !seen_pids.insert(pid).second) {
+      continue;
+    }
+
+    detail::RunningApplicationData data;
+    data.pid = pid;
+    data.frontmost = (active_window != 0 && win == active_window);
+
+    XClassHint class_hint{};
+    if (XGetClassHint(xdisplay, win, &class_hint) != 0) {
+      std::string res_name = class_hint.res_name ? class_hint.res_name : "";
+      std::string res_class = class_hint.res_class ? class_hint.res_class : "";
+      if (class_hint.res_name) XFree(class_hint.res_name);
+      if (class_hint.res_class) XFree(class_hint.res_class);
+      data.identifier = !res_name.empty() ? res_name : res_class;
+      data.name = !res_class.empty() ? res_class : res_name;
+    }
+
+    if (data.identifier.empty()) {
+      std::ifstream comm("/proc/" + std::to_string(pid) + "/comm");
+      std::string proc_name;
+      if (std::getline(comm, proc_name) && !proc_name.empty()) {
+        data.identifier = proc_name;
+        if (data.name.empty()) data.name = proc_name;
+      }
+    }
+
+    if (!data.identifier.empty()) {
+      auto meta = ResolveDesktopMetadata(data.identifier);
+      if (!meta.name.empty()) data.name = meta.name;
+      if (meta.icon) data.icon = meta.icon;
+    }
+    result.push_back(MakeRunningApplication(std::move(data)));
+  }
+  XFree(list_data);
+#endif
+  return result;
+}
+
+ApplicationMetadata Application::ResolveAppMetadata(const std::string& identifier_or_path) const {
+  return ResolveDesktopMetadata(identifier_or_path);
 }
 
 void Application::StartEventListening() {
