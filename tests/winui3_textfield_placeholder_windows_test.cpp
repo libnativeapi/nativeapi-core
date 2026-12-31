@@ -136,12 +136,23 @@ bool ExtractTextFieldControls(const TextField& field,
   return out_text_box != nullptr && out_password_box != nullptr;
 }
 
+bool HasThemeDictKey(C::Control const& control, const wchar_t* theme_key) {
+  if (!control) return false;
+  auto res = control.Resources();
+  if (!res) return false;
+  auto themes = res.ThemeDictionaries();
+  if (!themes) return false;
+  return themes.HasKey(winrt::box_value(winrt::hstring(theme_key)));
+}
+
 bool IsDarkVisiblePlaceholder(const std::optional<Color>& color, bool disabled) {
   if (!color.has_value()) return false;
   const Color dark_plain = Color::FromRGBA(0, 0, 0, 255);
   const Color dark_fill = Color::FromRGBA(0x1F, 0x1F, 0x1F, 255);
   const double min_contrast = disabled ? 2.5 : 4.5;
+  const int max_plain_luma = disabled ? 130 : 165;
   return theme::ColorLuma(*color) >= 160 &&
+         theme::ColorLuma(theme::CompositeOver(*color, dark_plain)) <= max_plain_luma &&
          theme::ContrastRatioOver(*color, dark_plain) >= min_contrast &&
          theme::ContrastRatioOver(*color, dark_fill) >= min_contrast;
 }
@@ -260,15 +271,22 @@ int RunWinUI3Checks() {
       check(IsDarkVisiblePlaceholder(
                 ReadThemeDictBrush(tb, L"Dark", L"TextControlPlaceholderForegroundDisabled"), true),
             "TextBox Dark ThemeDictionary defines visible TextControlPlaceholderForegroundDisabled");
+      check(!HasThemeDictKey(tb, L"Default") && !HasThemeDictKey(tb, L"HighContrast"),
+            "TextBox ThemeDictionaries leaves Default and HighContrast untouched");
     }
 
     check(ExtractTextFieldControls(*plain_empty, tb, pb),
           "plain empty TextField exposes TextBox + PasswordBox");
     if (tb) {
-      check(IsDarkVisiblePlaceholder(ExtractSolidBrushColor(tb.PlaceholderForeground()), false),
-            "dark plain empty TextField has high-contrast light PlaceholderForeground");
+      const auto plain_ph = ExtractSolidBrushColor(tb.PlaceholderForeground());
+      check(IsDarkVisiblePlaceholder(plain_ph, false),
+            "dark plain empty TextField has muted high-contrast PlaceholderForeground (not 197)");
+      check(plain_ph.has_value() &&
+                theme::ColorLuma(theme::CompositeOver(*plain_ph, Color::FromRGBA(0, 0, 0, 255))) <=
+                    155,
+            "dark plain empty TextField placeholder stays muted near macOS 140 over #000000");
       check(IsDarkVisiblePlaceholder(ReadPresenterForeground(tb), false),
-            "dark plain empty TextBox PlaceholderTextContentPresenter is visible");
+            "dark plain empty TextBox PlaceholderTextContentPresenter is visible and muted");
     }
 
     check(ExtractTextFieldControls(*plain_disabled_empty, tb, pb),
@@ -291,7 +309,19 @@ int RunWinUI3Checks() {
       check(IsDarkVisiblePlaceholder(
                 ReadThemeDictBrush(pb, L"Dark", L"TextControlPlaceholderForegroundDisabled"), true),
             "PasswordBox Dark ThemeDictionary defines visible TextControlPlaceholderForegroundDisabled");
+      check(!HasThemeDictKey(pb, L"Default") && !HasThemeDictKey(pb, L"HighContrast"),
+            "PasswordBox ThemeDictionaries leaves Default and HighContrast untouched");
     }
+
+    // Dynamic SetSecure(true) toggle on a loaded dark TextField updates PasswordBox placeholder.
+    bordered_empty->SetSecure(true);
+    Pump(100);
+    if (ExtractTextFieldControls(*bordered_empty, tb, pb) && pb) {
+      check(IsDarkVisiblePlaceholder(ReadPresenterForeground(pb), false),
+            "dynamic SetSecure(true) in dark mode applies muted dark PasswordBox placeholder");
+    }
+    bordered_empty->SetSecure(false);
+    Pump(80);
 
     check(ExtractTextFieldControls(*secure_disabled_empty, tb, pb),
           "disabled secure empty TextField exposes TextBox + PasswordBox");
