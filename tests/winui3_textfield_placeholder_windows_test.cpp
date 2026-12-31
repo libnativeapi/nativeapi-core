@@ -157,6 +157,14 @@ bool IsDarkVisiblePlaceholder(const std::optional<Color>& color, bool disabled) 
          theme::ContrastRatioOver(*color, dark_fill) >= min_contrast;
 }
 
+bool MatchesDarkStockPlaceholderPeaks(const std::optional<Color>& color) {
+  if (!color.has_value()) return false;
+  const Color dark_plain = Color::FromRGBA(0, 0, 0, 255);
+  const Color dark_fill = Color::FromRGBA(0x1F, 0x1F, 0x1F, 255);
+  return theme::ColorLuma(theme::CompositeOver(*color, dark_plain)) == 140 &&
+         theme::ColorLuma(theme::CompositeOver(*color, dark_fill)) == 149;
+}
+
 bool IsLightVisiblePlaceholder(const std::optional<Color>& color, bool disabled) {
   if (!color.has_value()) return false;
   const Color light_bg = Color::FromRGBA(255, 255, 255, 255);
@@ -261,13 +269,25 @@ int RunWinUI3Checks() {
     check(ExtractTextFieldControls(*bordered_empty, tb, pb),
           "bordered empty TextField exposes TextBox + PasswordBox");
     if (tb) {
-      check(IsDarkVisiblePlaceholder(ExtractSolidBrushColor(tb.PlaceholderForeground()), false),
+      const auto bordered_ph = ExtractSolidBrushColor(tb.PlaceholderForeground());
+      const auto bordered_presenter = ReadPresenterForeground(tb);
+      const auto bordered_dict =
+          ReadThemeDictBrush(tb, L"Dark", L"TextControlPlaceholderForeground");
+      const auto bordered_hover_dict =
+          ReadThemeDictBrush(tb, L"Dark", L"TextControlPlaceholderForegroundPointerOver");
+      check(IsDarkVisiblePlaceholder(bordered_ph, false),
             "dark bordered empty TextField has high-contrast light PlaceholderForeground");
-      check(IsDarkVisiblePlaceholder(ReadPresenterForeground(tb), false),
-            "dark bordered empty TextBox PlaceholderTextContentPresenter is visible");
-      check(IsDarkVisiblePlaceholder(
-                ReadThemeDictBrush(tb, L"Dark", L"TextControlPlaceholderForeground"), false),
-            "TextBox Dark ThemeDictionary defines visible TextControlPlaceholderForeground");
+      check(MatchesDarkStockPlaceholderPeaks(bordered_ph),
+            "dark bordered empty TextField PlaceholderForeground composites to 140 plain / 149 on #1F1F1F");
+      check(IsDarkVisiblePlaceholder(bordered_presenter, false) &&
+                MatchesDarkStockPlaceholderPeaks(bordered_presenter),
+            "dark bordered empty TextBox PlaceholderTextContentPresenter matches 140/149 peaks");
+      check(IsDarkVisiblePlaceholder(bordered_dict, false) &&
+                MatchesDarkStockPlaceholderPeaks(bordered_dict),
+            "TextBox Dark ThemeDictionary defines 140/149 TextControlPlaceholderForeground");
+      check(IsDarkVisiblePlaceholder(bordered_hover_dict, false) &&
+                MatchesDarkStockPlaceholderPeaks(bordered_hover_dict),
+            "TextBox Dark ThemeDictionary defines 140/149 TextControlPlaceholderForegroundPointerOver");
       check(IsDarkVisiblePlaceholder(
                 ReadThemeDictBrush(tb, L"Dark", L"TextControlPlaceholderForegroundDisabled"), true),
             "TextBox Dark ThemeDictionary defines visible TextControlPlaceholderForegroundDisabled");
@@ -279,14 +299,14 @@ int RunWinUI3Checks() {
           "plain empty TextField exposes TextBox + PasswordBox");
     if (tb) {
       const auto plain_ph = ExtractSolidBrushColor(tb.PlaceholderForeground());
+      const auto plain_presenter = ReadPresenterForeground(tb);
       check(IsDarkVisiblePlaceholder(plain_ph, false),
             "dark plain empty TextField has muted high-contrast PlaceholderForeground (not 197)");
-      check(plain_ph.has_value() &&
-                theme::ColorLuma(theme::CompositeOver(*plain_ph, Color::FromRGBA(0, 0, 0, 255))) <=
-                    155,
-            "dark plain empty TextField placeholder stays muted near macOS 140 over #000000");
-      check(IsDarkVisiblePlaceholder(ReadPresenterForeground(tb), false),
-            "dark plain empty TextBox PlaceholderTextContentPresenter is visible and muted");
+      check(MatchesDarkStockPlaceholderPeaks(plain_ph),
+            "dark plain empty TextField placeholder composites to exact 140 over #000000 and 149 over #1F1F1F");
+      check(IsDarkVisiblePlaceholder(plain_presenter, false) &&
+                MatchesDarkStockPlaceholderPeaks(plain_presenter),
+            "dark plain empty TextBox PlaceholderTextContentPresenter matches 140/149 peaks");
     }
 
     check(ExtractTextFieldControls(*plain_disabled_empty, tb, pb),
@@ -301,11 +321,20 @@ int RunWinUI3Checks() {
     check(ExtractTextFieldControls(*secure_empty, tb, pb),
           "secure empty TextField exposes TextBox + PasswordBox");
     if (pb) {
-      check(IsDarkVisiblePlaceholder(ReadPresenterForeground(pb), false),
-            "dark secure empty PasswordBox PlaceholderTextContentPresenter is visible");
-      check(IsDarkVisiblePlaceholder(
-                ReadThemeDictBrush(pb, L"Dark", L"TextControlPlaceholderForeground"), false),
-            "PasswordBox Dark ThemeDictionary defines visible TextControlPlaceholderForeground");
+      const auto secure_presenter = ReadPresenterForeground(pb);
+      const auto secure_dict =
+          ReadThemeDictBrush(pb, L"Dark", L"TextControlPlaceholderForeground");
+      const auto secure_hover_dict =
+          ReadThemeDictBrush(pb, L"Dark", L"TextControlPlaceholderForegroundPointerOver");
+      check(IsDarkVisiblePlaceholder(secure_presenter, false) &&
+                MatchesDarkStockPlaceholderPeaks(secure_presenter),
+            "dark secure empty PasswordBox PlaceholderTextContentPresenter matches 140/149 peaks");
+      check(IsDarkVisiblePlaceholder(secure_dict, false) &&
+                MatchesDarkStockPlaceholderPeaks(secure_dict),
+            "PasswordBox Dark ThemeDictionary defines 140/149 TextControlPlaceholderForeground");
+      check(IsDarkVisiblePlaceholder(secure_hover_dict, false) &&
+                MatchesDarkStockPlaceholderPeaks(secure_hover_dict),
+            "PasswordBox Dark ThemeDictionary defines 140/149 TextControlPlaceholderForegroundPointerOver");
       check(IsDarkVisiblePlaceholder(
                 ReadThemeDictBrush(pb, L"Dark", L"TextControlPlaceholderForegroundDisabled"), true),
             "PasswordBox Dark ThemeDictionary defines visible TextControlPlaceholderForegroundDisabled");
@@ -317,8 +346,10 @@ int RunWinUI3Checks() {
     bordered_empty->SetSecure(true);
     Pump(100);
     if (ExtractTextFieldControls(*bordered_empty, tb, pb) && pb) {
-      check(IsDarkVisiblePlaceholder(ReadPresenterForeground(pb), false),
-            "dynamic SetSecure(true) in dark mode applies muted dark PasswordBox placeholder");
+      const auto dynamic_secure_presenter = ReadPresenterForeground(pb);
+      check(IsDarkVisiblePlaceholder(dynamic_secure_presenter, false) &&
+                MatchesDarkStockPlaceholderPeaks(dynamic_secure_presenter),
+            "dynamic SetSecure(true) in dark mode applies 140/149 dark PasswordBox placeholder");
     }
     bordered_empty->SetSecure(false);
     Pump(80);
@@ -375,12 +406,27 @@ int RunWinUI3Checks() {
     Pump(180);
 
     if (ExtractTextFieldControls(*plain_empty, tb, pb) && tb) {
-      check(IsDarkVisiblePlaceholder(ExtractSolidBrushColor(tb.PlaceholderForeground()), false),
-            "dynamic Light->Dark restores plain empty TextBox PlaceholderForeground to light-on-dark");
+      const auto restored_plain = ExtractSolidBrushColor(tb.PlaceholderForeground());
+      check(IsDarkVisiblePlaceholder(restored_plain, false) &&
+                MatchesDarkStockPlaceholderPeaks(restored_plain),
+            "dynamic Light->Dark restores plain empty TextBox PlaceholderForeground to 140/149");
+    }
+    if (ExtractTextFieldControls(*bordered_empty, tb, pb) && tb) {
+      const auto restored_bordered = ExtractSolidBrushColor(tb.PlaceholderForeground());
+      check(IsDarkVisiblePlaceholder(restored_bordered, false) &&
+                MatchesDarkStockPlaceholderPeaks(restored_bordered),
+            "dynamic Light->Dark restores bordered empty TextBox PlaceholderForeground to 140/149");
     }
     if (ExtractTextFieldControls(*secure_empty, tb, pb) && pb) {
-      check(IsDarkVisiblePlaceholder(ReadPresenterForeground(pb), false),
-            "dynamic Light->Dark restores secure PasswordBox PlaceholderTextContentPresenter");
+      const auto restored_secure = ReadPresenterForeground(pb);
+      check(IsDarkVisiblePlaceholder(restored_secure, false) &&
+                MatchesDarkStockPlaceholderPeaks(restored_secure),
+            "dynamic Light->Dark restores secure PasswordBox PlaceholderTextContentPresenter to 140/149");
+    }
+    if (ExtractTextFieldControls(*filled, tb, pb) && tb) {
+      auto fg = ExtractSolidBrushColor(tb.Foreground());
+      check(fg.has_value() && fg->r == 220 && fg->g == 230 && fg->b == 240 && fg->a == 255,
+            "dynamic Dark->Light->Dark preserves explicit SetTextColor foreground");
     }
 
     window->Close();
