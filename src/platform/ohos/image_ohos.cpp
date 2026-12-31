@@ -1,5 +1,6 @@
 #include "../../foundation/log.h"
 #include "../../image.h"
+#include "../../image_utils.h"
 #include "ohos_image.h"
 
 #include <fcntl.h>
@@ -191,10 +192,15 @@ std::shared_ptr<Image> Image::FromFile(const std::string& path) {
 }
 std::shared_ptr<Image> Image::FromBase64(const std::string& encoded) {
   auto bytes = Decode(encoded);
+  return FromBytes(bytes);
+}
+std::shared_ptr<Image> Image::FromBytes(const std::vector<uint8_t>& bytes) {
   if (bytes.empty())
     return nullptr;
+  std::vector<uint8_t> mutable_bytes(bytes.begin(), bytes.end());
   OH_ImageSourceNative* raw = nullptr;
-  const auto status = OH_ImageSourceNative_CreateFromData(bytes.data(), bytes.size(), &raw);
+  const auto status =
+      OH_ImageSourceNative_CreateFromData(mutable_bytes.data(), mutable_bytes.size(), &raw);
   if (status != IMAGE_SUCCESS || !raw) {
     NATIVEAPI_LOG_ERROR("Image", "OH_ImageSourceNative_CreateFromData failed, status=" << status);
   }
@@ -208,7 +214,8 @@ Size Image::GetSize() const {
 std::string Image::GetFormat() const {
   return pimpl_ ? pimpl_->format : "";
 }
-std::string ohos::EncodePixelmapPng(OH_PixelmapNative* pixels) {
+namespace {
+std::vector<uint8_t> PackPixelmapPng(OH_PixelmapNative* pixels) {
   if (!pixels)
     return {};
   OH_Pixelmap_ImageInfo* raw_info = nullptr;
@@ -245,10 +252,86 @@ std::string ohos::EncodePixelmapPng(OH_PixelmapNative* pixels) {
     return {};
   }
   output.resize(size);
-  return Encode(output);
+  return output;
+}
+}  // namespace
+
+std::string ohos::EncodePixelmapPng(OH_PixelmapNative* pixels) {
+  auto output = PackPixelmapPng(pixels);
+  return output.empty() ? std::string{} : Encode(output);
 }
 std::string Image::ToBase64() const {
   return ohos::EncodePixelmapPng(pimpl_ ? pimpl_->pixels.get() : nullptr);
+}
+std::vector<uint8_t> Image::ToPngData() const {
+  return PackPixelmapPng(pimpl_ ? pimpl_->pixels.get() : nullptr);
+}
+ImageRGBABuffer Image::DecodeOrientedRGBA(int max_dimension) const {
+  ImageRGBABuffer result;
+  if (max_dimension < 0 || !pimpl_ || !pimpl_->pixels)
+    return result;
+  OH_Pixelmap_ImageInfo* raw_info = nullptr;
+  OH_PixelmapImageInfo_Create(&raw_info);
+  Owned<OH_Pixelmap_ImageInfo, OH_PixelmapImageInfo_Release> info(raw_info,
+                                                                  OH_PixelmapImageInfo_Release);
+  uint32_t width = 0, height = 0;
+  if (!info || OH_PixelmapNative_GetImageInfo(pimpl_->pixels.get(), info.get()) != IMAGE_SUCCESS ||
+      OH_PixelmapImageInfo_GetWidth(info.get(), &width) != IMAGE_SUCCESS ||
+      OH_PixelmapImageInfo_GetHeight(info.get(), &height) != IMAGE_SUCCESS || !width || !height)
+    return result;
+  const uint64_t total = static_cast<uint64_t>(width) * height * 4;
+  if (total > std::numeric_limits<size_t>::max())
+    return result;
+  std::vector<uint8_t> raw(static_cast<size_t>(total));
+  size_t buffer_size = raw.size();
+  if (OH_PixelmapNative_ReadPixels(pimpl_->pixels.get(), raw.data(), &buffer_size) !=
+          IMAGE_SUCCESS ||
+      buffer_size < raw.size()) {
+    return result;
+  }
+  int dst_w = 0;
+  int dst_h = 0;
+  detail::ComputeScaledDimensions(static_cast<int>(width), static_cast<int>(height), max_dimension,
+                                  dst_w, dst_h);
+  if (dst_w <= 0 || dst_h <= 0)
+    return result;
+  if (dst_w != static_cast<int>(width) || dst_h != static_cast<int>(height)) {
+    result.pixels = detail::DownsampleRgbaBilinear(raw.data(), static_cast<int>(width),
+                                                   static_cast<int>(height), dst_w, dst_h);
+  } else {
+    result.pixels = std::move(raw);
+  }
+  result.width = dst_w;
+  result.height = dst_h;
+  return result;
+}
+std::shared_ptr<Image> Image::MakeThumbnail(int max_pixel_size) const {
+  if (max_pixel_size <= 0)
+    return nullptr;
+  auto rgba = DecodeOrientedRGBA(max_pixel_size);
+  if (rgba.width <= 0 || rgba.height <= 0 || rgba.pixels.empty())
+    return nullptr;
+  OH_Pixelmap_InitializationOptions* raw_opts = nullptr;
+  OH_PixelmapInitializationOptions_Create(&raw_opts);
+  Owned<OH_Pixelmap_InitializationOptions, OH_PixelmapInitializationOptions_Release> opts(
+      raw_opts, OH_PixelmapInitializationOptions_Release);
+  if (!opts)
+    return nullptr;
+  OH_PixelmapInitializationOptions_SetWidth(opts.get(), static_cast<uint32_t>(rgba.width));
+  OH_PixelmapInitializationOptions_SetHeight(opts.get(), static_cast<uint32_t>(rgba.height));
+  OH_PixelmapInitializationOptions_SetPixelFormat(opts.get(), PIXEL_FORMAT_RGBA_8888);
+  OH_PixelmapNative* raw_map = nullptr;
+  if (OH_PixelmapNative_CreatePixelmap(rgba.pixels.data(), rgba.pixels.size(), opts.get(),
+                                       &raw_map) != IMAGE_SUCCESS ||
+      !raw_map) {
+    return nullptr;
+  }
+  auto image = std::shared_ptr<Image>(new Image());
+  image->pimpl_->pixels = std::shared_ptr<OH_PixelmapNative>(
+      raw_map, [](OH_PixelmapNative* map) { OH_PixelmapNative_Destroy(&map); });
+  image->pimpl_->size = {static_cast<double>(rgba.width), static_cast<double>(rgba.height)};
+  image->pimpl_->format = pimpl_->format;
+  return image;
 }
 
 bool Image::SaveToFile(const std::string& path) const {

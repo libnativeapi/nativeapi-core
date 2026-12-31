@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -8,6 +9,23 @@
 #include "foundation/native_object_provider.h"
 
 namespace nativeapi {
+
+/**
+ * @brief Orientation-normalized RGBA8888 pixel buffer returned by
+ *        Image::DecodeOrientedRGBA().
+ *
+ * `pixels` holds tightly packed row-major 8-bit RGBA pixels (`width * height * 4`
+ * bytes) with EXIF orientation already applied. When decoding fails or the image
+ * is invalid, `width` and `height` are `0` and `pixels` is empty.
+ */
+struct ImageRGBABuffer {
+  /** Decoded image width in pixels (0 on failure). */
+  int width = 0;
+  /** Decoded image height in pixels (0 on failure). */
+  int height = 0;
+  /** Tightly packed RGBA8888 pixel bytes (`width * height * 4` bytes). */
+  std::vector<uint8_t> pixels;
+};
 
 /**
  * @brief Image class for cross-platform image handling.
@@ -148,6 +166,25 @@ class Image : public NativeObjectProvider {
   static std::shared_ptr<Image> FromBase64(const std::string& base64_data);
 
   /**
+   * @brief Create an image directly from encoded binary image bytes.
+   *
+   * Decodes PNG, JPEG, WebP, TIFF, GIF, BMP, or other platform-supported image
+   * formats directly from raw bytes without Base64 encoding overhead.
+   *
+   * @param data Raw encoded image bytes
+   * @return A shared pointer to the created Image, or nullptr if decoding failed
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - ImageIO / AppKit (PNG, JPEG, WebP, TIFF, GIF, BMP, HEIC, ICO)
+   * - Windows: ✅ Fully supported - GDI+ bitmap decoder (PNG, JPEG, BMP, GIF, TIFF, ICO)
+   * - Linux: ✅ Fully supported - GdkPixbuf stream decoder
+   * - Android: ✅ Fully supported - BitmapFactory.decodeByteArray
+   * - iOS: ✅ Fully supported - ImageIO / UIKit
+   * - OpenHarmony: ✅ Fully supported - Image NDK OH_ImageSourceNative_CreateFromData
+   */
+  static std::shared_ptr<Image> FromBytes(const std::vector<uint8_t>& data);
+
+  /**
    * @brief Get the size of the image in pixels.
    *
    * @return The image size with width and height as double values,
@@ -180,6 +217,70 @@ class Image : public NativeObjectProvider {
    * ```
    */
   std::string ToBase64() const;
+
+  /**
+   * @brief Encode the image directly to raw PNG bytes.
+   *
+   * Returns PNG-encoded bytes without Base64 encoding overhead.
+   *
+   * @return Raw PNG bytes, or an empty vector if encoding failed
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - ImageIO PNG destination
+   * - Windows: ✅ Fully supported - GDI+ PNG encoder
+   * - Linux: ✅ Fully supported - GdkPixbuf PNG buffer encoder
+   * - Android: ✅ Fully supported - Bitmap.compress(CompressFormat.PNG)
+   * - iOS: ✅ Fully supported - UIImagePNGRepresentation
+   * - OpenHarmony: ✅ Fully supported - OH_ImagePackerNative PNG encoder
+   */
+  std::vector<uint8_t> ToPngData() const;
+
+  /**
+   * @brief Generate an aspect-preserving, EXIF-orientation-corrected thumbnail.
+   *
+   * Downsamples the image so its longest edge is at most @p max_pixel_size
+   * pixels without upscaling smaller images. Uses native thumbnail pipelines
+   * (such as Apple ImageIO `CGImageSourceCreateThumbnailAtIndex`) when source
+   * bytes or file backing are available to avoid decoding full-resolution bitmaps.
+   *
+   * @param max_pixel_size Maximum width or height in pixels (must be > 0)
+   * @return A shared pointer to the thumbnail Image, or nullptr if @p max_pixel_size
+   *         is non-positive or thumbnail generation failed
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - ImageIO `CGImageSourceCreateThumbnailAtIndex`
+   *   with transform, falling back to CoreGraphics scaled rendering
+   * - Windows: ✅ Fully supported - EXIF-oriented GDI+ high-quality bicubic scaling
+   * - Linux: ✅ Fully supported - `gdk_pixbuf_apply_embedded_orientation` + scaling
+   * - Android: ✅ Fully supported - EXIF-oriented Bitmap matrix scaling
+   * - iOS: ✅ Fully supported - ImageIO `CGImageSourceCreateThumbnailAtIndex`
+   *   with transform, falling back to CoreGraphics scaled rendering
+   * - OpenHarmony: ✅ Fully supported - PixelMap RGBA downsampling
+   */
+  std::shared_ptr<Image> MakeThumbnail(int max_pixel_size) const;
+
+  /**
+   * @brief Decode the image into orientation-normalized RGBA8888 pixel bytes.
+   *
+   * Applies EXIF orientation metadata so pixels are upright in top-left row-major
+   * RGBA8888 order (`width * height * 4` bytes). When @p max_dimension is greater
+   * than 0 and the longest edge exceeds @p max_dimension, the output is
+   * proportionally downsampled to fit without upscaling smaller images.
+   *
+   * @param max_dimension Maximum output width or height in pixels; 0 preserves
+   *                      the original pixel dimensions
+   * @return Decoded RGBA8888 pixel buffer (empty with 0x0 size on failure or
+   *         negative @p max_dimension)
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - ImageIO + CoreGraphics sRGB RGBA8888 decode
+   * - Windows: ✅ Fully supported - GDI+ EXIF orientation + RGBA8888 conversion
+   * - Linux: ✅ Fully supported - GdkPixbuf embedded orientation + RGBA8888 extraction
+   * - Android: ✅ Fully supported - EXIF-oriented Bitmap ARGB-to-RGBA8888 extraction
+   * - iOS: ✅ Fully supported - ImageIO + CoreGraphics sRGB RGBA8888 decode
+   * - OpenHarmony: ✅ Fully supported - PixelMap RGBA8888 readout + optional downsampling
+   */
+  ImageRGBABuffer DecodeOrientedRGBA(int max_dimension = 0) const;
 
   /**
    * @brief Save the image to a file.
