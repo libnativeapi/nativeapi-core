@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "../../font_manager.h"
 #include "../../foundation/font_runtime_state.h"
 #include "../../foundation/dispatcher.h"
 #include "../../foundation/id_allocator.h"
@@ -2956,6 +2957,20 @@ void View::Impl::Platform::ApplyCssNow() {
   std::string declarations;
   declarations.reserve(font_declarations.size() + 128);
   declarations += font_declarations;
+#if defined(NATIVEAPI_LINUX_GTK4)
+  // Pango maps both extra-bold and black to the same bold face in a
+  // two-weight family. Reinforce antialiased edges with a second pass at
+  // the same origin, without widening advances or moving the baseline.
+  if (GTK_IS_LABEL(target) && impl->font_weight >= 800 && impl->font_family) {
+    const auto& family = *impl->font_family;
+    const auto caps = FontManager::GetInstance().GetFamilyCapabilities(family);
+    if (caps.is_available && caps.resolved_family == family && caps.max_weight == 700 &&
+        caps.weight_matching_mode == FontWeightMatchingMode::DiscreteFaces) {
+      declarations += impl->font_weight >= 900 ? "text-shadow: 0 0 currentColor; "
+                                               : "text-shadow: 0 0 alpha(currentColor, 0.9); ";
+    }
+  }
+#endif
   if (impl->text_color.a != 0) append_color(declarations, "color: ", impl->text_color);
   const bool unbordered_field =
       !impl->bordered && ((widget && GTK_IS_ENTRY(widget)) || text_view != nullptr);
