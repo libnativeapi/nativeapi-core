@@ -491,6 +491,9 @@ FFI_PLUGIN_EXPORT
 void native_window_center(native_window_t window);
 
 FFI_PLUGIN_EXPORT
+void native_window_center_on_active_display(native_window_t window);
+
+FFI_PLUGIN_EXPORT
 void native_window_set_title(native_window_t window, const char* title);
 
 /// Caller owns the returned string; free it with free_c_str().

@@ -34,6 +34,14 @@ native_display_t native_display_manager_get_primary(void);
 FFI_PLUGIN_EXPORT
 native_point_t native_display_manager_get_cursor_position(void);
 
+/// Caller owns the returned handle; release it with native_display_free().
+FFI_PLUGIN_EXPORT
+native_display_t native_display_manager_get_display_containing(native_point_t point);
+
+/// Caller owns the returned handle; release it with native_display_free().
+FFI_PLUGIN_EXPORT
+native_display_t native_display_manager_get_display_at_cursor(void);
+
 /// Registers @p callback for every DisplayEvent this DisplayManager emits.
 /// @return the listener id, or NATIVE_INVALID_LISTENER_ID on failure.
 FFI_PLUGIN_EXPORT

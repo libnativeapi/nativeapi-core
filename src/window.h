@@ -1857,6 +1857,23 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
   void Center();
 
   /**
+   * @brief Centers the window within the work area of the active display.
+   *
+   * Resolves the display containing the current mouse cursor via
+   * DisplayManager::GetDisplayAtCursor() (falling back to the primary display)
+   * and positions this window centered inside that display's work area.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported
+   * - Windows: ✅ Fully supported
+   * - Linux: ✅ Fully supported
+   * - Android: ❌ Not applicable - No-op
+   * - iOS: ❌ Not applicable - No-op
+   * - OpenHarmony: ✅ Supported on desktop displays
+   */
+  void CenterOnActiveDisplay();
+
+  /**
    * @brief Sets the text displayed in the window's title bar.
    *
    * @param title The new title text for the window

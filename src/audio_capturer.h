@@ -5,45 +5,12 @@
 #include <string>
 #include <vector>
 
+#include "application.h"
 #include "foundation/event.h"
 #include "foundation/event_emitter.h"
 
 namespace nativeapi {
 class Image;
-namespace detail {
-struct AudioApplication;
-}
-
-/**
- * @brief Immutable process snapshot from AudioCapturer::GetRunningApplications().
- * Refresh before starting capture. Identifiers can repeat across processes and
- * process IDs can be reused after exit.
- */
-class RunningApplication {
- public:
-  ~RunningApplication();
-  RunningApplication(const RunningApplication&) = delete;
-  RunningApplication& operator=(const RunningApplication&) = delete;
-  RunningApplication(RunningApplication&&) = delete;
-  RunningApplication& operator=(RunningApplication&&) = delete;
-
-  /** @brief Returns the process ID used to select this source. */
-  size_t GetProcessId() const;
-  /** @brief Returns the bundle ID or platform application identifier, empty if unknown. */
-  std::string GetIdentifier() const;
-  /** @brief Returns the localized display name when available. */
-  std::string GetName() const;
-  /** @brief Returns the application icon, or nullptr if unavailable. */
-  std::shared_ptr<Image> GetIcon() const;
-  /** @brief Returns false when this was not the foreground app or focus is unknown. */
-  bool IsFrontmost() const;
-
- private:
-  friend class AudioCapturer;
-  explicit RunningApplication(detail::AudioApplication application);
-  class Impl;
-  std::unique_ptr<Impl> pimpl_;
-};
 
 /** @brief Events delivered on the host UI loop. */
 class AudioCaptureEvent : public Event {

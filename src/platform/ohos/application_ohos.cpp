@@ -323,7 +323,12 @@ bool Application::Hide() {
   return Visibility(pimpl_->state, false);
 }
 bool Application::SetIcon(const std::string& path) {
-  if (!ohos::IsInitialized() || path.empty() || path.find('\0') != path.npos)
+  if (path.empty() || path.find('\0') != path.npos)
+    return false;
+  return SetIconImage(Image::FromFile(path));
+}
+bool Application::SetIconImage(std::shared_ptr<Image> image) {
+  if (!ohos::IsInitialized() || !image)
     return false;
   auto request = std::make_shared<SdkRequest>();
   bool submitted = false;
@@ -332,8 +337,7 @@ bool Application::SetIcon(const std::string& path) {
     const char* device = OH_GetDeviceType();
     if (!device || std::string(device) != "2in1")
       return;
-    auto image = Image::FromFile(path);
-    if (!image || image->GetSize().width != image->GetSize().height ||
+    if (image->GetSize().width != image->GetSize().height ||
         image->GetSize().width * image->GetSize().height > 128 * 1024 * 1024 / 4)
       return;
     auto* source = static_cast<OH_PixelmapNative*>(image->GetNativeObject());
@@ -365,6 +369,9 @@ bool Application::SetIcon(const std::string& path) {
     submitted = request->Start(env, "setMissionWindowIcon", context, {pixels});
   });
   return request->Result(submitted);
+}
+bool Application::ResetIcon() {
+  return false;
 }
 bool Application::SetBadgeLabel(const std::string& label) {
   int32_t number = 0;
