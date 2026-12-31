@@ -5,7 +5,7 @@
   "winui3_replaced_sources": ["platform/windows/message_dialog_windows.cpp"],
   "platform_links": {
     "android": {"libs": ["log", "android"]},
-    "ios": {"frameworks": ["UIKit", "Foundation", "CoreGraphics", "UserNotifications", "AVFoundation"]},
+    "ios": {"frameworks": ["UIKit", "Foundation", "CoreGraphics", "UserNotifications", "AVFoundation", "CoreMedia"]},
     "linux": {"libs": ["pthread", "dl", "m"]},
     "macos": {
       "frameworks": ["Cocoa", "CoreServices", "QuartzCore", "Carbon", "IOKit", "CoreGraphics", "ApplicationServices", "AVFoundation", "CoreAudio", "CoreMedia", "CoreVideo", "VideoToolbox"],
@@ -191,6 +191,7 @@
     "ohos": {
       "accessibility_manager": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "audio_capturer": ["geometry", "positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
+      "audio_player": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "audio_session": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "canvas_view": ["color", "event_request", "geometry", "ohos_arkui", "positioning_strategy", "view", "view_controls", "view_controls_ext", "view_layout", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape", "window_taskbar"],
       "capture_source": ["color", "event_request", "geometry", "ohos_arkui", "positioning_strategy", "screen_capture", "screen_capture_common", "screen_capturer", "screen_recorder", "view", "view_controls", "view_controls_ext", "view_layout", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape", "window_taskbar"],
