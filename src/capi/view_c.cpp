@@ -1190,6 +1190,16 @@ bool to_c_view_event(const nativeapi::ViewEvent& event, native_view_event_t* out
     out->data.frame_notification.status = to_c_view_frame_notification_status(typed->GetStatus());
     return true;
   }
+  if (const auto* typed = dynamic_cast<const nativeapi::ViewMouseEnteredEvent*>(&event)) {
+    out->type = NATIVE_VIEW_EVENT_TYPE_MOUSE_ENTERED;
+    (void)typed;
+    return true;
+  }
+  if (const auto* typed = dynamic_cast<const nativeapi::ViewMouseExitedEvent*>(&event)) {
+    out->type = NATIVE_VIEW_EVENT_TYPE_MOUSE_EXITED;
+    (void)typed;
+    return true;
+  }
   return false;
 }
 

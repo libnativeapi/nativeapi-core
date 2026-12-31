@@ -138,6 +138,22 @@ WindowCornerPreference Window::GetCornerPreference() const {
 bool Window::IsCornerPreferenceSupported() { return false; }
 #endif
 
+#ifndef NATIVEAPI_WINDOW_CUSTOM_CORNER_RADIUS
+bool Window::SetCornerRadius(double) { return false; }
+double Window::GetCornerRadius() const { return 0.0; }
+#endif
+
+#ifndef NATIVEAPI_WINDOW_CUSTOM_ATTACHED_SHEET
+bool Window::HasAttachedSheet() const { return false; }
+#endif
+
+#ifndef NATIVEAPI_WINDOW_CUSTOM_ACCESSIBILITY
+void Window::SetAccessibilityTitle(const std::string&) {}
+std::string Window::GetAccessibilityTitle() const { return {}; }
+void Window::SetCloseButtonAccessibilityIdentifier(const std::string&) {}
+std::string Window::GetCloseButtonAccessibilityIdentifier() const { return {}; }
+#endif
+
 #ifndef NATIVEAPI_WINDOW_CUSTOM_SHADOW
 void Window::SetHasShadow(bool) {}
 bool Window::HasShadow() const {

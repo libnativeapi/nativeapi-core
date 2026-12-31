@@ -1465,6 +1465,7 @@ class Window::Impl {
   bool has_observed_modifiers_ = false;
   std::unordered_map<WindowFocusId, HWND> saved_focus_;
   WindowFocusId next_focus_id_ = 1;
+  std::string accessibility_title_;
 };
 
 static uint32_t ReadCurrentWindowsModifiers() {
@@ -1809,7 +1810,31 @@ void Window::StartModifierObservation() {
   impl->modifier_handler_id_ = WindowMessageDispatcher::GetInstance().RegisterHandler(
       pimpl_->hwnd_,
       {WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_ACTIVATE, WM_SETFOCUS, WM_KILLFOCUS},
-      [impl, owner](HWND, UINT msg, WPARAM wparam, LPARAM) -> std::optional<LRESULT> {
+      [impl, owner](HWND hwnd, UINT msg, WPARAM wparam, LPARAM) -> std::optional<LRESULT> {
+        if (msg == WM_KEYDOWN && wparam == 'V') {
+          const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+          const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+          const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+          const bool meta =
+              (GetKeyState(VK_LWIN) & 0x8000) != 0 || (GetKeyState(VK_RWIN) & 0x8000) != 0;
+          if (ctrl && !alt && !shift && !meta) {
+            HWND focused = GetFocus();
+            bool is_text_input = false;
+            if (focused && focused != hwnd) {
+              wchar_t class_name[64] = {};
+              if (GetClassNameW(focused, class_name, 64) > 0) {
+                is_text_input =
+                    _wcsicmp(class_name, L"Edit") == 0 ||
+                    _wcsnicmp(class_name, L"RichEdit", 8) == 0 ||
+                    _wcsnicmp(class_name, L"RICHEDIT", 8) == 0;
+              }
+            }
+            if (!is_text_input) {
+              owner->Emit(WindowPasteRequestedEvent(impl->window_id_));
+            }
+          }
+          return std::nullopt;
+        }
         if (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP) {
           switch (wparam) {
             case VK_SHIFT:
@@ -3094,9 +3119,16 @@ void Window::SetTitleBarStyle(TitleBarStyle style) {
   }
 #endif
   // Read by WM_NCCALCSIZE during the frame change below.
-  SetFlagProp(hwnd, kTitleBarHiddenProperty, style == TitleBarStyle::Hidden);
+  // Store 1 for Hidden and 2 for Compact so all titlebar-hidden checks handle both
+  // while GetTitleBarStyle() preserves the distinction.
+  if (style == TitleBarStyle::Normal) {
+    RemovePropW(hwnd, kTitleBarHiddenProperty);
+  } else {
+    const INT_PTR code = style == TitleBarStyle::Compact ? 2 : 1;
+    SetPropW(hwnd, kTitleBarHiddenProperty, reinterpret_cast<HANDLE>(code));
+  }
 #ifndef NATIVEAPI_ENABLE_WINUI3
-  if (style == TitleBarStyle::Hidden) {
+  if (style != TitleBarStyle::Normal) {
     EnumChildWindows(hwnd, AttachTopEdgeChild, 0);
   }
 #endif
@@ -3116,8 +3148,12 @@ void Window::SetTitleBarStyle(TitleBarStyle style) {
 }
 
 TitleBarStyle Window::GetTitleBarStyle() const {
-  if (pimpl_->hwnd_ && GetPropW(pimpl_->hwnd_, kTitleBarHiddenProperty))
-    return TitleBarStyle::Hidden;
+  if (pimpl_->hwnd_) {
+    const auto stored =
+        reinterpret_cast<INT_PTR>(GetPropW(pimpl_->hwnd_, kTitleBarHiddenProperty));
+    if (stored == 2) return TitleBarStyle::Compact;
+    if (stored != 0) return TitleBarStyle::Hidden;
+  }
   return TitleBarStyle::Normal;
 }
 
@@ -3185,6 +3221,32 @@ WindowCornerPreference Window::GetCornerPreference() const {
 
 bool Window::IsCornerPreferenceSupported() {
   return WindowsBuildNumber() >= kBuildCornerPreference;
+}
+
+bool Window::SetCornerRadius(double) {
+  return false;
+}
+
+double Window::GetCornerRadius() const {
+  return 0.0;
+}
+
+bool Window::HasAttachedSheet() const {
+  return false;
+}
+
+void Window::SetAccessibilityTitle(const std::string& title) {
+  pimpl_->accessibility_title_ = title;
+}
+
+std::string Window::GetAccessibilityTitle() const {
+  return pimpl_->accessibility_title_;
+}
+
+void Window::SetCloseButtonAccessibilityIdentifier(const std::string&) {}
+
+std::string Window::GetCloseButtonAccessibilityIdentifier() const {
+  return {};
 }
 
 // The client area can be given the caption band (WM_NCCALCSIZE), but the caption buttons

@@ -808,8 +808,14 @@ static void TrackingEventToRoot(NSWindow* win,
     MacTrackHoverState(self.impl, true);
     self.impl->Emit(nativeapi::ViewPointerEvent(
         self.impl->id, nativeapi::ViewPointerEventKind::Enter, root_x, root_y, mods, 0));
+    self.impl->Emit(nativeapi::ViewMouseEnteredEvent(self.impl->id));
   }
   self.impl->Emit(nativeapi::ViewPointerEvent(self.impl->id, kind, root_x, root_y, mods, 0));
+  if (kind == nativeapi::ViewPointerEventKind::Enter) {
+    self.impl->Emit(nativeapi::ViewMouseEnteredEvent(self.impl->id));
+  } else if (kind == nativeapi::ViewPointerEventKind::Leave) {
+    self.impl->Emit(nativeapi::ViewMouseExitedEvent(self.impl->id));
+  }
 }
 
 - (void)mouseEntered:(NSEvent*)event {
@@ -2524,6 +2530,7 @@ struct MacViewInputRouter {
           v->platform->pointer_inside = false;
           auto keep_alive = v->owner ? v->owner->weak_from_this().lock() : nullptr;
           v->Emit(ViewPointerEvent(v->id, ViewPointerEventKind::Leave, root_x, root_y, mods, 0));
+          v->Emit(ViewMouseExitedEvent(v->id));
           v->NotifyInteractionStateChanged();
         }
         for (ViewInternal::Impl* v : hit_chain) {
@@ -2534,6 +2541,7 @@ struct MacViewInputRouter {
             v->platform->pointer_inside = true;
             hovered_views.insert(v);
             v->Emit(ViewPointerEvent(v->id, ViewPointerEventKind::Enter, root_x, root_y, mods, 0));
+            v->Emit(ViewMouseEnteredEvent(v->id));
             v->NotifyInteractionStateChanged();
           }
           if (!IsRegistered(v) || !v->platform) continue;

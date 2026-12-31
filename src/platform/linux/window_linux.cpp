@@ -1657,7 +1657,8 @@ static void ApplyWindowControls(GtkWidget* widget,
 #ifdef GDK_WINDOWING_X11
   if (!header && surface && GDK_IS_X11_WINDOW(surface) && controls.buttons_visibility_set) {
     const auto stored = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(surface), kTitleBarStyleKey));
-    if (stored != static_cast<int>(TitleBarStyle::Hidden) + 1) {
+    if (stored != static_cast<int>(TitleBarStyle::Hidden) + 1 &&
+        stored != static_cast<int>(TitleBarStyle::Compact) + 1) {
       const int all = GDK_DECOR_BORDER | GDK_DECOR_RESIZEH | GDK_DECOR_TITLE |
                       GDK_DECOR_MENU | GDK_DECOR_MINIMIZE | GDK_DECOR_MAXIMIZE;
       const int original = static_cast<int>(controls.decorations);
@@ -2496,6 +2497,25 @@ class Window::Impl {
       g_signal_handler_disconnect(widget_, modifier_active_handler_id_);
     }
     modifier_active_handler_id_ = 0;
+#if NATIVEAPI_GTK4
+    if (paste_key_controller_) {
+      if (paste_key_handler_id_ &&
+          g_signal_handler_is_connected(paste_key_controller_, paste_key_handler_id_)) {
+        g_signal_handler_disconnect(paste_key_controller_, paste_key_handler_id_);
+      }
+      if (widget_) {
+        gtk_widget_remove_controller(widget_, paste_key_controller_);
+      }
+      paste_key_controller_ = nullptr;
+    }
+    paste_key_handler_id_ = 0;
+#else
+    if (widget_ && paste_key_handler_id_ &&
+        g_signal_handler_is_connected(widget_, paste_key_handler_id_)) {
+      g_signal_handler_disconnect(widget_, paste_key_handler_id_);
+    }
+    paste_key_handler_id_ = 0;
+#endif
     modifier_owner_ = nullptr;
     has_observed_modifiers_ = false;
   }
@@ -2548,7 +2568,7 @@ class Window::Impl {
       }
       return;
     }
-    if (title_bar_style_ == TitleBarStyle::Hidden) {
+    if (title_bar_style_ == TitleBarStyle::Hidden || title_bar_style_ == TitleBarStyle::Compact) {
       // Keep GTK 4 CSD decorations enabled (rounded corners, native drop shadow,
       // 1px border, and interactive resize edges on Wayland) while hiding the
       // titlebar band itself by installing an invisible empty titlebar widget.
@@ -2877,6 +2897,11 @@ class Window::Impl {
   bool has_observed_modifiers_ = false;
   std::unordered_map<WindowFocusId, std::unique_ptr<GtkWidget*>> saved_focus_;
   WindowFocusId next_focus_id_ = 1;
+  std::string accessibility_title_;
+  gulong paste_key_handler_id_ = 0;
+#if NATIVEAPI_GTK4
+  GtkEventController* paste_key_controller_ = nullptr;
+#endif
 
 #if NATIVEAPI_GTK4
   GdkDevice* modifier_keyboard_ = nullptr;
@@ -3012,6 +3037,55 @@ void Window::StartModifierObservation() {
 #endif
   pimpl_->modifier_active_handler_id_ =
       g_signal_connect(pimpl_->widget_, "notify::is-active", G_CALLBACK(on_notify), pimpl_.get());
+
+#if NATIVEAPI_GTK4
+  pimpl_->paste_key_controller_ = gtk_event_controller_key_new();
+  gtk_event_controller_set_propagation_phase(pimpl_->paste_key_controller_, GTK_PHASE_CAPTURE);
+  pimpl_->paste_key_handler_id_ = g_signal_connect(
+      pimpl_->paste_key_controller_, "key-pressed",
+      G_CALLBACK(+[](GtkEventControllerKey*, guint keyval, guint, GdkModifierType state,
+                     gpointer data) -> gboolean {
+        auto* impl = static_cast<Window::Impl*>(data);
+        if (!impl || !impl->modifier_owner_ || !impl->widget_ || !GTK_IS_WINDOW(impl->widget_)) {
+          return FALSE;
+        }
+        const GdkModifierType sig = static_cast<GdkModifierType>(
+            state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SUPER_MASK | GDK_SHIFT_MASK));
+        if (sig == GDK_CONTROL_MASK && (keyval == GDK_KEY_v || keyval == GDK_KEY_V)) {
+          GtkWidget* focused = gtk_window_get_focus(GTK_WINDOW(impl->widget_));
+          const bool is_text_input =
+              focused && (GTK_IS_EDITABLE(focused) || GTK_IS_TEXT_VIEW(focused));
+          if (!is_text_input) {
+            impl->modifier_owner_->Emit(WindowPasteRequestedEvent(impl->modifier_owner_->GetId()));
+          }
+        }
+        return FALSE;
+      }),
+      pimpl_.get());
+  gtk_widget_add_controller(pimpl_->widget_, pimpl_->paste_key_controller_);
+#else
+  pimpl_->paste_key_handler_id_ = g_signal_connect(
+      pimpl_->widget_, "key-press-event",
+      G_CALLBACK(+[](GtkWidget* widget, GdkEventKey* event, gpointer data) -> gboolean {
+        auto* impl = static_cast<Window::Impl*>(data);
+        if (!impl || !impl->modifier_owner_ || !event || !widget || !GTK_IS_WINDOW(widget)) {
+          return FALSE;
+        }
+        const guint sig =
+            event->state & (GDK_CONTROL_MASK | GDK_MOD1_MASK | GDK_SUPER_MASK | GDK_SHIFT_MASK);
+        if (sig == GDK_CONTROL_MASK &&
+            (event->keyval == GDK_KEY_v || event->keyval == GDK_KEY_V)) {
+          GtkWidget* focused = gtk_window_get_focus(GTK_WINDOW(widget));
+          const bool is_text_input =
+              focused && (GTK_IS_EDITABLE(focused) || GTK_IS_TEXT_VIEW(focused));
+          if (!is_text_input) {
+            impl->modifier_owner_->Emit(WindowPasteRequestedEvent(impl->modifier_owner_->GetId()));
+          }
+        }
+        return FALSE;
+      }),
+      pimpl_.get());
+#endif
 }
 
 void Window::StopModifierObservation() {
@@ -3276,6 +3350,30 @@ WindowCornerPreference Window::GetCornerPreference() const {
   return WindowCornerPreference::Default;
 }
 bool Window::IsCornerPreferenceSupported() { return false; }
+
+bool Window::SetCornerRadius(double) { return false; }
+double Window::GetCornerRadius() const { return 0.0; }
+bool Window::HasAttachedSheet() const { return false; }
+
+void Window::SetAccessibilityTitle(const std::string& title) {
+  pimpl_->accessibility_title_ = title;
+  if (!pimpl_->widget_) return;
+#if NATIVEAPI_GTK4
+  gtk_accessible_update_property(GTK_ACCESSIBLE(pimpl_->widget_), GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                 title.c_str(), -1);
+#else
+  if (AtkObject* accessible = gtk_widget_get_accessible(pimpl_->widget_)) {
+    atk_object_set_name(accessible, title.c_str());
+  }
+#endif
+}
+
+std::string Window::GetAccessibilityTitle() const {
+  return pimpl_->accessibility_title_;
+}
+
+void Window::SetCloseButtonAccessibilityIdentifier(const std::string&) {}
+std::string Window::GetCloseButtonAccessibilityIdentifier() const { return {}; }
 
 bool Window::SetVisualEffect(VisualEffect effect) { return effect == VisualEffect::None; }
 VisualEffect Window::GetVisualEffect() const { return VisualEffect::None; }
