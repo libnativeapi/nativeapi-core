@@ -687,6 +687,7 @@ void Window::SetTitleBarStyle(TitleBarStyle style) {
                      [state = pimpl_->state_, style](bool ok, napi_value) {
                        if (ok) {
                          const bool visible = style == TitleBarStyle::Normal;
+                         state->title_bar_style = style;
                          state->shadow_captionless_without_query = !visible;
                          ApplyControlButtons(state,
                              {state->minimizable, state->maximizable, state->closable}, visible);
@@ -699,8 +700,14 @@ void Window::SetTitleBarStyle(TitleBarStyle style) {
 TitleBarStyle Window::GetTitleBarStyle() const {
   if (!GetNativeObject())
     return TitleBarStyle::Normal;
-  return ohos::WindowBoolean(pimpl_->state_, "getWindowDecorVisible") ? TitleBarStyle::Normal
-                                                                      : TitleBarStyle::Hidden;
+  if (ohos::WindowBoolean(pimpl_->state_, "getWindowDecorVisible"))
+    return TitleBarStyle::Normal;
+  TitleBarStyle style = TitleBarStyle::Hidden;
+  ohos::UseWindow(pimpl_->state_, [&] {
+    if (pimpl_->state_->title_bar_style == TitleBarStyle::Compact)
+      style = TitleBarStyle::Compact;
+  });
+  return style;
 }
 
 bool Window::SetContentUnderTitleBar(bool is_content_under_title_bar) try {
@@ -827,6 +834,30 @@ WindowCornerPreference Window::GetCornerPreference() const {
 
 bool Window::IsCornerPreferenceSupported() {
   return WindowSessionSupported();
+}
+
+bool Window::SetCornerRadius(double) {
+  return false;
+}
+
+double Window::GetCornerRadius() const {
+  return 0.0;
+}
+
+bool Window::HasAttachedSheet() const {
+  return false;
+}
+
+void Window::SetAccessibilityTitle(const std::string&) {}
+
+std::string Window::GetAccessibilityTitle() const {
+  return {};
+}
+
+void Window::SetCloseButtonAccessibilityIdentifier(const std::string&) {}
+
+std::string Window::GetCloseButtonAccessibilityIdentifier() const {
+  return {};
 }
 
 bool Window::IsContentUnderTitleBarSupported() {

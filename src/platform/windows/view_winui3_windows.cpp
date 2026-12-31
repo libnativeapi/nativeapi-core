@@ -5813,6 +5813,11 @@ void XamlView::StartListening() {
           const auto pos = root_point(args).Position();
           state->Emit(ViewPointerEvent(state->impl->id, kind, pos.X, pos.Y,
                                        xaml_modifiers(args.KeyModifiers())));
+          if (kind == ViewPointerEventKind::Enter) {
+            state->Emit(ViewMouseEnteredEvent(state->impl->id));
+          } else if (kind == ViewPointerEventKind::Leave) {
+            state->Emit(ViewMouseExitedEvent(state->impl->id));
+          }
         };
       };
       auto on_pressed = [state, root_point, xaml_modifiers](

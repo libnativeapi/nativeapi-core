@@ -1777,6 +1777,11 @@ void EmitGtk4Pointer(Impl* impl,
   const int mods = FromGdkModifiers(gtk_event_controller_get_current_event_state(controller));
   auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
   impl->Emit(ViewPointerEvent(impl->id, kind, rx, ry, mods, clicks));
+  if (kind == ViewPointerEventKind::Enter) {
+    impl->Emit(ViewMouseEnteredEvent(impl->id));
+  } else if (kind == ViewPointerEventKind::Leave) {
+    impl->Emit(ViewMouseExitedEvent(impl->id));
+  }
 }
 
 void OnClickPressed(GtkGestureClick* gesture, gint n_press, gdouble x, gdouble y, gpointer data) {
@@ -1888,6 +1893,11 @@ gboolean EmitGtk3Pointer(Impl* impl,
   ToRootCoordinates(impl, x, y, &rx, &ry);
   auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
   impl->Emit(ViewPointerEvent(impl->id, kind, rx, ry, FromGdkModifiers(state), clicks));
+  if (kind == ViewPointerEventKind::Enter) {
+    impl->Emit(ViewMouseEnteredEvent(impl->id));
+  } else if (kind == ViewPointerEventKind::Leave) {
+    impl->Emit(ViewMouseExitedEvent(impl->id));
+  }
   return FALSE;
 }
 

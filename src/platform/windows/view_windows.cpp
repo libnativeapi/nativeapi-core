@@ -1581,6 +1581,7 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
               TrackMouseEvent(&tme);
               target->Emit(
                   ViewPointerEvent(target->id, ViewPointerEventKind::Enter, rx, ry, mods));
+              target->Emit(ViewMouseEnteredEvent(target->id));
               impl->NotifyInteractionStateChanged();
             }
           } else if (impl->platform->pointer_inside) {
@@ -1598,6 +1599,7 @@ LRESULT CALLBACK InputSubclassProc(HWND hwnd,
         double rx = 0.0, ry = 0.0;
         Win32ToRootCoords(target, hwnd, MAKELPARAM(pt.x, pt.y), true, &rx, &ry);
         target->Emit(ViewPointerEvent(target->id, ViewPointerEventKind::Leave, rx, ry, mods));
+        target->Emit(ViewMouseExitedEvent(target->id));
         impl->NotifyInteractionStateChanged();
         break;
       }

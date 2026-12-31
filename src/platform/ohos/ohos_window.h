@@ -73,6 +73,7 @@ struct WindowState {
   bool control_buttons = true, shadow = false, always_on_top = false;
   bool fullscreen_restore_maximized = false;
   WindowCornerPreference corner_preference = WindowCornerPreference::Default;
+  TitleBarStyle title_bar_style = TitleBarStyle::Normal;
   double original_corner_radius = -1;
   bool parent_pending = false;
   std::function<void()> cancel_parent;

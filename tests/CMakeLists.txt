@@ -556,6 +556,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NAME STREQU
   target_link_libraries(window_content_protection_test PRIVATE nativeapi)
   add_test(NAME window_content_protection_test COMMAND window_content_protection_test)
   set_tests_properties(window_content_protection_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(window_corner_preference_unsupported_test window_corner_preference_unsupported_test.cpp)
   target_link_libraries(window_corner_preference_unsupported_test PRIVATE nativeapi)
   add_test(NAME window_corner_preference_unsupported_test COMMAND window_corner_preference_unsupported_test)
@@ -1299,6 +1302,12 @@ if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   target_compile_options(view_input_macos_test PRIVATE -fobjc-arc)
   target_link_libraries(view_input_macos_test PRIVATE nativeapi "-framework Cocoa")
   add_test(NAME view_input_macos_test COMMAND view_input_macos_test)
+
+  add_executable(window_shell_macos_test window_shell_macos_test.mm)
+  target_compile_options(window_shell_macos_test PRIVATE -fobjc-arc)
+  target_link_libraries(window_shell_macos_test PRIVATE nativeapi "-framework Cocoa" "-framework QuartzCore")
+  add_test(NAME window_shell_macos_test COMMAND window_shell_macos_test)
+  set_tests_properties(window_shell_macos_test PROPERTIES TIMEOUT 20)
 
   add_executable(view_clipping_bounds_macos_test view_clipping_bounds_macos_test.mm)
   target_compile_options(view_clipping_bounds_macos_test PRIVATE -fobjc-arc)
