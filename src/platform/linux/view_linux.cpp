@@ -1509,6 +1509,41 @@ void GetFixedPosition(GtkWidget* child, int* x, int* y) {
 }
 
 #if NATIVEAPI_GTK4
+/// Returns the integer CSS border inset that GTK 4 reserves between a GtkFixed
+/// container's border box and its child content box. NativeAPI frames are in
+/// the parent's border-box coordinates, whereas GtkFixed places children
+/// relative to its CSS content box; subtracting this inset keeps child bounds
+/// aligned with macOS/Windows and prevents focused borders from shifting or
+/// inflating bordered controls.
+int DesiredGtkFixedBorderInset(const ViewInternal::Impl& parent_impl) {
+  GtkWidget* parent_widget = parent_impl.platform ? parent_impl.platform->widget : nullptr;
+  if (!parent_widget || !GTK_IS_FIXED(parent_widget)) {
+    return 0;
+  }
+  if (parent_impl.border_width <= 0.0 || parent_impl.border_color.a == 0) {
+    return 0;
+  }
+  const double clamped = std::clamp(parent_impl.border_width, 0.0, 100000.0);
+  return static_cast<int>(std::lround(clamped));
+}
+
+int ParentGtkFixedBorderInset(const ViewInternal::Impl& child) {
+  auto parent_view = child.parent.lock();
+  if (!parent_view) {
+    return 0;
+  }
+  const auto& parent_impl = ViewInternal::Of(*parent_view);
+  GtkWidget* widget = child.platform ? child.platform->widget : nullptr;
+  GtkWidget* parent_widget = parent_impl.platform ? parent_impl.platform->widget : nullptr;
+  if (!widget || !parent_widget || !GTK_IS_FIXED(parent_widget) ||
+      gtk_widget_get_parent(widget) != parent_widget) {
+    return 0;
+  }
+  return parent_impl.platform->applied_fixed_border_inset;
+}
+#endif
+
+#if NATIVEAPI_GTK4
 // GTK 4 leaves GTK_STATE_FLAG_INSENSITIVE cached on a widget detached from an
 // insensitive parent even after reparenting into a sensitive one, and a direct
 // gtk_widget_set_sensitive(w, TRUE) short-circuits because get_sensitive() is
@@ -3393,11 +3428,19 @@ void View::Impl::SetNativeFrame(Rectangle frame) {
   }
   GtkWidget* parent = gtk_widget_get_parent(widget);
   if (parent && GTK_IS_FIXED(parent)) {
+#if NATIVEAPI_GTK4
+    const int border_inset = ParentGtkFixedBorderInset(*this);
+    const int fixed_x = x - border_inset;
+    const int fixed_y = y - border_inset;
+#else
+    const int fixed_x = x;
+    const int fixed_y = y;
+#endif
     int cur_x = 0;
     int cur_y = 0;
     GetFixedPosition(widget, &cur_x, &cur_y);
-    if (cur_x != x || cur_y != y) {
-      gtk_fixed_move(GTK_FIXED(parent), widget, x, y);
+    if (cur_x != fixed_x || cur_y != fixed_y) {
+      gtk_fixed_move(GTK_FIXED(parent), widget, fixed_x, fixed_y);
     }
   }
   // GtkFixed allocates each child its minimum size, and the size request is
@@ -3460,6 +3503,11 @@ Rectangle View::Impl::GetNativeFrame() const {
   int x = 0;
   int y = 0;
   GetFixedPosition(widget, &x, &y);
+#if NATIVEAPI_GTK4
+  const int border_inset = ParentGtkFixedBorderInset(*this);
+  x += border_inset;
+  y += border_inset;
+#endif
   int width = -1;
   int height = -1;
   gtk_widget_get_size_request(widget, &width, &height);
@@ -3882,9 +3930,21 @@ ViewDiagnostics View::Impl::GetNativeDiagnostics() const {
     int fy = 0;
     GetFixedPosition(widget, &fx, &fy);
 #if NATIVEAPI_GTK4
+    const int parent_border_inset = ParentGtkFixedBorderInset(*this);
+    fx += parent_border_inset;
+    fy += parent_border_inset;
+    int aw = gtk_widget_get_width(widget);
+    int ah = gtk_widget_get_height(widget);
+    if (GTK_IS_FIXED(widget)) {
+      GtkBorder css_border{};
+      G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+      gtk_style_context_get_border(gtk_widget_get_style_context(widget), &css_border);
+      G_GNUC_END_IGNORE_DEPRECATIONS
+      aw += css_border.left + css_border.right;
+      ah += css_border.top + css_border.bottom;
+    }
     diag.actual_frame = Rectangle{static_cast<double>(fx), static_cast<double>(fy),
-                                  static_cast<double>(gtk_widget_get_width(widget)),
-                                  static_cast<double>(gtk_widget_get_height(widget))};
+                                  static_cast<double>(aw), static_cast<double>(ah)};
 #else
     GtkAllocation alloc{};
     gtk_widget_get_allocation(widget, &alloc);
@@ -4854,9 +4914,12 @@ void View::Impl::AddNativeSubview(Impl& child, size_t index) {
   }
   if (gtk_widget_get_parent(child_widget) != widget) {
     // Position and size follow in the relayout the shared half runs next.
-    gtk_fixed_put(GTK_FIXED(widget), child_widget, 0, 0);
 #if NATIVEAPI_GTK4
+    const int initial_offset = -platform->applied_fixed_border_inset;
+    gtk_fixed_put(GTK_FIXED(widget), child_widget, initial_offset, initial_offset);
     SyncNativeSensitivityAfterReparent(child_widget);
+#else
+    gtk_fixed_put(GTK_FIXED(widget), child_widget, 0, 0);
 #endif
   }
 #if NATIVEAPI_GTK4
@@ -4935,6 +4998,30 @@ void View::Impl::SetNativeBorder(Color color, double width) {
   const int64_t width_cpx = has_border ? static_cast<int64_t>(std::llround(width * 100.0)) : 0;
   const bool affects_layout =
       has_border != platform->last_has_border || width_cpx != platform->last_border_width_cpx;
+#if NATIVEAPI_GTK4
+  const int next_inset = DesiredGtkFixedBorderInset(*this);
+  const int prev_inset = platform->applied_fixed_border_inset;
+  if (next_inset != prev_inset) {
+    platform->applied_fixed_border_inset = next_inset;
+    if (GTK_IS_FIXED(platform->widget)) {
+      const int delta = next_inset - prev_inset;
+      for (const auto& subview : subviews) {
+        if (!subview || !subview->pimpl_ || !subview->pimpl_->platform ||
+            !subview->pimpl_->platform->widget) {
+          continue;
+        }
+        GtkWidget* child_widget = subview->pimpl_->platform->widget;
+        if (gtk_widget_get_parent(child_widget) != platform->widget) {
+          continue;
+        }
+        int cur_x = 0;
+        int cur_y = 0;
+        GetFixedPosition(child_widget, &cur_x, &cur_y);
+        gtk_fixed_move(GTK_FIXED(platform->widget), child_widget, cur_x - delta, cur_y - delta);
+      }
+    }
+  }
+#endif
   platform->ApplyCss(affects_layout);
   if (GTK_IS_DRAWING_AREA(platform->widget)) {
     gtk_widget_queue_draw(platform->widget);
