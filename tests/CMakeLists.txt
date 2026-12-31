@@ -1256,6 +1256,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_test(NAME textfield_vertical_size_linux_test COMMAND textfield_vertical_size_linux_test)
   set_tests_properties(textfield_vertical_size_linux_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
 
+  add_executable(textfield_vertical_center_linux_test textfield_vertical_center_linux_test.cpp)
+  target_link_libraries(textfield_vertical_center_linux_test PRIVATE nativeapi)
+  add_test(NAME textfield_vertical_center_linux_test COMMAND textfield_vertical_center_linux_test)
+  set_tests_properties(textfield_vertical_center_linux_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
+
   # Private display integration; never sends synthetic input. Skip without GTK.
   add_executable(tray_context_menu_linux_test tray_context_menu_linux_test.cpp)
   target_link_libraries(tray_context_menu_linux_test PRIVATE nativeapi)
