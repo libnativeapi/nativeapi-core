@@ -69,15 +69,18 @@ inline double ContrastRatioOver(Color fg, Color bg) {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-// On dark surfaces the default secondary brush is nearly as bright as
-// entered text. Use 55% white for idle/hover hints while retaining Fluent
-// focused and disabled colors and the standard light palette.
+// On dark surfaces the default secondary brush (#C5FFFFFF) is nearly as bright
+// as entered text, and pure white at 55% alpha (#8CFFFFFF) lifts to 154 over
+// #1F1F1F dark field fills vs 140 over #000000 plain backgrounds. Use #B2C8C8C8
+// (200 gray at ~70% alpha) for idle/hover hints so plain dark fields stay at
+// 140 and #1F1F1F rounded/password fields composite to 149 while retaining
+// Fluent focused and disabled colors and the standard light palette.
 // - Light: TextFillColorSecondary (#9E000000), Tertiary (#72000000), Disabled (#5C000000)
 inline PlaceholderPalette DefaultPlaceholderPalette(bool is_dark) {
   if (is_dark) {
     return PlaceholderPalette{
-        Color::FromRGBA(255, 255, 255, 0x8C),
-        Color::FromRGBA(255, 255, 255, 0x8C),
+        Color::FromRGBA(200, 200, 200, 0xB2),
+        Color::FromRGBA(200, 200, 200, 0xB2),
         Color::FromRGBA(255, 255, 255, 0x8B),
         Color::FromRGBA(255, 255, 255, 0x5D),
     };

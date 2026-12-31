@@ -118,31 +118,45 @@ int main() {
           "light mode rejects leaked dark placeholders");
   }
 
-  // The stock secondary token should give the same hint as no override.
+  // The stock secondary token should give the same hint as no override:
+  // exact 140 over #000000 plain surfaces and exact 149 over #1F1F1F rounded/password fills.
   {
     const Color stock = Color::FromRGBA(255, 255, 255, 0xC5);
     const auto dark = ResolvePlaceholderPalette(true, stock, stock, std::nullopt, std::nullopt);
     const Color plain = CompositeOver(dark.normal, kBlack);
-    Check(ColorLuma(plain) == 140 && SameColor(dark.normal, dark.pointer_over),
-          "dark idle and hover hints use 55% white over black");
-    Check(ColorLuma(CompositeOver(dark.normal, kDarkControlBg)) <= 155,
-          "dark bordered hints remain distinct from entered text");
+    const Color bordered = CompositeOver(dark.normal, kDarkControlBg);
+    Check(SameColor(plain, Color::FromRGBA(140, 140, 140, 255)) &&
+              SameColor(dark.normal, dark.pointer_over),
+          "dark idle and hover hints composite to exact 140 over #000000");
+    Check(SameColor(bordered, Color::FromRGBA(149, 149, 149, 255)),
+          "dark rounded/password hints composite to exact 149 over #1F1F1F");
     Check(dark.focused.a == 0x8B && dark.disabled.a == 0x5D,
           "focused and disabled fallback colors are unchanged");
+
+    // Passing the resolved dark default back in is idempotent.
+    const auto idempotent = ResolvePlaceholderPalette(
+        true, dark.normal, dark.pointer_over, dark.focused, dark.disabled);
+    Check(SameColor(idempotent.normal, dark.normal) &&
+              SameColor(idempotent.pointer_over, dark.pointer_over) &&
+              SameColor(idempotent.focused, dark.focused) &&
+              SameColor(idempotent.disabled, dark.disabled),
+          "resolved dark placeholder palette is idempotent");
   }
 
   // 5. Valid custom/native Fluent candidates passing contrast checks are preserved.
   {
     const Color custom_dark_normal = Color::FromRGBA(230, 232, 240, 0xC8);
+    const Color custom_dark_white_alpha = Color::FromRGBA(255, 255, 255, 0xB0);
     const Color custom_dark_focused = Color::FromRGBA(220, 220, 225, 0x90);
     const Color custom_dark_disabled = Color::FromRGBA(235, 235, 235, 0x66);
     const PlaceholderPalette dark_custom = ResolvePlaceholderPalette(
         /*is_dark=*/true,
         custom_dark_normal,
-        custom_dark_normal,
+        custom_dark_white_alpha,
         custom_dark_focused,
         custom_dark_disabled);
     Check(SameColor(dark_custom.normal, custom_dark_normal) &&
+              SameColor(dark_custom.pointer_over, custom_dark_white_alpha) &&
               SameColor(dark_custom.focused, custom_dark_focused) &&
               SameColor(dark_custom.disabled, custom_dark_disabled),
           "dark mode preserves valid high-contrast native dictionary tokens");
