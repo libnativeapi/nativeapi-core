@@ -232,6 +232,57 @@ class FileManager : public EventEmitter<FileWatchEvent> {
   bool OpenPath(const std::string& path) const;
 
   /**
+   * @brief Moves an existing local file or directory to the operating system trash / recycle bin.
+   *
+   * Rejects empty paths, non-absolute paths, embedded NUL bytes, invalid UTF-8,
+   * filesystem roots, trailing "." or ".." components, and Windows UNC,
+   * device-namespace, alternate data stream, dot/space-normalized alias, or
+   * non-recyclable volume paths. Never falls back to permanent deletion.
+   *
+   * @param path Absolute local UTF-8 filesystem path to move to trash.
+   * @return true if the item was moved to trash; false otherwise.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - NSFileManager trashItemAtURL.
+   * - Windows: ✅ Fully supported - IFileOperation with FOFX_RECYCLEONDELETE and FOFX_EARLYFAILURE (recycle-only, silent).
+   * - Linux: ✅ Fully supported - GIO g_file_trash.
+   * - Android: ❌ Not applicable - Always returns false.
+   * - iOS: ❌ Not applicable - Always returns false.
+   * - OpenHarmony: ❌ Not applicable - Always returns false.
+   * - WebAssembly: ❌ Not applicable - Always returns false.
+   */
+  bool MoveToTrash(const std::string& path) const;
+
+  /**
+   * @brief Opens a local file or directory with a specific application executable or bundle.
+   *
+   * Passes @p path as a single literal argument without shell or command-string
+   * interpolation. Rejects empty paths, non-absolute paths, embedded NUL bytes,
+   * invalid UTF-8, filesystem roots / trailing "." or ".." for @p application_path,
+   * and Windows UNC or device-namespace paths.
+   *
+   * Returning true indicates that the launch request was validated and accepted
+   * for submission by the operating system, not that the application has
+   * finished opening the target path.
+   *
+   * @param path Absolute local UTF-8 filesystem path to open.
+   * @param application_path Absolute local UTF-8 path to the application bundle (macOS)
+   *                         or executable (Windows .exe, Linux executable).
+   * @return true if the launch request was accepted/submitted; false otherwise.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - NSWorkspace explicit application bundle launch (asynchronous submission).
+   * - Windows: ✅ Fully supported - CreateProcessW with safely quoted literal .exe and path.
+   * - Linux: ✅ Fully supported - GLib g_spawn_async with explicit argv.
+   * - Android: ❌ Not applicable - Always returns false.
+   * - iOS: ❌ Not applicable - Always returns false.
+   * - OpenHarmony: ❌ Not applicable - Always returns false.
+   * - WebAssembly: ❌ Not applicable - Always returns false.
+   */
+  bool OpenPathWithApplication(const std::string& path,
+                               const std::string& application_path) const;
+
+  /**
    * @brief Starts watching a directory path for changes, surviving atomic replacements.
    *
    * Observes in-place file modifications, renames, atomic replacement of the
@@ -511,6 +562,16 @@ class FileManager : public EventEmitter<FileWatchEvent> {
     virtual bool IsSupported() const = 0;
     virtual bool Reveal(const std::string& path) const = 0;
     virtual bool OpenPath(const std::string& path) const = 0;
+    virtual bool MoveToTrash(const std::string& path) const {
+      (void)path;
+      return false;
+    }
+    virtual bool OpenPathWithApplication(const std::string& path,
+                                         const std::string& application_path) const {
+      (void)path;
+      (void)application_path;
+      return false;
+    }
     virtual bool StartDirectoryWatch(
         FileWatchId watch_id,
         const std::string& path,

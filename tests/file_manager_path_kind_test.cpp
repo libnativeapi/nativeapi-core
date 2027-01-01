@@ -215,6 +215,88 @@ int main() {
   }
 #endif
 
+  // 7. MoveToTrash and OpenPathWithApplication input rejection (inert strings only).
+  {
+    Check(!fm.MoveToTrash(""), "MoveToTrash rejects empty path");
+    Check(!fm.MoveToTrash("relative/file.txt"), "MoveToTrash rejects relative path");
+    Check(!fm.MoveToTrash(std::string("/tmp/a\0b", 8)),
+          "MoveToTrash rejects embedded NUL");
+    Check(!fm.MoveToTrash(std::string("/tmp/\xFF\xFE", 7)),
+          "MoveToTrash rejects invalid UTF-8");
+    Check(!fm.MoveToTrash(std::string("/tmp/\xED\xA0\x80", 8)),
+          "MoveToTrash rejects UTF-16 surrogate UTF-8");
+#if defined(_WIN32)
+    Check(!fm.MoveToTrash("C:\\"), "MoveToTrash rejects Windows drive root");
+    Check(!fm.MoveToTrash("C:/"), "MoveToTrash rejects Windows drive root with slash");
+    Check(!fm.MoveToTrash("C:relative.txt"), "MoveToTrash rejects drive-relative path");
+    Check(!fm.MoveToTrash("\\root_relative.txt"), "MoveToTrash rejects root-relative path");
+    Check(!fm.MoveToTrash("\\\\server\\share\\file.txt"),
+          "MoveToTrash rejects Windows UNC path");
+    Check(!fm.MoveToTrash("//server/share/file.txt"),
+          "MoveToTrash rejects forward-slash UNC path");
+    Check(!fm.MoveToTrash("\\\\?\\C:\\file.txt"),
+          "MoveToTrash rejects Windows extended-length device namespace");
+    Check(!fm.MoveToTrash("\\\\.\\C:\\file.txt"),
+          "MoveToTrash rejects Windows device namespace");
+    Check(!fm.MoveToTrash("\\??\\C:\\file.txt"),
+          "MoveToTrash rejects Windows NT namespace");
+    Check(!fm.MoveToTrash("C:\\temp\\."), "MoveToTrash rejects trailing dot");
+    Check(!fm.MoveToTrash("C:\\temp\\.."), "MoveToTrash rejects trailing double-dot");
+    Check(!fm.MoveToTrash("C:\\temp\\..\\"), "MoveToTrash rejects trailing double-dot with slash");
+    Check(!fm.MoveToTrash("C:\\temp\\file.txt:stream"),
+          "MoveToTrash rejects Windows alternate data stream");
+    Check(!fm.MoveToTrash("C:\\temp\\file.txt."),
+          "MoveToTrash rejects Windows trailing-dot alias");
+    Check(!fm.MoveToTrash("C:\\temp\\file.txt "),
+          "MoveToTrash rejects Windows trailing-space alias");
+    Check(!fm.MoveToTrash("C:\\temp\\..."),
+          "MoveToTrash rejects Windows dot-only alias");
+#else
+    Check(!fm.MoveToTrash("/"), "MoveToTrash rejects POSIX root");
+    Check(!fm.MoveToTrash("///"), "MoveToTrash rejects repeated POSIX root slashes");
+    Check(!fm.MoveToTrash("/."), "MoveToTrash rejects root trailing dot");
+    Check(!fm.MoveToTrash("/.."), "MoveToTrash rejects root trailing double-dot");
+    Check(!fm.MoveToTrash("/tmp/."), "MoveToTrash rejects trailing dot");
+    Check(!fm.MoveToTrash("/tmp/.."), "MoveToTrash rejects trailing double-dot");
+    Check(!fm.MoveToTrash("/tmp/./"), "MoveToTrash rejects trailing dot with slash");
+    Check(!fm.MoveToTrash("/tmp/../"), "MoveToTrash rejects trailing double-dot with slash");
+#endif
+
+    Check(!fm.OpenPathWithApplication("", "/nonexistent/app"),
+          "OpenPathWithApplication rejects empty path");
+    Check(!fm.OpenPathWithApplication("/nonexistent/file", ""),
+          "OpenPathWithApplication rejects empty application_path");
+    Check(!fm.OpenPathWithApplication("relative/file", "/nonexistent/app"),
+          "OpenPathWithApplication rejects relative path");
+    Check(!fm.OpenPathWithApplication("/nonexistent/file", "relative/app"),
+          "OpenPathWithApplication rejects relative application_path");
+    Check(!fm.OpenPathWithApplication(std::string("/tmp/a\0b", 8), "/nonexistent/app"),
+          "OpenPathWithApplication rejects embedded NUL in path");
+    Check(!fm.OpenPathWithApplication("/nonexistent/file", std::string("/tmp/a\0b", 8)),
+          "OpenPathWithApplication rejects embedded NUL in application_path");
+    Check(!fm.OpenPathWithApplication(std::string("/tmp/\xFF", 6), "/nonexistent/app"),
+          "OpenPathWithApplication rejects invalid UTF-8 in path");
+    Check(!fm.OpenPathWithApplication("/nonexistent/file", std::string("/tmp/\xFF", 6)),
+          "OpenPathWithApplication rejects invalid UTF-8 in application_path");
+#if defined(_WIN32)
+    Check(!fm.OpenPathWithApplication("\\\\server\\share\\file.txt", "C:\\app.exe"),
+          "OpenPathWithApplication rejects UNC target path");
+    Check(!fm.OpenPathWithApplication("C:\\file.txt", "\\\\server\\share\\app.exe"),
+          "OpenPathWithApplication rejects UNC application_path");
+    Check(!fm.OpenPathWithApplication("\\\\?\\C:\\file.txt", "C:\\app.exe"),
+          "OpenPathWithApplication rejects device namespace target path");
+    Check(!fm.OpenPathWithApplication("C:\\file.txt", "C:\\"),
+          "OpenPathWithApplication rejects drive root application_path");
+    Check(!fm.OpenPathWithApplication("C:\\file.txt", "C:\\app\\.."),
+          "OpenPathWithApplication rejects trailing double-dot application_path");
+#else
+    Check(!fm.OpenPathWithApplication("/nonexistent/file", "/"),
+          "OpenPathWithApplication rejects root application_path");
+    Check(!fm.OpenPathWithApplication("/nonexistent/file", "/usr/bin/.."),
+          "OpenPathWithApplication rejects trailing double-dot application_path");
+#endif
+  }
+
   if (g_failures == 0) {
     std::cout << "file_manager_path_kind_test: all passed" << std::endl;
   }

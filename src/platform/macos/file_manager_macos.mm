@@ -285,6 +285,66 @@ class MacosFileManagerImpl final : public FileManager::Impl {
     }
   }
 
+  bool MoveToTrash(const std::string& path) const override {
+    @autoreleasepool {
+      NSString* ns_path = [NSString stringWithUTF8String:path.c_str()];
+      if (!ns_path) {
+        return false;
+      }
+      NSURL* url = [NSURL fileURLWithPath:ns_path];
+      if (!url) {
+        return false;
+      }
+      NSError* error = nil;
+      if (![[NSFileManager defaultManager] trashItemAtURL:url
+                                         resultingItemURL:nullptr
+                                                    error:&error]) {
+        NATIVEAPI_LOG_WARN("FileManager",
+                           "NSFileManager trashItemAtURL failed (code="
+                               << (error ? static_cast<long>([error code]) : 0) << ")");
+        return false;
+      }
+      return true;
+    }
+  }
+
+  bool OpenPathWithApplication(const std::string& path,
+                               const std::string& application_path) const override {
+    @autoreleasepool {
+      NSString* ns_path = [NSString stringWithUTF8String:path.c_str()];
+      NSString* ns_app_path = [NSString stringWithUTF8String:application_path.c_str()];
+      if (!ns_path || !ns_app_path) {
+        return false;
+      }
+      NSFileManager* fm = [NSFileManager defaultManager];
+      if (![fm fileExistsAtPath:ns_path]) {
+        return false;
+      }
+      BOOL app_is_dir = NO;
+      if (![fm fileExistsAtPath:ns_app_path isDirectory:&app_is_dir] || !app_is_dir) {
+        return false;
+      }
+      NSURL* target_url = [NSURL fileURLWithPath:ns_path];
+      NSURL* app_url = [NSURL fileURLWithPath:ns_app_path isDirectory:YES];
+      if (!target_url || !app_url) {
+        return false;
+      }
+      NSBundle* app_bundle = [NSBundle bundleWithURL:app_url];
+      if (!app_bundle || !app_bundle.executableURL) {
+        return false;
+      }
+      if (@available(macOS 10.15, *)) {
+        NSWorkspaceOpenConfiguration* config = [NSWorkspaceOpenConfiguration configuration];
+        [[NSWorkspace sharedWorkspace] openURLs:@[ target_url ]
+                           withApplicationAtURL:app_url
+                                  configuration:config
+                              completionHandler:nil];
+        return true;
+      }
+      return false;
+    }
+  }
+
   bool StartDirectoryWatch(
       FileWatchId watch_id,
       const std::string& path,

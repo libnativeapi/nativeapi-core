@@ -57,6 +57,14 @@ bool native_file_manager_open_path(const char* path) {
   return nativeapi::capi::Call<bool>("native_file_manager_open_path", false, [&]() -> bool { return nativeapi::FileManager::GetInstance().OpenPath(std::string(path ? path : "")); });
 }
 
+bool native_file_manager_move_to_trash(const char* path) {
+  return nativeapi::capi::Call<bool>("native_file_manager_move_to_trash", false, [&]() -> bool { return nativeapi::FileManager::GetInstance().MoveToTrash(std::string(path ? path : "")); });
+}
+
+bool native_file_manager_open_path_with_application(const char* path, const char* application_path) {
+  return nativeapi::capi::Call<bool>("native_file_manager_open_path_with_application", false, [&]() -> bool { return nativeapi::FileManager::GetInstance().OpenPathWithApplication(std::string(path ? path : ""), std::string(application_path ? application_path : "")); });
+}
+
 native_file_watch_id_t native_file_manager_watch_directory(const char* path) {
   return nativeapi::capi::Call<native_file_watch_id_t>("native_file_manager_watch_directory", 0, [&]() -> native_file_watch_id_t { return nativeapi::FileManager::GetInstance().WatchDirectory(std::string(path ? path : "")); });
 }

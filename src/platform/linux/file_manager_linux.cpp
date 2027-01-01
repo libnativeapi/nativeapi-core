@@ -404,6 +404,52 @@ class LinuxFileManagerImpl final : public FileManager::Impl {
     return LaunchPathUri(path);
   }
 
+  bool MoveToTrash(const std::string& path) const override {
+    GFile* file = g_file_new_for_path(path.c_str());
+    if (!file) {
+      return false;
+    }
+    GError* error = nullptr;
+    const gboolean ok = g_file_trash(file, nullptr, &error);
+    g_object_unref(file);
+    if (!ok) {
+      NATIVEAPI_LOG_WARN("FileManager",
+                         "g_file_trash failed (code=" << (error ? error->code : 0) << ")");
+    }
+    if (error) {
+      g_error_free(error);
+    }
+    return ok == TRUE;
+  }
+
+  bool OpenPathWithApplication(const std::string& path,
+                               const std::string& application_path) const override {
+    struct stat app_st {};
+    if (::stat(application_path.c_str(), &app_st) != 0 || !S_ISREG(app_st.st_mode) ||
+        ::access(application_path.c_str(), X_OK) != 0) {
+      return false;
+    }
+    struct stat target_st {};
+    if (::stat(path.c_str(), &target_st) != 0) {
+      return false;
+    }
+
+    std::string app_copy = application_path;
+    std::string path_copy = path;
+    gchar* argv[] = {app_copy.data(), path_copy.data(), nullptr};
+    GError* error = nullptr;
+    const gboolean ok = g_spawn_async(nullptr, argv, nullptr, G_SPAWN_DEFAULT, nullptr, nullptr,
+                                      nullptr, &error);
+    if (!ok) {
+      NATIVEAPI_LOG_WARN("FileManager",
+                         "g_spawn_async failed (code=" << (error ? error->code : 0) << ")");
+    }
+    if (error) {
+      g_error_free(error);
+    }
+    return ok == TRUE;
+  }
+
   bool StartDirectoryWatch(
       FileWatchId watch_id,
       const std::string& path,

@@ -87,6 +87,99 @@ bool IsValidUtf8(const std::string& text) {
   return true;
 }
 
+#if defined(_WIN32)
+bool IsAsciiAlpha(char ch) {
+  return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+}
+#endif
+
+bool IsPathSeparator(char ch) {
+#if defined(_WIN32)
+  return ch == '/' || ch == '\\';
+#else
+  return ch == '/';
+#endif
+}
+
+bool IsSafeAbsoluteLocalPath(const std::string& path, bool reject_root_and_dot) {
+  if (path.empty() || path.find('\0') != std::string::npos || !IsValidUtf8(path)) {
+    return false;
+  }
+
+#if defined(_WIN32)
+  // Require a drive-letter absolute path (e.g. C:\... or C:/...).
+  // Rejects relative paths, drive-relative paths (C:foo), root-relative paths
+  // (\foo), UNC paths (\\server\share, //server/share), and device namespace
+  // paths (\\?\..., \\.\..., \??\...).
+  if (path.size() < 3 || !IsAsciiAlpha(path[0]) || path[1] != ':' ||
+      !IsPathSeparator(path[2])) {
+    return false;
+  }
+  const size_t root_len = 2;
+#else
+  if (path[0] != '/') {
+    return false;
+  }
+  const size_t root_len = 0;
+#endif
+
+  if (!reject_root_and_dot) {
+    return true;
+  }
+
+#if defined(_WIN32)
+  // Reject alternate data streams (any ':' after the drive letter).
+  if (path.find(':', root_len) != std::string::npos) {
+    return false;
+  }
+#endif
+
+  size_t end = path.size();
+  while (end > root_len && IsPathSeparator(path[end - 1])) {
+    --end;
+  }
+  if (end <= root_len) {
+    return false;
+  }
+
+#if defined(_WIN32)
+  // Reject any "." or ".." component and any component ending in '.' or ' '
+  // (Windows dot/space-normalized aliases).
+  size_t pos = root_len;
+  while (pos < end) {
+    while (pos < end && IsPathSeparator(path[pos])) {
+      ++pos;
+    }
+    if (pos >= end) {
+      break;
+    }
+    size_t comp_end = pos;
+    while (comp_end < end && !IsPathSeparator(path[comp_end])) {
+      ++comp_end;
+    }
+    const size_t comp_len = comp_end - pos;
+    if ((comp_len == 1 && path[pos] == '.') ||
+        (comp_len == 2 && path[pos] == '.' && path[pos + 1] == '.') ||
+        path[comp_end - 1] == '.' || path[comp_end - 1] == ' ') {
+      return false;
+    }
+    pos = comp_end;
+  }
+#else
+  size_t sep = end;
+  while (sep > root_len && !IsPathSeparator(path[sep - 1])) {
+    --sep;
+  }
+  const size_t comp_len = end - sep;
+  if ((comp_len == 1 && path[sep] == '.') ||
+      (comp_len == 2 && path[sep] == '.' && path[sep + 1] == '.')) {
+    return false;
+  }
+#endif
+
+  return true;
+}
+
 }  // namespace
 
 FileManager& FileManager::GetInstance() {
@@ -135,6 +228,22 @@ bool FileManager::OpenPath(const std::string& path) const {
     return false;
   }
   return pimpl_->OpenPath(path);
+}
+
+bool FileManager::MoveToTrash(const std::string& path) const {
+  if (!IsSafeAbsoluteLocalPath(path, true)) {
+    return false;
+  }
+  return pimpl_->MoveToTrash(path);
+}
+
+bool FileManager::OpenPathWithApplication(const std::string& path,
+                                          const std::string& application_path) const {
+  if (!IsSafeAbsoluteLocalPath(path, false) ||
+      !IsSafeAbsoluteLocalPath(application_path, true)) {
+    return false;
+  }
+  return pimpl_->OpenPathWithApplication(path, application_path);
 }
 
 FileWatchId FileManager::WatchDirectory(const std::string& path) {

@@ -122,6 +122,12 @@ FFI_PLUGIN_EXPORT
 bool native_file_manager_open_path(const char* path);
 
 FFI_PLUGIN_EXPORT
+bool native_file_manager_move_to_trash(const char* path);
+
+FFI_PLUGIN_EXPORT
+bool native_file_manager_open_path_with_application(const char* path, const char* application_path);
+
+FFI_PLUGIN_EXPORT
 native_file_watch_id_t native_file_manager_watch_directory(const char* path);
 
 FFI_PLUGIN_EXPORT

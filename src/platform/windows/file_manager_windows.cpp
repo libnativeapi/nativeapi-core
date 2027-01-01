@@ -1,11 +1,14 @@
 #include <windows.h>
 #include <aclapi.h>
 #include <knownfolders.h>
+#include <objbase.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <shobjidl.h>
 
 #if defined(_MSC_VER)
 #pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "ole32.lib")
 #endif
 
 #include <algorithm>
@@ -46,6 +49,60 @@ std::wstring ToLowerWide(std::wstring value) {
                  [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
   return value;
 }
+
+bool HasExeExtension(const std::wstring& path) {
+  if (path.size() < 4) {
+    return false;
+  }
+  const std::wstring suffix = ToLowerWide(path.substr(path.size() - 4));
+  return suffix == L".exe";
+}
+
+std::wstring QuoteWindowsArg(const std::wstring& arg) {
+  std::wstring out;
+  out.push_back(L'"');
+  size_t backslashes = 0;
+  for (wchar_t ch : arg) {
+    if (ch == L'\\') {
+      ++backslashes;
+    } else if (ch == L'"') {
+      out.append(backslashes * 2 + 1, L'\\');
+      out.push_back(L'"');
+      backslashes = 0;
+    } else {
+      if (backslashes > 0) {
+        out.append(backslashes, L'\\');
+        backslashes = 0;
+      }
+      out.push_back(ch);
+    }
+  }
+  if (backslashes > 0) {
+    out.append(backslashes * 2, L'\\');
+  }
+  out.push_back(L'"');
+  return out;
+}
+
+struct ScopedComInit {
+  HRESULT hr = E_FAIL;
+  bool should_uninit = false;
+
+  ScopedComInit() {
+    hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (SUCCEEDED(hr)) {
+      should_uninit = true;
+    }
+  }
+
+  ~ScopedComInit() {
+    if (should_uninit) {
+      CoUninitialize();
+    }
+  }
+
+  bool ok() const { return SUCCEEDED(hr) || hr == RPC_E_CHANGED_MODE; }
+};
 
 bool WindowsRelPathMatches(const std::wstring& changed_lower, const std::wstring& target_lower) {
   if (target_lower.empty() || changed_lower == target_lower) {
@@ -263,6 +320,100 @@ class WindowsFileManagerImpl final : public FileManager::Impl {
       NATIVEAPI_LOG_WARN("FileManager", "ShellExecuteW failed, code=" << code);
       return false;
     }
+    return true;
+  }
+
+  bool MoveToTrash(const std::string& path) const override {
+    const std::wstring wide = Utf8ToWide(path);
+    if (wide.empty()) {
+      return false;
+    }
+    if (GetFileAttributesW(wide.c_str()) == INVALID_FILE_ATTRIBUTES) {
+      return false;
+    }
+
+    // Guard that the target resides on a locally recyclable volume; fail closed
+    // when the volume is not a local fixed drive or its Recycle Bin is unavailable.
+    wchar_t volume_root[MAX_PATH] = {};
+    if (!GetVolumePathNameW(wide.c_str(), volume_root, MAX_PATH) || volume_root[0] == L'\0') {
+      return false;
+    }
+    if (GetDriveTypeW(volume_root) != DRIVE_FIXED) {
+      return false;
+    }
+    SHQUERYRBINFO rb_info{};
+    rb_info.cbSize = sizeof(rb_info);
+    if (FAILED(SHQueryRecycleBinW(volume_root, &rb_info))) {
+      return false;
+    }
+
+    ScopedComInit com;
+    if (!com.ok()) {
+      return false;
+    }
+
+    IFileOperation* file_op = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL,
+                                  IID_PPV_ARGS(&file_op));
+    if (FAILED(hr) || !file_op) {
+      return false;
+    }
+
+    bool success = false;
+    const DWORD flags = FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE |
+                        FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_NOCONFIRMMKDIR;
+    hr = file_op->SetOperationFlags(flags);
+    if (SUCCEEDED(hr)) {
+      IShellItem* item = nullptr;
+      hr = SHCreateItemFromParsingName(wide.c_str(), nullptr, IID_PPV_ARGS(&item));
+      if (SUCCEEDED(hr) && item) {
+        hr = file_op->DeleteItem(item, nullptr);
+        if (SUCCEEDED(hr)) {
+          hr = file_op->PerformOperations();
+          BOOL aborted = FALSE;
+          if (SUCCEEDED(hr) && SUCCEEDED(file_op->GetAnyOperationsAborted(&aborted)) && !aborted) {
+            success = true;
+          }
+        }
+        item->Release();
+      }
+    }
+
+    file_op->Release();
+    return success;
+  }
+
+  bool OpenPathWithApplication(const std::string& path,
+                               const std::string& application_path) const override {
+    const std::wstring wide_path = Utf8ToWide(path);
+    const std::wstring wide_app = Utf8ToWide(application_path);
+    if (wide_path.empty() || wide_app.empty() || !HasExeExtension(wide_app)) {
+      return false;
+    }
+
+    const DWORD app_attrs = GetFileAttributesW(wide_app.c_str());
+    if (app_attrs == INVALID_FILE_ATTRIBUTES || (app_attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+      return false;
+    }
+    if (GetFileAttributesW(wide_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+      return false;
+    }
+
+    const std::wstring cmdline = QuoteWindowsArg(wide_app) + L" " + QuoteWindowsArg(wide_path);
+    std::vector<wchar_t> cmd_buf(cmdline.begin(), cmdline.end());
+    cmd_buf.push_back(L'\0');
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(wide_app.c_str(), cmd_buf.data(), nullptr, nullptr, FALSE, 0, nullptr,
+                        nullptr, &si, &pi)) {
+      NATIVEAPI_LOG_WARN("FileManager",
+                         "CreateProcessW failed, err=" << GetLastError());
+      return false;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
     return true;
   }
 
