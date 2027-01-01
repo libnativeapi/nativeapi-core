@@ -1,0 +1,592 @@
+package dev.nativeapi;
+
+import android.app.Activity;
+import android.app.Application;
+import android.content.ComponentCallbacks;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.DisplayCutout;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Lightweight, zero-third-party-dependency Android host bridge for nativeapi.
+ *
+ * <p>Call {@link #initialize(Context)} from {@link Application#onCreate()} after
+ * loading the native shared library containing nativeapi core. This binds the
+ * process-wide {@code ApplicationContext} and main-thread {@code ALooper} before
+ * the first frame, tracks the top-most {@link Activity} via
+ * {@link Application.ActivityLifecycleCallbacks}, forwards configuration changes,
+ * and hosts a headless {@link ProxyFragment} to launch and intercept
+ * {@code startActivityForResult} and {@code requestPermissions} without requiring
+ * {@code ANativeActivity} or AndroidX.
+ */
+@SuppressWarnings("deprecation")
+public final class NativeApiHost {
+  public static final int LIFECYCLE_CREATED = 0;
+  public static final int LIFECYCLE_STARTED = 1;
+  public static final int LIFECYCLE_RESUMED = 2;
+  public static final int LIFECYCLE_PAUSED = 3;
+  public static final int LIFECYCLE_STOPPED = 4;
+  public static final int LIFECYCLE_DESTROYED = 5;
+
+  private static final String PROXY_FRAGMENT_TAG = "dev.nativeapi.NativeApiHost.ProxyFragment";
+  private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+  private static final AtomicBoolean CALLBACKS_REGISTERED = new AtomicBoolean(false);
+  private static final Object NETWORK_CALLBACK_LOCK = new Object();
+  private static ConnectivityManager.NetworkCallback sNetworkCallback = null;
+
+  private NativeApiHost() {}
+
+  /**
+   * Loads the given native library name and initializes the Android runtime seam.
+   */
+  public static boolean initialize(Context context, String libraryName) {
+    if (libraryName != null && !libraryName.isEmpty()) {
+      System.loadLibrary(libraryName);
+    }
+    return initialize(context);
+  }
+
+  /**
+   * Initializes the nativeapi Android runtime seam and registers process-wide
+   * Activity lifecycle and configuration callbacks. Safe to call multiple times.
+   *
+   * <p>When called on the Android UI main thread (such as {@link Application#onCreate()}),
+   * native initialization runs synchronously before returning so background threads
+   * can immediately call {@code RunOnMainThread} before the first frame renders.
+   */
+  public static boolean initialize(Context context) {
+    if (context == null) {
+      return false;
+    }
+
+    final Context appContext =
+        context.getApplicationContext() != null ? context.getApplicationContext() : context;
+    final Application application =
+        appContext instanceof Application
+            ? (Application) appContext
+            : (context instanceof Application ? (Application) context : null);
+    final Activity initialActivity = context instanceof Activity ? (Activity) context : null;
+
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      return initializeOnMainThread(appContext, application, initialActivity);
+    }
+
+    final boolean[] result = new boolean[] {false};
+    final CountDownLatch latch = new CountDownLatch(1);
+    final boolean posted =
+        MAIN_HANDLER.post(
+            new Runnable() {
+              @Override
+              public void run() {
+                try {
+                  result[0] = initializeOnMainThread(appContext, application, initialActivity);
+                } finally {
+                  latch.countDown();
+                }
+              }
+            });
+    if (!posted) {
+      return false;
+    }
+    try {
+      latch.await();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return false;
+    }
+    return result[0];
+  }
+
+  private static boolean initializeOnMainThread(
+      Context appContext, Application application, Activity initialActivity) {
+    final boolean ok = nativeInitialize(appContext);
+    if (!ok) {
+      return false;
+    }
+    if (application != null && CALLBACKS_REGISTERED.compareAndSet(false, true)) {
+      registerApplicationCallbacks(application);
+    }
+    if (initialActivity != null) {
+      nativeAttachActivity(initialActivity);
+    }
+    return true;
+  }
+
+  public static void attachActivity(Activity activity) {
+    if (activity != null) {
+      nativeAttachActivity(activity);
+      installWindowInsetsListener(activity);
+    }
+  }
+
+  /**
+   * Installs a non-destructive {@link View.OnApplyWindowInsetsListener} on
+   * {@code activity}'s decor view so safe-area and software keyboard inset
+   * changes are forwarded to nativeapi without swallowing insets from the host.
+   */
+  public static void installWindowInsetsListener(final Activity activity) {
+    if (activity == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.KITKAT_WATCH) {
+      return;
+    }
+    runOnMainThreadSync(
+        new MainCallable() {
+          @Override
+          public boolean call() {
+            if (isActivityInvalid(activity)) {
+              return false;
+            }
+            final Window window = activity.getWindow();
+            if (window == null) {
+              return false;
+            }
+            final View decorView = window.getDecorView();
+            if (decorView == null) {
+              return false;
+            }
+            decorView.setOnApplyWindowInsetsListener(
+                new View.OnApplyWindowInsetsListener() {
+                  @Override
+                  public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                    dispatchInsetsToNative(activity, v, insets);
+                    return v.onApplyWindowInsets(insets);
+                  }
+                });
+            decorView.requestApplyInsets();
+            return true;
+          }
+        });
+  }
+
+  private static void dispatchInsetsToNative(Activity activity, View view, WindowInsets insets) {
+    if (activity == null || view == null || insets == null) {
+      return;
+    }
+    float density = 1.0f;
+    if (view.getResources() != null && view.getResources().getDisplayMetrics() != null) {
+      final float d = view.getResources().getDisplayMetrics().density;
+      if (d > 0.0f) {
+        density = d;
+      }
+    }
+    double safeTop = 0.0;
+    double safeRight = 0.0;
+    double safeBottom = 0.0;
+    double safeLeft = 0.0;
+    double kbTop = 0.0;
+    double kbRight = 0.0;
+    double kbBottom = 0.0;
+    double kbLeft = 0.0;
+
+    if (Build.VERSION.SDK_INT >= 30) {
+      final android.graphics.Insets safe =
+          insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+      safeTop = safe.top / density;
+      safeRight = safe.right / density;
+      safeBottom = safe.bottom / density;
+      safeLeft = safe.left / density;
+
+      final android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
+      kbTop = ime.top / density;
+      kbRight = ime.right / density;
+      kbBottom = ime.bottom / density;
+      kbLeft = ime.left / density;
+    } else {
+      safeTop = insets.getSystemWindowInsetTop() / density;
+      safeRight = insets.getSystemWindowInsetRight() / density;
+      safeBottom = insets.getSystemWindowInsetBottom() / density;
+      safeLeft = insets.getSystemWindowInsetLeft() / density;
+      if (Build.VERSION.SDK_INT >= 28) {
+        final DisplayCutout cutout = insets.getDisplayCutout();
+        if (cutout != null) {
+          safeTop = Math.max(safeTop, cutout.getSafeInsetTop() / density);
+          safeRight = Math.max(safeRight, cutout.getSafeInsetRight() / density);
+          safeBottom = Math.max(safeBottom, cutout.getSafeInsetBottom() / density);
+          safeLeft = Math.max(safeLeft, cutout.getSafeInsetLeft() / density);
+        }
+      }
+    }
+
+    nativeDispatchWindowInsets(
+        activity, safeTop, safeRight, safeBottom, safeLeft, kbTop, kbRight, kbBottom, kbLeft);
+  }
+
+  public static void detachActivity(Activity activity) {
+    if (activity != null) {
+      nativeDetachActivity(activity);
+    }
+  }
+
+  public static boolean onNewIntent(Intent intent) {
+    return onNewIntent(intent, false);
+  }
+
+  public static boolean onNewIntent(Intent intent, boolean isLaunch) {
+    if (intent == null) {
+      return false;
+    }
+    return nativeDispatchNewIntent(intent, isLaunch);
+  }
+
+  public static void onConfigurationChanged(Configuration newConfig) {
+    if (newConfig != null) {
+      nativeDispatchConfigurationChanged(newConfig);
+    }
+  }
+
+  public static boolean onActivityResult(int requestCode, int resultCode, Intent data) {
+    return nativeDispatchActivityResult(requestCode, resultCode, data);
+  }
+
+  public static boolean onRequestPermissionsResult(
+      int requestCode, String[] permissions, int[] grantResults) {
+    return nativeDispatchRequestPermissionsResult(requestCode, permissions, grantResults);
+  }
+
+  /**
+   * Launches {@code intent} through a headless {@link ProxyFragment} attached to
+   * {@code activity} so the result is automatically intercepted and routed to
+   * {@link #nativeDispatchActivityResult(int, int, Intent)}.
+   */
+  public static boolean launchActivityForResult(
+      final Activity activity, final Intent intent, final int requestCode) {
+    if (activity == null || intent == null || requestCode < 0) {
+      return false;
+    }
+    return runOnMainThreadSync(
+        new MainCallable() {
+          @Override
+          public boolean call() {
+            final ProxyFragment proxy = findOrAttachProxyFragment(activity);
+            if (proxy == null) {
+              return false;
+            }
+            try {
+              proxy.startActivityForResult(intent, requestCode);
+              return true;
+            } catch (RuntimeException e) {
+              return false;
+            }
+          }
+        });
+  }
+
+  /**
+   * Requests runtime {@code permissions} through a headless {@link ProxyFragment}
+   * attached to {@code activity} so results are automatically routed to
+   * {@link #nativeDispatchRequestPermissionsResult(int, String[], int[])}.
+   */
+  public static boolean launchRequestPermissions(
+      final Activity activity, final String[] permissions, final int requestCode) {
+    if (activity == null || permissions == null || permissions.length == 0 || requestCode < 0) {
+      return false;
+    }
+    return runOnMainThreadSync(
+        new MainCallable() {
+          @Override
+          public boolean call() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+              final int[] grants = new int[permissions.length];
+              for (int i = 0; i < permissions.length; ++i) {
+                grants[i] = PackageManager.PERMISSION_GRANTED;
+              }
+              nativeDispatchRequestPermissionsResult(requestCode, permissions, grants);
+              return true;
+            }
+            final ProxyFragment proxy = findOrAttachProxyFragment(activity);
+            if (proxy == null) {
+              return false;
+            }
+            try {
+              proxy.requestPermissions(permissions, requestCode);
+              return true;
+            } catch (RuntimeException e) {
+              return false;
+            }
+          }
+        });
+  }
+
+  private static void registerApplicationCallbacks(Application application) {
+    application.registerActivityLifecycleCallbacks(
+        new Application.ActivityLifecycleCallbacks() {
+          @Override
+          public void onActivityCreated(Activity activity, Bundle savedInstanceState) {
+            nativeDispatchActivityLifecycle(activity, LIFECYCLE_CREATED);
+            installWindowInsetsListener(activity);
+            if (savedInstanceState == null && activity != null) {
+              final Intent launchIntent = activity.getIntent();
+              if (launchIntent != null
+                  && (launchIntent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+                nativeDispatchNewIntent(launchIntent, true);
+              }
+            }
+          }
+
+          @Override
+          public void onActivityStarted(Activity activity) {
+            nativeDispatchActivityLifecycle(activity, LIFECYCLE_STARTED);
+          }
+
+          @Override
+          public void onActivityResumed(Activity activity) {
+            nativeDispatchActivityLifecycle(activity, LIFECYCLE_RESUMED);
+          }
+
+          @Override
+          public void onActivityPaused(Activity activity) {
+            nativeDispatchActivityLifecycle(activity, LIFECYCLE_PAUSED);
+          }
+
+          @Override
+          public void onActivityStopped(Activity activity) {
+            nativeDispatchActivityLifecycle(activity, LIFECYCLE_STOPPED);
+          }
+
+          @Override
+          public void onActivitySaveInstanceState(Activity activity, Bundle outState) {}
+
+          @Override
+          public void onActivityDestroyed(Activity activity) {
+            nativeDispatchActivityLifecycle(activity, LIFECYCLE_DESTROYED);
+          }
+        });
+
+    application.registerComponentCallbacks(
+        new ComponentCallbacks() {
+          @Override
+          public void onConfigurationChanged(Configuration newConfig) {
+            if (newConfig != null) {
+              nativeDispatchConfigurationChanged(newConfig);
+            }
+          }
+
+          @Override
+          public void onLowMemory() {}
+        });
+  }
+
+  private static boolean isActivityInvalid(Activity activity) {
+    if (activity == null || activity.isFinishing()) {
+      return true;
+    }
+    return Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1 && activity.isDestroyed();
+  }
+
+  private static ProxyFragment findOrAttachProxyFragment(Activity activity) {
+    if (isActivityInvalid(activity)) {
+      return null;
+    }
+    final android.app.FragmentManager fm = activity.getFragmentManager();
+    if (fm == null) {
+      return null;
+    }
+    android.app.Fragment existing = fm.findFragmentByTag(PROXY_FRAGMENT_TAG);
+    if (existing instanceof ProxyFragment) {
+      return (ProxyFragment) existing;
+    }
+    final ProxyFragment proxy = new ProxyFragment();
+    try {
+      fm.beginTransaction().add(proxy, PROXY_FRAGMENT_TAG).commitAllowingStateLoss();
+      fm.executePendingTransactions();
+      return proxy;
+    } catch (IllegalStateException e) {
+      return null;
+    }
+  }
+
+  private interface MainCallable {
+    boolean call();
+  }
+
+  private static boolean runOnMainThreadSync(final MainCallable callable) {
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      return callable.call();
+    }
+    final boolean[] result = new boolean[] {false};
+    final CountDownLatch latch = new CountDownLatch(1);
+    final boolean posted =
+        MAIN_HANDLER.post(
+            new Runnable() {
+              @Override
+              public void run() {
+                try {
+                  result[0] = callable.call();
+                } finally {
+                  latch.countDown();
+                }
+              }
+            });
+    if (!posted) {
+      return false;
+    }
+    try {
+      latch.await();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return false;
+    }
+    return result[0];
+  }
+
+  /**
+   * Headless platform {@link Fragment} retained across configuration changes to
+   * dispatch and intercept {@code startActivityForResult} /
+   * {@code requestPermissions} without requiring AndroidX or host Activity
+   * subclass overrides.
+   */
+  public static final class ProxyFragment extends android.app.Fragment {
+    public ProxyFragment() {}
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+      super.onCreate(savedInstanceState);
+      setRetainInstance(true);
+    }
+
+    @Override
+    public void onActivityResult(int requestCode, int resultCode, Intent data) {
+      super.onActivityResult(requestCode, resultCode, data);
+      nativeDispatchActivityResult(requestCode, resultCode, data);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(
+        int requestCode, String[] permissions, int[] grantResults) {
+      super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+      nativeDispatchRequestPermissionsResult(requestCode, permissions, grantResults);
+    }
+  }
+
+  /**
+   * Registers a default {@link ConnectivityManager.NetworkCallback} that forwards
+   * network state changes to nativeapi's {@code NetworkMonitor}.
+   */
+  public static boolean registerDefaultNetworkCallback(Context context) {
+    if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+      return false;
+    }
+    synchronized (NETWORK_CALLBACK_LOCK) {
+      if (sNetworkCallback != null) {
+        return true;
+      }
+      final Object service = context.getSystemService(Context.CONNECTIVITY_SERVICE);
+      if (!(service instanceof ConnectivityManager)) {
+        return false;
+      }
+      final ConnectivityManager cm = (ConnectivityManager) service;
+      final ConnectivityManager.NetworkCallback callback =
+          new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(Network network) {
+              nativeOnNetworkChanged();
+            }
+
+            @Override
+            public void onLost(Network network) {
+              nativeOnNetworkChanged();
+            }
+
+            @Override
+            public void onCapabilitiesChanged(
+                Network network, NetworkCapabilities networkCapabilities) {
+              nativeOnNetworkChanged();
+            }
+
+            @Override
+            public void onBlockedStatusChanged(Network network, boolean blocked) {
+              nativeOnNetworkChanged();
+            }
+
+            @Override
+            public void onUnavailable() {
+              nativeOnNetworkChanged();
+            }
+          };
+      try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+          cm.registerDefaultNetworkCallback(callback);
+        } else {
+          cm.registerNetworkCallback(new NetworkRequest.Builder().build(), callback);
+        }
+        sNetworkCallback = callback;
+        return true;
+      } catch (SecurityException e) {
+        return false;
+      } catch (RuntimeException e) {
+        return false;
+      }
+    }
+  }
+
+  /**
+   * Unregisters the active {@link ConnectivityManager.NetworkCallback}, if any.
+   */
+  public static void unregisterDefaultNetworkCallback(Context context) {
+    final ConnectivityManager.NetworkCallback callback;
+    synchronized (NETWORK_CALLBACK_LOCK) {
+      callback = sNetworkCallback;
+      sNetworkCallback = null;
+    }
+    if (callback == null
+        || context == null
+        || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+      return;
+    }
+    final Object service = context.getSystemService(Context.CONNECTIVITY_SERVICE);
+    if (!(service instanceof ConnectivityManager)) {
+      return;
+    }
+    try {
+      ((ConnectivityManager) service).unregisterNetworkCallback(callback);
+    } catch (RuntimeException ignored) {
+      // Ignore already-unregistered callback errors during shutdown.
+    }
+  }
+
+  private static native boolean nativeInitialize(Context applicationContext);
+
+  private static native void nativeAttachActivity(Activity activity);
+
+  private static native void nativeDetachActivity(Activity activity);
+
+  private static native void nativeDispatchActivityLifecycle(Activity activity, int event);
+
+  private static native boolean nativeDispatchNewIntent(Intent intent, boolean isLaunch);
+
+  private static native void nativeDispatchConfigurationChanged(Configuration newConfig);
+
+  private static native void nativeDispatchWindowInsets(
+      Activity activity,
+      double safeTop,
+      double safeRight,
+      double safeBottom,
+      double safeLeft,
+      double kbTop,
+      double kbRight,
+      double kbBottom,
+      double kbLeft);
+
+  private static native boolean nativeDispatchActivityResult(
+      int requestCode, int resultCode, Intent data);
+
+  private static native boolean nativeDispatchRequestPermissionsResult(
+      int requestCode, String[] permissions, int[] grantResults);
+
+  private static native void nativeOnNetworkChanged();
+}

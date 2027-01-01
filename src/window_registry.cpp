@@ -22,6 +22,11 @@ void WindowRegistry::Add(WindowId id, const std::shared_ptr<Window>& window) {
   pimpl_->registry_.Add(id, window);
 }
 
+std::shared_ptr<Window> WindowRegistry::GetOrAdd(WindowId id,
+                                                 const std::shared_ptr<Window>& window) {
+  return pimpl_->registry_.GetOrAdd(id, window);
+}
+
 std::shared_ptr<Window> WindowRegistry::Get(WindowId id) const {
   return pimpl_->registry_.Get(id);
 }

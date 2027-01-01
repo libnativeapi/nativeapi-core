@@ -13,6 +13,7 @@
 #include <utility>
 #include "../../application.h"
 #include "../../foundation/dispatcher.h"
+#include "../../window_mobile_helpers.h"
 #include "../../window_property_dispatch.h"
 #include "../../window_registry.h"
 #include "ohos_runtime.h"
@@ -195,6 +196,77 @@ napi_value NativeClose(napi_env env, const std::shared_ptr<WindowState>& state) 
   return promise;
 }
 bool Watch(const std::shared_ptr<WindowState>& state, const char* event);
+bool ReadAvoidAreaFromJs(napi_env env, napi_value area, double scale, EdgeInsets& out) {
+  if (!area) return false;
+  napi_value visible_val = nullptr;
+  if (js::Property(env, area, "visible", visible_val)) {
+    bool visible = true;
+    if (napi_get_value_bool(env, visible_val, &visible) == napi_ok && !visible) {
+      out = {0.0, 0.0, 0.0, 0.0};
+      return true;
+    }
+  }
+  auto read_rect_dim = [&](const char* rect_name, const char* field_name) -> double {
+    napi_value rect = nullptr, field = nullptr;
+    double val = 0.0;
+    if (js::Property(env, area, rect_name, rect) &&
+        js::Property(env, rect, field_name, field) &&
+        napi_get_value_double(env, field, &val) == napi_ok && std::isfinite(val) && val > 0.0) {
+      return val;
+    }
+    return 0.0;
+  };
+  const double top = read_rect_dim("topRect", "height");
+  const double right = read_rect_dim("rightRect", "width");
+  const double bottom = read_rect_dim("bottomRect", "height");
+  const double left = read_rect_dim("leftRect", "width");
+  out = detail::ScaleEdgeInsets(top, right, bottom, left, scale);
+  return true;
+}
+
+EdgeInsets QueryAvoidAreaOnUi(const std::shared_ptr<WindowState>& state,
+                              int32_t avoid_type,
+                              double scale) {
+  EdgeInsets out{0.0, 0.0, 0.0, 0.0};
+  napi_value arg = nullptr, area = nullptr;
+  if (napi_create_int32(state->env, avoid_type, &arg) == napi_ok &&
+      js::Call(state->env, WindowObject(state), "getWindowAvoidArea", {arg}, area)) {
+    ReadAvoidAreaFromJs(state->env, area, scale, out);
+  }
+  return out;
+}
+
+EdgeInsets QuerySafeAreaOnUi(const std::shared_ptr<WindowState>& state) {
+  const double scale = WindowScale(state);
+  // Merge TYPE_SYSTEM (0), TYPE_CUTOUT (1), and TYPE_NAVIGATION_INDICATOR (4).
+  EdgeInsets merged = QueryAvoidAreaOnUi(state, 0, scale);
+  merged = detail::MergeMaxEdgeInsets(merged, QueryAvoidAreaOnUi(state, 1, scale));
+  merged = detail::MergeMaxEdgeInsets(merged, QueryAvoidAreaOnUi(state, 4, scale));
+  return merged;
+}
+
+EdgeInsets QueryKeyboardOnUi(const std::shared_ptr<WindowState>& state) {
+  const double scale = WindowScale(state);
+  // TYPE_KEYBOARD (3).
+  EdgeInsets kb = QueryAvoidAreaOnUi(state, 3, scale);
+  if (kb.top == 0.0 && kb.right == 0.0 && kb.bottom == 0.0 && kb.left == 0.0 &&
+      state->observed_keyboard_insets.bottom > 0.0) {
+    return state->observed_keyboard_insets;
+  }
+  return kb;
+}
+
+void PublishOhosInsetsIfChanged(const std::shared_ptr<WindowState>& state,
+                                EdgeInsets next_safe,
+                                EdgeInsets next_kb) {
+  const bool changed = !detail::EdgeInsetsAlmostEqual(state->observed_safe_area_insets, next_safe) ||
+                       !detail::EdgeInsetsAlmostEqual(state->observed_keyboard_insets, next_kb);
+  state->observed_safe_area_insets = next_safe;
+  state->observed_keyboard_insets = next_kb;
+  if (changed) {
+    Emit(WindowSafeAreaInsetsChangedEvent(state->id, next_safe, next_kb));
+  }
+}
 void WatchRenderedControls(const std::shared_ptr<WindowState>& state) {
   // Frame measurement requires loaded UIContent. The shown event retries the
   // initial attachment, which may precede stage.loadContent().
@@ -297,6 +369,26 @@ napi_value Observe(napi_env env, napi_callback_info info) {
         Emit(WindowRestoredEvent(state->id));
     }
     RefreshWindowFullscreen(state);
+  } else if (callback->event == "avoidAreaChange") {
+    EdgeInsets next_safe = QuerySafeAreaOnUi(state);
+    EdgeInsets next_kb = state->observed_keyboard_insets;
+    napi_value type_val = nullptr, area_val = nullptr;
+    int32_t avoid_type = -1;
+    if (js::Property(env, value, "type", type_val) &&
+        napi_get_value_int32(env, type_val, &avoid_type) == napi_ok && avoid_type == 3 &&
+        js::Property(env, value, "area", area_val)) {
+      ReadAvoidAreaFromJs(env, area_val, WindowScale(state), next_kb);
+    } else {
+      next_kb = QueryKeyboardOnUi(state);
+    }
+    PublishOhosInsetsIfChanged(state, next_safe, next_kb);
+  } else if (callback->event == "keyboardHeightChange") {
+    double height_px = 0.0;
+    if (napi_get_value_double(env, value, &height_px) == napi_ok) {
+      const EdgeInsets next_kb =
+          detail::ScaleEdgeInsets(0.0, 0.0, height_px, 0.0, WindowScale(state));
+      PublishOhosInsetsIfChanged(state, state->observed_safe_area_insets, next_kb);
+    }
   }
   return nullptr;
 }
@@ -735,6 +827,22 @@ void RefreshWindowFullscreen(const std::shared_ptr<WindowState>& state) {
   else
     Emit(WindowExitedFullScreenEvent(state->id));
 }
+EdgeInsets ReadWindowSafeAreaInsets(const std::shared_ptr<WindowState>& state) {
+  EdgeInsets result{0.0, 0.0, 0.0, 0.0};
+  UseWindow(state, [&] {
+    result = QuerySafeAreaOnUi(state);
+    state->observed_safe_area_insets = result;
+  });
+  return result;
+}
+EdgeInsets ReadWindowKeyboardInsets(const std::shared_ptr<WindowState>& state) {
+  EdgeInsets result{0.0, 0.0, 0.0, 0.0};
+  UseWindow(state, [&] {
+    result = QueryKeyboardOnUi(state);
+    state->observed_keyboard_insets = result;
+  });
+  return result;
+}
 void SetWindowEventSink(std::function<void(const WindowEvent&)> sink) {
   RunSync([&] {
     Host().sink = std::move(sink);
@@ -746,11 +854,15 @@ void SetWindowEventSink(std::function<void(const WindowEvent&)> sink) {
         state->observed_bounds = WindowBounds(state);
         state->observed_status = WindowStatus(state);
         state->observed_full_screen = WindowFullscreen(state);
+        state->observed_safe_area_insets = QuerySafeAreaOnUi(state);
+        state->observed_keyboard_insets = QueryKeyboardOnUi(state);
         if (Host().sink) {
           Watch(state, "windowWillClose");
           Watch(state, "windowRectChange");
           Watch(state, "windowStatusChange");
           Watch(state, "windowDensityChange");
+          Watch(state, "avoidAreaChange");
+          Watch(state, "keyboardHeightChange");
         } else
           Unwatch(state, false);
       });
@@ -863,6 +975,8 @@ std::shared_ptr<Window> AttachWindow(napi_env env,
   state->observed_focused = WindowBoolean(state, "isFocused");
   state->observed_status = WindowStatus(state);
   state->observed_full_screen = WindowFullscreen(state);
+  state->observed_safe_area_insets = QuerySafeAreaOnUi(state);
+  state->observed_keyboard_insets = QueryKeyboardOnUi(state);
   // Keep actual visibility observations even without event listeners: shown
   // windows have no synchronous public occlusion getter. Never infer Visible
   // merely from isWindowShowing or geometry.
@@ -878,6 +992,8 @@ std::shared_ptr<Window> AttachWindow(napi_env env,
     Watch(state, "windowRectChange");
     Watch(state, "windowStatusChange");
     Watch(state, "windowDensityChange");
+    Watch(state, "avoidAreaChange");
+    Watch(state, "keyboardHeightChange");
   }
   detail::WindowPropertyDispatch::Refresh(*window);
   Emit(WindowCreatedEvent(state->id));

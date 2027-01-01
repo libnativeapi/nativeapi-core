@@ -106,17 +106,35 @@ nativeapi::ohos::HandleApplicationLifecycle(env, context,
 // Foreground -> onForeground; Background -> onBackground; Destroy -> onDestroy.
 ```
 
-The reference fixture exports this bridge as `applicationLifecycle(context, name)`:
+The reference fixture exports this bridge as `applicationLifecycle(context, name)`,
+or you can use the companion `ets/NativeAbilityHost.ets` helper to forward
+lifecycle, Want routing (`HandleAbilityWant`), dynamic configuration updates
+(`HandleConfigurationUpdate`), and memory pressure (`HandleMemoryLevel`):
 
 ```typescript
 onCreate(want: Want): void {
   native.attachContext(this.context);
   native.applicationLifecycle(this.context, 'create');
+  native.handleAbilityWant(want, true);
 }
+onNewWant(want: Want): void { native.handleAbilityWant(want, false); }
+onConfigurationUpdate(newConfig: Configuration): void { native.handleConfigurationUpdate(newConfig); }
+onMemoryLevel(level: AbilityConstant.MemoryLevel): void { native.handleMemoryLevel(level); }
 onForeground(): void { native.applicationLifecycle(this.context, 'foreground'); }
 onBackground(): void { native.applicationLifecycle(this.context, 'background'); }
 onDestroy(): void { native.applicationLifecycle(this.context, 'destroy'); }
 ```
+
+`HandleAbilityWant(env, want, is_launch)` dispatches through handlers registered
+with `AddWantHandler` in registration order until one returns `true` (including
+`NotificationManager` and any upper-layer protocol/push handlers).
+`HandleConfigurationUpdate(env, new_config)` notifies registered configuration
+observers (including `ApplicationSystemBrightnessChangedEvent` for `colorMode`
+transitions), and `HandleMemoryLevel(env, level)` notifies memory observers.
+For non-blocking ArkTS UI-thread async SDK calls, `AttachPromiseCallbacks` binds
+`.then`/`.catch` reactions to the active `EnvironmentGeneration()` and owning
+Ability context epoch, discarding or cancelling pending callbacks and releasing
+captured C++ closures on environment cleanup or `DetachContext`.
 
 Subscribe before onCreate to observe Started. One owning UIAbility is supported
 per linked core/UI environment. Duplicate Create/foreground/background forwarding

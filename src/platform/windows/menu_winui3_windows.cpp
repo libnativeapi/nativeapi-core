@@ -22,6 +22,7 @@
 #include <set>
 #include "../../image.h"
 #include "../../foundation/log.h"
+#include "window_identity_windows.h"
 
 namespace nativeapi {
 
@@ -278,6 +279,7 @@ bool WinUI3MenuSession::Open(Menu& menu, HWND owner, POINT anchor, Placement pla
       impl.host = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP, L"STATIC", L"nativeapi WinUI menu",
           WS_POPUP, anchor.x, anchor.y, 1, 1, owner, nullptr, GetModuleHandleW(nullptr), nullptr);
       if (!impl.host) winrt::throw_last_error();
+      detail::MarkInternalWindow(impl.host);
       impl.source = H::DesktopWindowXamlSource();
       impl.source.Initialize(winrt::Microsoft::UI::GetWindowIdFromWindow(impl.host));
       impl.source.SiteBridge().ResizePolicy(winrt::Microsoft::UI::Content::ContentSizePolicy::ResizeContentToParentWindow);

@@ -191,10 +191,95 @@ void View::Impl::ApplyNativeTextAlignment() {
   }
 }
 
+void View::Impl::ApplyNativeTextVerticalAlignment() {
+  NATIVEAPI_VIEW_XAML(*this, SetTextVerticalAlignment(text_vertical_alignment))
+  if (platform->kind == ViewKind::Label) {
+    platform->UpdateLabelPaintSubclass();
+    InvalidateLabelHwnd(*this);
+  }
+}
+
+TextLayoutMetrics View::Impl::GetNativeLabelTextLayoutMetrics() const {
+  NATIVEAPI_VIEW_XAML(*this, GetLabelTextLayoutMetrics())
+  HWND hwnd = platform ? platform->hwnd : nullptr;
+  if (!hwnd || !IsWindow(hwnd) || platform->kind != ViewKind::Label) {
+    return TextLayoutMetrics{};
+  }
+  const double scale = ScaleFor(hwnd);
+  const Rectangle current_frame = has_frame ? frame : GetNativeFrame();
+  const bool has_width = current_frame.width > 0.0;
+  const bool has_height = current_frame.height > 0.0;
+
+  TextLayoutOptions opts{};
+  opts.font_family = font_family.value_or("");
+  opts.font_size = font_size;
+  opts.font_weight = font_weight > 0 ? font_weight : 400;
+  opts.italic = false;
+  opts.max_width = has_width ? current_frame.width : 0.0;
+  opts.line_limit = line_limit;
+  opts.line_height = line_height;
+  opts.line_spacing = line_spacing;
+  opts.tracking = tracking;
+  opts.scale_factor = scale;
+  opts.text_alignment = text_alignment;
+
+  std::vector<TextRun> runs_input;
+  if (!text_runs.empty()) {
+    runs_input = text_runs;
+  } else {
+    const std::string plain = WindowTextUtf8(hwnd);
+    if (!plain.empty()) {
+      TextRun single;
+      single.text = plain;
+      single.font_family = opts.font_family;
+      single.font_size = opts.font_size;
+      single.font_weight = opts.font_weight;
+      single.tracking = opts.tracking;
+      runs_input.push_back(std::move(single));
+    }
+  }
+
+  TextLayoutMetrics metrics =
+      MeasureWin32GdiTextRunsLayout(nullptr, runs_input, opts, has_width);
+  if (!metrics.valid) {
+    return metrics;
+  }
+  metrics.content_insets = EdgeInsets{0.0, 0.0, 0.0, 0.0};
+
+  if (has_height && metrics.line_count > 0) {
+    const int avail_h_px = (std::max)(0, ToPixels(current_frame.height, scale));
+    const int total_h_px = (std::max)(0, static_cast<int>(std::lround(metrics.size.height * scale)));
+    int offset_y_px = 0;
+    switch (text_vertical_alignment) {
+      case TextVerticalAlignment::Center:
+        offset_y_px = (avail_h_px - total_h_px) / 2;
+        break;
+      case TextVerticalAlignment::Bottom:
+        offset_y_px = avail_h_px - total_h_px;
+        break;
+      case TextVerticalAlignment::Top:
+      default:
+        offset_y_px = 0;
+        break;
+    }
+    const double offset_y = static_cast<double>(offset_y_px) / scale;
+    metrics.logical_bounds.y += offset_y;
+    metrics.first_baseline += offset_y;
+    metrics.last_baseline += offset_y;
+    if (metrics.ink_bounds.width > 0.0 || metrics.ink_bounds.height > 0.0) {
+      metrics.ink_bounds.y += offset_y;
+    } else {
+      metrics.ink_bounds.y = metrics.logical_bounds.y;
+    }
+  }
+  return metrics;
+}
+
 void View::Impl::ApplyNativeLabelTypography(double) {
 #ifdef NATIVEAPI_ENABLE_WINUI3
   if (platform && platform->xaml) {
     platform->xaml->SetLineLimit(line_limit);
+    platform->xaml->SetTruncationMode(truncation_mode);
     platform->xaml->SetLineHeight(line_height);
     platform->xaml->SetLineSpacing(line_spacing);
     platform->xaml->SetTracking(tracking);

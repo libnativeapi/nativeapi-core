@@ -7,6 +7,9 @@ namespace nativeapi {
 namespace dispatcher_platform {
 
 bool PlatformIsMainThread() {
+  if (android::IsInitialized()) {
+    return android::IsMainLooperThread();
+  }
   return dispatcher_internal::IsMainThreadByCapturedId();
 }
 

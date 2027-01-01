@@ -619,7 +619,11 @@ bool MenuItem::IsEnabled() const {
 }
 
 void MenuItem::SetState(MenuItemState state) {
-  if (pimpl_->type_ == MenuItemType::Checkbox || pimpl_->type_ == MenuItemType::Radio) {
+  if (pimpl_->type_ == MenuItemType::Normal || pimpl_->type_ == MenuItemType::Checkbox ||
+      pimpl_->type_ == MenuItemType::Radio) {
+    if (pimpl_->type_ == MenuItemType::Radio && state == MenuItemState::Mixed) {
+      return;
+    }
     pimpl_->state_ = state;
 
     if (pimpl_->parent_menu_) {
@@ -840,7 +844,8 @@ void InsertNativeMenuItem(HMENU hmenu, UINT position, const std::shared_ptr<Menu
     mii.fMask = MIIM_ID | MIIM_FTYPE | MIIM_STATE | MIIM_STRING;
     mii.fType = MFT_STRING;
     mii.fState = item->IsEnabled() ? MFS_ENABLED : MFS_GRAYED;
-    if (item->GetType() == MenuItemType::Checkbox || item->GetType() == MenuItemType::Radio) {
+    if (item->GetType() == MenuItemType::Normal || item->GetType() == MenuItemType::Checkbox ||
+        item->GetType() == MenuItemType::Radio) {
       mii.fState |= (item->GetState() == MenuItemState::Checked) ? MFS_CHECKED : MFS_UNCHECKED;
     }
     if (item->GetSubmenu()) {

@@ -405,4 +405,6 @@ void DropTarget::Impl::Unregister() {
   }
 }
 
+void DropTarget::Impl::ReleaseTemporaryFiles() {}
+
 }  // namespace nativeapi

@@ -136,6 +136,33 @@ int main() {
     LogicalToPhysical(m, {-100, -50}, &x, &y);
     Check(x == -150 && y == -75, "off screen: primary's factor to its top left");
   }
+  {
+    // Windows fractional DPI trio: 125% | 150% | 175% side-by-side.
+    auto m = Arranged({M(0, 0, 1920, 1080, 1.25, true), M(1920, 0, 2560, 1440, 1.5),
+                       M(4480, 0, 3840, 2160, 1.75)});
+    CheckLogical(m[0], 0, 0, 1920 / 1.25, 1080 / 1.25, "125% | 150% | 175%: 125%");
+    CheckLogical(m[1], 1920 / 1.25, 0, 2560 / 1.5, 1440 / 1.5, "125% | 150% | 175%: 150%");
+    CheckLogical(m[2], 1920 / 1.25 + 2560 / 1.5, 0, 3840 / 1.75, 2160 / 1.75,
+                 "125% | 150% | 175%: 175%");
+    CheckSpace(m, "125% | 150% | 175%");
+  }
+  {
+    // Negative half-pixel consistency across zero on a 100% primary with a 200% left monitor.
+    auto m = Arranged({M(0, 0, 1920, 1080, 1.0, true), M(-3840, 0, 3840, 2160, 2.0)});
+    CheckLogical(m[1], -1920, 0, 1920, 1080, "200% left | 100% primary");
+    CheckSpace(m, "200% left | 100% primary");
+    long x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    LogicalToPhysical(m, {-0.5, -0.5}, &x0, &y0);
+    LogicalToPhysical(m, {0.5, 0.5}, &x1, &y1);
+    // Consistent half-up rounding on the 200% monitor (-0.5 -> -1px) and 100% primary (+0.5 -> +1px),
+    // and translating by +1px on the 100% primary never jumps 2px across zero.
+    long zn_x = 0, zn_y = 0, zp_x = 0, zp_y = 0;
+    ToPhysical(m[0], {-0.5, -0.5}, &zn_x, &zn_y);
+    ToPhysical(m[0], {0.5, 0.5}, &zp_x, &zp_y);
+    Check(zn_x == 0 && zn_y == 0 && zp_x == 1 && zp_y == 1,
+          "consistent half-up rounding across zero (no 2-pixel jump)");
+    Check(x0 == -1 && y0 == -1 && x1 == 1 && y1 == 1, "cross-zero multi-monitor half-pixel");
+  }
   std::printf("%s\n", failures ? "FAILED" : "OK");
   return failures ? 1 : 0;
 }
