@@ -28,12 +28,14 @@
 #include "../../window_registry.h"
 #include "application_theme_windows.h"
 #include "dpi_utils_windows.h"
+#include "image_windows.h"
 #include "string_utils_windows.h"
 #include "ui_thread_windows.h"
 #include "window_identity_windows.h"
 #include "window_message_dispatcher.h"
 #include "../../window_property_dispatch.h"
 #include "window_shape_shadow_windows.h"
+#include "window_snapshot_windows.h"
 #ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
 #include "../../system_colors_impl.h"
 #endif
@@ -2374,6 +2376,19 @@ Size Window::GetContentSize() const {
   GetClientRect(pimpl_->hwnd_, &rect);
   const double scale = SafeScaleFactor(pimpl_->hwnd_);
   return {static_cast<double>(rect.right) / scale, static_cast<double>(rect.bottom) / scale};
+}
+
+std::shared_ptr<Image> Window::CaptureContentImage() const {
+  if (!pimpl_->hwnd_ || !::IsWindow(pimpl_->hwnd_)) {
+    return nullptr;
+  }
+  int width = 0;
+  int height = 0;
+  std::vector<uint8_t> bgra;
+  if (!detail::CaptureWin32ClientAreaBgra(pimpl_->hwnd_, width, height, bgra)) {
+    return nullptr;
+  }
+  return detail::CreateImageFromBgraPixels(bgra.data(), width, height, width * 4, "PNG");
 }
 
 void Window::SetContentBounds(Rectangle bounds) {
