@@ -40,6 +40,7 @@ void TrayIcon::SetContextMenu(std::shared_ptr<Menu>) {}
 std::shared_ptr<Menu> TrayIcon::GetContextMenu() { return nullptr; }
 void TrayIcon::SetContextMenuTrigger(ContextMenuTrigger) {}
 ContextMenuTrigger TrayIcon::GetContextMenuTrigger() { return ContextMenuTrigger::None; }
+void TrayIcon::ConfigurePlatformDefaults() {}
 Rectangle TrayIcon::GetBounds() { return Rectangle{0.0, 0.0, 0.0, 0.0}; }
 bool TrayIcon::SetVisible(bool) {
 #if defined(__ANDROID__)

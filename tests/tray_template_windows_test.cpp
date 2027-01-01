@@ -46,6 +46,10 @@ int main() {
     Require(image->ToBase64() == original, "shared source image remains unchanged");
   }
   nativeapi::TrayIcon tray;
+  Require(!tray.IsIconTemplate() &&
+              tray.GetIconSize().width == 18 && tray.GetIconSize().height == 18 &&
+              tray.GetContextMenuTrigger() == nativeapi::ContextMenuTrigger::None,
+          "bare constructor preserves color icon and manual trigger defaults");
   tray.SetIcon(image);
   tray.SetIconTemplate(true);
   Require(tray.IsIconTemplate() && tray.GetIcon() == image, "template enabled on existing image");
@@ -56,5 +60,11 @@ int main() {
   SendMessageW(watcher, WM_SETTINGCHANGE, 0, 0);
   tray.SetIconTemplate(false);
   Require(!tray.IsIconTemplate() && image->ToBase64() == original, "template disabled preserves source");
+  tray.SetContextMenuTrigger(nativeapi::ContextMenuTrigger::RightClicked);
+  tray.ConfigurePlatformDefaults();
+  Require(tray.GetIconSize().width == 24 && tray.GetIconSize().height == 24 &&
+              !tray.IsIconTemplate() &&
+              tray.GetContextMenuTrigger() == nativeapi::ContextMenuTrigger::None,
+          "ConfigurePlatformDefaults applies Windows 24x24 size, preserves template, and sets None trigger");
   return 0;
 }

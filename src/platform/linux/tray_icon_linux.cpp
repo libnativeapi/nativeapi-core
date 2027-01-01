@@ -1913,6 +1913,11 @@ ContextMenuTrigger TrayIcon::GetContextMenuTrigger() {
   return pimpl_->state->context_menu_trigger_;
 }
 
+void TrayIcon::ConfigurePlatformDefaults() {
+  SetIconSize(Size{24, 24});
+  SetContextMenuTrigger(ContextMenuTrigger::RightClicked);
+}
+
 void* TrayIcon::GetNativeObjectInternal() const {
   return static_cast<void*>(pimpl_->state->connection_);
 }

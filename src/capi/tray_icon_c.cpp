@@ -134,6 +134,10 @@ native_context_menu_trigger_t native_tray_icon_get_context_menu_trigger(native_t
   return nativeapi::capi::WithHandle<nativeapi::TrayIcon, native_context_menu_trigger_t>(tray_icon, "native_tray_icon_get_context_menu_trigger", static_cast<native_context_menu_trigger_t>(NATIVE_CONTEXT_MENU_TRIGGER_NONE), [&](const auto& self) -> native_context_menu_trigger_t { return to_c_context_menu_trigger(self->GetContextMenuTrigger()); });
 }
 
+void native_tray_icon_configure_platform_defaults(native_tray_icon_t tray_icon) {
+  nativeapi::capi::WithHandleVoid<nativeapi::TrayIcon>(tray_icon, "native_tray_icon_configure_platform_defaults", [&](const auto& self) { self->ConfigurePlatformDefaults(); });
+}
+
 native_rectangle_t native_tray_icon_get_bounds(native_tray_icon_t tray_icon) {
   return nativeapi::capi::WithHandle<nativeapi::TrayIcon, native_rectangle_t>(tray_icon, "native_tray_icon_get_bounds", native_rectangle_t{}, [&](const auto& self) -> native_rectangle_t { return to_c_rectangle(self->GetBounds()); });
 }

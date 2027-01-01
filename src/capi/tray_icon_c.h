@@ -167,6 +167,9 @@ FFI_PLUGIN_EXPORT
 native_context_menu_trigger_t native_tray_icon_get_context_menu_trigger(native_tray_icon_t tray_icon);
 
 FFI_PLUGIN_EXPORT
+void native_tray_icon_configure_platform_defaults(native_tray_icon_t tray_icon);
+
+FFI_PLUGIN_EXPORT
 native_rectangle_t native_tray_icon_get_bounds(native_tray_icon_t tray_icon);
 
 FFI_PLUGIN_EXPORT

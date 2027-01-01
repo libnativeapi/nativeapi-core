@@ -589,6 +589,28 @@ class TrayIcon : public EventEmitter<TrayIconEvent>, public NativeObjectProvider
   ContextMenuTrigger GetContextMenuTrigger();
 
   /**
+   * @brief Applies platform-appropriate default icon sizing, template mode, and
+   * context menu trigger policy.
+   *
+   * Unlike the default constructor, which leaves template mode off and the
+   * context menu trigger set to ContextMenuTrigger::None for color icons and
+   * manual activation compatibility, this method configures the conventional
+   * defaults for the current platform:
+   * - macOS: 18x18 icon size, template mode enabled, trigger None.
+   * - Linux: 24x24 icon size, trigger RightClicked (template mode unchanged).
+   * - Windows and OpenHarmony: 24x24 icon size, trigger None (template mode unchanged).
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Sets icon size to 18x18, enables template mode, and sets context menu trigger to None
+   * - Windows: ✅ Fully supported - Sets icon size to 24x24 and sets context menu trigger to None
+   * - Linux: ✅ Fully supported - Sets icon size to 24x24 and sets context menu trigger to RightClicked
+   * - Android: ❌ Not applicable - Always ignored
+   * - iOS: ❌ Not applicable - Always ignored
+   * - OpenHarmony: ⚠️ Recorded only - Sets recorded icon size to 24x24 and sets context menu trigger to None
+   */
+  void ConfigurePlatformDefaults();
+
+  /**
    * @brief Get the screen coordinates and dimensions of the tray icon.
    *
    * Returns the bounding rectangle of the tray icon in screen coordinates.

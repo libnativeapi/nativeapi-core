@@ -1159,6 +1159,11 @@ ContextMenuTrigger TrayIcon::GetContextMenuTrigger() {
   return pimpl_->state_->context_menu_trigger;
 }
 
+void TrayIcon::ConfigurePlatformDefaults() {
+  SetIconSize(Size{24, 24});
+  SetContextMenuTrigger(ContextMenuTrigger::None);
+}
+
 void* TrayIcon::GetNativeObjectInternal() const {
   return reinterpret_cast<void*>(static_cast<uintptr_t>(pimpl_->state_->tray_icon_id));
 }

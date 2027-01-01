@@ -899,6 +899,10 @@ ContextMenuTrigger TrayIcon::GetContextMenuTrigger() {
   });
   return v;
 }
+void TrayIcon::ConfigurePlatformDefaults() {
+  SetIconSize(Size{24, 24});
+  SetContextMenuTrigger(ContextMenuTrigger::None);
+}
 Rectangle TrayIcon::GetBounds() {
   return {};
 }
