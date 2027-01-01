@@ -187,7 +187,7 @@ std::string StreamAudio(const std::shared_ptr<AudioSession>& session,
         }
       }
 
-      auto sources = std::make_shared<Completion>();
+      auto sources = std::make_shared<ContentCompletion>();
       [SCShareableContent getShareableContentExcludingDesktopWindows:NO
                                                  onScreenWindowsOnly:NO
                                                    completionHandler:^(SCShareableContent* content,

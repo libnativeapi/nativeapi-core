@@ -3,7 +3,6 @@
 #import <Speech/Speech.h>
 
 asm(".linker_option \"-framework\", \"AVFoundation\"");
-asm(".linker_option \"-weak_framework\", \"Speech\"");
 
 #include <atomic>
 #include <chrono>

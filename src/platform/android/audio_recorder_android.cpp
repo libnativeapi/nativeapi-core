@@ -614,7 +614,7 @@ bool AudioRecorder::Impl::PlatformStartToFile(const AudioFileRecordOptions& opti
 
   // Compressed file recording (AacM4a / OpusOgg) via android.media.MediaRecorder.
   android::Environment env;
-  jobject context = android::Context();
+  jobject context = android::ApplicationContext();
   if (!env || !context) {
     return false;
   }

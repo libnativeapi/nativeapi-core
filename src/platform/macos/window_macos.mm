@@ -1262,7 +1262,7 @@ Window::Window(void* native_window) {
     NSNumber* existingId = objc_getAssociatedObject(ns_window, kWindowIdKey);
     if (existingId) {
       // Use existing ID
-      id = [existingId unsignedLongLongValue];
+      id = [existingId unsignedIntValue];
     } else {
       // Allocate new ID and store it
       id = IdAllocator::Allocate<Window>();

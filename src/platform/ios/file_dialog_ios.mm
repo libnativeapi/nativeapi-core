@@ -2,7 +2,6 @@
 #import <UIKit/UIKit.h>
 #if __has_include(<UniformTypeIdentifiers/UniformTypeIdentifiers.h>)
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
-asm(".linker_option \"-weak_framework\", \"UniformTypeIdentifiers\"");
 #define NATIVEAPI_IOS_HAS_UTTYPE 1
 #else
 #define NATIVEAPI_IOS_HAS_UTTYPE 0

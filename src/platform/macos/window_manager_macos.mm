@@ -207,7 +207,7 @@ static WindowId LookupExistingWindowId(NSWindow* ns_window) {
   }
   NSNumber* existing_id = objc_getAssociatedObject(ns_window, kWindowIdKey);
   if (existing_id) {
-    WindowId window_id = [existing_id unsignedLongLongValue];
+    WindowId window_id = [existing_id unsignedIntValue];
     if (WindowRegistry::GetInstance().Get(window_id)) {
       return window_id;
     }
@@ -220,7 +220,7 @@ static std::shared_ptr<Window> GetOrRegisterWindow(NSWindow* ns_window) {
     return nullptr;
   }
   if (NSNumber* existing_id = objc_getAssociatedObject(ns_window, kWindowIdKey)) {
-    if (auto existing = WindowRegistry::GetInstance().Get([existing_id unsignedLongLongValue])) {
+    if (auto existing = WindowRegistry::GetInstance().Get([existing_id unsignedIntValue])) {
       return existing;
     }
   }
@@ -308,7 +308,7 @@ void WindowManager::Impl::OnWindowEvent(NSWindow* window, const std::string& eve
     objc_setAssociatedObject(window, kWindowClosedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSNumber* existing_id = objc_getAssociatedObject(window, kWindowIdKey);
     if (existing_id) {
-      const WindowId closing_id = [existing_id unsignedLongLongValue];
+      const WindowId closing_id = [existing_id unsignedIntValue];
       const bool was_key = (key_window_id_ == closing_id) || was_key_ns;
       const bool was_main = (main_window_id_ == closing_id) || was_main_ns;
       if (key_window_id_ == closing_id) {

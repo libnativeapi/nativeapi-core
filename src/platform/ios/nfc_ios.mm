@@ -16,7 +16,6 @@
 #include "../../foundation/log.h"
 #include "../../nfc_impl.h"
 
-asm(".linker_option \"-weak_framework\", \"CoreNFC\"");
 
 namespace nativeapi {
 namespace {

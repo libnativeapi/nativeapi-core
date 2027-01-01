@@ -316,7 +316,7 @@ AudioSessionCategory AudioSession::Impl::GetCategory() const {
 
 bool AudioSession::Impl::SetActive(bool is_active) {
   android::Environment env;
-  jobject context = android::Context();
+  jobject context = android::ApplicationContext();
   if (!env || !context)
     return false;
 
@@ -575,7 +575,7 @@ bool AudioSession::Impl::IsActive() const {
 
 bool AudioSession::Impl::SetSpeakerphoneOn(bool is_speakerphone_on) {
   android::Environment env;
-  jobject context = android::Context();
+  jobject context = android::ApplicationContext();
   if (!env || !context)
     return false;
 
@@ -662,7 +662,7 @@ bool AudioSession::Impl::SetSpeakerphoneOn(bool is_speakerphone_on) {
 
 bool AudioSession::Impl::IsSpeakerphoneOn() const {
   android::Environment env;
-  jobject context = android::Context();
+  jobject context = android::ApplicationContext();
   if (!env || !context) {
     std::lock_guard<std::mutex> lock(platform->mutex);
     return platform->speakerphone_on;
@@ -711,7 +711,7 @@ bool AudioSession::Impl::IsSpeakerphoneOn() const {
 
 AudioRoute AudioSession::Impl::GetCurrentRoute() const {
   android::Environment env;
-  jobject context = android::Context();
+  jobject context = android::ApplicationContext();
   if (!env || !context)
     return AudioRoute::Unknown;
   JNIEnv* jni = env.get();
@@ -725,7 +725,7 @@ AudioRoute AudioSession::Impl::GetCurrentRoute() const {
 
 void AudioSession::Impl::StartListening() {
   android::Environment env;
-  jobject context = android::Context();
+  jobject context = android::ApplicationContext();
   if (!env || !context)
     return;
 
@@ -776,7 +776,7 @@ void AudioSession::Impl::StopListening() {
     return;
 
   android::Environment env;
-  jobject context = android::Context();
+  jobject context = android::ApplicationContext();
   if (!env)
     return;
 
