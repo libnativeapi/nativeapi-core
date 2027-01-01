@@ -121,6 +121,36 @@ static bool IsCurrentProgram(const std::string& executable_path) {
   }
 }
 
+static bool HasBundledLoginItemHelper(const std::string& identifier) {
+  if (identifier.empty()) {
+    return false;
+  }
+  @autoreleasepool {
+    NSURL* bundle_url = [[NSBundle mainBundle] bundleURL];
+    if (!bundle_url) {
+      return false;
+    }
+    NSURL* login_items_dir =
+        [bundle_url URLByAppendingPathComponent:@"Contents/Library/LoginItems" isDirectory:YES];
+    NSArray<NSURL*>* entries =
+        [[NSFileManager defaultManager] contentsOfDirectoryAtURL:login_items_dir
+                                      includingPropertiesForKeys:nil
+                                                         options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                           error:nil];
+    NSString* target_id = ToNSString(identifier);
+    for (NSURL* entry in entries) {
+      if ([[entry pathExtension] caseInsensitiveCompare:@"app"] != NSOrderedSame) {
+        continue;
+      }
+      NSBundle* helper_bundle = [NSBundle bundleWithURL:entry];
+      if (helper_bundle && [helper_bundle.bundleIdentifier isEqualToString:target_id]) {
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
 }  // namespace
 
 class LaunchAtLogin::Impl {
@@ -280,13 +310,17 @@ class LaunchAtLogin::Impl {
 #endif
 
   // Whether this manager registers the application itself rather than a bundled login
-  // item helper. An identifier that is not the bundle identifier names a helper — unless
-  // SetProgram() named the running application, which says plainly which app to start.
+  // item helper. A custom identifier targets a bundled LoginItem helper only when one with
+  // that bundle identifier is embedded under Contents/Library/LoginItems; otherwise
+  // cross-platform LaunchAtLogin(id, display_name) calls register the running main app.
   bool UsesMainApp() const {
     if (id_.empty() || id_ == default_id_) {
       return true;
     }
-    return program_was_set_ && IsCurrentProgram(program_path_);
+    if (program_was_set_) {
+      return IsCurrentProgram(program_path_);
+    }
+    return !HasBundledLoginItemHelper(id_);
   }
 
   bool CanUseConfiguredProgram() const {

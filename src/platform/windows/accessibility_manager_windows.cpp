@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <oleauto.h>
+#include <shellapi.h>
 #include <uiautomationcore.h>
 
 #include <string>
@@ -305,6 +306,12 @@ bool AccessibilityManager::IsEnabled() {
   // - Registry settings for accessibility features
   // - UI Automation availability
   return true;
+}
+
+bool AccessibilityManager::OpenPermissionSettings() {
+  HINSTANCE result =
+      ShellExecuteW(nullptr, L"open", L"ms-settings:easeofaccess", nullptr, nullptr, SW_SHOWNORMAL);
+  return reinterpret_cast<INT_PTR>(result) > 32;
 }
 
 bool AccessibilityManager::IsDisplayPreferencesSupported() {

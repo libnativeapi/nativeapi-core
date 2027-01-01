@@ -61,6 +61,22 @@ typedef enum {
   NATIVE_MENU_ITEM_ROLE_BRING_ALL_TO_FRONT = 26,
   NATIVE_MENU_ITEM_ROLE_WINDOWS = 27,
   NATIVE_MENU_ITEM_ROLE_HELP = 28,
+  NATIVE_MENU_ITEM_ROLE_FIND_AND_REPLACE = 29,
+  NATIVE_MENU_ITEM_ROLE_JUMP_TO_SELECTION = 30,
+  NATIVE_MENU_ITEM_ROLE_CHECK_GRAMMAR_WITH_SPELLING = 31,
+  NATIVE_MENU_ITEM_ROLE_CORRECT_SPELLING_AUTOMATICALLY = 32,
+  NATIVE_MENU_ITEM_ROLE_SHOW_SUBSTITUTIONS = 33,
+  NATIVE_MENU_ITEM_ROLE_SMART_COPY_PASTE = 34,
+  NATIVE_MENU_ITEM_ROLE_SMART_QUOTES = 35,
+  NATIVE_MENU_ITEM_ROLE_SMART_DASHES = 36,
+  NATIVE_MENU_ITEM_ROLE_SMART_LINKS = 37,
+  NATIVE_MENU_ITEM_ROLE_DATA_DETECTORS = 38,
+  NATIVE_MENU_ITEM_ROLE_TEXT_REPLACEMENT = 39,
+  NATIVE_MENU_ITEM_ROLE_UPPERCASE = 40,
+  NATIVE_MENU_ITEM_ROLE_LOWERCASE = 41,
+  NATIVE_MENU_ITEM_ROLE_CAPITALIZE = 42,
+  NATIVE_MENU_ITEM_ROLE_START_SPEAKING = 43,
+  NATIVE_MENU_ITEM_ROLE_STOP_SPEAKING = 44,
 } native_menu_item_role_t;
 
 typedef enum {
@@ -436,6 +452,38 @@ inline native_menu_item_role_t to_c_menu_item_role(nativeapi::MenuItemRole value
       return NATIVE_MENU_ITEM_ROLE_WINDOWS;
     case nativeapi::MenuItemRole::Help:
       return NATIVE_MENU_ITEM_ROLE_HELP;
+    case nativeapi::MenuItemRole::FindAndReplace:
+      return NATIVE_MENU_ITEM_ROLE_FIND_AND_REPLACE;
+    case nativeapi::MenuItemRole::JumpToSelection:
+      return NATIVE_MENU_ITEM_ROLE_JUMP_TO_SELECTION;
+    case nativeapi::MenuItemRole::CheckGrammarWithSpelling:
+      return NATIVE_MENU_ITEM_ROLE_CHECK_GRAMMAR_WITH_SPELLING;
+    case nativeapi::MenuItemRole::CorrectSpellingAutomatically:
+      return NATIVE_MENU_ITEM_ROLE_CORRECT_SPELLING_AUTOMATICALLY;
+    case nativeapi::MenuItemRole::ShowSubstitutions:
+      return NATIVE_MENU_ITEM_ROLE_SHOW_SUBSTITUTIONS;
+    case nativeapi::MenuItemRole::SmartCopyPaste:
+      return NATIVE_MENU_ITEM_ROLE_SMART_COPY_PASTE;
+    case nativeapi::MenuItemRole::SmartQuotes:
+      return NATIVE_MENU_ITEM_ROLE_SMART_QUOTES;
+    case nativeapi::MenuItemRole::SmartDashes:
+      return NATIVE_MENU_ITEM_ROLE_SMART_DASHES;
+    case nativeapi::MenuItemRole::SmartLinks:
+      return NATIVE_MENU_ITEM_ROLE_SMART_LINKS;
+    case nativeapi::MenuItemRole::DataDetectors:
+      return NATIVE_MENU_ITEM_ROLE_DATA_DETECTORS;
+    case nativeapi::MenuItemRole::TextReplacement:
+      return NATIVE_MENU_ITEM_ROLE_TEXT_REPLACEMENT;
+    case nativeapi::MenuItemRole::Uppercase:
+      return NATIVE_MENU_ITEM_ROLE_UPPERCASE;
+    case nativeapi::MenuItemRole::Lowercase:
+      return NATIVE_MENU_ITEM_ROLE_LOWERCASE;
+    case nativeapi::MenuItemRole::Capitalize:
+      return NATIVE_MENU_ITEM_ROLE_CAPITALIZE;
+    case nativeapi::MenuItemRole::StartSpeaking:
+      return NATIVE_MENU_ITEM_ROLE_START_SPEAKING;
+    case nativeapi::MenuItemRole::StopSpeaking:
+      return NATIVE_MENU_ITEM_ROLE_STOP_SPEAKING;
     default:
       return NATIVE_MENU_ITEM_ROLE_NONE;
   }
@@ -501,6 +549,38 @@ inline nativeapi::MenuItemRole to_cpp_menu_item_role(native_menu_item_role_t val
       return nativeapi::MenuItemRole::Windows;
     case NATIVE_MENU_ITEM_ROLE_HELP:
       return nativeapi::MenuItemRole::Help;
+    case NATIVE_MENU_ITEM_ROLE_FIND_AND_REPLACE:
+      return nativeapi::MenuItemRole::FindAndReplace;
+    case NATIVE_MENU_ITEM_ROLE_JUMP_TO_SELECTION:
+      return nativeapi::MenuItemRole::JumpToSelection;
+    case NATIVE_MENU_ITEM_ROLE_CHECK_GRAMMAR_WITH_SPELLING:
+      return nativeapi::MenuItemRole::CheckGrammarWithSpelling;
+    case NATIVE_MENU_ITEM_ROLE_CORRECT_SPELLING_AUTOMATICALLY:
+      return nativeapi::MenuItemRole::CorrectSpellingAutomatically;
+    case NATIVE_MENU_ITEM_ROLE_SHOW_SUBSTITUTIONS:
+      return nativeapi::MenuItemRole::ShowSubstitutions;
+    case NATIVE_MENU_ITEM_ROLE_SMART_COPY_PASTE:
+      return nativeapi::MenuItemRole::SmartCopyPaste;
+    case NATIVE_MENU_ITEM_ROLE_SMART_QUOTES:
+      return nativeapi::MenuItemRole::SmartQuotes;
+    case NATIVE_MENU_ITEM_ROLE_SMART_DASHES:
+      return nativeapi::MenuItemRole::SmartDashes;
+    case NATIVE_MENU_ITEM_ROLE_SMART_LINKS:
+      return nativeapi::MenuItemRole::SmartLinks;
+    case NATIVE_MENU_ITEM_ROLE_DATA_DETECTORS:
+      return nativeapi::MenuItemRole::DataDetectors;
+    case NATIVE_MENU_ITEM_ROLE_TEXT_REPLACEMENT:
+      return nativeapi::MenuItemRole::TextReplacement;
+    case NATIVE_MENU_ITEM_ROLE_UPPERCASE:
+      return nativeapi::MenuItemRole::Uppercase;
+    case NATIVE_MENU_ITEM_ROLE_LOWERCASE:
+      return nativeapi::MenuItemRole::Lowercase;
+    case NATIVE_MENU_ITEM_ROLE_CAPITALIZE:
+      return nativeapi::MenuItemRole::Capitalize;
+    case NATIVE_MENU_ITEM_ROLE_START_SPEAKING:
+      return nativeapi::MenuItemRole::StartSpeaking;
+    case NATIVE_MENU_ITEM_ROLE_STOP_SPEAKING:
+      return nativeapi::MenuItemRole::StopSpeaking;
     default:
       return static_cast<nativeapi::MenuItemRole>(value);
   }

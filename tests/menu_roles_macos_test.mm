@@ -34,6 +34,41 @@ int main() {
     CHECK(item->SetRole(MenuItemRole::Find));
     CHECK(action.action == @selector(performTextFinderAction:) &&
           action.tag == NSTextFinderActionShowFindInterface);
+    CHECK(item->SetRole(MenuItemRole::FindAndReplace));
+    CHECK(action.action == @selector(performTextFinderAction:) &&
+          action.tag == NSTextFinderActionShowReplaceInterface &&
+          [action.keyEquivalent isEqual:@"f"] &&
+          action.keyEquivalentModifierMask ==
+              (NSEventModifierFlagCommand | NSEventModifierFlagOption));
+    CHECK(item->SetRole(MenuItemRole::JumpToSelection));
+    CHECK(action.action == @selector(centerSelectionInVisibleArea:) &&
+          [action.keyEquivalent isEqual:@"j"] &&
+          action.keyEquivalentModifierMask == NSEventModifierFlagCommand);
+    struct ExpectedRole {
+      MenuItemRole role;
+      SEL selector;
+    };
+    const ExpectedRole text_roles[] = {
+        {MenuItemRole::CheckGrammarWithSpelling, @selector(toggleGrammarChecking:)},
+        {MenuItemRole::CorrectSpellingAutomatically, @selector(toggleAutomaticSpellingCorrection:)},
+        {MenuItemRole::ShowSubstitutions, @selector(orderFrontSubstitutionsPanel:)},
+        {MenuItemRole::SmartCopyPaste, @selector(toggleSmartInsertDelete:)},
+        {MenuItemRole::SmartQuotes, @selector(toggleAutomaticQuoteSubstitution:)},
+        {MenuItemRole::SmartDashes, @selector(toggleAutomaticDashSubstitution:)},
+        {MenuItemRole::SmartLinks, @selector(toggleAutomaticLinkDetection:)},
+        {MenuItemRole::DataDetectors, @selector(toggleAutomaticDataDetection:)},
+        {MenuItemRole::TextReplacement, @selector(toggleAutomaticTextReplacement:)},
+        {MenuItemRole::Uppercase, @selector(uppercaseWord:)},
+        {MenuItemRole::Lowercase, @selector(lowercaseWord:)},
+        {MenuItemRole::Capitalize, @selector(capitalizeWord:)},
+        {MenuItemRole::StartSpeaking, @selector(startSpeaking:)},
+        {MenuItemRole::StopSpeaking, @selector(stopSpeaking:)},
+    };
+    for (const auto& entry : text_roles) {
+      CHECK(item->SetRole(entry.role));
+      CHECK(item->GetRole() == entry.role && !action.target && action.action == entry.selector &&
+            action.tag == 0);
+    }
     CHECK(item->SetRole(MenuItemRole::SelectAll));
     // Route the menu action to an actual text responder without keyboard input.
     NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 240, 120)
@@ -51,22 +86,38 @@ int main() {
 
     CHECK(item->SetRole(MenuItemRole::None) && action.target);
     bool allow = false;
+    MenuItemState desired_state = MenuItemState::Unchecked;
     int clicks = 0;
+    int menu_validations = 0;
+    edit->AddListener<MenuItemValidatingEvent>([&](const auto& e) {
+      if (e.GetItemId() == item->GetId()) {
+        ++menu_validations;
+      }
+    });
     item->AddListener<MenuItemValidatingEvent>([&](const auto& e) {
-      if (item->GetId() == e.GetItemId())
+      if (item->GetId() == e.GetItemId()) {
         item->SetEnabled(allow);
+        item->SetState(desired_state);
+      }
     });
     item->AddListener<MenuItemClickedEvent>([&](const auto&) { ++clicks; });
     [action.menu update];
-    CHECK(!action.enabled);
+    CHECK(!action.enabled && action.state == NSControlStateValueOff && menu_validations >= 1);
     allow = true;
+    desired_state = MenuItemState::Checked;
     [action.menu update];
-    CHECK(action.enabled);
+    CHECK(action.enabled && action.state == NSControlStateValueOn &&
+          item->GetState() == MenuItemState::Checked);
+    desired_state = MenuItemState::Mixed;
+    [action.menu update];
+    CHECK(action.state == NSControlStateValueMixed && item->GetState() == MenuItemState::Mixed);
     allow = false;
     [NSApp sendAction:action.action to:action.target from:action];
     CHECK(clicks == 0);
     allow = true;
+    desired_state = MenuItemState::Unchecked;
     [action.menu update];
+    CHECK(action.state == NSControlStateValueOff);
     [NSApp sendAction:action.action to:action.target from:action];
     CHECK(clicks == 1);
 

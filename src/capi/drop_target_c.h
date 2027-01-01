@@ -94,6 +94,9 @@ bool native_drop_target_is_enabled(native_drop_target_t drop_target);
 FFI_PLUGIN_EXPORT
 bool native_drop_target_is_active(native_drop_target_t drop_target);
 
+FFI_PLUGIN_EXPORT
+void native_drop_target_release_temporary_files(native_drop_target_t drop_target);
+
 /// Releases the caller's reference. Safe to call with an invalid or
 /// already-released handle.
 FFI_PLUGIN_EXPORT

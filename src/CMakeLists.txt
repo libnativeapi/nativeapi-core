@@ -6,6 +6,7 @@ cmake_minimum_required(VERSION 3.10)
 project(nativeapi VERSION 0.0.1 LANGUAGES CXX)
 
 option(NATIVEAPI_ENABLE_WINUI3 "Use WinUI 3 for Windows UI components (MSVC only)" OFF)
+option(NATIVEAPI_APP_STORE "Exclude Mac App Store restricted APIs (Accessibility trust checks)" OFF)
 set(NATIVEAPI_LINUX_BACKEND "GTK4" CACHE STRING "Linux GTK backend (GTK4 or GTK3)")
 set_property(CACHE NATIVEAPI_LINUX_BACKEND PROPERTY STRINGS GTK4 GTK3)
 set(NATIVEAPI_INCLUDE_MODULES "" CACHE STRING "Comma/semicolon-separated module stems to include (with automatic dependency resolution)")
@@ -85,6 +86,10 @@ add_library(nativeapi STATIC
 
 if(NATIVEAPI_MODULE_DEFINES)
   target_compile_definitions(nativeapi PUBLIC ${NATIVEAPI_MODULE_DEFINES})
+endif()
+
+if(NATIVEAPI_APP_STORE)
+  target_compile_definitions(nativeapi PUBLIC NATIVEAPI_APP_STORE=1)
 endif()
 
 if(NATIVEAPI_ENABLE_WINUI3)
