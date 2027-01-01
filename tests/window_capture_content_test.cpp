@@ -7,7 +7,7 @@
 #include "../src/view.h"
 #include "../src/window.h"
 
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__)
 #include <gtk/gtk.h>
 #include "../src/platform/linux/gtk_compat_linux.h"
 #elif defined(_WIN32)
@@ -24,7 +24,7 @@ using namespace nativeapi;
     }                                                          \
   } while (0)
 
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__)
 static void PumpGtkLoop(int iterations = 20) {
   GMainContext* ctx = g_main_context_default();
   for (int i = 0; i < iterations; ++i) {
@@ -55,7 +55,7 @@ int main() {
   auto window = std::make_shared<Window>();
   CHECK(window->CaptureContentImage() == nullptr);
   return 0;
-#elif defined(__linux__) && !defined(__ANDROID__)
+#elif defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__)
   if (!linux_gtk::InitCheck()) {
     return 77;
   }

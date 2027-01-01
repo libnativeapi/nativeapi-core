@@ -833,9 +833,11 @@ void StartPlatformViewCapture(
 
   GtkAllocation alloc{};
   gtk_widget_get_allocation(widget, &alloc);
+  const bool empty_frame =
+      g_object_get_data(G_OBJECT(widget), "nativeapi.empty_frame") != nullptr;
   const bool unallocated =
       (alloc.x == -1 && alloc.y == -1 && alloc.width == 1 && alloc.height == 1);
-  const Size view_size = unallocated
+  const Size view_size = (empty_frame || unallocated)
                              ? Size{0.0, 0.0}
                              : Size{static_cast<double>(alloc.width),
                                     static_cast<double>(alloc.height)};
@@ -865,18 +867,27 @@ void StartPlatformViewCapture(
   if (options.clip_to_ancestors) {
     for (GtkWidget* anc = gtk_widget_get_parent(widget); anc != nullptr;
          anc = gtk_widget_get_parent(anc)) {
-      const bool clips =
-          (anc == content_root) || GTK_IS_VIEWPORT(anc) || GTK_IS_SCROLLED_WINDOW(anc);
+      const bool has_clip_flag =
+          g_object_get_data(G_OBJECT(anc), "nativeapi.clip_to_bounds") != nullptr;
+      const bool clips = (anc == content_root) || GTK_IS_VIEWPORT(anc) ||
+                         GTK_IS_SCROLLED_WINDOW(anc) || has_clip_flag;
       if (clips) {
         GtkAllocation anc_alloc{};
         gtk_widget_get_allocation(anc, &anc_alloc);
+        double anc_w = static_cast<double>(anc_alloc.width);
+        double anc_h = static_cast<double>(anc_alloc.height);
+        if (has_clip_flag) {
+          int anc_req_w = -1;
+          int anc_req_h = -1;
+          gtk_widget_get_size_request(anc, &anc_req_w, &anc_req_h);
+          if (anc_req_w >= 0) anc_w = static_cast<double>(anc_req_w);
+          if (anc_req_h >= 0) anc_h = static_cast<double>(anc_req_h);
+        }
         gint ax = 0;
         gint ay = 0;
         if (anc == content_root ||
             gtk_widget_translate_coordinates(anc, content_root, 0, 0, &ax, &ay)) {
-          const Rectangle anc_rect{static_cast<double>(ax), static_cast<double>(ay),
-                                   static_cast<double>(anc_alloc.width),
-                                   static_cast<double>(anc_alloc.height)};
+          const Rectangle anc_rect{static_cast<double>(ax), static_cast<double>(ay), anc_w, anc_h};
           if (!IntersectLogicalRect(effective, anc_rect, effective)) {
             fail(ViewCaptureStatus::EmptyRegion,
                  "Target GTK 3 view is completely clipped by an ancestor or scroll viewport");

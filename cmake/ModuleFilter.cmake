@@ -137,6 +137,7 @@ function(nativeapi_filter_modules src_root common_var capi_var platform_var defi
       list(REMOVE_DUPLICATES _allowed_stems)
     endif()
 
+    set(_omitted_stems "")
     foreach(_list_name _common _capi _platform)
       set(_filtered "")
       foreach(_abs IN LISTS ${_list_name})
@@ -144,13 +145,24 @@ function(nativeapi_filter_modules src_root common_var capi_var platform_var defi
         string(REPLACE "\\" "/" _rel "${_rel}")
         _nativeapi_source_stem("${_rel}" _stem)
         if(_rel MATCHES "^foundation/" OR
+           (_rel MATCHES "^capi/" AND EXISTS "${src_root}/foundation/${_stem}.cpp") OR
            _rel IN_LIST _base_sources OR
            _stem IN_LIST _allowed_stems)
           list(APPEND _filtered "${_abs}")
+        else()
+          list(APPEND _omitted_stems "${_stem}")
         endif()
       endforeach()
       set(${_list_name} "${_filtered}")
     endforeach()
+    if(_omitted_stems)
+      list(REMOVE_DUPLICATES _omitted_stems)
+      foreach(_mod IN LISTS _omitted_stems)
+        string(TOUPPER "${_mod}" _upper)
+        string(REGEX REPLACE "[^A-Z0-9_]" "_" _upper "${_upper}")
+        list(APPEND _defines "NATIVEAPI_EXCLUDE_${_upper}=1")
+      endforeach()
+    endif()
   endif()
 
   # --- 2. Exclude mode: remove matching stems and emit compile defines ---
@@ -173,6 +185,10 @@ function(nativeapi_filter_modules src_root common_var capi_var platform_var defi
       endforeach()
       set(${_list_name} "${_filtered}")
     endforeach()
+  endif()
+
+  if(_defines)
+    list(REMOVE_DUPLICATES _defines)
   endif()
 
   set(${common_var} "${_common}" PARENT_SCOPE)

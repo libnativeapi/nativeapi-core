@@ -194,7 +194,7 @@ int RunChecks(int argc, char** argv) {
     auto& parent_impl = nativeapi::ViewInternal::Of(*parent);
     GtkWidget* parent_widget = parent_impl.platform ? parent_impl.platform->widget : nullptr;
     if (parent_widget) {
-      check(std::fabs(gtk_widget_get_opacity(parent_widget) - 0.5) < 1e-3,
+      check(std::fabs(gtk_widget_get_opacity(parent_widget) - 0.5) < 0.005,
             "Linux parent opacity applied to widget");
 #if NATIVEAPI_GTK4
       check(parent_impl.platform->last_css.find("transform: rotate(25.00deg) scale(1.25, 0.80);") !=

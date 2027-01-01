@@ -29,13 +29,14 @@ class Service(dbus.service.Object):
     @dbus.service.method(interface, in_signature='susssasa{sv}i', out_signature='u')
     def Notify(self, app, replace, icon, title, body, actions, hints, timeout):
         assert app == 'test'
+        expected_title = 'Async' if self.count == 3 else 'title'
         if omarchy:
-            assert re.fullmatch(r'title\u200b[\ufe00-\ufe0f]{16}', title)
-            key = title[len('title'):]
+            assert re.fullmatch(re.escape(expected_title) + r'\u200b[\ufe00-\ufe0f]{16}', title)
+            key = title[len(expected_title):]
             assert key not in self.keys
             self.keys.append(key)
         else:
-            assert title == 'title'
+            assert title == expected_title
         assert replace == (42 if self.count == 1 else 0)
         if self.count < 2:
             assert body == 'sub\n&lt;body&gt;' and hints['suppress-sound']
@@ -88,10 +89,20 @@ with tempfile.TemporaryDirectory() as directory:
         sys.exit(client.returncode)
     args = Path(directory) / 'args'
     if omarchy:
-        # The client launches the helper asynchronously.
+        # The client launches the helper asynchronously for Remove() and RemoveAll().
         deadline = time.monotonic() + 2
-        while time.monotonic() < deadline and (not args.exists() or not args.stat().st_size):
+        lines = []
+        while time.monotonic() < deadline:
+            if args.exists():
+                lines = args.read_text().splitlines()
+                if len(lines) >= 6:
+                    break
             time.sleep(0.01)
-        assert args.read_text().splitlines() == ['notifications', 'dismiss', service.keys[-1]]
+        expected = [
+            ['notifications', 'dismiss', service.keys[2]],
+            ['notifications', 'dismiss', service.keys[3]],
+        ]
+        actual = [lines[i:i + 3] for i in range(0, len(lines), 3)]
+        assert sorted(actual) == sorted(expected), f'unexpected dismiss args: {actual!r}'
     else:
         assert not args.exists()

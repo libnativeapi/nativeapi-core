@@ -138,6 +138,14 @@ const GstApi& GetGstApi() {
       return out;
     }
     out.object_unref(playbin_factory);
+    // GTK 4 pulls in gstreamer-plugins-base (which provides playbin) without
+    // gstreamer-plugins-good (autoaudiosink / wavparse). Require autoaudiosink
+    // so minimal headless environments report unsupported accurately.
+    GstElementFactory* sink_factory = out.element_factory_find("autoaudiosink");
+    if (!sink_factory) {
+      return out;
+    }
+    out.object_unref(sink_factory);
     out.available = true;
     return out;
   }();

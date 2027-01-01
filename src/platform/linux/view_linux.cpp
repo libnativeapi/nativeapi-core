@@ -1442,10 +1442,57 @@ static void nativeapi_fixed_measure(GtkWidget* widget,
                 natural_baseline);
 }
 
+static void (*g_orig_fixed_layout_measure)(GtkLayoutManager*,
+                                           GtkWidget*,
+                                           GtkOrientation,
+                                           int,
+                                           int*,
+                                           int*,
+                                           int*,
+                                           int*) = nullptr;
+
+static void nativeapi_fixed_layout_measure(GtkLayoutManager* manager,
+                                           GtkWidget* widget,
+                                           GtkOrientation orientation,
+                                           int for_size,
+                                           int* minimum,
+                                           int* natural,
+                                           int* minimum_baseline,
+                                           int* natural_baseline) {
+  if (widget && G_TYPE_CHECK_INSTANCE_TYPE(widget, nativeapi_fixed_get_type())) {
+    int req_w = -1;
+    int req_h = -1;
+    gtk_widget_get_size_request(widget, &req_w, &req_h);
+    const int req = (orientation == GTK_ORIENTATION_HORIZONTAL) ? req_w : req_h;
+    if (req >= 0) {
+      // Keep explicitly framed containers at their requested frame size so
+      // overflowing children never stretch the parent's background, border, or
+      // rounded clip region.
+      if (minimum) *minimum = 0;
+      if (natural) *natural = 0;
+      if (minimum_baseline) *minimum_baseline = -1;
+      if (natural_baseline) *natural_baseline = -1;
+      return;
+    }
+  }
+  if (g_orig_fixed_layout_measure) {
+    g_orig_fixed_layout_measure(manager, widget, orientation, for_size, minimum, natural,
+                                minimum_baseline, natural_baseline);
+  }
+}
+
 static void nativeapi_fixed_class_init(NativeApiFixedClass* klass) {
   GtkWidgetClass* widget_class = GTK_WIDGET_CLASS(klass);
   widget_class->measure = nativeapi_fixed_measure;
   widget_class->snapshot = nativeapi_fixed_snapshot;
+  // GtkFixed uses GtkFixedLayout, so gtk_widget_measure() dispatches to
+  // GtkLayoutManager::measure rather than GtkWidget::measure. Hook it for
+  // NativeApiFixed instances so framed containers ignore overflowing children.
+  auto* lm_class = GTK_LAYOUT_MANAGER_CLASS(g_type_class_ref(GTK_TYPE_FIXED_LAYOUT));
+  if (lm_class && lm_class->measure != nativeapi_fixed_layout_measure) {
+    g_orig_fixed_layout_measure = lm_class->measure;
+    lm_class->measure = nativeapi_fixed_layout_measure;
+  }
 }
 
 static void nativeapi_fixed_init(NativeApiFixed* self) {
@@ -3490,6 +3537,12 @@ void View::Impl::SetNativeFrame(Rectangle frame) {
   if (size_changed) {
     gtk_widget_set_size_request(widget, width, height);
   }
+#if !NATIVEAPI_GTK4
+  // GTK 3 clamps gtk_widget_set_size_request(..., 0, 0) to 1x1; track explicit
+  // empty frames so view capture can report EmptyRegion accurately.
+  g_object_set_data(G_OBJECT(widget), "nativeapi.empty_frame",
+                    (width <= 0 || height <= 0) ? GINT_TO_POINTER(1) : nullptr);
+#endif
   if (GTK_IS_LABEL(widget) && line_limit > 0 && width != platform->last_label_clamp_width) {
     platform->SyncLabelDisplay();
   }
@@ -4518,7 +4571,26 @@ Size View::Impl::GetNativeIntrinsicSize() const {
     // PangoLayout; re-apply line spacing before measuring and after detaching.
     pango_layout_set_spacing(gtk_label_get_layout(GTK_LABEL(widget)), label_spacing_units);
   }
-  gtk_widget_get_preferred_size(widget, &minimum, &natural);
+  int min_w = 0;
+  int nat_w = 0;
+  int min_h = 0;
+  int nat_h = 0;
+#if NATIVEAPI_GTK4
+  gtk_widget_measure(widget, GTK_ORIENTATION_HORIZONTAL, -1, &min_w, &nat_w, nullptr, nullptr);
+  const int final_w = std::max({0, min_w, nat_w});
+  gtk_widget_measure(widget, GTK_ORIENTATION_VERTICAL,
+                     (GTK_IS_LABEL(widget) && final_w > 0) ? final_w : -1, &min_h, &nat_h,
+                     nullptr, nullptr);
+#else
+  gtk_widget_get_preferred_width(widget, &min_w, &nat_w);
+  const int final_w = std::max({0, min_w, nat_w});
+  if (GTK_IS_LABEL(widget) && final_w > 0) {
+    gtk_widget_get_preferred_height_for_width(widget, final_w, &min_h, &nat_h);
+  } else {
+    gtk_widget_get_preferred_height(widget, &min_h, &nat_h);
+  }
+#endif
+  const int final_h = std::max({0, min_h, nat_h});
   double multiline_height = -1.0;
   if (platform->text_view != nullptr) {
     // Multiline fields wrap GtkTextView in a non-propagating GtkScrolledWindow
@@ -4526,7 +4598,7 @@ Size View::Impl::GetNativeIntrinsicSize() const {
     // are not forced to ~54px. Derive intrinsic height from the Pango layout of
     // the text (or placeholder / single-line sample when empty) plus any frame
     // chrome and text-view margins, with width 0 matching macOS and Windows.
-    const double chrome_h = static_cast<double>(std::max({0, minimum.height, natural.height}));
+    const double chrome_h = static_cast<double>(final_h);
     const double margins_h = static_cast<double>(
         gtk_text_view_get_top_margin(platform->text_view) +
         gtk_text_view_get_bottom_margin(platform->text_view));
@@ -4575,8 +4647,7 @@ Size View::Impl::GetNativeIntrinsicSize() const {
   if (multiline_height >= 0.0) {
     return Size{0.0, multiline_height};
   }
-  return Size{static_cast<double>(std::max({0, minimum.width, natural.width})),
-              static_cast<double>(std::max({0, minimum.height, natural.height}))};
+  return Size{static_cast<double>(final_w), static_cast<double>(final_h)};
 }
 
 namespace {
@@ -5100,7 +5171,8 @@ void View::Impl::SetNativeClipToBounds(bool is_clip_to_bounds) {
                           (is_clip_to_bounds || force_label_clip) ? GTK_OVERFLOW_HIDDEN
                                                                    : GTK_OVERFLOW_VISIBLE);
 #else
-  (void)is_clip_to_bounds;
+  g_object_set_data(G_OBJECT(platform->widget), "nativeapi.clip_to_bounds",
+                    is_clip_to_bounds ? GINT_TO_POINTER(1) : nullptr);
 #endif
   if (GTK_IS_DRAWING_AREA(platform->widget)) {
     gtk_widget_queue_draw(platform->widget);
@@ -5408,7 +5480,10 @@ ViewInteractionState View::Impl::GetNativeInteractionState() const {
 
   if (is_picker) {
 #if NATIVEAPI_GTK4
+    const bool unselected =
+        g_object_get_data(G_OBJECT(widget), "NativeAPIDropDownUnselected") != nullptr;
     const bool selected =
+        !unselected &&
         gtk_drop_down_get_selected(GTK_DROP_DOWN(widget)) != GTK_INVALID_LIST_POSITION;
 #else
     const bool selected = gtk_combo_box_get_active(GTK_COMBO_BOX(widget)) >= 0;

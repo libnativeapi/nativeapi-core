@@ -199,10 +199,10 @@ PixelScanResult MeasureRenderedPixelsLinux(const std::string& text,
     if (surface) cairo_surface_destroy(surface);
     return out;
   }
+  cairo_surface_set_device_scale(surface, scale, scale);
   cairo_t* cr = cairo_create(surface);
   cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
   cairo_paint(cr);
-  cairo_scale(cr, scale, scale);
 
   PangoLayout* layout = pango_cairo_create_layout(cr);
   pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);

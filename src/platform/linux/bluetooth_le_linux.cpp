@@ -486,7 +486,7 @@ void LinuxCentralState::RefreshManagedObjectsLocked() {
   GError* err = nullptr;
   GVariant* reply = g_dbus_connection_call_sync(
       bus, kBluezBusName, "/", kObjMgrInterface, "GetManagedObjects", nullptr,
-      G_VARIANT_TYPE("(a{oa{sa{sv}}})"), G_DBUS_CALL_FLAGS_NONE, 3000, nullptr, &err);
+      G_VARIANT_TYPE("(a{oa{sa{sv}}})"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 1000, nullptr, &err);
   if (!reply) {
     if (err) g_error_free(err);
     if (adapter_path.empty()) {
@@ -1277,7 +1277,8 @@ bool BleCentralManager::IsScanning() const {
 std::shared_ptr<BlePeripheral> BleCentralManager::GetPeripheral(
     const std::string& identifier) const {
   const std::string id = UppercaseAddress(ble_detail::TrimAscii(identifier));
-  if (id.empty()) {
+  uint64_t parsed_addr = 0;
+  if (id.empty() || !ble_detail::ParseBluetoothAddress(id, parsed_addr)) {
     return nullptr;
   }
   auto state = pimpl_->state();

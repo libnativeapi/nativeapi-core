@@ -265,8 +265,12 @@ void TestLiveHostApi() {
          c_phase == NATIVE_APPLICATION_LIFECYCLE_PHASE_BACKGROUND);
 
   char* c_locale = native_application_get_system_locale();
-  assert(c_locale != nullptr);
-  assert(std::string(c_locale) == locale);
+  if (locale.empty()) {
+    assert(c_locale == nullptr || std::string(c_locale).empty());
+  } else {
+    assert(c_locale != nullptr);
+    assert(std::string(c_locale) == locale);
+  }
   free_c_str(c_locale);
 
 #if defined(__APPLE__) && !defined(TARGET_OS_IPHONE)

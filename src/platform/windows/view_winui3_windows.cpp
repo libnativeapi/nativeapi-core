@@ -7384,6 +7384,13 @@ ViewCaptureStatus XamlView::ResolveCaptureInfo(const ViewCaptureOptions& options
                                                bool was_mounted,
                                                WinUI3ViewCaptureInfo& out_info,
                                                std::string& out_error) const {
+#if defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURE_COMMON) || defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURER)
+  (void)options;
+  (void)was_mounted;
+  (void)out_info;
+  out_error = "Screen capture module is excluded";
+  return ViewCaptureStatus::Unsupported;
+#else
   if (!state_) {
     out_error = was_mounted ? "Owning WinUI 3 window was destroyed"
                             : "WinUI 3 view is not mounted";
@@ -7558,6 +7565,7 @@ ViewCaptureStatus XamlView::ResolveCaptureInfo(const ViewCaptureOptions& options
     result_status = ViewCaptureStatus::Succeeded;
   });
   return result_status;
+#endif
 }
 
 void XamlView::CaptureDirectSnapshot(
@@ -7575,6 +7583,14 @@ void XamlView::CaptureDirectSnapshot(
     finish(std::move(r));
   };
 
+#if defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURE_COMMON) || defined(NATIVEAPI_EXCLUDE_SCREEN_CAPTURER)
+  (void)options;
+  (void)was_mounted;
+  (void)cancel;
+  (void)set_cancel_hook;
+  fail(ViewCaptureStatus::Unsupported, "Screen capture module is excluded");
+  return;
+#else
   if (cancel->load()) {
     fail(ViewCaptureStatus::Cancelled, "View capture was cancelled");
     return;
@@ -7853,6 +7869,7 @@ void XamlView::CaptureDirectSnapshot(
   } catch (...) {
     fail(ViewCaptureStatus::Failed, "Unexpected error starting WinUI 3 RenderTargetBitmap");
   }
+#endif
 }
 
 namespace {
