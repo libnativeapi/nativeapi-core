@@ -27,7 +27,8 @@ inline napi_value RunTextMetrics(napi_env env, napi_callback_info info) {
       label->SetFrame({12, 12.0 + i * 54, 124, 48});
       label->SetFontSize(13);
       label->SetLineLimit(i == 0 ? 2 : 1);
-      label->SetTextVerticalAlignment(TextVerticalAlignment::Top);
+      if (i == 2) label->SetTextVerticalAlignment(TextVerticalAlignment::Center);
+      if (i == 3) label->SetTextVerticalAlignment(TextVerticalAlignment::Bottom);
       label->SetTruncationMode(modes[i]);
       root->AddSubview(label);
     }

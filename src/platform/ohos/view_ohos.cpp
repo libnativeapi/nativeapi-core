@@ -2050,7 +2050,17 @@ void View::Impl::ApplyNativeFont() {
 void View::Impl::ApplyNativeTextAlignment() {
   if (Main() && native) NodeInt(Node(*this), NODE_TEXT_ALIGN, static_cast<int>(text_alignment));
 }
-void View::Impl::ApplyNativeTextVerticalAlignment() {}
+void View::Impl::ApplyNativeTextVerticalAlignment() {
+  if (!Main() || !native || platform->type != ARKUI_NODE_TEXT) return;
+  // ArkUI centers the paragraph by default. Keep the native content offset
+  // consistent with GetNativeLabelTextLayoutMetrics, including the initial Top.
+  const auto alignment = text_vertical_alignment == TextVerticalAlignment::Bottom
+                             ? ARKUI_ALIGNMENT_BOTTOM
+                         : text_vertical_alignment == TextVerticalAlignment::Center
+                             ? ARKUI_ALIGNMENT_CENTER
+                             : ARKUI_ALIGNMENT_TOP;
+  NodeInt(Node(*this), NODE_ALIGNMENT, alignment);
+}
 void View::Impl::ApplyNativeLabelTypography(double) {
   if (!Main() || !native || platform->type != ARKUI_NODE_TEXT) return;
   auto node = Node(*this);
@@ -2131,6 +2141,7 @@ void View::Impl::ApplyNativeLabelTypography(double) {
 Label::Label(const std::string& text) : View(NativeControl{Create(ARKUI_NODE_TEXT)}) {
   Control(*pimpl_, ARKUI_NODE_TEXT);
   if (Main() && pimpl_->native) {
+    pimpl_->ApplyNativeTextVerticalAlignment();
     NodeInt(Node(*pimpl_), NODE_TEXT_WORD_BREAK, ARKUI_WORD_BREAK_BREAK_WORD);
   }
   SetText(text);
