@@ -10,7 +10,7 @@ A cross-platform C++ library providing unified access to native system APIs — 
 
 🚧 **Work in Progress**: this library is under active development.
 
-Language bindings: [Flutter](https://github.com/libnativeapi/nativeapi-flutter) · [Rust](https://github.com/libnativeapi/nativeapi-rust) · [C#](https://github.com/libnativeapi/nativeapi-csharp)
+Language bindings: [Flutter](https://github.com/libnativeapi/nativeapi) · [Rust](https://github.com/lijy91-archives-repos/nativeapi-rust) · [C#](https://github.com/libnativeapi/nativeapi-csharp)
 
 ## Installation
 
