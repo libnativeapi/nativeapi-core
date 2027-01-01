@@ -151,6 +151,7 @@ static std::unordered_map<HWND, bool> g_pending_full_screen_target;
 struct MouseInputPolicy {
   bool forward = false;
   bool added_layered = false;
+  bool added_transparent = false;
   UINT_PTR timer = 0;
   HWND target = nullptr;
   POINT last = {};
@@ -3782,10 +3783,14 @@ bool Window::SetIgnoreMouseEvents(bool is_ignore_mouse_events, bool forward) {
   const LONG_PTR previous = GetWindowLongPtrW(window, GWL_EXSTYLE);
   LONG_PTR style = previous;
   const bool no_redirection = (previous & WS_EX_NOREDIRECTIONBITMAP) != 0;
-  const bool add_layered = is_ignore_mouse_events && !(previous & WS_EX_LAYERED);
-  if (is_ignore_mouse_events) style |= WS_EX_TRANSPARENT | WS_EX_LAYERED;
-  else {
-    style &= ~WS_EX_TRANSPARENT;
+  const bool add_layered =
+      is_ignore_mouse_events && !no_redirection && !(previous & WS_EX_LAYERED);
+  const bool add_transparent = is_ignore_mouse_events && !(previous & WS_EX_TRANSPARENT);
+  if (is_ignore_mouse_events) {
+    style |= WS_EX_TRANSPARENT;
+    if (add_layered) style |= WS_EX_LAYERED;
+  } else {
+    if (policy->added_transparent) style &= ~WS_EX_TRANSPARENT;
     if (policy->added_layered) style &= ~WS_EX_LAYERED;
   }
   UINT_PTR timer = policy->timer;
@@ -3796,13 +3801,14 @@ bool Window::SetIgnoreMouseEvents(bool is_ignore_mouse_events, bool forward) {
   SetLastError(0);
   const LONG_PTR result = SetWindowLongPtrW(window, GWL_EXSTYLE, style);
   if ((!result && GetLastError()) ||
-      (add_layered && !no_redirection &&
-       !SetLayeredWindowAttributes(window, 0, 255, LWA_ALPHA))) {
+      (add_layered && !SetLayeredWindowAttributes(window, 0, 255, LWA_ALPHA))) {
     SetWindowLongPtrW(window, GWL_EXSTYLE, previous);
     if (timer && timer != policy->timer) KillTimer(window, timer);
     return false;
   }
   policy->added_layered = is_ignore_mouse_events && (add_layered || policy->added_layered);
+  policy->added_transparent =
+      is_ignore_mouse_events && (add_transparent || policy->added_transparent);
   policy->forward = is_ignore_mouse_events && forward;
   if (!policy->forward && timer) {
     KillTimer(window, timer);
