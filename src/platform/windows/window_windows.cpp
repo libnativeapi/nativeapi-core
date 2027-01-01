@@ -369,9 +369,11 @@ static UINT ShowMaximizedMessage() {
 // The app-drawn maximize button (MaximizeButtonArea), owned by the HWND.
 static const wchar_t* kMaximizeButtonProperty = L"NativeAPIMaximizeButton";
 struct MaximizeButtonArea {
-  Rectangle bounds;            // Content-area logical coordinates.
-  bool tracking_leave = false;  // TME_NONCLIENT | TME_LEAVE is armed.
-  HWND hovered = nullptr;       // Content window that was sent the last move.
+  Rectangle bounds;                 // Content-area logical coordinates.
+  bool tracking_leave = false;      // TME_NONCLIENT | TME_LEAVE is armed on root.
+  HWND hovered = nullptr;           // Content window currently hovered via HTMAXBUTTON.
+  HWND suppressed_leave = nullptr;  // Content window whose client WM_MOUSELEAVE was swallowed.
+  bool forwarding = false;          // True while forwarding a synthetic client message to content.
 };
 // The translucent background color of the window, as 0x1AARRGGBB (the leading 1 tells
 // a transparent black from "no property"). Set while the window is see-through.
@@ -744,6 +746,49 @@ static HWND ContentWindowAt(HWND root, POINT client, POINT* local) {
   return target;
 }
 
+static void RearmClientMouseLeave(HWND target) {
+  if (!target || !IsWindow(target)) return;
+  TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, target, 0};
+  TrackMouseEvent(&track);
+}
+
+static bool DrainPendingMouseLeave(HWND target) {
+  if (!target || !IsWindow(target)) return false;
+  bool drained = false;
+  MSG msg;
+  while (PeekMessageW(&msg, target, WM_MOUSELEAVE, WM_MOUSELEAVE, PM_REMOVE)) {
+    drained = true;
+  }
+  return drained;
+}
+
+static bool IsCursorInClientWindow(HWND target) {
+  if (!target || !IsWindow(target)) return false;
+  POINT pt = {};
+  if (!GetCursorPos(&pt)) return false;
+  HWND under = WindowFromPoint(pt);
+  if (!under || (under != target && !IsChild(target, under))) return false;
+  if (GetWindowThreadProcessId(under, nullptr) != GetCurrentThreadId()) return false;
+  return SendMessageW(under, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y)) == HTCLIENT;
+}
+
+static void ArmNonClientMouseLeave(HWND root, MaximizeButtonArea* area) {
+  if (area->tracking_leave) return;
+  TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE | TME_NONCLIENT, root, 0};
+  area->tracking_leave = TrackMouseEvent(&track) != FALSE;
+}
+
+static void ForwardLeaveToContent(HWND root, MaximizeButtonArea* area, HWND target) {
+  if (!target || !IsWindow(target)) return;
+  DrainPendingMouseLeave(target);
+  const bool prev = area->forwarding;
+  area->forwarding = true;
+  SendMessageW(target, WM_MOUSELEAVE, 0, 0);
+  if (IsWindow(root) && GetPropW(root, kMaximizeButtonProperty) == area) {
+    area->forwarding = prev;
+  }
+}
+
 // Passes a non-client mouse message over the maximize button on to the content
 // as the client message it would have been, so the app's button sees it.
 static void ForwardToContent(HWND root, MaximizeButtonArea* area, UINT message, LPARAM point) {
@@ -751,6 +796,14 @@ static void ForwardToContent(HWND root, MaximizeButtonArea* area, UINT message, 
   ScreenToClient(root, &client);
   POINT local = {};
   HWND target = ContentWindowAt(root, client, &local);
+  if (area->hovered && area->hovered != target && IsWindow(area->hovered) &&
+      GetCapture() != area->hovered) {
+    HWND previous = area->hovered;
+    area->hovered = nullptr;
+    if (area->suppressed_leave == previous) area->suppressed_leave = nullptr;
+    ForwardLeaveToContent(root, area, previous);
+    if (!IsWindow(root) || GetPropW(root, kMaximizeButtonProperty) != area) return;
+  }
   WPARAM keys = 0;
   if (GetKeyState(VK_LBUTTON) < 0) keys |= MK_LBUTTON;
   if (GetKeyState(VK_RBUTTON) < 0) keys |= MK_RBUTTON;
@@ -760,7 +813,67 @@ static void ForwardToContent(HWND root, MaximizeButtonArea* area, UINT message, 
   if (message == WM_LBUTTONDOWN) keys |= MK_LBUTTON;
   if (message == WM_LBUTTONUP) keys &= ~static_cast<WPARAM>(MK_LBUTTON);
   area->hovered = target;
+  const bool prev = area->forwarding;
+  area->forwarding = true;
   SendMessageW(target, message, keys, MAKELPARAM(local.x, local.y));
+  if (IsWindow(root) && GetPropW(root, kMaximizeButtonProperty) == area) {
+    area->forwarding = prev;
+  }
+}
+
+// Keeps the content window's client WM_MOUSELEAVE tracking in sync while the
+// maximize button answers HTMAXBUTTON:
+// - Suppresses the immediate WM_MOUSELEAVE that Win32 posts when the content
+//   calls TrackMouseEvent(TME_LEAVE) on a forwarded WM_MOUSEMOVE (because the
+//   content returned HTTRANSPARENT over the button).
+// - When real client WM_MOUSEMOVE resumes, drops the button hover state so a
+//   delayed WM_NCMOUSELEAVE cannot cancel hover on an adjacent widget, and
+//   re-arms client TME_LEAVE so leaving the window still fires WM_MOUSELEAVE.
+static std::optional<LRESULT> HandleMaximizeButtonContentMessage(HWND target, HWND root,
+                                                                 UINT message, WPARAM wp,
+                                                                 LPARAM lp) {
+  auto* area = static_cast<MaximizeButtonArea*>(GetPropW(root, kMaximizeButtonProperty));
+  if (!area) return std::nullopt;
+  if (message == WM_MOUSELEAVE) {
+    if (!area->forwarding && area->hovered == target) {
+      area->suppressed_leave = target;
+      return 0;
+    }
+    if (area->suppressed_leave == target) {
+      area->suppressed_leave = nullptr;
+    }
+    return std::nullopt;
+  }
+  if (message == WM_MOUSEMOVE) {
+    if (!area->forwarding && GetCapture() != target) {
+      bool need_rearm = false;
+      if (area->hovered == target) {
+        area->hovered = nullptr;
+        if (DrainPendingMouseLeave(target)) need_rearm = true;
+      }
+      if (area->suppressed_leave == target) {
+        area->suppressed_leave = nullptr;
+        need_rearm = true;
+      }
+      if (need_rearm) RearmClientMouseLeave(target);
+    }
+    return std::nullopt;
+  }
+  if ((message == WM_LBUTTONUP || message == WM_CAPTURECHANGED) && !area->forwarding &&
+      area->suppressed_leave == target) {
+    const LRESULT result = DefSubclassProc(target, message, wp, lp);
+    if (IsWindow(root)) {
+      auto* current = static_cast<MaximizeButtonArea*>(GetPropW(root, kMaximizeButtonProperty));
+      if (current && current->suppressed_leave == target && current->hovered != target &&
+          GetCapture() != target) {
+        current->suppressed_leave = nullptr;
+        DrainPendingMouseLeave(target);
+        RearmClientMouseLeave(target);
+      }
+    }
+    return result;
+  }
+  return std::nullopt;
 }
 
 // The maximize button's share of the window procedure: answer the hit test,
@@ -779,11 +892,18 @@ static std::optional<LRESULT> HandleMaximizeButtonArea(HWND hwnd, UINT message, 
         return std::nullopt;
       return HTMAXBUTTON;
     case WM_NCMOUSEMOVE:
-      if (wp != HTMAXBUTTON) break;
-      if (!area->tracking_leave) {
-        TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE | TME_NONCLIENT, hwnd, 0};
-        area->tracking_leave = TrackMouseEvent(&track) != FALSE;
+      if (wp != HTMAXBUTTON) {
+        if (area->hovered && IsWindow(area->hovered) && GetCapture() != area->hovered) {
+          HWND target = area->hovered;
+          area->hovered = nullptr;
+          if (area->suppressed_leave == target) area->suppressed_leave = nullptr;
+          ForwardLeaveToContent(hwnd, area, target);
+        } else {
+          area->hovered = nullptr;
+        }
+        break;
       }
+      ArmNonClientMouseLeave(hwnd, area);
       ForwardToContent(hwnd, area, WM_MOUSEMOVE, lp);
       return 0;
     case WM_NCMOUSELEAVE:
@@ -792,19 +912,55 @@ static std::optional<LRESULT> HandleMaximizeButtonArea(HWND hwnd, UINT message, 
       // non-client button then does not mean leaving the content: it still
       // owns the drag and receives client move/up messages. A synthetic leave
       // here would remove Flutter's pressed pointer before its release.
-      if (area->hovered && IsWindow(area->hovered) && GetCapture() != area->hovered)
-        SendMessageW(area->hovered, WM_MOUSELEAVE, 0, 0);
-      area->hovered = nullptr;
+      if (area->hovered && IsWindow(area->hovered) && GetCapture() != area->hovered) {
+        HWND target = area->hovered;
+        area->hovered = nullptr;
+        if (IsCursorInClientWindow(target)) {
+          const bool drained = DrainPendingMouseLeave(target);
+          const bool had_suppressed = area->suppressed_leave == target;
+          if (had_suppressed) area->suppressed_leave = nullptr;
+          if (had_suppressed || drained) RearmClientMouseLeave(target);
+        } else {
+          if (area->suppressed_leave == target) area->suppressed_leave = nullptr;
+          ForwardLeaveToContent(hwnd, area, target);
+        }
+      } else {
+        area->hovered = nullptr;
+      }
       break;  // DefWindowProc has its own bookkeeping for it.
     case WM_NCLBUTTONDOWN:
     case WM_NCLBUTTONDBLCLK:
       if (wp != HTMAXBUTTON) break;
+      ArmNonClientMouseLeave(hwnd, area);
       ForwardToContent(hwnd, area, WM_LBUTTONDOWN, lp);
       return 0;
     case WM_NCLBUTTONUP:
       if (wp != HTMAXBUTTON) break;
+      ArmNonClientMouseLeave(hwnd, area);
       ForwardToContent(hwnd, area, WM_LBUTTONUP, lp);
       return 0;
+    case WM_SETCURSOR:
+      if (LOWORD(lp) == HTMAXBUTTON && reinterpret_cast<HWND>(wp) == hwnd) {
+        HWND target = (area->hovered && IsWindow(area->hovered)) ? area->hovered : nullptr;
+        if (!target) {
+          POINT pt = {};
+          if (GetCursorPos(&pt) && ScreenToClient(hwnd, &pt)) {
+            POINT local = {};
+            target = ContentWindowAt(hwnd, pt, &local);
+          }
+        }
+        if (target && target != hwnd &&
+            SendMessageW(target, WM_SETCURSOR, reinterpret_cast<WPARAM>(target),
+                         MAKELPARAM(HTCLIENT, HIWORD(lp)))) {
+          return TRUE;
+        }
+      }
+      break;
+    case WM_MOUSELEAVE:
+    case WM_MOUSEMOVE:
+    case WM_LBUTTONUP:
+    case WM_CAPTURECHANGED:
+      return HandleMaximizeButtonContentMessage(hwnd, hwnd, message, wp, lp);
     default:
       break;
   }
@@ -822,7 +978,21 @@ static LRESULT CALLBACK TopEdgeChildProc(HWND child, UINT message, WPARAM wp, LP
     if (root && (HiddenFrameResizeHit(root, lp) != 0 || IsOverMaximizeButton(root, lp)) &&
         GetWindowThreadProcessId(root, nullptr) == GetCurrentThreadId())
       return HTTRANSPARENT;
+  } else if (message == WM_MOUSELEAVE || message == WM_MOUSEMOVE || message == WM_LBUTTONUP ||
+             message == WM_CAPTURECHANGED) {
+    HWND root = GetAncestor(child, GA_ROOT);
+    if (root && GetWindowThreadProcessId(root, nullptr) == GetCurrentThreadId()) {
+      if (auto handled = HandleMaximizeButtonContentMessage(child, root, message, wp, lp))
+        return *handled;
+    }
   } else if (message == WM_NCDESTROY) {
+    HWND root = GetAncestor(child, GA_ROOT);
+    if (root && GetWindowThreadProcessId(root, nullptr) == GetCurrentThreadId()) {
+      if (auto* area = static_cast<MaximizeButtonArea*>(GetPropW(root, kMaximizeButtonProperty))) {
+        if (area->hovered == child) area->hovered = nullptr;
+        if (area->suppressed_leave == child) area->suppressed_leave = nullptr;
+      }
+    }
     RemoveWindowSubclass(child, TopEdgeChildProc, subclass_id);
   }
   return DefSubclassProc(child, message, wp, lp);
@@ -3697,7 +3867,15 @@ bool Window::SetMaximizeButtonBounds(Rectangle bounds) {
     return false;
   auto* area = static_cast<MaximizeButtonArea*>(GetPropW(hwnd, kMaximizeButtonProperty));
   if (bounds.width <= 0 || bounds.height <= 0) {
-    delete static_cast<MaximizeButtonArea*>(RemovePropW(hwnd, kMaximizeButtonProperty));
+    if (area) {
+      HWND target = area->suppressed_leave ? area->suppressed_leave : area->hovered;
+      const bool had_suppressed = area->suppressed_leave != nullptr;
+      delete static_cast<MaximizeButtonArea*>(RemovePropW(hwnd, kMaximizeButtonProperty));
+      if (target && IsWindow(target)) {
+        const bool drained = DrainPendingMouseLeave(target);
+        if (had_suppressed || drained) RearmClientMouseLeave(target);
+      }
+    }
     return true;
   }
   if (!area) {
