@@ -114,6 +114,7 @@ class BlePeripheral;
 class AudioPlayer;
 class Timer;
 class FrameClock;
+class HttpClient;
 namespace capi { class EventDelivery; }
 
 // ---------------------------------------------------------------------------
@@ -539,4 +540,8 @@ struct IdTypeTag<Timer> {
 template <>
 struct IdTypeTag<FrameClock> {
   static constexpr uint32_t value = 64;
+};
+template <>
+struct IdTypeTag<HttpClient> {
+  static constexpr uint32_t value = 65;
 };
