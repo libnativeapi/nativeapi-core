@@ -4,9 +4,12 @@
 #include <gio/gio.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <mutex>
 #include <thread>
 #include <unordered_set>
@@ -43,9 +46,48 @@ struct Json {
 const Json json;
 
 struct Node {
-  std::string serial, name, label;
+  std::string serial, name, label, binary;
   uint32_t pid;
 };
+
+std::string ToLowerAscii(std::string value) {
+  std::transform(value.begin(), value.end(), value.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return value;
+}
+
+std::string Basename(const std::string& path) {
+  const size_t slash = path.find_last_of('/');
+  return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+std::string ReadProcComm(uint32_t pid) {
+  if (!pid)
+    return {};
+  std::ifstream file("/proc/" + std::to_string(pid) + "/comm");
+  std::string line;
+  if (!std::getline(file, line))
+    return {};
+  while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
+    line.pop_back();
+  return line;
+}
+
+bool MatchesApplicationIdentifier(const Node& node, const std::string& target_lower) {
+  if (node.pid == 0 || target_lower.empty())
+    return false;
+  if (ToLowerAscii(node.name) == target_lower || ToLowerAscii(node.label) == target_lower)
+    return true;
+  if (!node.binary.empty()) {
+    const std::string bin_lower = ToLowerAscii(node.binary);
+    if (bin_lower == target_lower || ToLowerAscii(Basename(node.binary)) == target_lower)
+      return true;
+  }
+  const std::string comm = ReadProcComm(node.pid);
+  if (!comm.empty() && ToLowerAscii(comm) == target_lower)
+    return true;
+  return false;
+}
 
 std::vector<Node> Sources() {
   std::vector<Node> nodes;
@@ -86,14 +128,16 @@ std::vector<Node> Sources() {
       continue;
     // Never use the default source (typically a microphone), even on lookup failure.
     if (kind == "Audio/Sink" && !sink.empty() && name == sink) {
-      nodes.push_back({serial, name, "", 0});
+      nodes.push_back({serial, name, "", "", 0});
     } else if (kind == "Stream/Output/Audio") {
       auto id = json.String(props, "application.process.id");
       guint64 pid = 0;
       if (!g_ascii_string_to_unsigned(id.c_str(), 10, 1, INT32_MAX, &pid, nullptr))
         continue;
       auto label = json.String(props, "application.name");
-      nodes.push_back({serial, name, label.empty() ? name : label, static_cast<uint32_t>(pid)});
+      auto binary = json.String(props, "application.process.binary");
+      nodes.push_back(
+          {serial, name, label.empty() ? name : label, binary, static_cast<uint32_t>(pid)});
     }
   }
   return nodes;
@@ -202,10 +246,18 @@ std::vector<AudioApplication> AudioApplications() {
   return apps;
 }
 
-std::string StreamAudio(const std::shared_ptr<AudioSession>& session, uint32_t pid, bool) {
+std::string StreamAudio(const std::shared_ptr<AudioSession>& session,
+                        const AudioStreamConfig& config) {
+  const bool targeting_app = (config.pid != 0) || !config.application_identifier.empty();
+  const std::string target_lower = ToLowerAscii(config.application_identifier);
   std::string target;
   for (const auto& node : Sources()) {
-    if (node.pid == pid) {
+    if (!target_lower.empty()) {
+      if (MatchesApplicationIdentifier(node, target_lower)) {
+        target = node.serial;
+        break;
+      }
+    } else if (node.pid == config.pid) {
       target = node.serial;
       break;
     }
@@ -213,13 +265,17 @@ std::string StreamAudio(const std::shared_ptr<AudioSession>& session, uint32_t p
   if (target.empty())
     return "PipeWire playback source unavailable";
   const char* props =
-      pid ? "{ node.dont-reconnect = true node.dont-fallback = true }"
+      targeting_app
+          ? "{ node.dont-reconnect = true node.dont-fallback = true }"
           : "{ stream.capture.sink = true node.dont-reconnect = true node.dont-fallback = true }";
+  const std::string rate_str = std::to_string(config.sample_rate);
+  const std::string channels_str = std::to_string(config.channel_count);
   auto process = g_subprocess_new(static_cast<GSubprocessFlags>(G_SUBPROCESS_FLAGS_STDOUT_PIPE |
                                                                 G_SUBPROCESS_FLAGS_STDERR_SILENCE),
                                   nullptr, "pw-cat", "--record", "--target", target.c_str(),
-                                  "--properties", props, "--rate", "48000", "--channels", "2",
-                                  "--format", "s16", "--latency", "20ms", "-", nullptr);
+                                  "--properties", props, "--rate", rate_str.c_str(), "--channels",
+                                  channels_str.c_str(), "--format", "s16", "--latency", "20ms",
+                                  "-", nullptr);
   if (!process)
     return "Could not start pw-cat";
   struct Cleanup {
@@ -233,6 +289,7 @@ std::string StreamAudio(const std::shared_ptr<AudioSession>& session, uint32_t p
   auto* stream = G_POLLABLE_INPUT_STREAM(g_subprocess_get_stdout_pipe(process));
   unsigned char buffer[8192];
   size_t used = 0;
+  const size_t frame_bytes = static_cast<size_t>(config.channel_count) * sizeof(int16_t);
   auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
   while (!session->Finished()) {
     GError* error = nullptr;
@@ -250,9 +307,10 @@ std::string StreamAudio(const std::shared_ptr<AudioSession>& session, uint32_t p
     }
     deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     used += size;
-    session->Samples(buffer, used - used % 4);
-    std::memmove(buffer, buffer + used - used % 4, used % 4);
-    used %= 4;
+    const size_t aligned = used - (used % frame_bytes);
+    session->Samples(buffer, aligned);
+    std::memmove(buffer, buffer + aligned, used - aligned);
+    used -= aligned;
   }
   return {};
 }
