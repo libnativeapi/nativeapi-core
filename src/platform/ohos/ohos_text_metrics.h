@@ -172,19 +172,6 @@ inline double ResolveLogicalFontSizeVp(double requested_pt, const UnitScale& sca
   return FpToVp(kDefaultSystemFontSizeFp, scale);
 }
 
-// Converts a logical-point (vp) value to the fp numeric value expected by
-// ArkUI C-API attributes (NODE_FONT_SIZE, NODE_TEXT_LINE_HEIGHT,
-// NODE_TEXT_LETTER_SPACING). When the Text node has minFontScale == maxFontScale == 1,
-// ArkUI treats 1 fp as 1 vp directly.
-inline double ResolveNodeAttributeFp(double logical_vp,
-                                     bool node_font_scale_locked,
-                                     const UnitScale& scale) {
-  if (!std::isfinite(logical_vp)) {
-    return 0.0;
-  }
-  return node_font_scale_locked ? logical_vp : VpToFp(logical_vp, scale);
-}
-
 inline std::string FormatArkUiLengthVp(double vp) {
   if (!std::isfinite(vp)) {
     return "0vp";

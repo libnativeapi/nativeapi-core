@@ -3,6 +3,7 @@
 #include <condition_variable>
 #include <exception>
 #include <mutex>
+#include <thread>
 #include "../../file_dialog_impl.h"
 #include "../../foundation/dispatcher.h"
 #include "../../foundation/log.h"

@@ -836,30 +836,6 @@ bool Window::IsCornerPreferenceSupported() {
   return WindowSessionSupported();
 }
 
-bool Window::SetCornerRadius(double) {
-  return false;
-}
-
-double Window::GetCornerRadius() const {
-  return 0.0;
-}
-
-bool Window::HasAttachedSheet() const {
-  return false;
-}
-
-void Window::SetAccessibilityTitle(const std::string&) {}
-
-std::string Window::GetAccessibilityTitle() const {
-  return {};
-}
-
-void Window::SetCloseButtonAccessibilityIdentifier(const std::string&) {}
-
-std::string Window::GetCloseButtonAccessibilityIdentifier() const {
-  return {};
-}
-
 bool Window::IsContentUnderTitleBarSupported() {
   return ohos::IsInitialized();
 }

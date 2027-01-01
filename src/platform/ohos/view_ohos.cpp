@@ -141,7 +141,6 @@ struct View::Impl::Platform {
   uintptr_t token = 0;
   ArkUI_NodeType type = ARKUI_NODE_STACK;
   bool listening = false, resize = false;
-  bool font_scale_locked = false;
   std::string last_text;
   static ArkUI_NodeAttributeType TextAttribute(bool multiline) {
     return multiline ? NODE_TEXT_AREA_TEXT : NODE_TEXT_INPUT_TEXT;
@@ -2024,25 +2023,13 @@ void View::Impl::ApplyNativeFont() {
   auto node = Node(*this);
   if (platform->type == ARKUI_NODE_TEXT) {
     NodeInt(node, NODE_TEXT_WORD_BREAK, ARKUI_WORD_BREAK_BREAK_WORD);
-    if (font_size > 0.0) {
-      const bool locked = NodeFloat(node, NODE_TEXT_MIN_FONT_SCALE, 1.0f) &&
-                          NodeFloat(node, NODE_TEXT_MAX_FONT_SCALE, 1.0f);
-      platform->font_scale_locked = locked;
-      NodeFloat(node, NODE_FONT_SIZE,
-                static_cast<float>(ohos::ResolveNodeAttributeFp(font_size, locked, scale)));
-    } else {
-      platform->font_scale_locked = false;
-      NodeApi()->resetAttribute(node, NODE_TEXT_MIN_FONT_SCALE);
-      NodeApi()->resetAttribute(node, NODE_TEXT_MAX_FONT_SCALE);
-      NodeApi()->resetAttribute(node, NODE_FONT_SIZE);
-    }
+  }
+  // ArkUI Text uses fp and has no per-node min/max font scale attributes.
+  // Convert logical vp once to compensate for the host's current font scale.
+  if (font_size > 0.0) {
+    NodeFloat(node, NODE_FONT_SIZE, static_cast<float>(ohos::VpToFp(font_size, scale)));
   } else {
-    platform->font_scale_locked = false;
-    if (font_size > 0.0) {
-      NodeFloat(node, NODE_FONT_SIZE, static_cast<float>(ohos::VpToFp(font_size, scale)));
-    } else {
-      NodeApi()->resetAttribute(node, NODE_FONT_SIZE);
-    }
+    NodeApi()->resetAttribute(node, NODE_FONT_SIZE);
   }
   if (font_family && !font_family->empty()) {
     const auto families = ohos::BuildFontFamilyList(*font_family);
@@ -2101,8 +2088,7 @@ void View::Impl::ApplyNativeLabelTypography(double) {
   }
 
   if (tracking != 0.0) {
-    const double tracking_fp =
-        ohos::ResolveNodeAttributeFp(tracking, platform->font_scale_locked, scale);
+    const double tracking_fp = ohos::VpToFp(tracking, scale);
     NodeFloat(node, NODE_TEXT_LETTER_SPACING, static_cast<float>(tracking_fp));
   } else {
     NodeApi()->resetAttribute(node, NODE_TEXT_LETTER_SPACING);
@@ -2122,8 +2108,7 @@ void View::Impl::ApplyNativeLabelTypography(double) {
   const double effective_line_height =
       ohos::ResolveNegativeSpacingLineHeightVp(line_height, line_spacing, natural_line_height);
   if (effective_line_height > 0.0) {
-    const double lh_fp =
-        ohos::ResolveNodeAttributeFp(effective_line_height, platform->font_scale_locked, scale);
+    const double lh_fp = ohos::VpToFp(effective_line_height, scale);
     NodeFloat(node, NODE_TEXT_LINE_HEIGHT, static_cast<float>(lh_fp));
     NodeInt(node, NODE_TEXT_HALF_LEADING, 1);
   } else {

@@ -100,11 +100,10 @@ void TestUnitConversions() {
   Check(Near(ohos::ResolveLogicalFontSizeVp(0.0, pc), 16.0),
         "default font size resolves to 16 vp when font_scale == 1.0");
 
-  // ArkUI C-API node attribute fp conversion with locked vs unlocked font scale.
-  Check(Near(ohos::ResolveNodeAttributeFp(13.0, true, phone), 13.0),
-        "locked Text node keeps 1 fp == 1 vp");
-  Check(Near(ohos::ResolveNodeAttributeFp(13.0, false, phone), 10.0),
-        "unlocked node compensates fp by dividing by font_scale");
+  Check(Near(ohos::VpToFp(13.0, phone), 10.0),
+        "ArkUI Text compensates fp by dividing by font_scale");
+  Check(Near(ohos::FpToVp(ohos::VpToFp(-0.5, phone), phone), -0.5),
+        "negative letter spacing survives the node fp conversion");
 
   // Sanitization of non-finite / out-of-range scales.
   const ohos::UnitScale bad =
