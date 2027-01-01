@@ -355,8 +355,11 @@ bool Application::IsVisible() const {
   return result;
 }
 bool Application::IsActive() const {
-  return IsVisible();
+  bool result = false;
+  ohos::WithEnvironment([&](napi_env) { result = Visible(pimpl_->state); });
+  return result;
 }
+
 ApplicationLifecyclePhase Application::GetLifecyclePhase() const {
   ApplicationLifecyclePhase result = ApplicationLifecyclePhase::Background;
   ohos::WithEnvironment([&](napi_env) { result = pimpl_->state->phase_machine.CurrentPhase(); });
@@ -385,7 +388,12 @@ bool Application::Hide() {
   return Visibility(pimpl_->state, false);
 }
 bool Application::SetIcon(const std::string& path) {
-  if (!ohos::IsInitialized() || path.empty() || path.find('\0') != path.npos)
+  if (path.empty() || path.find('\0') != path.npos)
+    return false;
+  return SetIconImage(Image::FromFile(path));
+}
+bool Application::SetIconImage(std::shared_ptr<Image> image) {
+  if (!ohos::IsInitialized() || !image)
     return false;
   auto request = std::make_shared<SdkRequest>();
   bool submitted = false;
@@ -394,8 +402,7 @@ bool Application::SetIcon(const std::string& path) {
     const char* device = OH_GetDeviceType();
     if (!device || std::string(device) != "2in1")
       return;
-    auto image = Image::FromFile(path);
-    if (!image || image->GetSize().width != image->GetSize().height ||
+    if (image->GetSize().width != image->GetSize().height ||
         image->GetSize().width * image->GetSize().height > 128 * 1024 * 1024 / 4)
       return;
     auto* source = static_cast<OH_PixelmapNative*>(image->GetNativeObject());
@@ -427,6 +434,9 @@ bool Application::SetIcon(const std::string& path) {
     submitted = request->Start(env, "setMissionWindowIcon", context, {pixels});
   });
   return request->Result(submitted);
+}
+bool Application::ResetIcon() {
+  return false;
 }
 bool Application::SetBadgeLabel(const std::string& label) {
   int32_t number = 0;
@@ -656,6 +666,7 @@ bool HandleApplicationLifecycle(napi_env env, napi_value context, AbilityLifecyc
           detail::NormalizeBcp47Locale(ohos::js::StringProperty(env, config, "language"));
     }
     NotifyLifecycle(state, event);
+    NotifyAbilityLifecycleObserver(static_cast<int32_t>(event));
     return true;
   }
   if (!same || !state->alive)
@@ -663,13 +674,17 @@ bool HandleApplicationLifecycle(napi_env env, napi_value context, AbilityLifecyc
   const bool visible_before = Visible(state);
   switch (event) {
     case AbilityLifecycle::Foreground:
-      if (state->foreground)
+      if (state->foreground) {
+        NotifyAbilityLifecycleObserver(static_cast<int32_t>(event));
         return true;
+      }
       state->foreground = true;
       break;
     case AbilityLifecycle::Background:
-      if (!state->foreground)
+      if (!state->foreground) {
+        NotifyAbilityLifecycleObserver(static_cast<int32_t>(event));
         return true;
+      }
       state->foreground = false;
       break;
     case AbilityLifecycle::Destroy:
@@ -685,13 +700,17 @@ bool HandleApplicationLifecycle(napi_env env, napi_value context, AbilityLifecyc
     state->context = nullptr;
     DetachContext(env, context);
     NotifyLifecycle(state, event);
+    NotifyAbilityLifecycleObserver(static_cast<int32_t>(event));
     napi_delete_reference(env, reference);
     if (state->generation == generation) {
       state->terminating = false;
       state->quit.reset();
     }
-  } else if (visible_before != Visible(state)) {
-    NotifyLifecycle(state, event);
+  } else {
+    if (visible_before != Visible(state)) {
+      NotifyLifecycle(state, event);
+    }
+    NotifyAbilityLifecycleObserver(static_cast<int32_t>(event));
   }
   return true;
 }

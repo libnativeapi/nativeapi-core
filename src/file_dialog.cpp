@@ -123,7 +123,7 @@ bool FileDialog::Open() {
   return opened;
 }
 void FileDialog::OpenAsync(std::function<void(bool)> callback) {
-#if defined(__wasi__)
+#if defined(__wasi__) || defined(__OHOS__)
   {
     std::unique_lock<std::mutex> lock(pimpl_->state_mutex);
     if (pimpl_->opening) {
@@ -137,7 +137,7 @@ void FileDialog::OpenAsync(std::function<void(bool)> callback) {
     pimpl_->selected_files.clear();
     pimpl_->error.clear();
     if (pimpl_->modality != DialogModality::Window || pimpl_->mode < FileDialogMode::OpenFile ||
-        pimpl_->mode > FileDialogMode::SelectFolder) {
+        pimpl_->mode > FileDialogMode::SelectFolders) {
       pimpl_->result = FileDialogResult::Failed;
       pimpl_->error = "Invalid picker mode or modality";
       lock.unlock();

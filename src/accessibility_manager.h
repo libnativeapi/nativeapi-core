@@ -129,7 +129,9 @@ enum class AccessibilityAnnouncementPriority {
  * @endcode
  *
  * @note Platform availability:
- * - macOS: ✅ Requests and queries this process's Accessibility trust.
+ * - macOS: ✅ Requests and queries this process's Accessibility trust (compiled out when
+ *   NATIVEAPI_APP_STORE is defined: Enable() is a no-op and IsEnabled() returns false, while
+ *   OpenPermissionSettings(), GetDisplayPreferences(), and Announce() remain available).
  * - Windows: ⚠️ Enable is a no-op; IsEnabled currently reports true.
  * - Linux: ⚠️ Initializes GTK; queries AT-SPI/environment/Orca heuristics.
  * - Android: ⚠️ Queries AccessibilityManager.isTouchExplorationEnabled(); Enable is a no-op.
@@ -193,6 +195,22 @@ class AccessibilityManager : public EventEmitter<AccessibilityEvent> {
    * distinct from screen-reader, touch-guide or application trust status.
    */
   bool IsEnabled();
+
+  /**
+   * @brief Opens the system accessibility permission / settings pane without
+   * triggering a native trust prompt dialog.
+   * @return true if the system settings surface was launched; false if
+   *         unsupported or launch failed.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Opens System Settings -> Privacy & Security -> Accessibility (safe for Mac App Store builds)
+   * - Windows: ✅ Fully supported - Opens Windows Accessibility settings (ms-settings:easeofaccess)
+   * - Linux: ⚠️ Conditional - Launches the desktop accessibility settings panel when available; returns false headless
+   * - Android: ❌ Not applicable - Always returns false
+   * - iOS: ❌ Not applicable - Always returns false
+   * - OpenHarmony: ❌ Not applicable - Always returns false
+   */
+  bool OpenPermissionSettings();
 
   /**
    * @brief Checks whether reading system display accessibility preferences is

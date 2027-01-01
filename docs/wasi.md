@@ -215,6 +215,85 @@ func copyCode(_ text: String, onResult: @escaping (Bool) -> Void) {
 }
 ```
 
+## Browser system brightness (opt-in)
+
+To query and observe the browser's light/dark preference (`prefers-color-scheme`)
+from a WASI reactor, build with `-DNATIVEAPI_WASI_WEB` and export
+`nativeapi_application_attach`, `nativeapi_application_detach`, and
+`nativeapi_application_brightness_changed`. Load
+[application-host.js](../web/application-host.js) and attach it when
+`window.matchMedia` is available:
+
+```js
+import { createApplicationHost } from './application-host.js';
+
+const appHost = createApplicationHost();
+const instance = await WebAssembly.instantiate(module, {
+  wasi_snapshot_preview1: wasi.wasiImport,
+  nativeapi_application: appHost.imports,
+});
+wasi.initialize(instance);
+appHost.attach(instance);
+```
+
+- Plain WASI commands and detached hosts keep `Application::GetSystemBrightness()`
+  returning `Brightness::System`.
+- When attached, `Application::GetSystemBrightness()` queries
+  `window.matchMedia('(prefers-color-scheme: dark)')`, returning
+  `Brightness::Light` or `Brightness::Dark`, and `Application` listeners receive
+  `ApplicationSystemBrightnessChangedEvent` whenever the browser preference changes.
+
+## Browser message dialogs (opt-in)
+
+To show alert and confirmation dialogs from a WASI reactor, build with
+`-DNATIVEAPI_WASI_WEB` and export `nativeapi_message_dialog_attach`,
+`nativeapi_message_dialog_detach`, and `nativeapi_message_dialog_complete`. Load
+[message-dialog-host.js](../web/message-dialog-host.js):
+
+```js
+import { createMessageDialogHost } from './message-dialog-host.js';
+
+const messageDialogHost = createMessageDialogHost();
+const instance = await WebAssembly.instantiate(module, {
+  wasi_snapshot_preview1: wasi.wasiImport,
+  nativeapi_message_dialog: messageDialogHost.imports,
+});
+wasi.initialize(instance);
+messageDialogHost.attach(instance);
+```
+
+- Plain WASI commands keep `MessageDialog::IsExtendedSupported() == false` and
+  `MessageDialog::Open() == false`.
+- When attached, `message-dialog-host.js` prefers a modal HTML `<dialog>` element
+  (supporting 1–3 buttons, Escape dismissal, and programmatic `Close()`), falling
+  back to `window.confirm` / `window.alert` when DOM `<dialog>` is unavailable.
+
+## Browser URL opener (opt-in)
+
+To open external links from a WASI reactor, build with `-DNATIVEAPI_WASI_WEB`
+and export `nativeapi_url_opener_attach` and `nativeapi_url_opener_detach`. Load
+[url-opener-host.js](../web/url-opener-host.js):
+
+```js
+import { createUrlOpenerHost } from './url-opener-host.js';
+
+const urlOpenerHost = createUrlOpenerHost();
+const instance = await WebAssembly.instantiate(module, {
+  wasi_snapshot_preview1: wasi.wasiImport,
+  nativeapi_url_opener: urlOpenerHost.imports,
+});
+wasi.initialize(instance);
+urlOpenerHost.attach(instance);
+```
+
+- Plain WASI commands keep `UrlOpener::IsSupported() == false` and report
+  `UrlOpenErrorCode::kUnsupportedPlatform`.
+- When attached, `UrlOpener` allows web-safe schemes (`http:`, `https:`, `mailto:`,
+  `tel:`, `sms:`) and rejects unsafe schemes (`javascript:`, `data:`, `file:`, etc.)
+  with `UrlOpenErrorCode::kInvalidUrlUnsupportedScheme`. `Open()` and `OpenAsync()`
+  invoke `window.open(..., '_blank', 'noopener,noreferrer')` or a synthetic anchor
+  click synchronously inside the user-gesture stack.
+
 ## Default runtime behavior
 
 - `DeviceInfo::GetOsName()` reports `"WASI"`, and `GetArchitecture()` reports

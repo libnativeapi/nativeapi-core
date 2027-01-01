@@ -24,6 +24,7 @@ bool cleaning = false;
 
 struct RuntimeHub {
   detail::ResponsibilityChain<napi_env, napi_value, bool> want_handlers;
+  detail::BroadcastChain<int32_t> lifecycle_observers;
   detail::BroadcastChain<napi_env, napi_value> config_handlers;
   detail::BroadcastChain<napi_env, int32_t> memory_handlers;
   detail::PromiseRegistry<napi_env, napi_value> promises;
@@ -393,6 +394,10 @@ uint64_t RegisterWantHandler(WantHandler handler) {
   return Hub().want_handlers.Add(std::move(handler));
 }
 
+uint64_t PrependWantHandler(WantHandler handler) {
+  return Hub().want_handlers.Prepend(std::move(handler));
+}
+
 void UnregisterWantHandler(uint64_t token) {
   Hub().want_handlers.Remove(token);
 }
@@ -401,6 +406,18 @@ bool HandleAbilityWant(napi_env env, napi_value want, bool is_launch) {
   if (!want || !IsActiveUiEnvironment(env))
     return false;
   return Hub().want_handlers.Dispatch(env, want, is_launch);
+}
+
+uint64_t AddAbilityLifecycleObserver(AbilityLifecycleObserver observer) {
+  return Hub().lifecycle_observers.Add(std::move(observer));
+}
+
+void RemoveAbilityLifecycleObserver(uint64_t token) {
+  Hub().lifecycle_observers.Remove(token);
+}
+
+void NotifyAbilityLifecycleObserver(int32_t event) {
+  Hub().lifecycle_observers.Dispatch(event);
 }
 
 uint64_t AddConfigurationUpdateHandler(ConfigurationUpdateHandler handler) {

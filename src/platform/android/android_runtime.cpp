@@ -117,6 +117,10 @@ detail::HandlerChain<TrimMemoryHandler>& GetTrimMemoryHandlers() {
 
 detail::HandlerChain<DisplayEventHandler>& GetDisplayEventHandlers() {
   static auto* chain = new detail::HandlerChain<DisplayEventHandler>();
+}
+
+detail::HandlerChain<WindowInsetsHandler>& GetWindowInsetsHandlers() {
+  static auto* chain = new detail::HandlerChain<WindowInsetsHandler>();
   return *chain;
 }
 
@@ -339,6 +343,42 @@ jclass LoadClassViaAppClassLoader(JNIEnv* env, const char* binary_class_name) {
   if (ClearException(env) || !loaded) {
     return nullptr;
   }
+
+  return loaded;
+}
+
+jclass LoadClassFromContext(JNIEnv* env, jobject context, const char* class_name) {
+  if (!env || !context || !class_name)
+    return nullptr;
+  jclass ctx_cls = env->GetObjectClass(context);
+  if (ClearException(env) || !ctx_cls)
+    return nullptr;
+  jmethodID get_loader =
+      env->GetMethodID(ctx_cls, "getClassLoader", "()Ljava/lang/ClassLoader;");
+  env->DeleteLocalRef(ctx_cls);
+  if (ClearException(env) || !get_loader)
+    return nullptr;
+  jobject loader = env->CallObjectMethod(context, get_loader);
+  if (ClearException(env) || !loader)
+    return nullptr;
+  jclass loader_cls = env->GetObjectClass(loader);
+  jmethodID load_class =
+      loader_cls ? env->GetMethodID(loader_cls, "loadClass",
+                                    "(Ljava/lang/String;)Ljava/lang/Class;")
+                 : nullptr;
+  if (loader_cls)
+    env->DeleteLocalRef(loader_cls);
+  jstring name_str = (!ClearException(env) && load_class) ? env->NewStringUTF(class_name) : nullptr;
+  jclass loaded = nullptr;
+  if (!ClearException(env) && name_str) {
+    loaded = static_cast<jclass>(env->CallObjectMethod(loader, load_class, name_str));
+    if (ClearException(env)) {
+      loaded = nullptr;
+    }
+  }
+  if (name_str)
+    env->DeleteLocalRef(name_str);
+  env->DeleteLocalRef(loader);
   return loaded;
 }
 
@@ -476,10 +516,6 @@ jobject ApplicationContext() {
   return IsInitialized() ? g_application_context : nullptr;
 }
 
-jobject Context() {
-  return ApplicationContext();
-}
-
 void AttachActivity(JNIEnv* env, jobject activity) {
   if (!env || !activity)
     return;
@@ -547,6 +583,10 @@ uint64_t RegisterNewIntentHandler(NewIntentHandler handler) {
   return GetNewIntentHandlers().Add(std::move(handler));
 }
 
+uint64_t PrependNewIntentHandler(NewIntentHandler handler) {
+  return GetNewIntentHandlers().Prepend(std::move(handler));
+}
+
 void RemoveNewIntentHandler(uint64_t token) {
   (void)GetNewIntentHandlers().Remove(token);
 }
@@ -581,6 +621,14 @@ uint64_t AddDisplayEventHandler(DisplayEventHandler handler) {
 
 void RemoveDisplayEventHandler(uint64_t token) {
   (void)GetDisplayEventHandlers().Remove(token);
+}
+
+uint64_t AddWindowInsetsHandler(WindowInsetsHandler handler) {
+  return GetWindowInsetsHandlers().Add(std::move(handler));
+}
+
+void RemoveWindowInsetsHandler(uint64_t token) {
+  (void)GetWindowInsetsHandlers().Remove(token);
 }
 
 void DispatchActivityLifecycle(JNIEnv* env, jobject activity, ActivityLifecycle event) {
@@ -640,12 +688,32 @@ void DispatchConfigurationChanged(JNIEnv* env, jobject new_config) {
   }
 }
 
-void DispatchTrimMemory(JNIEnv* env, int level) {
-  auto handlers = GetTrimMemoryHandlers().Snapshot();
+void DispatchWindowInsets(JNIEnv* env,
+                          jobject activity,
+                          double safe_top,
+                          double safe_right,
+                          double safe_bottom,
+                          double safe_left,
+                          double kb_top,
+                          double kb_right,
+                          double kb_bottom,
+                          double kb_left) {
+  auto handlers = GetWindowInsetsHandlers().Snapshot();
   for (auto& handler : handlers) {
     if (!handler)
       continue;
     try {
+      handler(env, activity, safe_top, safe_right, safe_bottom, safe_left, kb_top, kb_right,
+              kb_bottom, kb_left);
+    } catch (...) {
+      NATIVEAPI_LOG_ERROR("Android", "WindowInsetsHandler threw an exception");
+    }
+    ClearException(env);
+  }
+}
+
+void DispatchTrimMemory(JNIEnv* env, int level) {
+  auto handlers = GetTrimMemoryHandlers().Snapshot();
       handler(env, level);
     } catch (...) {
       NATIVEAPI_LOG_ERROR("Android", "TrimMemoryHandler threw an exception");
@@ -785,14 +853,36 @@ bool StartActivityForResult(JNIEnv* env, jobject intent, int request_code) {
         }
       }
     } else {
-      jclass activity_class = env->GetObjectClass(activity);
-      jmethodID start_method =
-          activity_class ? env->GetMethodID(activity_class, "startActivityForResult",
-                                            "(Landroid/content/Intent;I)V")
-                         : nullptr;
-      if (!ClearException(env) && start_method) {
-        env->CallVoidMethod(activity, start_method, intent, static_cast<jint>(request_code));
-        ok = !ClearException(env);
+      auto invoke_fallback = [&](JNIEnv* call_env, jobject call_activity, jobject call_intent) {
+        jclass activity_class = call_env->GetObjectClass(call_activity);
+        jmethodID start_method =
+            activity_class ? call_env->GetMethodID(activity_class, "startActivityForResult",
+                                                   "(Landroid/content/Intent;I)V")
+                           : nullptr;
+        if (!ClearException(call_env) && start_method) {
+          call_env->CallVoidMethod(call_activity, start_method, call_intent,
+                                   static_cast<jint>(request_code));
+          return !ClearException(call_env);
+        }
+        return false;
+      };
+      if (IsMainThread() || !IsInitialized()) {
+        ok = invoke_fallback(env, activity, intent);
+      } else {
+        jobject intent_global = env->NewGlobalRef(intent);
+        if (intent_global) {
+          RunSync([intent_global, &ok, &invoke_fallback]() {
+            Environment main_env;
+            if (!main_env) {
+              return;
+            }
+            jobject main_activity = AcquireCurrentActivity(main_env.get());
+            if (main_activity) {
+              ok = invoke_fallback(main_env.get(), main_activity, intent_global);
+            }
+          });
+          env->DeleteGlobalRef(intent_global);
+        }
       }
     }
   }
@@ -841,14 +931,38 @@ bool RequestPermissions(JNIEnv* env,
           }
         }
       } else {
-        jclass activity_class = env->GetObjectClass(activity);
-        jmethodID req_method =
-            activity_class
-                ? env->GetMethodID(activity_class, "requestPermissions", "([Ljava/lang/String;I)V")
-                : nullptr;
-        if (!ClearException(env) && req_method) {
-          env->CallVoidMethod(activity, req_method, perm_array, static_cast<jint>(request_code));
-          ok = !ClearException(env);
+        auto invoke_fallback = [&](JNIEnv* call_env, jobject call_activity,
+                                   jobjectArray call_perms) {
+          jclass activity_class = call_env->GetObjectClass(call_activity);
+          jmethodID req_method =
+              activity_class
+                  ? call_env->GetMethodID(activity_class, "requestPermissions",
+                                          "([Ljava/lang/String;I)V")
+                  : nullptr;
+          if (!ClearException(call_env) && req_method) {
+            call_env->CallVoidMethod(call_activity, req_method, call_perms,
+                                     static_cast<jint>(request_code));
+            return !ClearException(call_env);
+          }
+          return false;
+        };
+        if (IsMainThread() || !IsInitialized()) {
+          ok = invoke_fallback(env, activity, perm_array);
+        } else {
+          auto perms_global = static_cast<jobjectArray>(env->NewGlobalRef(perm_array));
+          if (perms_global) {
+            RunSync([perms_global, &ok, &invoke_fallback]() {
+              Environment main_env;
+              if (!main_env) {
+                return;
+              }
+              jobject main_activity = AcquireCurrentActivity(main_env.get());
+              if (main_activity) {
+                ok = invoke_fallback(main_env.get(), main_activity, perms_global);
+              }
+            });
+            env->DeleteGlobalRef(perms_global);
+          }
         }
       }
     }
@@ -1138,6 +1252,21 @@ Java_dev_nativeapi_NativeApiHost_nativeDispatchDisplayEvent(JNIEnv* env,
                                            static_cast<int>(display_id));
 }
 
+Java_dev_nativeapi_NativeApiHost_nativeDispatchWindowInsets(JNIEnv* env,
+                                                            jclass,
+                                                            jobject activity,
+                                                            jdouble safe_top,
+                                                            jdouble safe_right,
+                                                            jdouble safe_bottom,
+                                                            jdouble safe_left,
+                                                            jdouble kb_top,
+                                                            jdouble kb_right,
+                                                            jdouble kb_bottom,
+                                                            jdouble kb_left) {
+  nativeapi::android::DispatchWindowInsets(env, activity, safe_top, safe_right, safe_bottom,
+                                           safe_left, kb_top, kb_right, kb_bottom, kb_left);
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_dev_nativeapi_NativeApiHost_nativeDispatchActivityResult(JNIEnv* env,
                                                               jclass,
@@ -1206,6 +1335,21 @@ extern "C" JNIEXPORT void JNICALL
 nativeapi_android_dispatch_display_event(JNIEnv* env, jint event_type, jint display_id) {
   nativeapi::android::DispatchDisplayEvent(env, static_cast<int>(event_type),
                                            static_cast<int>(display_id));
+}
+
+extern "C" JNIEXPORT void JNICALL
+nativeapi_android_dispatch_window_insets(JNIEnv* env,
+                                         jobject activity,
+                                         jdouble safe_top,
+                                         jdouble safe_right,
+                                         jdouble safe_bottom,
+                                         jdouble safe_left,
+                                         jdouble kb_top,
+                                         jdouble kb_right,
+                                         jdouble kb_bottom,
+                                         jdouble kb_left) {
+  nativeapi::android::DispatchWindowInsets(env, activity, safe_top, safe_right, safe_bottom,
+                                           safe_left, kb_top, kb_right, kb_bottom, kb_left);
 }
 
 extern "C" JNIEXPORT jboolean JNICALL

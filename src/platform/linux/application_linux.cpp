@@ -4,24 +4,45 @@
 #include "gtk_compat_linux.h"
 #include <sys/stat.h>
 #include <unistd.h>
+#include <algorithm>
+#include <atomic>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "../../application.h"
-#include "../../foundation/log.h"
 #include "../../foundation/dispatcher.h"
+#include "../../foundation/log.h"
+#include "../../image.h"
 #include "../../menu.h"
+#include "../../running_application_internal.h"
 #include "../../window_manager.h"
 #include "../shared/application_mobile_utils.h"
 #include "../single_instance_posix.h"
 #include "application_system_events_linux.h"
 #include "gtk_x11_compat_linux.h"
-#include <fstream>
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+#include "../../system_colors_impl.h"
+#endif
 
 namespace nativeapi {
+
+namespace {
+std::atomic<Brightness> g_linux_application_brightness{Brightness::System};
+}  // namespace
+
+namespace detail {
+Brightness GetLinuxApplicationBrightnessOverride() {
+  return g_linux_application_brightness.load(std::memory_order_acquire);
+}
+}  // namespace detail
 
 class Application::Impl {
  public:
@@ -209,6 +230,27 @@ class Application::Impl {
     return true;
   }
 
+  bool SetIconImage(std::shared_ptr<Image> image) {
+    if (!image) {
+      return ResetIcon();
+    }
+    auto* pixbuf = static_cast<GdkPixbuf*>(image->GetNativeObject());
+    if (!pixbuf) {
+      return false;
+    }
+#if !NATIVEAPI_GTK4
+    gtk_window_set_default_icon(pixbuf);
+#endif
+    return true;
+  }
+
+  bool ResetIcon() {
+#if !NATIVEAPI_GTK4
+    gtk_window_set_default_icon(nullptr);
+#endif
+    return true;
+  }
+
   bool SetDockIconVisible(bool visible) {
     // Linux doesn't have a dock in the same way as macOS
     // This is a no-op for now
@@ -273,6 +315,12 @@ class Application::Impl {
 
   bool SetBrightness(Brightness brightness) {
     brightness_override_ = brightness;
+    g_linux_application_brightness.store(brightness, std::memory_order_release);
+    auto notify = []() {
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+      detail::NotifySystemColorsApplicationAppearanceChanged();
+#endif
+    };
 #if NATIVEAPI_GTK4
     linux_gtk::TryInitLibadwaita();
     if (linux_gtk::HasLibadwaita()) {
@@ -286,12 +334,14 @@ class Application::Impl {
       if (linux_gtk::SetLibadwaitaColorScheme(adw_scheme)) {
         // Libadwaita owns theme color-scheme; also setting
         // gtk-application-prefer-dark-theme triggers Adwaita-WARNING.
+        notify();
         return true;
       }
     }
 
     GtkSettings* settings = gtk_settings_get_default();
     if (!settings) {
+      notify();
       return false;
     }
 
@@ -305,6 +355,7 @@ class Application::Impl {
         g_object_set(settings, "gtk-theme-name", original_theme_name_.c_str(), nullptr);
         original_theme_name_.clear();
       }
+      notify();
       return true;
     }
 
@@ -341,10 +392,12 @@ class Application::Impl {
     g_object_set(settings, "gtk-application-prefer-dark-theme",
                  static_cast<gboolean>(want_dark ? TRUE : FALSE), nullptr);
 #endif
+    notify();
     return true;
 #else
     GtkSettings* settings = gtk_settings_get_default();
     if (!settings) {
+      notify();
       return false;
     }
 
@@ -354,6 +407,7 @@ class Application::Impl {
         g_object_set(settings, "gtk-theme-name", original_theme_name_.c_str(), nullptr);
         original_theme_name_.clear();
       }
+      notify();
       return true;
     }
 
@@ -376,6 +430,7 @@ class Application::Impl {
       }
       g_free(theme_name);
     }
+    notify();
     return true;
 #endif
   }
@@ -457,6 +512,7 @@ class Application::Impl {
     }
     event_monitoring_ = true;
     last_system_brightness_ = GetSystemBrightness();
+    StartActivationMonitoring();
     GError* error = nullptr;
     portal_bus_ = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
     if (!portal_bus_) {
@@ -485,6 +541,7 @@ class Application::Impl {
 
   void StopEventMonitoring() {
     event_monitoring_ = false;
+    StopActivationMonitoring();
     system_event_monitor_.Stop();
     if (portal_bus_) {
       if (portal_signal_id_ != 0) {
@@ -597,9 +654,182 @@ class Application::Impl {
   guint portal_signal_id_ = 0;
   Brightness last_system_brightness_ = Brightness::System;
   detail::LinuxSystemEventMonitor system_event_monitor_;
+  bool last_active_ = false;
+  guint deactivate_idle_id_ = 0;
+  std::unordered_map<GtkWindow*, gulong> active_window_handlers_;
 #if NATIVEAPI_GTK4
+  GListModel* toplevels_model_ = nullptr;
+  gulong toplevels_changed_id_ = 0;
   std::shared_ptr<Menu> menubar_;
   std::vector<std::string> menubar_actions_;
+#else
+  gulong show_emission_hook_id_ = 0;
+#endif
+
+  void WatchToplevel(GtkWindow* win) {
+    if (!win || !GTK_IS_WINDOW(win) || active_window_handlers_.count(win)) {
+      return;
+    }
+    gulong handler_id =
+        g_signal_connect(win, "notify::is-active", G_CALLBACK(OnToplevelActiveChanged), this);
+    active_window_handlers_[win] = handler_id;
+    g_object_weak_ref(G_OBJECT(win), OnWatchedToplevelDestroyed, this);
+  }
+
+  void StartActivationMonitoring() {
+    last_active_ = app_->IsActive();
+    if (!gdk_display_get_default()) {
+      return;
+    }
+#if NATIVEAPI_GTK4
+    toplevels_model_ = gtk_window_get_toplevels();
+    if (toplevels_model_) {
+      const guint count = g_list_model_get_n_items(toplevels_model_);
+      for (guint i = 0; i < count; ++i) {
+        GtkWindow* win = GTK_WINDOW(g_list_model_get_item(toplevels_model_, i));
+        if (win) {
+          WatchToplevel(win);
+          g_object_unref(win);
+        }
+      }
+      toplevels_changed_id_ = g_signal_connect(toplevels_model_, "items-changed",
+                                               G_CALLBACK(OnToplevelsItemsChanged), this);
+    }
+#else
+    GList* toplevels = gtk_window_list_toplevels();
+    for (GList* l = toplevels; l != nullptr; l = l->next) {
+      WatchToplevel(GTK_WINDOW(l->data));
+    }
+    g_list_free(toplevels);
+    g_type_class_unref(g_type_class_ref(GTK_TYPE_WIDGET));
+    guint show_signal = g_signal_lookup("show", GTK_TYPE_WIDGET);
+    if (show_signal && show_emission_hook_id_ == 0) {
+      show_emission_hook_id_ =
+          g_signal_add_emission_hook(show_signal, 0, OnWidgetShowHook, this, nullptr);
+    }
+#endif
+  }
+
+  void StopActivationMonitoring() {
+    if (deactivate_idle_id_ != 0) {
+      g_source_remove(deactivate_idle_id_);
+      deactivate_idle_id_ = 0;
+    }
+#if NATIVEAPI_GTK4
+    if (toplevels_model_ && toplevels_changed_id_ != 0) {
+      if (g_signal_handler_is_connected(toplevels_model_, toplevels_changed_id_)) {
+        g_signal_handler_disconnect(toplevels_model_, toplevels_changed_id_);
+      }
+      toplevels_changed_id_ = 0;
+    }
+    toplevels_model_ = nullptr;
+#else
+    if (show_emission_hook_id_ != 0) {
+      guint show_signal = g_signal_lookup("show", GTK_TYPE_WIDGET);
+      if (show_signal) {
+        g_signal_remove_emission_hook(show_signal, show_emission_hook_id_);
+      }
+      show_emission_hook_id_ = 0;
+    }
+#endif
+    for (const auto& [win, handler_id] : active_window_handlers_) {
+      if (handler_id != 0 && g_signal_handler_is_connected(win, handler_id)) {
+        g_signal_handler_disconnect(win, handler_id);
+      }
+      g_object_weak_unref(G_OBJECT(win), OnWatchedToplevelDestroyed, this);
+    }
+    active_window_handlers_.clear();
+    last_active_ = false;
+  }
+
+  void ReconcileActiveState(bool hint_active) {
+    if (!event_monitoring_) {
+      return;
+    }
+    if (hint_active || app_->IsActive()) {
+      if (deactivate_idle_id_ != 0) {
+        g_source_remove(deactivate_idle_id_);
+        deactivate_idle_id_ = 0;
+      }
+      if (!last_active_) {
+        last_active_ = true;
+        app_->Emit<ApplicationActivatedEvent>();
+      }
+      return;
+    }
+    if (last_active_ && deactivate_idle_id_ == 0) {
+      // Coalesce deactivation across same-app A -> B window switches, where
+      // GTK delivers A's is-active=FALSE before B's is-active=TRUE.
+      deactivate_idle_id_ = g_idle_add_full(G_PRIORITY_LOW, OnCheckDeactivatedIdle, this, nullptr);
+    }
+  }
+
+  static gboolean OnCheckDeactivatedIdle(gpointer user_data) {
+    auto* impl = static_cast<Impl*>(user_data);
+    if (!impl) {
+      return G_SOURCE_REMOVE;
+    }
+    impl->deactivate_idle_id_ = 0;
+    if (impl->event_monitoring_ && impl->last_active_ && !impl->app_->IsActive()) {
+      impl->last_active_ = false;
+      impl->app_->Emit<ApplicationDeactivatedEvent>();
+    }
+    return G_SOURCE_REMOVE;
+  }
+
+  static void OnToplevelActiveChanged(GtkWindow* win, GParamSpec*, gpointer user_data) {
+    auto* impl = static_cast<Impl*>(user_data);
+    if (!impl || !win) {
+      return;
+    }
+    impl->ReconcileActiveState(gtk_window_is_active(win) != FALSE);
+  }
+
+  static void OnWatchedToplevelDestroyed(gpointer user_data, GObject* where_the_object_was) {
+    auto* impl = static_cast<Impl*>(user_data);
+    if (!impl) {
+      return;
+    }
+    impl->active_window_handlers_.erase(reinterpret_cast<GtkWindow*>(where_the_object_was));
+    impl->ReconcileActiveState(false);
+  }
+
+#if NATIVEAPI_GTK4
+  static void OnToplevelsItemsChanged(GListModel* model,
+                                      guint position,
+                                      guint,
+                                      guint added,
+                                      gpointer user_data) {
+    auto* impl = static_cast<Impl*>(user_data);
+    if (!impl || !model) {
+      return;
+    }
+    for (guint i = 0; i < added; ++i) {
+      GtkWindow* win = GTK_WINDOW(g_list_model_get_item(model, position + i));
+      if (win) {
+        impl->WatchToplevel(win);
+        if (gtk_window_is_active(win)) {
+          impl->ReconcileActiveState(true);
+        }
+        g_object_unref(win);
+      }
+    }
+  }
+#else
+  static gboolean OnWidgetShowHook(GSignalInvocationHint*,
+                                   guint,
+                                   const GValue* param_values,
+                                   gpointer user_data) {
+    auto* impl = static_cast<Impl*>(user_data);
+    if (!impl || !impl->event_monitoring_) {
+      return TRUE;
+    }
+    GObject* obj = G_OBJECT(g_value_get_object(&param_values[0]));
+    if (obj && GTK_IS_WINDOW(obj)) {
+      impl->WatchToplevel(GTK_WINDOW(obj));
+    }
+    return TRUE;
+  }
 #endif
 
   static void OnPortalSettingChanged(GDBusConnection*,
@@ -681,11 +911,14 @@ class Application::Impl {
   }
 
   static void OnActivate(GApplication* app, gpointer user_data) {
+    (void)app;
     Impl* impl = static_cast<Impl*>(user_data);
-
-    // Emit application activated event
-    ApplicationActivatedEvent event;
-    impl->app_->Emit(event);
+    if (!impl) {
+      return;
+    }
+    if (impl->app_->IsActive()) {
+      impl->ReconcileActiveState(true);
+    }
   }
 };
 
@@ -786,6 +1019,14 @@ bool Application::SetIcon(const std::string& icon_path) {
   return pimpl_->SetIcon(icon_path);
 }
 
+bool Application::SetIconImage(std::shared_ptr<Image> image) {
+  return pimpl_->SetIconImage(std::move(image));
+}
+
+bool Application::ResetIcon() {
+  return pimpl_->ResetIcon();
+}
+
 bool Application::SetTerminateAfterLastWindowClosed(bool is_enabled) {
   pimpl_->resident = !is_enabled;
   if (pimpl_->window_loop) pimpl_->UpdateResidentHold(pimpl_->resident);
@@ -796,6 +1037,22 @@ bool Application::ShouldTerminateAfterLastWindowClosed() const { return !pimpl_-
 
 bool Application::IsActive() const {
   if (!gdk_display_get_default()) return false;
+#if NATIVEAPI_GTK4
+  GListModel* toplevels = gtk_window_get_toplevels();
+  if (!toplevels) return false;
+  const guint count = g_list_model_get_n_items(toplevels);
+  bool active = false;
+  for (guint i = 0; i < count; ++i) {
+    GtkWindow* win = GTK_WINDOW(g_list_model_get_item(toplevels, i));
+    if (!win) continue;
+    if (gtk_window_is_active(win)) {
+      active = true;
+    }
+    g_object_unref(win);
+    if (active) break;
+  }
+  return active;
+#else
   GList* windows = gtk_window_list_toplevels();
   bool active = false;
   for (GList* item = windows; item; item = item->next) {
@@ -806,6 +1063,7 @@ bool Application::IsActive() const {
   }
   g_list_free(windows);
   return active;
+#endif
 }
 
 ApplicationLifecyclePhase Application::GetLifecyclePhase() const {
@@ -934,6 +1192,276 @@ FrontmostApplication Application::GetFrontmostApplication() const {
   }
 #endif
   return info;
+}
+
+namespace {
+
+std::string LowerAscii(std::string s) {
+  std::transform(s.begin(), s.end(), s.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return s;
+}
+
+std::string TrimWhitespace(const std::string& s) {
+  size_t start = 0;
+  while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) ++start;
+  size_t end = s.size();
+  while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) --end;
+  return s.substr(start, end - start);
+}
+
+std::shared_ptr<Image> ResolveLinuxIcon(const std::string& icon_name) {
+  if (icon_name.empty()) return nullptr;
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  if (icon_name[0] == '/' && fs::is_regular_file(icon_name, ec)) {
+    return Image::FromFile(icon_name);
+  }
+  const std::vector<std::string> dirs = {
+      "/usr/share/icons/hicolor/64x64/apps",
+      "/usr/share/icons/hicolor/128x128/apps",
+      "/usr/share/icons/hicolor/48x48/apps",
+      "/usr/share/icons/hicolor/256x256/apps",
+      "/usr/share/icons/hicolor/scalable/apps",
+      "/usr/share/pixmaps",
+  };
+  for (const auto& dir : dirs) {
+    for (const char* ext : {".png", ".svg", ".xpm", ""}) {
+      fs::path candidate = fs::path(dir) / (icon_name + ext);
+      if (fs::is_regular_file(candidate, ec)) {
+        if (auto img = Image::FromFile(candidate.string())) {
+          return img;
+        }
+      }
+    }
+  }
+  return nullptr;
+}
+
+struct DesktopEntryInfo {
+  std::string desktop_id;
+  std::string name;
+  std::string icon;
+  std::string wm_class;
+  std::string exec_base;
+};
+
+bool ParseDesktopFile(const std::filesystem::path& path, DesktopEntryInfo& out) {
+  std::ifstream in(path);
+  if (!in) return false;
+  out = {};
+  out.desktop_id = path.filename().string();
+  bool in_entry = false;
+  std::string line;
+  while (std::getline(in, line)) {
+    line = TrimWhitespace(line);
+    if (line.empty() || line[0] == '#') continue;
+    if (line.front() == '[' && line.back() == ']') {
+      in_entry = (line == "[Desktop Entry]");
+      continue;
+    }
+    if (!in_entry) continue;
+    auto eq = line.find('=');
+    if (eq == std::string::npos) continue;
+    std::string key = TrimWhitespace(line.substr(0, eq));
+    std::string val = TrimWhitespace(line.substr(eq + 1));
+    if (key == "Name" && out.name.empty()) {
+      out.name = val;
+    } else if (key == "Icon" && out.icon.empty()) {
+      out.icon = val;
+    } else if (key == "StartupWMClass" && out.wm_class.empty()) {
+      out.wm_class = val;
+    } else if (key == "Exec" && out.exec_base.empty()) {
+      // First whitespace-delimited token (strip surrounding quotes if any).
+      std::string tok;
+      if (!val.empty() && val.front() == '"') {
+        auto close = val.find('"', 1);
+        tok = close != std::string::npos ? val.substr(1, close - 1) : val.substr(1);
+      } else {
+        auto sp = val.find_first_of(" \t");
+        tok = sp != std::string::npos ? val.substr(0, sp) : val;
+      }
+      out.exec_base = std::filesystem::path(tok).filename().string();
+    }
+  }
+  return !out.name.empty();
+}
+
+ApplicationMetadata ResolveDesktopMetadata(const std::string& query) {
+  ApplicationMetadata meta;
+  if (query.empty()) return meta;
+  namespace fs = std::filesystem;
+  std::error_code ec;
+
+  // Direct .desktop file path.
+  if (query[0] == '/' && fs::is_regular_file(query, ec)) {
+    DesktopEntryInfo info;
+    if (fs::path(query).extension() == ".desktop" && ParseDesktopFile(query, info)) {
+      meta.identifier = info.desktop_id;
+      meta.name = info.name;
+      meta.icon = ResolveLinuxIcon(info.icon);
+      return meta;
+    }
+  }
+
+  std::vector<fs::path> search_dirs;
+  if (const char* xdg_data_home = std::getenv("XDG_DATA_HOME");
+      xdg_data_home && *xdg_data_home) {
+    search_dirs.push_back(fs::path(xdg_data_home) / "applications");
+  } else if (const char* home = std::getenv("HOME"); home && *home) {
+    search_dirs.push_back(fs::path(home) / ".local/share/applications");
+  }
+  search_dirs.emplace_back("/usr/local/share/applications");
+  search_dirs.emplace_back("/usr/share/applications");
+
+  const std::string query_lower = LowerAscii(query);
+  const std::string query_stem =
+      LowerAscii(fs::path(query).filename().string());
+  const std::string query_desktop =
+      query_lower.size() > 8 && query_lower.substr(query_lower.size() - 8) == ".desktop"
+          ? query_lower
+          : query_lower + ".desktop";
+
+  for (const auto& dir : search_dirs) {
+    if (!fs::is_directory(dir, ec)) continue;
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+      if (!entry.is_regular_file(ec) || entry.path().extension() != ".desktop") continue;
+      DesktopEntryInfo info;
+      if (!ParseDesktopFile(entry.path(), info)) continue;
+      const std::string id_lower = LowerAscii(info.desktop_id);
+      const std::string wm_lower = LowerAscii(info.wm_class);
+      const std::string exec_lower = LowerAscii(info.exec_base);
+      const std::string name_lower = LowerAscii(info.name);
+      if (id_lower == query_desktop || id_lower == query_lower ||
+          (!wm_lower.empty() && wm_lower == query_lower) ||
+          (!exec_lower.empty() && (exec_lower == query_lower || exec_lower == query_stem)) ||
+          name_lower == query_lower) {
+        meta.identifier = info.desktop_id;
+        meta.name = info.name;
+        meta.icon = ResolveLinuxIcon(info.icon);
+        return meta;
+      }
+    }
+  }
+
+  if (query[0] == '/' && fs::exists(query, ec)) {
+    fs::path p(query);
+    meta.identifier = p.filename().string();
+    meta.name = p.stem().string();
+  }
+  return meta;
+}
+
+}  // namespace
+
+std::vector<std::shared_ptr<RunningApplication>> Application::GetRunningApplications() const {
+  std::vector<std::shared_ptr<RunningApplication>> result;
+#ifdef GDK_WINDOWING_X11
+  GdkDisplay* display = gdk_display_get_default();
+  if (!display || !GDK_IS_X11_DISPLAY(display)) {
+    return result;
+  }
+  ::Display* xdisplay = gdk_x11_display_get_xdisplay(display);
+  if (!xdisplay) {
+    return result;
+  }
+  const ::Window root = DefaultRootWindow(xdisplay);
+  Atom client_list_atom = XInternAtom(xdisplay, "_NET_CLIENT_LIST", True);
+  if (client_list_atom == 0) {
+    return result;
+  }
+
+  ::Window active_window = 0;
+  Atom active_atom = XInternAtom(xdisplay, "_NET_ACTIVE_WINDOW", True);
+  if (active_atom != 0) {
+    Atom actual_type = 0;
+    int actual_format = 0;
+    unsigned long item_count = 0;
+    unsigned long bytes_after = 0;
+    unsigned char* prop_data = nullptr;
+    if (XGetWindowProperty(xdisplay, root, active_atom, 0, 1, False, XA_WINDOW, &actual_type,
+                           &actual_format, &item_count, &bytes_after, &prop_data) == Success &&
+        prop_data != nullptr) {
+      if (actual_format == 32 && item_count >= 1) {
+        active_window = *reinterpret_cast<::Window*>(prop_data);
+      }
+      XFree(prop_data);
+    }
+  }
+
+  Atom actual_type = 0;
+  int actual_format = 0;
+  unsigned long item_count = 0;
+  unsigned long bytes_after = 0;
+  unsigned char* list_data = nullptr;
+  if (XGetWindowProperty(xdisplay, root, client_list_atom, 0, 4096, False, XA_WINDOW, &actual_type,
+                         &actual_format, &item_count, &bytes_after, &list_data) != Success ||
+      !list_data) {
+    return result;
+  }
+
+  Atom pid_atom = XInternAtom(xdisplay, "_NET_WM_PID", True);
+  std::unordered_set<uint32_t> seen_pids;
+  auto* windows = reinterpret_cast<::Window*>(list_data);
+  for (unsigned long i = 0; i < item_count; ++i) {
+    const ::Window win = windows[i];
+    uint32_t pid = 0;
+    if (pid_atom != 0) {
+      unsigned char* pid_data = nullptr;
+      Atom p_type = 0;
+      int p_fmt = 0;
+      unsigned long p_cnt = 0;
+      unsigned long p_after = 0;
+      if (XGetWindowProperty(xdisplay, win, pid_atom, 0, 1, False, XA_CARDINAL, &p_type, &p_fmt,
+                             &p_cnt, &p_after, &pid_data) == Success &&
+          pid_data != nullptr) {
+        if (p_fmt == 32 && p_cnt >= 1) {
+          pid = static_cast<uint32_t>(*reinterpret_cast<unsigned long*>(pid_data));
+        }
+        XFree(pid_data);
+      }
+    }
+    if (pid == 0 || !seen_pids.insert(pid).second) {
+      continue;
+    }
+
+    detail::RunningApplicationData data;
+    data.pid = pid;
+    data.frontmost = (active_window != 0 && win == active_window);
+
+    XClassHint class_hint{};
+    if (XGetClassHint(xdisplay, win, &class_hint) != 0) {
+      std::string res_name = class_hint.res_name ? class_hint.res_name : "";
+      std::string res_class = class_hint.res_class ? class_hint.res_class : "";
+      if (class_hint.res_name) XFree(class_hint.res_name);
+      if (class_hint.res_class) XFree(class_hint.res_class);
+      data.identifier = !res_name.empty() ? res_name : res_class;
+      data.name = !res_class.empty() ? res_class : res_name;
+    }
+
+    if (data.identifier.empty()) {
+      std::ifstream comm("/proc/" + std::to_string(pid) + "/comm");
+      std::string proc_name;
+      if (std::getline(comm, proc_name) && !proc_name.empty()) {
+        data.identifier = proc_name;
+        if (data.name.empty()) data.name = proc_name;
+      }
+    }
+
+    if (!data.identifier.empty()) {
+      auto meta = ResolveDesktopMetadata(data.identifier);
+      if (!meta.name.empty()) data.name = meta.name;
+      if (meta.icon) data.icon = meta.icon;
+    }
+    result.push_back(MakeRunningApplication(std::move(data)));
+  }
+  XFree(list_data);
+#endif
+  return result;
+}
+
+ApplicationMetadata Application::ResolveAppMetadata(const std::string& identifier_or_path) const {
+  return ResolveDesktopMetadata(identifier_or_path);
 }
 
 void Application::StartEventListening() {

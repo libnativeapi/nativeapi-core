@@ -49,6 +49,8 @@ bool Application::IsVisible() const {
 
 #ifndef NATIVEAPI_APPLICATION_CUSTOM_ICON
 bool Application::SetIcon(const std::string&) { return false; }
+bool Application::SetIconImage(std::shared_ptr<Image>) { return false; }
+bool Application::ResetIcon() { return false; }
 #endif
 
 bool Application::SetTerminateAfterLastWindowClosed(bool) { return false; }
@@ -96,8 +98,12 @@ std::vector<std::shared_ptr<Window>> Application::GetAllWindows() const {
 #endif
 
 FrontmostApplication Application::GetFrontmostApplication() const { return {}; }
+std::vector<std::shared_ptr<RunningApplication>> Application::GetRunningApplications() const {
+  return {};
+}
+ApplicationMetadata Application::ResolveAppMetadata(const std::string&) const { return {}; }
 
-#ifndef NATIVEAPI_APPLICATION_CUSTOM_EVENT_LISTENING
+#ifndef NATIVEAPI_APPLICATION_CUSTOM_EVENTS
 void Application::StartEventListening() {}
 void Application::StopEventListening() {}
 #endif

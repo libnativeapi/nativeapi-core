@@ -243,6 +243,16 @@ void EmitObservedWindowEvent(const WindowEvent& event) {
     }
   }
 }
+bool IsWindowCloseStateAlive(WindowId id) {
+  auto& registry = Registry();
+  std::lock_guard<std::mutex> lock(registry.mutex);
+  auto entry = registry.items.find(id);
+  if (entry == registry.items.end()) {
+    return true;
+  }
+  auto state = entry->second.lock();
+  return !state || state->IsAlive();
+}
 struct WindowEventSubscription {
   std::shared_ptr<std::atomic<bool>> active = std::make_shared<std::atomic<bool>>(true);
   std::shared_ptr<WindowCloseState> state;
