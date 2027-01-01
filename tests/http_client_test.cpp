@@ -10,6 +10,7 @@
 #include <map>
 #include <string>
 #include <thread>
+#include <vector>
 
 #if defined(_WIN32)
 #include <winsock2.h>
@@ -46,6 +47,12 @@ bool PumpUntil(Predicate done, int timeout_ms) {
   }
   return true;
 }
+
+std::vector<uint8_t> Bytes(const std::string& value) {
+  return std::vector<uint8_t>(value.begin(), value.end());
+}
+
+const std::vector<uint8_t> kBinaryPayload = {0x00, 0x01, 0x02, 0x00, 0x7f, 0x80, 0xfe, 0xff, 0x00, 0x41};
 
 std::string Lower(const std::string& value) {
   std::string result = value;
@@ -166,6 +173,19 @@ class LoopbackServer {
       position = end + 2;
     }
     const std::string body = "hello";
+    if (path == "/binary") {
+      const std::string header =
+          "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: " +
+          std::to_string(kBinaryPayload.size()) + "\r\nConnection: close\r\n\r\n";
+      if (!SendAll(client, header))
+        return;
+      if (!is_head) {
+        const std::string payload(reinterpret_cast<const char*>(kBinaryPayload.data()),
+                                  kBinaryPayload.size());
+        SendAll(client, payload);
+      }
+      return;
+    }
     if (path == "/redirect") {
       SendAll(client, "HTTP/1.1 302 Found\r\nLocation: /hello\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
       return;
@@ -271,7 +291,7 @@ int main() {
   Check(recorder.responses.load() == 1, "exactly one response event per request");
   Check(recorder.last.GetError() == HttpErrorCode::None, "a loopback GET succeeds");
   Check(recorder.last.GetStatusCode() == 200, "status code 200");
-  Check(recorder.last.GetBody() == "hello", "the body is delivered");
+  Check(recorder.last.GetBody() == Bytes("hello"), "the body is delivered");
   Check(recorder.last.GetContentLength() == 5, "Content-Length is reported");
   Check(recorder.last.GetBytesReceived() == 5, "bytes received is reported");
   Check(recorder.last.GetResponse().error == HttpErrorCode::None, "GetResponse() carries the response");
@@ -279,12 +299,25 @@ int main() {
   Check(recorder.progress.load() >= 1, "a body of known size emits progress events");
   Check(recorder.last_bytes.load() == 5, "the last progress event reports the full body");
 
+  // Binary GET: embedded 0x00 and 0xff bytes round-trip verbatim.
+  Check(client.Start(server.Url("/binary"), quick), "binary GET Start()");
+  Check(PumpUntil([&] { return recorder.responses.load() >= 2; }, 20000), "binary GET response arrives");
+  Check(recorder.last.GetError() == HttpErrorCode::None, "binary GET succeeds");
+  Check(recorder.last.GetStatusCode() == 200, "binary GET status code 200");
+  Check(recorder.last.GetContentLength() == static_cast<int64_t>(kBinaryPayload.size()),
+        "binary GET Content-Length is reported");
+  Check(recorder.last.GetBytesReceived() == static_cast<int64_t>(kBinaryPayload.size()),
+        "binary GET bytes received is reported");
+  Check(recorder.last.GetBody() == kBinaryPayload, "binary GET preserves 0x00 and 0xff bytes");
+  Check(recorder.last.GetResponse().body == kBinaryPayload,
+        "GetResponse().body preserves 0x00 and 0xff bytes");
+
   // HEAD: headers and status without a body.
   HttpRequestOptions head = options;
   head.method = HttpMethod::Head;
   head.timeout_ms = 10000;
   Check(client.Start(server.Url("/hello"), head), "HEAD Start()");
-  Check(PumpUntil([&] { return recorder.responses.load() >= 2; }, 20000), "HEAD response arrives");
+  Check(PumpUntil([&] { return recorder.responses.load() >= 3; }, 20000), "HEAD response arrives");
   Check(recorder.last.GetError() == HttpErrorCode::None, "HEAD succeeds");
   Check(recorder.last.GetStatusCode() == 200, "HEAD status code 200");
   Check(recorder.last.GetBody().empty(), "HEAD has no body");
@@ -292,16 +325,17 @@ int main() {
 
   // Error statuses are successful transfers.
   Check(client.Start(server.Url("/notfound"), quick), "404 Start()");
-  Check(PumpUntil([&] { return recorder.responses.load() >= 3; }, 20000), "404 response arrives");
+  Check(PumpUntil([&] { return recorder.responses.load() >= 4; }, 20000), "404 response arrives");
   Check(recorder.last.GetError() == HttpErrorCode::None, "a 404 is a valid response");
   Check(recorder.last.GetStatusCode() == 404, "status code 404");
-  Check(recorder.last.GetBody() == "missing", "the 404 body is delivered");
+  Check(recorder.last.GetBody() == Bytes("missing"), "the 404 body is delivered");
 
   // Redirects are followed by the backend.
   Check(client.Start(server.Url("/redirect"), quick), "redirect Start()");
-  Check(PumpUntil([&] { return recorder.responses.load() >= 4; }, 20000), "redirect response arrives");
+  Check(PumpUntil([&] { return recorder.responses.load() >= 5; }, 20000), "redirect response arrives");
   Check(recorder.last.GetError() == HttpErrorCode::None, "the redirect target is fetched");
-  Check(recorder.last.GetStatusCode() == 200 && recorder.last.GetBody() == "hello", "the redirect lands on /hello");
+  Check(recorder.last.GetStatusCode() == 200 && recorder.last.GetBody() == Bytes("hello"),
+        "the redirect lands on /hello");
 
   // Request headers and byte ranges reach the server.
   HttpRequestOptions ranged = options;
@@ -310,7 +344,7 @@ int main() {
   ranged.range_start = 1;
   ranged.range_end = 2;
   Check(client.Start(server.Url("/echo"), ranged), "echo Start()");
-  Check(PumpUntil([&] { return recorder.responses.load() >= 5; }, 20000), "echo response arrives");
+  Check(PumpUntil([&] { return recorder.responses.load() >= 6; }, 20000), "echo response arrives");
   Check(recorder.last.GetError() == HttpErrorCode::None, "the echo request succeeds");
   Check(recorder.last.GetResponse().headers["x-range"] == "bytes=1-2", "the Range header is derived from the options");
   Check(recorder.last.GetResponse().headers["x-echo"] == "abc123", "custom headers are sent");
@@ -318,7 +352,7 @@ int main() {
   open_ended.timeout_ms = 10000;
   open_ended.range_start = 7;
   Check(client.Start(server.Url("/echo"), open_ended), "open-ended range Start()");
-  Check(PumpUntil([&] { return recorder.responses.load() >= 6; }, 20000), "open-ended range response arrives");
+  Check(PumpUntil([&] { return recorder.responses.load() >= 7; }, 20000), "open-ended range response arrives");
   Check(recorder.last.GetResponse().headers["x-range"] == "bytes=7-", "an open-ended range is sent");
 
   // The size limit aborts the transfer.
@@ -326,14 +360,14 @@ int main() {
   limited.timeout_ms = 10000;
   limited.max_response_bytes = 3;
   Check(client.Start(server.Url("/slow"), limited), "limited Start()");
-  Check(PumpUntil([&] { return recorder.responses.load() >= 7; }, 20000), "limited response arrives");
+  Check(PumpUntil([&] { return recorder.responses.load() >= 8; }, 20000), "limited response arrives");
   Check(recorder.last.GetError() == HttpErrorCode::ResponseTooLarge, "exceeding max_response_bytes fails");
 
   // The overall deadline is enforced mid-transfer.
   HttpRequestOptions deadline = options;
   deadline.timeout_ms = 600;
   Check(client.Start(server.Url("/slow"), deadline), "deadline Start()");
-  Check(PumpUntil([&] { return recorder.responses.load() >= 8; }, 20000), "deadline response arrives");
+  Check(PumpUntil([&] { return recorder.responses.load() >= 9; }, 20000), "deadline response arrives");
   Check(recorder.last.GetError() == HttpErrorCode::Timeout, "a slow transfer hits the deadline");
 
   // Cancel() aborts an in-flight transfer and reports Cancelled.
@@ -342,7 +376,7 @@ int main() {
   Check(PumpUntil([&] { return recorder.progress.load() > progress_before; }, 20000),
         "progress arrives before Cancel()");
   client.Cancel();
-  Check(PumpUntil([&] { return recorder.responses.load() >= 9; }, 20000), "cancelled response arrives");
+  Check(PumpUntil([&] { return recorder.responses.load() >= 10; }, 20000), "cancelled response arrives");
   Check(recorder.last.GetError() == HttpErrorCode::Cancelled, "Cancel() reports HttpErrorCode::Cancelled");
   Check(!client.IsActive(), "the client is idle after cancellation");
   client.Cancel();  // idempotent
@@ -356,7 +390,7 @@ int main() {
     Check(doomed.Start(server.Url("/slow"), quick), "Start() before destruction");
   }
   RunMainThreadLoopFor(100);
-  Check(recorder.responses.load() == 9, "no events from the destroyed client reach its listeners");
+  Check(recorder.responses.load() == 10, "no events from the destroyed client reach its listeners");
 
   std::cout << (g_failures == 0 ? "PASS" : "FAILED") << ": " << g_failures << " failures" << std::endl;
   return g_failures == 0 ? 0 : 1;

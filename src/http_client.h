@@ -4,6 +4,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "foundation/event.h"
 #include "foundation/event_emitter.h"
@@ -88,7 +89,7 @@ struct HttpResponse {
   std::map<std::string, std::string> headers;
 
   /** Response body; empty for HEAD requests. */
-  std::string body;
+  std::vector<uint8_t> body;
 
   /** Content-Length or Content-Range total when known, otherwise -1. */
   int64_t content_length = -1;
@@ -158,7 +159,7 @@ class HttpClientResponseEvent : public HttpClientEvent {
   /** Response headers. */
   std::map<std::string, std::string> GetHeaders() const { return response_.headers; }
   /** Response body; empty for HEAD requests. */
-  std::string GetBody() const { return response_.body; }
+  std::vector<uint8_t> GetBody() const { return response_.body; }
   /** Total body size when known, otherwise -1. */
   int64_t GetContentLength() const { return response_.content_length; }
   /** Bytes of the body received. */

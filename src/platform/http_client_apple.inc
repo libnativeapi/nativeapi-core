@@ -172,7 +172,8 @@ HttpResponse PerformHttp(const HttpRequestSpec& spec,
       if (spec.max_response_bytes > 0 && response.bytes_received > spec.max_response_bytes)
         too_large = true;
       if (!too_large) {
-        response.body.assign(static_cast<const char*>(body.bytes), body.length);
+        const auto* bytes = static_cast<const uint8_t*>(body.bytes);
+        response.body.assign(bytes, bytes + body.length);
         if (on_progress && reported != response.bytes_received)
           on_progress(response.bytes_received, response.content_length);
       }

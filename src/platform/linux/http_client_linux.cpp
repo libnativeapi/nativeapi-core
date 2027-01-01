@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "../../http_client_internal.h"
 
@@ -42,7 +43,7 @@ struct TransferContext {
   const HttpCancelCheck* cancelled = nullptr;
   const HttpProgressCallback* on_progress = nullptr;
   HttpResponse* response = nullptr;
-  std::string body;
+  std::vector<uint8_t> body;
   int64_t received = 0;
   bool user_cancelled = false;
   bool too_large = false;
@@ -78,7 +79,8 @@ size_t OnBody(char* data, size_t size, size_t count, void* user_data) {
     context->too_large = true;
     return 0;
   }
-  context->body.append(data, length);
+  const auto* bytes = reinterpret_cast<const uint8_t*>(data);
+  context->body.insert(context->body.end(), bytes, bytes + length);
   context->received += static_cast<int64_t>(length);
   return length;
 }

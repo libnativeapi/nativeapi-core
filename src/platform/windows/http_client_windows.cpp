@@ -244,25 +244,20 @@ HttpResponse PerformHttp(const HttpRequestSpec& spec,
     return response;
   }
 
-  std::string body;
   int64_t received = 0;
-  std::vector<char> buffer;
   for (;;) {
     if (cancelled()) {
-      response.body = body;
       response.bytes_received = received;
       Fail(response, HttpErrorCode::Cancelled, "request cancelled");
       return response;
     }
     if (std::chrono::steady_clock::now() > deadline) {
-      response.body = body;
       response.bytes_received = received;
       Fail(response, HttpErrorCode::Timeout, "request timed out");
       return response;
     }
     DWORD available = 0;
     if (!WinHttpQueryDataAvailable(request.handle, &available)) {
-      response.body = body;
       response.bytes_received = received;
       Fail(response, IsTimeoutError() ? HttpErrorCode::Timeout : HttpErrorCode::IoError, "read failed");
       return response;
@@ -270,23 +265,26 @@ HttpResponse PerformHttp(const HttpRequestSpec& spec,
     if (available == 0)
       break;
     if (spec.max_response_bytes > 0 && received + static_cast<int64_t>(available) > spec.max_response_bytes) {
+      response.bytes_received = received;
       Fail(response, HttpErrorCode::ResponseTooLarge, "response exceeds max_response_bytes");
       return response;
     }
-    buffer.resize(available);
+    const size_t offset = response.body.size();
+    response.body.resize(offset + static_cast<size_t>(available));
     DWORD read = 0;
-    if (!WinHttpReadData(request.handle, buffer.data(), available, &read)) {
+    if (!WinHttpReadData(request.handle, response.body.data() + offset, available, &read)) {
+      response.body.resize(offset);
+      response.bytes_received = received;
       Fail(response, IsTimeoutError() ? HttpErrorCode::Timeout : HttpErrorCode::IoError, "read failed");
       return response;
     }
+    response.body.resize(offset + static_cast<size_t>(read));
     if (read == 0)
       break;
-    body.append(buffer.data(), read);
     received += static_cast<int64_t>(read);
     if (on_progress)
       on_progress(received, response.content_length);
   }
-  response.body = std::move(body);
   response.bytes_received = received;
   return response;
 }
