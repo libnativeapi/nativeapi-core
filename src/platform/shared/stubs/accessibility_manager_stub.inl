@@ -24,6 +24,8 @@ bool AccessibilityManager::IsEnabled() {
 #endif
 }
 
+bool AccessibilityManager::OpenPermissionSettings() { return false; }
+
 bool AccessibilityManager::IsDisplayPreferencesSupported() { return false; }
 
 AccessibilityDisplayPreferences AccessibilityManager::GetDisplayPreferences() const {

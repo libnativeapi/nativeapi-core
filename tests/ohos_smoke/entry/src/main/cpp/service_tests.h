@@ -87,14 +87,22 @@ inline void Services(const std::function<void(bool, const char*)>& check) {
   check(handle && size.width == 3 && size.height == 2, "generated C ABI exposes decoded images");
   native_image_free(handle);
 
-  check(SecureStorage::IsAvailable(), "system ASSET encrypted storage service is available");
+  check(SecureStorage::IsSupported() && SecureStorage::IsAvailable(),
+        "system ASSET/HUKS encrypted storage service is available");
   SecureStorage storage("ohos-smoke-secure/隔离"), isolated("ohos-smoke-secure-isolated");
   check(storage.Clear() && isolated.Clear(), "secure storage scoped cleanup");
   check(storage.GetScope() == "ohos-smoke-secure/隔离" && SecureStorage().GetScope() == "default",
         "secure storage explicit and default scopes");
+  check(storage.Read("non_existent").status == SecureStorageStatus::NotFound,
+        "secure storage missing key reports NotFound");
   check(storage.Set("unicode", "秘密🙂") && storage.Set("empty", "") &&
             storage.Set("", "empty key") && storage.Set("sentinel", "nativeapi-invalid-secret"),
         "secure storage Unicode and empty strings persist through ASSET");
+  {
+    const auto empty_res = storage.Read("empty");
+    check(empty_res.status == SecureStorageStatus::Ok && empty_res.value.empty(),
+          "secure storage Read('empty') distinguishes empty value from NotFound");
+  }
   check(storage.Get("unicode") == "秘密🙂" && storage.Get("empty", "fallback").empty() &&
             storage.Get("") == "empty key",
         "secure storage reads preserve Unicode and empty values");
@@ -109,17 +117,30 @@ inline void Services(const std::function<void(bool, const char*)>& check) {
   check(isolated.Set("unicode", "other") && storage.Get("unicode") == binary &&
             isolated.GetSize() == 1,
         "secure storage scopes isolate identical keys");
+  // Fast-path 1023B boundary and OH_Huks 0x02 envelope path (8 KiB JWT + Base64 with 0x00).
+  const std::string jwt_8k = "eyJhbGciOiJSUzI1NiJ9." + std::string(8192, 'J') + ".sig";
   check(storage.Set("limit", std::string(1023, 'x')) &&
-            !storage.Set("limit", std::string(1024, 'y')) &&
-            storage.Get("limit") == std::string(1023, 'x'),
-        "secure storage enforces native secret limits before replacing existing data");
+            storage.Get("limit") == std::string(1023, 'x') &&
+            storage.Set("limit", jwt_8k) && storage.Read("limit").value == jwt_8k &&
+            !storage.Set("limit", std::string(65537, 'y')) &&
+            storage.Read("limit").value == jwt_8k,
+        "secure storage supports 8 KiB HUKS envelope and enforces 64 KiB limit before replacing");
+  check(storage.WriteBase64("pfx.bin", "AAEAAv8=") &&
+            storage.ReadBase64("pfx.bin").status == SecureStorageStatus::Ok &&
+            storage.ReadBase64("pfx.bin").value == "AAEAAv8=",
+        "secure storage WriteBase64/ReadBase64 preserves 0x00 bytes without NUL truncation");
+  {
+    const auto pfx = storage.GetKeysWithPrefix("pfx.");
+    check(pfx.size() == 1 && pfx[0] == "pfx.bin",
+          "secure storage GetKeysWithPrefix filters precisely");
+  }
   check(!storage.Set(std::string(300, 'k'), "invalid") &&
             !storage.Set(std::string("nul\0key", 7), "invalid"),
         "secure storage rejects unsupported aliases without writing partial assets");
   bool enumerated = true;
   for (int i = 0; i < 40; ++i)
     enumerated &= storage.Set("enumeration-" + std::to_string(i), "test");
-  check(enumerated && storage.GetSize() == 45,
+  check(enumerated && storage.GetSize() == 46,
         "secure storage enumerates more than one small result page");
   {
     SecureStorage reopened("ohos-smoke-secure/隔离");

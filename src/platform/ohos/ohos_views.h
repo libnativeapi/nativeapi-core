@@ -9,4 +9,5 @@ namespace nativeapi::ohos {
 bool AttachViewContent(napi_env env, napi_value window, napi_value content,
                        napi_value tooltip_host = nullptr);
 void DetachViewContent(const std::shared_ptr<WindowState>& state);
+void NotifyViewMetricsContextChanged();
 }  // namespace nativeapi::ohos

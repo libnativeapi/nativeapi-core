@@ -16,7 +16,7 @@
 
 namespace nativeapi {
 
-enum class ClipboardReadFormat { None, Text, Html, Rtf, Image, FilePaths };
+enum class ClipboardReadFormat { None, Text, Html, Rtf, Image, FilePaths, ImageFile };
 
 class Clipboard::Impl {
  public:
@@ -146,6 +146,38 @@ inline bool ValidData(const ClipboardData& data) {
   return true;
 }
 
+// Lightweight extension-only image file check (never reads or decodes file contents).
+inline bool IsImageFilePath(const std::string& path) {
+  const size_t slash = path.find_last_of("/\\");
+  const size_t dot = path.find_last_of('.');
+  if (dot == std::string::npos || (slash != std::string::npos && dot <= slash + 1) ||
+      dot + 1 >= path.size()) {
+    return false;
+  }
+  std::string ext;
+  ext.reserve(path.size() - dot - 1);
+  for (size_t i = dot + 1; i < path.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(path[i]);
+    if (c >= 'A' && c <= 'Z') {
+      ext.push_back(static_cast<char>(c - 'A' + 'a'));
+    } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+      ext.push_back(static_cast<char>(c));
+    } else {
+      return false;
+    }
+  }
+  static constexpr std::array<const char*, 16> kImageExtensions = {
+      "png",  "jpg",  "jpeg", "webp", "gif",  "bmp",  "tif", "tiff",
+      "heic", "heif", "ico",  "avif", "svg",  "icns", "jp2", "jxl",
+  };
+  for (const char* candidate : kImageExtensions) {
+    if (ext == candidate) {
+      return true;
+    }
+  }
+  return false;
+}
+
 using detail::Base64;
 
 inline std::vector<unsigned char> DecodeBase64(const std::string& input) {
@@ -187,6 +219,61 @@ inline std::vector<unsigned char> DecodeBase64(const std::string& input) {
   return result;
 }
 
+// Maps an OS metadata revision (presence + timestamp, e.g. Android API 26+
+// ClipDescription.getTimestamp()) into a process-local strictly monotonic
+// int64_t change count. Clock regressions still advance the sequence whenever
+// presence or timestamp changes.
+class TimestampChangeTracker {
+ public:
+  int64_t Observe(bool has_clip, int64_t timestamp) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const int64_t normalized = has_clip ? timestamp : 0;
+    if (!initialized_) {
+      initialized_ = true;
+      last_has_clip_ = has_clip;
+      last_timestamp_ = normalized;
+      sequence_ = has_clip ? 1 : 0;
+      return sequence_;
+    }
+    if (has_clip != last_has_clip_ || (has_clip && normalized != last_timestamp_)) {
+      last_has_clip_ = has_clip;
+      last_timestamp_ = normalized;
+      ++sequence_;
+    }
+    return sequence_;
+  }
+
+  int64_t RecordLocalChange(bool has_clip, int64_t timestamp) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const int64_t normalized = has_clip ? timestamp : 0;
+    initialized_ = true;
+    last_has_clip_ = has_clip;
+    last_timestamp_ = normalized;
+    ++sequence_;
+    return sequence_;
+  }
+
+  int64_t Current() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return sequence_;
+  }
+
+  void Reset() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    initialized_ = false;
+    last_has_clip_ = false;
+    last_timestamp_ = 0;
+    sequence_ = 0;
+  }
+
+ private:
+  mutable std::mutex mutex_;
+  bool initialized_ = false;
+  bool last_has_clip_ = false;
+  int64_t last_timestamp_ = 0;
+  int64_t sequence_ = 0;
+};
+
 // In-process isolated clipboard store used by desktop platforms (Windows, Linux)
 // whose native clipboard API does not expose named system pasteboards.
 struct MemoryScopeStore {
@@ -219,6 +306,7 @@ bool WriteMemoryScopeCustomFormatBase64(MemoryScopeState* state,
                                         const std::string& format,
                                         const std::string& base64_data);
 int64_t GetMemoryScopeChangeCount(const MemoryScopeState* state);
+bool IsMemoryScopeConcealed(const MemoryScopeState* state);
 bool HasMemoryScopeFormat(const MemoryScopeState* state, ClipboardReadFormat format);
 bool HasMemoryScopeCustomFormat(const MemoryScopeState* state, const std::string& format);
 bool StartMemoryScopeMonitoring(MemoryScopeState* state,

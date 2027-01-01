@@ -9,10 +9,12 @@
 #include "common_c.h"
 #include "string_utils_c.h"
 typedef uint64_t native_event_request_t;
+typedef uint64_t native_image_t;
 typedef uint64_t native_menu_t;
 typedef uint64_t native_window_t;
 
 #include "event_request_c.h"
+#include "image_c.h"
 #include "menu_c.h"
 #include "window_c.h"
 
@@ -56,11 +58,46 @@ typedef enum {
   NATIVE_SYSTEM_SESSION_CHANGE_REASON_REMOTE_CONTROL = 9,
 } native_system_session_change_reason_t;
 
+typedef enum {
+  NATIVE_APPLICATION_LIFECYCLE_PHASE_ACTIVE = 0,
+  NATIVE_APPLICATION_LIFECYCLE_PHASE_INACTIVE = 1,
+  NATIVE_APPLICATION_LIFECYCLE_PHASE_BACKGROUND = 2,
+} native_application_lifecycle_phase_t;
+
+typedef enum {
+  NATIVE_MEMORY_PRESSURE_LEVEL_MODERATE = 0,
+  NATIVE_MEMORY_PRESSURE_LEVEL_LOW = 1,
+  NATIVE_MEMORY_PRESSURE_LEVEL_CRITICAL = 2,
+} native_memory_pressure_level_t;
+
+typedef struct {
+  char* identifier;
+  char* name;
+  native_image_t icon;
+} native_application_metadata_t;
+
 typedef struct {
   unsigned long process_id;
   char* identifier;
   char* name;
 } native_frontmost_application_t;
+
+/// Opaque RunningApplication handle.
+///
+/// A generational index into the library's handle table, NOT a pointer:
+/// never dereference it, and compare it against NATIVE_INVALID_RUNNING_APPLICATION rather than NULL.
+/// Releasing a handle invalidates it; later calls fail safely instead of
+/// touching freed memory.
+typedef uint64_t native_running_application_t;
+
+/// Never refers to a live RunningApplication.
+#define NATIVE_INVALID_RUNNING_APPLICATION ((native_running_application_t)0)
+
+/// Owning list of RunningApplication handles.
+typedef struct {
+  native_running_application_t* running_applications;
+  long count;
+} native_running_application_list_t;
 
 /// Which concrete ApplicationEvent arrived.
 typedef enum {
@@ -74,6 +111,11 @@ typedef enum {
   NATIVE_APPLICATION_EVENT_TYPE_REOPENED = 7,
   NATIVE_APPLICATION_EVENT_TYPE_SYSTEM_SHUTDOWN = 8,
   NATIVE_APPLICATION_EVENT_TYPE_SYSTEM_SESSION_CHANGED = 9,
+  NATIVE_APPLICATION_EVENT_TYPE_RUNNING_APPLICATION_LAUNCHED = 10,
+  NATIVE_APPLICATION_EVENT_TYPE_RUNNING_APPLICATION_TERMINATED = 11,
+  NATIVE_APPLICATION_EVENT_TYPE_LIFECYCLE_PHASE_CHANGED = 12,
+  NATIVE_APPLICATION_EVENT_TYPE_MEMORY_WARNING = 13,
+  NATIVE_APPLICATION_EVENT_TYPE_LOCALE_CHANGED = 14,
 } native_application_event_type_t;
 
 /// One ApplicationEvent, tagged by its concrete type.
@@ -106,6 +148,21 @@ typedef struct {
       native_system_session_change_reason_t session_change_reason;
       int session_id;
     } system_session_changed;
+    struct {
+      native_running_application_t application;
+    } running_application_launched;
+    struct {
+      native_running_application_t application;
+    } running_application_terminated;
+    struct {
+      native_application_lifecycle_phase_t phase;
+    } lifecycle_phase_changed;
+    struct {
+      native_memory_pressure_level_t level;
+    } memory_warning;
+    struct {
+      char* locale;
+    } locale_changed;
   } data;
 } native_application_event_t;
 
@@ -114,7 +171,42 @@ typedef void (*native_application_event_callback_t_async)(const native_applicati
 
 /// Frees everything the struct owns.
 FFI_PLUGIN_EXPORT
+void native_application_metadata_free(native_application_metadata_t* value);
+
+/// Frees everything the struct owns.
+FFI_PLUGIN_EXPORT
 void native_frontmost_application_free(native_frontmost_application_t* value);
+
+FFI_PLUGIN_EXPORT
+unsigned long native_running_application_get_process_id(native_running_application_t running_application);
+
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_running_application_get_identifier(native_running_application_t running_application);
+
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_running_application_get_name(native_running_application_t running_application);
+
+/// Caller owns the returned handle; release it with native_image_free().
+FFI_PLUGIN_EXPORT
+native_image_t native_running_application_get_icon(native_running_application_t running_application);
+
+FFI_PLUGIN_EXPORT
+bool native_running_application_is_frontmost(native_running_application_t running_application);
+
+/// Releases the caller's reference. Safe to call with an invalid or
+/// already-released handle.
+FFI_PLUGIN_EXPORT
+void native_running_application_free(native_running_application_t running_application);
+
+/// Frees the array and releases every handle it contains.
+FFI_PLUGIN_EXPORT
+void native_running_application_list_free(native_running_application_list_t* list);
+
+/// Frees only the array; the caller takes over the handles.
+FFI_PLUGIN_EXPORT
+void native_running_application_list_release(native_running_application_list_t* list);
 
 FFI_PLUGIN_EXPORT
 int native_application_run(void);
@@ -153,6 +245,12 @@ FFI_PLUGIN_EXPORT
 bool native_application_set_icon(const char* icon_path);
 
 FFI_PLUGIN_EXPORT
+bool native_application_set_icon_image(native_image_t image);
+
+FFI_PLUGIN_EXPORT
+bool native_application_reset_icon(void);
+
+FFI_PLUGIN_EXPORT
 bool native_application_set_terminate_after_last_window_closed(bool is_enabled);
 
 FFI_PLUGIN_EXPORT
@@ -160,6 +258,9 @@ bool native_application_should_terminate_after_last_window_closed(void);
 
 FFI_PLUGIN_EXPORT
 bool native_application_is_active(void);
+
+FFI_PLUGIN_EXPORT
+native_application_lifecycle_phase_t native_application_get_lifecycle_phase(void);
 
 FFI_PLUGIN_EXPORT
 bool native_application_deactivate(void);
@@ -173,11 +274,19 @@ bool native_application_set_progress_bar(double progress);
 FFI_PLUGIN_EXPORT
 bool native_application_set_badge_label(const char* label);
 
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_application_get_badge_label(void);
+
 FFI_PLUGIN_EXPORT
 bool native_application_set_brightness(native_brightness_t brightness);
 
 FFI_PLUGIN_EXPORT
 native_brightness_t native_application_get_system_brightness(void);
+
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_application_get_system_locale(void);
 
 FFI_PLUGIN_EXPORT
 bool native_application_set_menu_bar(native_menu_t menu);
@@ -194,6 +303,12 @@ native_window_list_t native_application_get_all_windows(void);
 
 FFI_PLUGIN_EXPORT
 native_frontmost_application_t native_application_get_frontmost_application(void);
+
+FFI_PLUGIN_EXPORT
+native_running_application_list_t native_application_get_running_applications(void);
+
+FFI_PLUGIN_EXPORT
+native_application_metadata_t native_application_resolve_app_metadata(const char* identifier_or_path);
 
 FFI_PLUGIN_EXPORT
 void native_application_set_log_level(native_log_level_t level);
@@ -247,12 +362,21 @@ void free_c_application_event(native_application_event_t* value);
 
 // Conversion helpers between these C types and their C++ originals.
 
+#include <cstdlib>
+#include <stdexcept>
+#include "../foundation/handle_table.h"
 inline native_log_level_t to_c_log_level(nativeapi::LogLevel value);
 inline nativeapi::LogLevel to_cpp_log_level(native_log_level_t value);
 inline native_system_shutdown_reason_t to_c_system_shutdown_reason(nativeapi::SystemShutdownReason value);
 inline nativeapi::SystemShutdownReason to_cpp_system_shutdown_reason(native_system_shutdown_reason_t value);
 inline native_system_session_change_reason_t to_c_system_session_change_reason(nativeapi::SystemSessionChangeReason value);
 inline nativeapi::SystemSessionChangeReason to_cpp_system_session_change_reason(native_system_session_change_reason_t value);
+inline native_application_lifecycle_phase_t to_c_application_lifecycle_phase(nativeapi::ApplicationLifecyclePhase value);
+inline nativeapi::ApplicationLifecyclePhase to_cpp_application_lifecycle_phase(native_application_lifecycle_phase_t value);
+inline native_memory_pressure_level_t to_c_memory_pressure_level(nativeapi::MemoryPressureLevel value);
+inline nativeapi::MemoryPressureLevel to_cpp_memory_pressure_level(native_memory_pressure_level_t value);
+inline native_application_metadata_t to_c_application_metadata(const nativeapi::ApplicationMetadata& value);
+inline nativeapi::ApplicationMetadata to_cpp_application_metadata(const native_application_metadata_t& value);
 inline native_frontmost_application_t to_c_frontmost_application(const nativeapi::FrontmostApplication& value);
 inline nativeapi::FrontmostApplication to_cpp_frontmost_application(const native_frontmost_application_t& value);
 
@@ -372,6 +496,81 @@ inline nativeapi::SystemSessionChangeReason to_cpp_system_session_change_reason(
     default:
       return static_cast<nativeapi::SystemSessionChangeReason>(value);
   }
+}
+
+inline native_application_lifecycle_phase_t to_c_application_lifecycle_phase(nativeapi::ApplicationLifecyclePhase value) {
+  switch (value) {
+    case nativeapi::ApplicationLifecyclePhase::Active:
+      return NATIVE_APPLICATION_LIFECYCLE_PHASE_ACTIVE;
+    case nativeapi::ApplicationLifecyclePhase::Inactive:
+      return NATIVE_APPLICATION_LIFECYCLE_PHASE_INACTIVE;
+    case nativeapi::ApplicationLifecyclePhase::Background:
+      return NATIVE_APPLICATION_LIFECYCLE_PHASE_BACKGROUND;
+    default:
+      return NATIVE_APPLICATION_LIFECYCLE_PHASE_ACTIVE;
+  }
+}
+
+inline nativeapi::ApplicationLifecyclePhase to_cpp_application_lifecycle_phase(native_application_lifecycle_phase_t value) {
+  switch (value) {
+    case NATIVE_APPLICATION_LIFECYCLE_PHASE_ACTIVE:
+      return nativeapi::ApplicationLifecyclePhase::Active;
+    case NATIVE_APPLICATION_LIFECYCLE_PHASE_INACTIVE:
+      return nativeapi::ApplicationLifecyclePhase::Inactive;
+    case NATIVE_APPLICATION_LIFECYCLE_PHASE_BACKGROUND:
+      return nativeapi::ApplicationLifecyclePhase::Background;
+    default:
+      return static_cast<nativeapi::ApplicationLifecyclePhase>(value);
+  }
+}
+
+inline native_memory_pressure_level_t to_c_memory_pressure_level(nativeapi::MemoryPressureLevel value) {
+  switch (value) {
+    case nativeapi::MemoryPressureLevel::Moderate:
+      return NATIVE_MEMORY_PRESSURE_LEVEL_MODERATE;
+    case nativeapi::MemoryPressureLevel::Low:
+      return NATIVE_MEMORY_PRESSURE_LEVEL_LOW;
+    case nativeapi::MemoryPressureLevel::Critical:
+      return NATIVE_MEMORY_PRESSURE_LEVEL_CRITICAL;
+    default:
+      return NATIVE_MEMORY_PRESSURE_LEVEL_MODERATE;
+  }
+}
+
+inline nativeapi::MemoryPressureLevel to_cpp_memory_pressure_level(native_memory_pressure_level_t value) {
+  switch (value) {
+    case NATIVE_MEMORY_PRESSURE_LEVEL_MODERATE:
+      return nativeapi::MemoryPressureLevel::Moderate;
+    case NATIVE_MEMORY_PRESSURE_LEVEL_LOW:
+      return nativeapi::MemoryPressureLevel::Low;
+    case NATIVE_MEMORY_PRESSURE_LEVEL_CRITICAL:
+      return nativeapi::MemoryPressureLevel::Critical;
+    default:
+      return static_cast<nativeapi::MemoryPressureLevel>(value);
+  }
+}
+
+inline native_application_metadata_t to_c_application_metadata(const nativeapi::ApplicationMetadata& value) {
+  native_application_metadata_t result = {};
+  result.identifier = to_c_str(value.identifier);
+  result.name = to_c_str(value.name);
+  result.icon = nativeapi::HandleTable::GetInstance().Insert(value.icon);
+  return result;
+}
+
+inline bool try_to_cpp_application_metadata(const native_application_metadata_t& value, nativeapi::ApplicationMetadata& result) {
+  result = {};
+  result.identifier = value.identifier ? value.identifier : "";
+  result.name = value.name ? value.name : "";
+  result.icon = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Image>(value.icon);
+  if (value.icon && !result.icon) return false;
+  return true;
+}
+
+inline nativeapi::ApplicationMetadata to_cpp_application_metadata(const native_application_metadata_t& value) {
+  nativeapi::ApplicationMetadata result = {};
+  (void)try_to_cpp_application_metadata(value, result);
+  return result;
 }
 
 inline native_frontmost_application_t to_c_frontmost_application(const nativeapi::FrontmostApplication& value) {

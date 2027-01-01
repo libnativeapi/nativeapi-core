@@ -24,7 +24,11 @@ int main() {
   Window main, panel;
   auto id = panel.GetId();
   CHECK(id && main.GetId() && main.GetId() != id);
-  CHECK(!panel.IsVisible() && manager.GetAll().size() == 2 && !manager.GetCurrent());
+  CHECK(!Window::IsKeyWindowSupported() && !Window::IsMainWindowSupported());
+  CHECK(!main.IsKeyWindow() && !main.IsMainWindow() && !manager.GetKeyWindow() &&
+        !manager.GetMainWindow());
+  CHECK(!panel.IsVisible() && manager.GetAll().size() == 2 && !manager.GetCurrent() &&
+        !manager.GetFocused());
   CHECK(app.GetAllWindows().size() == 2 && app.GetPrimaryWindow()->GetId() == main.GetId());
   auto token = panel.GetNativeObject();
   Window other(token);
@@ -44,9 +48,11 @@ int main() {
   panel.Center();
   CHECK(panel.GetPosition().x == 250 && panel.GetPosition().y == 200);
   panel.ShowInactive();
-  CHECK(created == 2 && main.IsFocused());
+  CHECK(created == 2 && main.IsFocused() && manager.GetFocused() &&
+        manager.GetFocused()->GetId() == main.GetId());
   panel.Show();
-  CHECK(manager.GetCurrent()->GetId() == id && !main.IsFocused());
+  CHECK(manager.GetCurrent()->GetId() == id && manager.GetFocused() &&
+        manager.GetFocused()->GetId() == id && !main.IsFocused());
   CHECK(manager.GetWindowAtPoint({400, 300}, 0)->GetId() == id);
   CHECK(manager.GetWindowAtPoint({400, 300}, id)->GetId() == main.GetId());
   main.Focus();
@@ -83,7 +89,7 @@ int main() {
   CHECK(decision->Accept() && closed == 1 && !manager.Get(id));
   CHECK(!panel.Close() && !other.GetNativeObject() && !Window(token).GetId());
   CHECK(main.IsFocused() && manager.GetAll().size() == 1);
-  CHECK(main.Close() && !manager.GetCurrent() && !app.GetPrimaryWindow());
+  CHECK(main.Close() && !manager.GetCurrent() && !manager.GetFocused() && !app.GetPrimaryWindow());
   manager.RemoveListener(listener);
   CHECK(host.stack.empty());
   return 0;

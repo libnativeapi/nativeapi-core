@@ -138,6 +138,10 @@ int main() {
       drag.promise.reader(nil, [NSError errorWithDomain:@"drop" code:1 userInfo:nil]);
       CHECK(failures == 1 && !exists(drag.promise.folder.path));
       CHECK(drop() && receiving == 3);
+      // Explicit release removes completed temporary drop directories without touching in-flight promises.
+      CHECK(exists(imagePath) && exists(promisedPath) && exists(drag.promise.folder.path));
+      target.ReleaseTemporaryFiles();
+      CHECK(!exists(imagePath) && !exists(promisedPath) && exists(drag.promise.folder.path));
     }
     CHECK(!exists(imagePath) && !exists(promisedPath) && !exists(drag.promise.folder.path));
     drag.promise.reader(nil, nil);

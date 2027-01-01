@@ -1,6 +1,7 @@
 #include <exception>
 #include <filesystem>
 #include "file_dialog_impl.h"
+#include "platform/shared/file_io_common.h"
 namespace nativeapi {
 FileDialog::FileDialog(FileDialogMode mode) : pimpl_(std::make_unique<Impl>(mode)) {}
 FileDialog::~FileDialog() = default;
@@ -85,6 +86,7 @@ bool FileDialog::Open() {
     pimpl_->result = FileDialogResult::None;
     pimpl_->paths.clear();
     pimpl_->selected_files.clear();
+    pimpl_->platform_data.reset();
     pimpl_->error.clear();
     if (pimpl_->modality != DialogModality::Window || pimpl_->mode < FileDialogMode::OpenFile ||
         pimpl_->mode > FileDialogMode::SelectFolders) {
@@ -123,7 +125,6 @@ bool FileDialog::Open() {
   return opened;
 }
 void FileDialog::OpenAsync(std::function<void(bool)> callback) {
-#if defined(__wasi__)
   {
     std::unique_lock<std::mutex> lock(pimpl_->state_mutex);
     if (pimpl_->opening) {
@@ -135,11 +136,22 @@ void FileDialog::OpenAsync(std::function<void(bool)> callback) {
     pimpl_->result = FileDialogResult::None;
     pimpl_->paths.clear();
     pimpl_->selected_files.clear();
+    pimpl_->platform_data.reset();
     pimpl_->error.clear();
     if (pimpl_->modality != DialogModality::Window || pimpl_->mode < FileDialogMode::OpenFile ||
-        pimpl_->mode > FileDialogMode::SelectFolder) {
+        pimpl_->mode > FileDialogMode::SelectFolders) {
       pimpl_->result = FileDialogResult::Failed;
       pimpl_->error = "Invalid picker mode or modality";
+      lock.unlock();
+      if (callback)
+        callback(false);
+      return;
+    }
+    if (!FileDialog::IsSupported() || !FileDialog::IsModeSupported(pimpl_->mode)) {
+      pimpl_->result = FileDialogResult::Unsupported;
+      pimpl_->error = FileDialog::IsSupported()
+                          ? "The requested file dialog mode is not supported on this platform"
+                          : "File dialogs are not supported on this platform";
       lock.unlock();
       if (callback)
         callback(false);
@@ -148,30 +160,6 @@ void FileDialog::OpenAsync(std::function<void(bool)> callback) {
     pimpl_->opening = true;
   }
   pimpl_->OpenAsync(std::move(callback));
-#else
-  if (!IsSupported()) {
-    {
-      std::unique_lock<std::mutex> lock(pimpl_->state_mutex);
-      if (pimpl_->opening) {
-        lock.unlock();
-        if (callback)
-          callback(false);
-        return;
-      }
-      pimpl_->paths.clear();
-      pimpl_->selected_files.clear();
-      pimpl_->result = FileDialogResult::Unsupported;
-      pimpl_->error = "File dialogs are not supported on this platform";
-    }
-    if (callback)
-      callback(false);
-    return;
-  }
-  (void)Open();
-  const bool accepted = (GetResult() == FileDialogResult::Accepted);
-  if (callback)
-    callback(accepted);
-#endif
 }
 bool FileDialog::Close() {
   return pimpl_->Close();
@@ -203,9 +191,11 @@ std::string FileDialog::GetSelectedFileName(size_t index) const {
 }
 std::string FileDialog::GetSelectedFileMimeType(size_t index) const {
   std::lock_guard<std::mutex> lock(pimpl_->state_mutex);
-  if (pimpl_->opening || index >= pimpl_->selected_files.size())
+  if (pimpl_->opening)
     return {};
-  return pimpl_->selected_files[index].mime_type;
+  if (index < pimpl_->selected_files.size())
+    return pimpl_->selected_files[index].mime_type;
+  return {};
 }
 std::string FileDialog::GetSelectedFileDataBase64(size_t index) const {
   std::lock_guard<std::mutex> lock(pimpl_->state_mutex);
@@ -213,12 +203,59 @@ std::string FileDialog::GetSelectedFileDataBase64(size_t index) const {
     return {};
   return pimpl_->selected_files[index].data_base64;
 }
+int64_t FileDialog::GetSelectedFileSize(size_t index) const {
+  {
+    std::lock_guard<std::mutex> lock(pimpl_->state_mutex);
+    if (pimpl_->opening)
+      return -1;
+    if (index < pimpl_->selected_files.size() && pimpl_->selected_files[index].byte_size >= 0)
+      return pimpl_->selected_files[index].byte_size;
+  }
+  return pimpl_->GetSelectedFileSize(index);
+}
+void FileDialog::CopySelectedFileToPathAsync(size_t index,
+                                             const std::string& destination_path,
+                                             std::function<void(bool)> callback) const {
+  if (destination_path.empty() || destination_path.find('\0') != std::string::npos) {
+    if (callback)
+      callback(false);
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(pimpl_->state_mutex);
+    if (pimpl_->opening) {
+      if (callback)
+        callback(false);
+      return;
+    }
+  }
+  pimpl_->CopySelectedFileToPathAsync(index, destination_path, std::move(callback));
+}
+void FileDialog::WriteSavedFileFromPathAsync(const std::string& source_path,
+                                             std::function<void(bool)> callback) const {
+  if (source_path.empty() || source_path.find('\0') != std::string::npos) {
+    if (callback)
+      callback(false);
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(pimpl_->state_mutex);
+    if (pimpl_->opening || pimpl_->mode != FileDialogMode::SaveFile ||
+        pimpl_->result != FileDialogResult::Accepted) {
+      if (callback)
+        callback(false);
+      return;
+    }
+  }
+  pimpl_->WriteSavedFileFromPathAsync(source_path, std::move(callback));
+}
 void FileDialog::ClearSelectedFiles() {
   std::lock_guard<std::mutex> lock(pimpl_->state_mutex);
   if (pimpl_->opening)
     return;
   pimpl_->selected_files.clear();
   pimpl_->paths.clear();
+  pimpl_->platform_data.reset();
 }
 std::string FileDialog::GetLastError() const {
   std::lock_guard<std::mutex> lock(pimpl_->state_mutex);

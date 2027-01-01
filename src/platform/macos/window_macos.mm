@@ -6,20 +6,30 @@
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
+#include "../../pixel_rounding.h"
 #include "../../window.h"
 #include "../../window_shape.h"
 #include "../../window_manager.h"
+#include "../../window_mobile_helpers.h"
 #include "../../window_registry.h"
 #include "coordinate_utils_macos.h"
+#include "window_snapshot_macos.h"
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+#include "../../system_colors_impl.h"
+#endif
 
 // Import Cocoa headers
 #import <Cocoa/Cocoa.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #include "window_mouse_forwarding_macos.h"
 
 // Key for associated objects (used by both window_macos.mm and window_manager_macos.mm)
 const void* kWindowIdKey = &kWindowIdKey;
+// Shared with window_drag_session_macos.mm so active pointer drags bypass AppKit frame clamping.
+const void* kWindowDragUnconstrainedKey = &kWindowDragUnconstrainedKey;
+bool NativeApiWindowIsClosed(NSWindow* window);
 
 // Window::SetFocusable() and Window::SetNonActivating() state lives on the NSWindow itself
 // (associated objects) rather than in Window::Impl: the registry may hand out a fresh
@@ -29,6 +39,11 @@ static const void* kWindowFocusableKey = &kWindowFocusableKey;
 static const void* kWindowNonActivatingKey = &kWindowNonActivatingKey;
 // Window::SetTitleBarStyle() / SetMovable() state, kept on the NSWindow for the same reason.
 static const void* kWindowTitleBarHiddenKey = &kWindowTitleBarHiddenKey;
+static const void* kWindowTitleBarStyleKey = &kWindowTitleBarStyleKey;
+static const void* kWindowCompactToolbarKey = &kWindowCompactToolbarKey;
+static const void* kWindowCornerPreferenceKey = &kWindowCornerPreferenceKey;
+static const void* kWindowCornerRadiusKey = &kWindowCornerRadiusKey;
+static const void* kWindowCloseButtonA11yIdKey = &kWindowCloseButtonA11yIdKey;
 static const void* kWindowMaximizableKey = &kWindowMaximizableKey;
 static const void* kWindowZoomBypassKey = &kWindowZoomBypassKey;
 static const void* kWindowFramelessKey = &kWindowFramelessKey;
@@ -42,6 +57,127 @@ static const void* kWindowShapeFrameKey = &kWindowShapeFrameKey;
 // becomes the child of a visible one, so a hidden child is only attached once
 // it is shown; see Window::SetParentWindow().
 static const void* kWindowPendingParentKey = &kWindowPendingParentKey;
+static const void* kWindowKeepScreenOnGuardKey = &kWindowKeepScreenOnGuardKey;
+static const void* kWindowClosedKey = &kWindowClosedKey;
+
+namespace {
+IOPMAssertionID g_macos_keep_screen_on_assertion = kIOPMNullAssertionID;
+
+nativeapi::detail::KeepScreenOnRegistry& MacKeepScreenOnRegistry() {
+  static auto* registry = new nativeapi::detail::KeepScreenOnRegistry(
+      []() -> bool {
+        if (g_macos_keep_screen_on_assertion != kIOPMNullAssertionID) {
+          return true;
+        }
+        IOReturn result = IOPMAssertionCreateWithName(
+            kIOPMAssertionTypePreventUserIdleDisplaySleep, kIOPMAssertionLevelOn,
+            CFSTR("nativeapi Window keep screen on"), &g_macos_keep_screen_on_assertion);
+        if (result != kIOReturnSuccess) {
+          g_macos_keep_screen_on_assertion = kIOPMNullAssertionID;
+          NATIVEAPI_LOG_WARN("Window",
+                             "IOPMAssertionCreateWithName failed with status=" << result);
+          return false;
+        }
+        return true;
+      },
+      []() {
+        if (g_macos_keep_screen_on_assertion != kIOPMNullAssertionID) {
+          IOPMAssertionRelease(g_macos_keep_screen_on_assertion);
+          g_macos_keep_screen_on_assertion = kIOPMNullAssertionID;
+        }
+      });
+  return *registry;
+}
+
+uintptr_t MacWindowKeepScreenOnKey(NSWindow* window) {
+  return reinterpret_cast<uintptr_t>((__bridge void*)window);
+}
+}  // namespace
+
+@interface NativeApiKeepScreenOnGuard : NSObject
+@property(nonatomic, assign) uintptr_t windowKey;
+@property(nonatomic, strong) id closeObserver;
+@property(nonatomic, strong) id miniaturizeObserver;
+@property(nonatomic, strong) id deminiaturizeObserver;
+- (instancetype)initWithWindow:(NSWindow*)window;
+@end
+
+@implementation NativeApiKeepScreenOnGuard
+- (instancetype)initWithWindow:(NSWindow*)window {
+  self = [super init];
+  if (self && window) {
+    _windowKey = MacWindowKeepScreenOnKey(window);
+    uintptr_t key = _windowKey;
+    NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
+    _closeObserver = [center addObserverForName:NSWindowWillCloseNotification
+                                         object:window
+                                          queue:nil
+                                     usingBlock:^(NSNotification*) {
+                                       MacKeepScreenOnRegistry().Unregister(key);
+                                     }];
+    _miniaturizeObserver = [center addObserverForName:NSWindowDidMiniaturizeNotification
+                                               object:window
+                                                queue:nil
+                                           usingBlock:^(NSNotification*) {
+                                             MacKeepScreenOnRegistry().SetVisible(key, false);
+                                           }];
+    _deminiaturizeObserver = [center addObserverForName:NSWindowDidDeminiaturizeNotification
+                                                 object:window
+                                                  queue:nil
+                                             usingBlock:^(NSNotification*) {
+                                               MacKeepScreenOnRegistry().SetVisible(key, true);
+                                             }];
+#if !__has_feature(objc_arc)
+    [_closeObserver retain];
+    [_miniaturizeObserver retain];
+    [_deminiaturizeObserver retain];
+#endif
+  }
+  return self;
+}
+
+- (void)dealloc {
+  NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
+  if (_closeObserver) {
+    [center removeObserver:_closeObserver];
+#if !__has_feature(objc_arc)
+    [_closeObserver release];
+#endif
+    _closeObserver = nil;
+  }
+  if (_miniaturizeObserver) {
+    [center removeObserver:_miniaturizeObserver];
+#if !__has_feature(objc_arc)
+    [_miniaturizeObserver release];
+#endif
+    _miniaturizeObserver = nil;
+  }
+  if (_deminiaturizeObserver) {
+    [center removeObserver:_deminiaturizeObserver];
+#if !__has_feature(objc_arc)
+    [_deminiaturizeObserver release];
+#endif
+    _deminiaturizeObserver = nil;
+  }
+  MacKeepScreenOnRegistry().Unregister(_windowKey);
+#if !__has_feature(objc_arc)
+  [super dealloc];
+#endif
+}
+@end
+
+static void EnsureMacKeepScreenOnGuard(NSWindow* window) {
+  if (!window) return;
+  if (!objc_getAssociatedObject(window, kWindowKeepScreenOnGuardKey)) {
+    NativeApiKeepScreenOnGuard* guard =
+        [[NativeApiKeepScreenOnGuard alloc] initWithWindow:window];
+    objc_setAssociatedObject(window, kWindowKeepScreenOnGuardKey, guard,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+#if !__has_feature(objc_arc)
+    [guard release];
+#endif
+  }
+}
 // Window::SetVisualEffect() state, on the NSWindow like the rest: the effect in force, the
 // view that draws it, and the background the content view controller had before the effect
 // made it clear.
@@ -317,10 +453,14 @@ static void NativeApiRefreshLightDismiss(NSWindow* window) {
   }
 }
 
+static nativeapi::TitleBarStyle NativeApiWindowGetTitleBarStyle(NSWindow* window);
+static BOOL NativeApiWindowIsTitleBarCompact(NSWindow* window);
+
 // Coordinates hiding a fullscreen window (exiting fullscreen first so macOS does
-// not leave the user on a black fullscreen Space) and suspending NSFloatingWindowLevel
-// while in native fullscreen (so macOS hides the menu bar and Dock properly).
-@interface NativeApiFullScreenCoordinator : NSObject {
+// not leave the user on a black fullscreen Space), suspending NSFloatingWindowLevel
+// while in native fullscreen, and providing auto-hide toolbar presentation options
+// for TitleBarStyle::Compact windows.
+@interface NativeApiFullScreenCoordinator : NSObject <NSWindowDelegate> {
  @public
   NSWindow* __unsafe_unretained window;
   BOOL pending_hide;
@@ -348,6 +488,15 @@ static void NativeApiRefreshLightDismiss(NSWindow* window) {
                  object:target];
   }
   return self;
+}
+
+- (NSApplicationPresentationOptions)window:(NSWindow*)target
+      willUseFullScreenPresentationOptions:(NSApplicationPresentationOptions)proposedOptions {
+  if (NativeApiWindowIsTitleBarCompact(target)) {
+    return NSApplicationPresentationFullScreen | NSApplicationPresentationAutoHideMenuBar |
+           NSApplicationPresentationAutoHideDock | NSApplicationPresentationAutoHideToolbar;
+  }
+  return proposedOptions;
 }
 
 - (void)willEnterFullScreen:(NSNotification*)note {
@@ -442,9 +591,10 @@ static nativeapi::WindowLevel NativeApiWindowLevelFromNS(NSInteger level) {
   return nativeapi::WindowLevel::Normal;
 }
 
-// Allow windows at Status / ScreenSaver level to span the full display (above
-// the menu bar and Dock) without AppKit clamping their frame below the menu bar.
-static void NativeApiInstallUnconstrainedFrameOverride(NSWindow* window) {
+// Allow windows at Status / ScreenSaver level or windows actively dragged by
+// WindowDragSession to move freely across displays without AppKit clamping
+// their frame below the menu bar or snapping back to a single screen.
+void NativeApiInstallUnconstrainedFrameOverride(NSWindow* window) {
   if (!window) return;
   static const void* installed_key = &installed_key;
   Class cls = object_getClass(window);
@@ -457,13 +607,57 @@ static void NativeApiInstallUnconstrainedFrameOverride(NSWindow* window) {
   IMP replacement = imp_implementationWithBlock(^NSRect(NSWindow* instance,
                                                         NSRect frame_rect,
                                                         NSScreen* screen) {
-    if ([instance level] >= NSStatusWindowLevel) {
+    if ([instance level] >= NSStatusWindowLevel ||
+        [objc_getAssociatedObject(instance, kWindowDragUnconstrainedKey) boolValue]) {
       return frame_rect;
     }
     return original(instance, selector, frame_rect, screen);
   });
   if (!class_addMethod(cls, selector, replacement, method_getTypeEncoding(method))) {
     class_replaceMethod(cls, selector, replacement, method_getTypeEncoding(method));
+  }
+  objc_setAssociatedObject(cls, installed_key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+// Ensure TitleBarStyle::Compact windows always receive auto-hide toolbar full-screen
+// presentation options whether they rely on NativeApiFullScreenCoordinator or a host delegate.
+static void NativeApiInstallCompactFullScreenOptions(NSWindow* window) {
+  if (!window) return;
+  NativeApiFullScreenCoordinator* coordinator = NativeApiGetFullScreenCoordinator(window, true);
+  id<NSWindowDelegate> delegate = window.delegate;
+  if (!delegate) {
+    window.delegate = coordinator;
+    return;
+  }
+  if (delegate == coordinator) {
+    return;
+  }
+  static const void* installed_key = &installed_key;
+  Class cls = object_getClass(delegate);
+  if (objc_getAssociatedObject(cls, installed_key)) return;
+  SEL selector = @selector(window:willUseFullScreenPresentationOptions:);
+  Method method = class_getInstanceMethod(cls, selector);
+  auto original = method
+                      ? reinterpret_cast<NSApplicationPresentationOptions (*)(
+                            id, SEL, NSWindow*, NSApplicationPresentationOptions)>(
+                            method_getImplementation(method))
+                      : nullptr;
+  IMP replacement = imp_implementationWithBlock(
+      ^NSApplicationPresentationOptions(id instance, NSWindow* target,
+                                        NSApplicationPresentationOptions proposed) {
+        if (NativeApiWindowIsTitleBarCompact(target)) {
+          NSApplicationPresentationOptions base =
+              original ? original(instance, selector, target, proposed) : proposed;
+          return base | NSApplicationPresentationFullScreen |
+                 NSApplicationPresentationAutoHideMenuBar |
+                 NSApplicationPresentationAutoHideDock |
+                 NSApplicationPresentationAutoHideToolbar;
+        }
+        return original ? original(instance, selector, target, proposed) : proposed;
+      });
+  const char* types = method ? method_getTypeEncoding(method) : "Q@:@Q";
+  if (!class_addMethod(cls, selector, replacement, types)) {
+    class_replaceMethod(cls, selector, replacement, types);
   }
   objc_setAssociatedObject(cls, installed_key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -480,8 +674,29 @@ static NSViewController* NativeApiContentWithBackground(NSWindow* window) {
   return nil;
 }
 
+static nativeapi::TitleBarStyle NativeApiWindowGetTitleBarStyle(NSWindow* window) {
+  if (!window) return nativeapi::TitleBarStyle::Normal;
+  if (NSNumber* value = objc_getAssociatedObject(window, kWindowTitleBarStyleKey)) {
+    switch ([value intValue]) {
+      case static_cast<int>(nativeapi::TitleBarStyle::Hidden):
+        return nativeapi::TitleBarStyle::Hidden;
+      case static_cast<int>(nativeapi::TitleBarStyle::Compact):
+        return nativeapi::TitleBarStyle::Compact;
+      default:
+        return nativeapi::TitleBarStyle::Normal;
+    }
+  }
+  return [objc_getAssociatedObject(window, kWindowTitleBarHiddenKey) boolValue]
+             ? nativeapi::TitleBarStyle::Hidden
+             : nativeapi::TitleBarStyle::Normal;
+}
+
 static BOOL NativeApiWindowIsTitleBarHidden(NSWindow* window) {
-  return [objc_getAssociatedObject(window, kWindowTitleBarHiddenKey) boolValue];
+  return NativeApiWindowGetTitleBarStyle(window) == nativeapi::TitleBarStyle::Hidden;
+}
+
+static BOOL NativeApiWindowIsTitleBarCompact(NSWindow* window) {
+  return NativeApiWindowGetTitleBarStyle(window) == nativeapi::TitleBarStyle::Compact;
 }
 
 static BOOL NativeApiWindowHasContentUnderTitleBar(NSWindow* window) {
@@ -521,8 +736,9 @@ static void NativeApiApplyTitleBarAppearance(NSWindow* window) {
   if (!window) {
     return;
   }
-  const BOOL full_size =
-      NativeApiWindowIsTitleBarHidden(window) || NativeApiWindowHasContentUnderTitleBar(window);
+  const BOOL is_hidden = NativeApiWindowIsTitleBarHidden(window);
+  const BOOL is_compact = NativeApiWindowIsTitleBarCompact(window);
+  const BOOL full_size = is_hidden || is_compact || NativeApiWindowHasContentUnderTitleBar(window);
 
   // Changing NSWindowStyleMaskFullSizeContentView keeps the content size and the
   // bottom-left origin, so the window would grow or shrink by the title bar height and
@@ -533,7 +749,7 @@ static void NativeApiApplyTitleBarAppearance(NSWindow* window) {
   NSNumber* frameless_saved = objc_getAssociatedObject(window, kWindowFramelessSavedStyleKey);
   const BOOL is_frameless = [objc_getAssociatedObject(window, kWindowFramelessKey) boolValue];
   auto mask = window.styleMask;
-  if ((shape_frame && NativeApiWindowIsTitleBarHidden(window)) || is_frameless) {
+  if ((shape_frame && is_hidden) || is_frameless) {
     mask &= ~(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
               NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskFullSizeContentView);
   } else {
@@ -554,6 +770,44 @@ static void NativeApiApplyTitleBarAppearance(NSWindow* window) {
   if (window.styleMask != mask) window.styleMask = mask;
   window.titleVisibility = full_size ? NSWindowTitleHidden : NSWindowTitleVisible;
   window.titlebarAppearsTransparent = full_size;
+
+  if (is_compact && !is_frameless) {
+    if (@available(macOS 11.0, *)) {
+      window.toolbarStyle = NSWindowToolbarStyleUnifiedCompact;
+      window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
+    }
+    NSToolbar* toolbar = objc_getAssociatedObject(window, kWindowCompactToolbarKey);
+    if (!toolbar) {
+      toolbar = [[NSToolbar alloc] initWithIdentifier:@"NativeApiCompactToolbar"];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+      toolbar.showsBaselineSeparator = NO;
+#pragma clang diagnostic pop
+      objc_setAssociatedObject(window, kWindowCompactToolbarKey, toolbar,
+                               OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+#if !__has_feature(objc_arc)
+      [toolbar release];
+#endif
+    }
+    if (window.toolbar != toolbar) {
+      window.toolbar = toolbar;
+    }
+    NativeApiInstallCompactFullScreenOptions(window);
+  } else {
+    NSToolbar* compact_toolbar = objc_getAssociatedObject(window, kWindowCompactToolbarKey);
+    if (compact_toolbar) {
+      if (window.toolbar == compact_toolbar) {
+        window.toolbar = nil;
+      }
+      objc_setAssociatedObject(window, kWindowCompactToolbarKey, nil,
+                               OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+      if (@available(macOS 11.0, *)) {
+        window.toolbarStyle = NSWindowToolbarStyleAutomatic;
+        window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleAutomatic;
+      }
+    }
+  }
+
   [window setFrame:frame display:YES];
   NativeApiApplyAspectRatio(window);
 }
@@ -592,11 +846,15 @@ static void NativeApiApplyWindowControlButtons(NSWindow* window) {
                                        OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   }
   NSNumber* value = objc_getAssociatedObject(window, kWindowButtonsVisibleKey);
-  if (!value) return;
-  const BOOL hidden = ![value boolValue];
-  for (NSWindowButton button :
-       {NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton}) {
-    [[window standardWindowButton:button] setHidden:hidden];
+  if (value) {
+    const BOOL hidden = ![value boolValue];
+    for (NSWindowButton button :
+         {NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton}) {
+      [[window standardWindowButton:button] setHidden:hidden];
+    }
+  }
+  if (NSString* close_id = objc_getAssociatedObject(window, kWindowCloseButtonA11yIdKey)) {
+    [[window standardWindowButton:NSWindowCloseButton] setAccessibilityIdentifier:close_id];
   }
 }
 
@@ -874,6 +1132,18 @@ static void NativeApiObserveWindowProperties(NSWindow* window) {
 
 namespace nativeapi {
 
+namespace detail {
+
+bool IsMacWindowClosed(void* ns_window) {
+  if (!ns_window) {
+    return true;
+  }
+  NSWindow* window = (__bridge NSWindow*)ns_window;
+  return objc_getAssociatedObject(window, kWindowClosedKey) != nil;
+}
+
+}  // namespace detail
+
 // Private implementation class
 class Window::Impl {
  public:
@@ -886,12 +1156,15 @@ class Window::Impl {
 #endif
     if (ns_window_) {
       Impl* self = this;
+      NSWindow* observed_window = ns_window_;
       close_observer_ = [[NSNotificationCenter defaultCenter]
           addObserverForName:NSWindowWillCloseNotification
                       object:ns_window_
                        queue:nil
                   usingBlock:^(NSNotification*) {
                     self->closed_ = true;
+                    objc_setAssociatedObject(observed_window, kWindowClosedKey, @YES,
+                                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     [self->saved_focus_ removeAllObjects];
                   }];
 #if !__has_feature(objc_arc)
@@ -1022,7 +1295,26 @@ void Window::Blur() {
 }
 
 bool Window::IsFocused() const {
-  return [pimpl_->ns_window_ isKeyWindow];
+  return pimpl_->ns_window_ && !pimpl_->closed_ &&
+         !NativeApiWindowIsClosed(pimpl_->ns_window_) && [pimpl_->ns_window_ isKeyWindow];
+}
+
+bool Window::IsKeyWindow() const {
+  return pimpl_->ns_window_ && !pimpl_->closed_ &&
+         !NativeApiWindowIsClosed(pimpl_->ns_window_) && [pimpl_->ns_window_ isKeyWindow];
+}
+
+bool Window::IsKeyWindowSupported() {
+  return true;
+}
+
+bool Window::IsMainWindow() const {
+  return pimpl_->ns_window_ && !pimpl_->closed_ &&
+         !NativeApiWindowIsClosed(pimpl_->ns_window_) && [pimpl_->ns_window_ isMainWindow];
+}
+
+bool Window::IsMainWindowSupported() {
+  return true;
 }
 
 uint32_t Window::GetCurrentModifiers() const {
@@ -1054,7 +1346,7 @@ void Window::StartModifierObservation() {
   };
 
   impl->modifier_monitor_ = [NSEvent
-      addLocalMonitorForEventsMatchingMask:NSEventMaskFlagsChanged
+      addLocalMonitorForEventsMatchingMask:(NSEventMaskFlagsChanged | NSEventMaskKeyDown)
                                    handler:^NSEvent*(NSEvent* event) {
                                      if (!event) {
                                        return event;
@@ -1063,9 +1355,36 @@ void Window::StartModifierObservation() {
                                      if (!target) {
                                        return event;
                                      }
-                                     if (event.window == target ||
-                                         (event.window == nil && [target isKeyWindow])) {
-                                       publish(FromNSEventModifiers(event.modifierFlags));
+                                     if (event.type == NSEventTypeFlagsChanged) {
+                                       if (event.window == target ||
+                                           (event.window == nil && [target isKeyWindow])) {
+                                         publish(FromNSEventModifiers(event.modifierFlags));
+                                       }
+                                     } else if (event.type == NSEventTypeKeyDown) {
+                                       if (event.window == target ||
+                                           (event.window == nil && [target isKeyWindow])) {
+                                         const NSEventModifierFlags significant =
+                                             event.modifierFlags &
+                                             (NSEventModifierFlagCommand |
+                                              NSEventModifierFlagControl |
+                                              NSEventModifierFlagOption |
+                                              NSEventModifierFlagShift);
+                                         NSString* chars =
+                                             [[event charactersIgnoringModifiers] lowercaseString];
+                                         const BOOL is_paste_key =
+                                             significant == NSEventModifierFlagCommand &&
+                                             ([chars isEqualToString:@"v"] || event.keyCode == 9);
+                                         if (is_paste_key) {
+                                           NSResponder* fr = [target firstResponder];
+                                           const BOOL is_text_input =
+                                               [fr isKindOfClass:[NSText class]] ||
+                                               ([fr isKindOfClass:[NSTextField class]] &&
+                                                [(NSTextField*)fr isEditable]);
+                                           if (!is_text_input) {
+                                             owner->Emit(WindowPasteRequestedEvent(impl->id_));
+                                           }
+                                         }
+                                       }
                                      }
                                      return event;
                                    }];
@@ -1223,6 +1542,7 @@ void Window::Show() {
   window.animationBehavior = saved_anim;
   NativeApiAttachPendingParentWindow(window);
   NativeApiRefreshLightDismiss(window);
+  MacKeepScreenOnRegistry().SetVisible(MacWindowKeepScreenOnKey(window), true);
 }
 
 void Window::ShowInactive() {
@@ -1238,11 +1558,13 @@ void Window::ShowInactive() {
   window.animationBehavior = saved_anim;
   NativeApiAttachPendingParentWindow(window);
   NativeApiRefreshLightDismiss(window);
+  MacKeepScreenOnRegistry().SetVisible(MacWindowKeepScreenOnKey(window), true);
 }
 
 void Window::Hide() {
   NSWindow* window = pimpl_->ns_window_;
   if (!window) return;
+  MacKeepScreenOnRegistry().SetVisible(MacWindowKeepScreenOnKey(window), false);
   if (auto* light_dismiss = NativeApiGetLightDismissController(window, false)) {
     [light_dismiss stopMonitoring];
   }
@@ -1268,6 +1590,8 @@ void Window::Hide() {
   [window orderOut:nil];
   [CATransaction commit];
   window.animationBehavior = saved_anim;
+  [[NSNotificationCenter defaultCenter] postNotificationName:@"NativeApiWindowDidHideNotification"
+                                                      object:window];
 }
 
 bool Window::IsVisible() const {
@@ -1282,6 +1606,10 @@ WindowOcclusionState Window::GetOcclusionState() const {
 }
 
 bool Window::IsOcclusionStateSupported() {
+  return true;
+}
+
+bool Window::IsPositioningSupported() {
   return true;
 }
 
@@ -1394,6 +1722,13 @@ Size Window::GetContentSize() const {
   return size;
 }
 
+std::shared_ptr<Image> Window::CaptureContentImage() const {
+  if (!pimpl_->ns_window_ || pimpl_->closed_) {
+    return nullptr;
+  }
+  return detail::CaptureMacNSViewSnapshot(pimpl_->ns_window_.contentView);
+}
+
 void Window::SetContentBounds(Rectangle bounds) {
   // Convert from topLeft coordinate system to bottom-left (macOS default)
   NSRect topLeftRect = NSMakeRect(bounds.x, bounds.y, bounds.width, bounds.height);
@@ -1452,6 +1787,18 @@ EdgeInsets Window::GetFrameInsets() const {
   const double top = static_cast<double>((frame.origin.y + frame.size.height) -
                                          (content.origin.y + content.size.height));
   return {std::max(0.0, top), std::max(0.0, right), std::max(0.0, bottom), std::max(0.0, left)};
+}
+
+double Window::GetScaleFactor() const {
+  NSWindow* ns_window = pimpl_->ns_window_;
+  if (!ns_window || pimpl_->closed_) {
+    return 1.0;
+  }
+  CGFloat scale = [ns_window backingScaleFactor];
+  if (!(scale > 0.0) && ns_window.screen) {
+    scale = ns_window.screen.backingScaleFactor;
+  }
+  return pixel_rounding::SafeScaleFactor(static_cast<double>(scale));
 }
 
 void Window::SetMinimumSize(Size size) {
@@ -1796,6 +2143,9 @@ bool Window::SetFrameless(bool is_frameless) {
     objc_setAssociatedObject(window, kWindowFramelessKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(window, kWindowTitleBarHiddenKey, @YES,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(window, kWindowTitleBarStyleKey,
+                             @(static_cast<int>(TitleBarStyle::Hidden)),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NativeApiApplyTitleBarAppearance(window);
     NSView* title_view = [[window standardWindowButton:NSWindowCloseButton] superview].superview;
     if (title_view) {
@@ -1830,6 +2180,8 @@ void Window::SetTitleBarStyle(TitleBarStyle style) {
   NativeApiUpdateWindowMovable(pimpl_->ns_window_);
   objc_setAssociatedObject(pimpl_->ns_window_, kWindowTitleBarHiddenKey, @(hidden),
                            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  objc_setAssociatedObject(pimpl_->ns_window_, kWindowTitleBarStyleKey,
+                           @(static_cast<int>(style)), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   NativeApiUpdateWindowMovable(pimpl_->ns_window_);
 
   NativeApiApplyTitleBarAppearance(pimpl_->ns_window_);
@@ -1882,16 +2234,136 @@ bool Window::IsContentProtectionSupported() {
   return true;
 }
 
-bool Window::SetCornerPreference(WindowCornerPreference /*preference*/) {
-  return false;
+static void NativeApiApplyWindowCornerRadius(NSWindow* window,
+                                             double radius,
+                                             bool masks_to_bounds) {
+  if (!window) return;
+  NSView* content = [window contentView];
+  if (content) {
+    content.wantsLayer = YES;
+    if (CALayer* layer = content.layer) {
+      layer.cornerRadius = static_cast<CGFloat>(radius);
+      if (@available(macOS 10.15, *)) {
+        layer.cornerCurve = kCACornerCurveContinuous;
+      }
+      layer.masksToBounds = masks_to_bounds ? YES : NO;
+    }
+  }
+  [window invalidateShadow];
+}
+
+bool Window::SetCornerPreference(WindowCornerPreference preference) {
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window || pimpl_->closed_) return false;
+  double radius = 0.0;
+  bool masks_to_bounds = false;
+  switch (preference) {
+    case WindowCornerPreference::Default:
+      radius = 0.0;
+      masks_to_bounds = false;
+      break;
+    case WindowCornerPreference::DoNotRound:
+      radius = 0.0;
+      masks_to_bounds = true;
+      break;
+    case WindowCornerPreference::Round:
+      radius = 10.0;
+      masks_to_bounds = true;
+      break;
+    case WindowCornerPreference::RoundSmall:
+      radius = 6.0;
+      masks_to_bounds = true;
+      break;
+    default:
+      return false;
+  }
+  objc_setAssociatedObject(window, kWindowCornerPreferenceKey,
+                           @(static_cast<int>(preference)), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  objc_setAssociatedObject(window, kWindowCornerRadiusKey, @(radius),
+                           OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  NativeApiApplyWindowCornerRadius(window, radius, masks_to_bounds);
+  return true;
 }
 
 WindowCornerPreference Window::GetCornerPreference() const {
-  return WindowCornerPreference::Default;
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window || pimpl_->closed_) return WindowCornerPreference::Default;
+  NSNumber* value = objc_getAssociatedObject(window, kWindowCornerPreferenceKey);
+  if (!value) return WindowCornerPreference::Default;
+  switch ([value intValue]) {
+    case static_cast<int>(WindowCornerPreference::DoNotRound):
+      return WindowCornerPreference::DoNotRound;
+    case static_cast<int>(WindowCornerPreference::Round):
+      return WindowCornerPreference::Round;
+    case static_cast<int>(WindowCornerPreference::RoundSmall):
+      return WindowCornerPreference::RoundSmall;
+    default:
+      return WindowCornerPreference::Default;
+  }
 }
 
 bool Window::IsCornerPreferenceSupported() {
-  return false;
+  return true;
+}
+
+bool Window::SetCornerRadius(double radius) {
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window || pimpl_->closed_ || !std::isfinite(radius) || radius < 0.0) {
+    return false;
+  }
+  const WindowCornerPreference preference =
+      radius > 0.0 ? WindowCornerPreference::Round : WindowCornerPreference::DoNotRound;
+  objc_setAssociatedObject(window, kWindowCornerPreferenceKey,
+                           @(static_cast<int>(preference)), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  objc_setAssociatedObject(window, kWindowCornerRadiusKey, @(radius),
+                           OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  NativeApiApplyWindowCornerRadius(window, radius, radius > 0.0);
+  return true;
+}
+
+double Window::GetCornerRadius() const {
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window || pimpl_->closed_) return 0.0;
+  NSNumber* value = objc_getAssociatedObject(window, kWindowCornerRadiusKey);
+  return value ? [value doubleValue] : 0.0;
+}
+
+bool Window::HasAttachedSheet() const {
+  NSWindow* window = pimpl_->ns_window_;
+  return window && !pimpl_->closed_ && !NativeApiWindowIsClosed(window) &&
+         [window attachedSheet] != nil;
+}
+
+void Window::SetAccessibilityTitle(const std::string& title) {
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window) return;
+  [window setAccessibilityTitle:[NSString stringWithUTF8String:title.c_str()]];
+}
+
+std::string Window::GetAccessibilityTitle() const {
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window) return std::string();
+  NSString* title = [window accessibilityTitle];
+  return title ? std::string([title UTF8String]) : std::string();
+}
+
+void Window::SetCloseButtonAccessibilityIdentifier(const std::string& identifier) {
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window) return;
+  NSString* ns_id = [NSString stringWithUTF8String:identifier.c_str()];
+  objc_setAssociatedObject(window, kWindowCloseButtonA11yIdKey, ns_id,
+                           OBJC_ASSOCIATION_COPY_NONATOMIC);
+  [[window standardWindowButton:NSWindowCloseButton] setAccessibilityIdentifier:ns_id];
+}
+
+std::string Window::GetCloseButtonAccessibilityIdentifier() const {
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window) return std::string();
+  NSString* value = [[window standardWindowButton:NSWindowCloseButton] accessibilityIdentifier];
+  if (!value) {
+    value = objc_getAssociatedObject(window, kWindowCloseButtonA11yIdKey);
+  }
+  return value ? std::string([value UTF8String]) : std::string();
 }
 
 bool Window::IsContentUnderTitleBarSupported() {
@@ -1899,8 +2371,7 @@ bool Window::IsContentUnderTitleBarSupported() {
 }
 
 TitleBarStyle Window::GetTitleBarStyle() const {
-  return NativeApiWindowIsTitleBarHidden(pimpl_->ns_window_) ? TitleBarStyle::Hidden
-                                                             : TitleBarStyle::Normal;
+  return NativeApiWindowGetTitleBarStyle(pimpl_->ns_window_);
 }
 
 void Window::SetHasShadow(bool has_shadow) {
@@ -2083,7 +2554,7 @@ bool Window::IsBrightnessSupported() {
 }
 
 bool Window::SetBrightness(Brightness brightness) {
-  if (!pimpl_ || !pimpl_->ns_window_) {
+  if (!pimpl_ || !pimpl_->ns_window_ || pimpl_->closed_) {
     return false;
   }
   if (IsStatusBarWindow()) {
@@ -2104,6 +2575,9 @@ bool Window::SetBrightness(Brightness brightness) {
         break;
     }
     pimpl_->ns_window_.appearance = appearance;
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+    detail::NotifySystemColorsWindowAppearanceChanged(GetId());
+#endif
     return true;
   }
   return brightness != Brightness::Dark;
@@ -2517,6 +2991,61 @@ bool Window::IsVisibleOnFullScreen() const {
 }
 
 bool Window::IsVisibleOnFullScreenSupported() { return true; }
+
+EdgeInsets Window::GetSafeAreaInsets() const {
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window || pimpl_->closed_ || !IsFullScreen()) {
+    return {0.0, 0.0, 0.0, 0.0};
+  }
+  if (@available(macOS 12.0, *)) {
+    NSScreen* screen = window.screen;
+    if (screen) {
+      const NSEdgeInsets insets = screen.safeAreaInsets;
+      return {static_cast<double>(insets.top), static_cast<double>(insets.right),
+              static_cast<double>(insets.bottom), static_cast<double>(insets.left)};
+    }
+  }
+  return {0.0, 0.0, 0.0, 0.0};
+}
+
+EdgeInsets Window::GetKeyboardInsets() const {
+  return {0.0, 0.0, 0.0, 0.0};
+}
+
+bool Window::SetEdgeToEdge(bool) { return false; }
+bool Window::IsEdgeToEdge() const { return false; }
+
+bool Window::SetSystemBarContentBrightness(Brightness) { return false; }
+Brightness Window::GetSystemBarContentBrightness() const { return Brightness::System; }
+
+bool Window::SetKeepScreenOn(bool is_keep_screen_on) {
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window || pimpl_->closed_) {
+    return false;
+  }
+  if (is_keep_screen_on) {
+    EnsureMacKeepScreenOnGuard(window);
+  }
+  const bool visible = [window isVisible] && ![window isMiniaturized];
+  return MacKeepScreenOnRegistry().SetRequested(MacWindowKeepScreenOnKey(window),
+                                                is_keep_screen_on, visible);
+}
+
+bool Window::IsKeepScreenOn() const {
+  NSWindow* window = pimpl_->ns_window_;
+  if (!window || pimpl_->closed_) {
+    return false;
+  }
+  return MacKeepScreenOnRegistry().IsRequested(MacWindowKeepScreenOnKey(window));
+}
+
+bool Window::SetPreferredOrientation(WindowOrientation) { return false; }
+WindowOrientation Window::GetPreferredOrientation() const {
+  return WindowOrientation::Unspecified;
+}
+
+bool Window::SetScreenLuminance(double) { return false; }
+double Window::GetScreenLuminance() const { return -1.0; }
 
 }  // namespace nativeapi
 

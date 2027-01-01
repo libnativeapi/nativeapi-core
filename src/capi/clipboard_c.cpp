@@ -369,6 +369,10 @@ bool native_clipboard_has_file_paths(void) {
   return nativeapi::capi::Call<bool>("native_clipboard_has_file_paths", false, [&]() -> bool { return nativeapi::Clipboard::GetInstance().HasFilePaths(); });
 }
 
+bool native_clipboard_has_image_file(void) {
+  return nativeapi::capi::Call<bool>("native_clipboard_has_image_file", false, [&]() -> bool { return nativeapi::Clipboard::GetInstance().HasImageFile(); });
+}
+
 bool native_clipboard_has_format(const char* format) {
   return nativeapi::capi::Call<bool>("native_clipboard_has_format", false, [&]() -> bool { return nativeapi::Clipboard::GetInstance().HasFormat(std::string(format ? format : "")); });
 }
@@ -731,6 +735,10 @@ bool native_clipboard_scope_has_image(native_clipboard_scope_t clipboard_scope) 
 
 bool native_clipboard_scope_has_file_paths(native_clipboard_scope_t clipboard_scope) {
   return nativeapi::capi::WithHandle<nativeapi::ClipboardScope, bool>(clipboard_scope, "native_clipboard_scope_has_file_paths", false, [&](const auto& self) -> bool { return self->HasFilePaths(); });
+}
+
+bool native_clipboard_scope_has_image_file(native_clipboard_scope_t clipboard_scope) {
+  return nativeapi::capi::WithHandle<nativeapi::ClipboardScope, bool>(clipboard_scope, "native_clipboard_scope_has_image_file", false, [&](const auto& self) -> bool { return self->HasImageFile(); });
 }
 
 bool native_clipboard_scope_has_format(native_clipboard_scope_t clipboard_scope, const char* format) {

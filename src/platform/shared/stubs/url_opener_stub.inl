@@ -15,7 +15,7 @@ class UnsupportedUrlOpenerImpl final : public UrlOpener::Impl {
 #if defined(__wasi__)
     result.error_message = "URL opening is not supported on WASI.";
 #else
-    result.error_message = "URL opening is not implemented on Android in this native layer.";
+    result.error_message = "URL opening is not supported on this platform.";
 #endif
     return result;
   }

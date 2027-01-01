@@ -1,4 +1,4 @@
-# Android Runtime Seam (V2)
+# Android Runtime Seam
 
 `core/src/platform/android/android_runtime.h` is a **private platform seam** (never added to `API_HEADERS` or the public C ABI). It decouples nativeapi from pure-C++ `ANativeActivity`, binds the main-thread `ALooper` during `Application.onCreate`, tracks the top-most live `Activity` via `jweak` without leaking across screen rotations, and routes `onActivityResult`, `onRequestPermissionsResult`, `onNewIntent`, `onConfigurationChanged`, and Activity lifecycle transitions into C++ modules.
 
@@ -69,6 +69,30 @@ Dynamic request codes stay strictly within positive 16-bit bounds (safe for `Act
 
 Every allocated callback is guaranteed to execute at most once and have its underlying `std::function` (and captures) destroyed immediately upon dispatch or cancellation.
 
-## Backward Compatibility (`ANativeActivity`)
+## Clipboard Image Publication (`FileProvider`)
 
-Legacy pure-C++ `NativeActivity` hosts continue to call `nativeapi::android::Initialize(ANativeActivity*)` from `ANativeActivity_onCreate`, which delegates to `Initialize(JNIEnv*, jobject)`, attaches `activity->clazz`, and preserves callback chaining for `onWindowFocusChanged` and `onDestroy`.
+`Clipboard::WriteImage()` (and `Clipboard::Write()` with `ClipboardData::image`) encodes a temporary PNG into `cacheDir/nativeapi_clipboard/` and publishes a read-only `content://` URI through `ClipData.newUri` using the authority `${applicationId}.nativeapi.fileprovider`. Declare the provider in `AndroidManifest.xml` (using `androidx.core.content.FileProvider`) and expose the cache subdirectory in `res/xml/nativeapi_file_paths.xml`:
+
+```xml
+<provider
+    android:name="androidx.core.content.FileProvider"
+    android:authorities="${applicationId}.nativeapi.fileprovider"
+    android:exported="false"
+    android:grantUriPermissions="true">
+  <meta-data
+      android:name="android.support.FILE_PROVIDER_PATHS"
+      android:resource="@xml/nativeapi_file_paths" />
+</provider>
+```
+
+```xml
+<paths>
+  <cache-path name="nativeapi_clipboard" path="nativeapi_clipboard/" />
+</paths>
+```
+
+If the provider is not configured, `WriteImage()` cleans up the temporary file and returns `false`.
+
+## NativeActivity integration
+
+Pure-C++ `NativeActivity` hosts call `nativeapi::android::Initialize(ANativeActivity*)` from `ANativeActivity_onCreate`, which delegates to `Initialize(JNIEnv*, jobject)`, attaches `activity->clazz`, and preserves callback chaining for `onWindowFocusChanged` and `onDestroy`.
