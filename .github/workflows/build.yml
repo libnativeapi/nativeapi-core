@@ -65,6 +65,8 @@ jobs:
   # iOS builds (device and simulator)
   build-ios:
     strategy:
+      fail-fast: false
+      max-parallel: 1
       matrix:
         include:
           - target: device
@@ -103,6 +105,7 @@ jobs:
   # Linux builds (GTK 4 default and GTK 3)
   build-linux:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - backend: GTK4
