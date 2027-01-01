@@ -1407,6 +1407,11 @@ target_link_libraries(location_manager_test PRIVATE nativeapi Threads::Threads)
 add_test(NAME location_manager_test COMMAND location_manager_test)
 set_tests_properties(location_manager_test PROPERTIES TIMEOUT 20)
 
+add_executable(bluetooth_le_test bluetooth_le_test.cpp)
+target_link_libraries(bluetooth_le_test PRIVATE nativeapi Threads::Threads)
+add_test(NAME bluetooth_le_test COMMAND bluetooth_le_test)
+set_tests_properties(bluetooth_le_test PROPERTIES TIMEOUT 20)
+
 add_executable(media_library_test media_library_test.cpp)
 target_link_libraries(media_library_test PRIVATE nativeapi Threads::Threads)
 add_test(NAME media_library_test COMMAND media_library_test)
