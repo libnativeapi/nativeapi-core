@@ -4,6 +4,8 @@
 #include "../src/window.h"
 
 #ifdef NATIVEAPI_TEST_WINUI3
+#include <windows.h>
+#undef GetCurrentTime
 #include "../src/platform/windows/winui3_runtime_windows.h"
 #endif
 
@@ -27,6 +29,7 @@ using nativeapi::TextField;
 using nativeapi::TextFieldChangedEvent;
 using nativeapi::TextFieldSubmittedEvent;
 using nativeapi::TextRange;
+using nativeapi::TextVerticalAlignment;
 using nativeapi::TextView;
 using nativeapi::TextViewChangedEvent;
 using nativeapi::TextViewContentHeightChangedEvent;
@@ -466,6 +469,139 @@ void RunBackendSuite(int& failures, const char* tag) {
         "GetDiagnostics() returns safely after Window wrapper release");
 }
 
+#ifdef NATIVEAPI_TEST_WINUI3
+void PumpWinUI3Frames(int iterations = 15) {
+  for (int i = 0; i < iterations; ++i) {
+    MSG msg{};
+    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+      TranslateMessage(&msg);
+      DispatchMessageW(&msg);
+    }
+    Sleep(10);
+  }
+}
+
+void RunWinUI3LiveDiagnosticsSuite(int& failures) {
+  auto check = [&](bool ok, const std::string& what) {
+    if (!ok) {
+      std::cerr << "FAIL [windows-winui3-live]: " << what << std::endl;
+      ++failures;
+    }
+  };
+
+  if (!View::IsBackendSupported(ViewBackend::WinUI3)) {
+    std::cout << "SKIP [windows-winui3-live]: WinUI3 backend is not supported" << std::endl;
+    return;
+  }
+  View::SetDefaultBackend(ViewBackend::WinUI3);
+
+  auto window = std::make_shared<Window>();
+  window->SetContentSize(Size{420.0, 380.0});
+  window->SetPosition(Point{60.0, 60.0});
+  auto root = window->GetContentView();
+  if (!root || root->GetBackend() != ViewBackend::WinUI3) {
+    // Honor Win32/GDI fallback when WinUI 3 runtime is unavailable.
+    std::cout << "SKIP [windows-winui3-live]: fell back from WinUI3 to "
+              << (root ? root->GetDiagnostics().backend_name : "null root") << std::endl;
+    window->Close();
+    return;
+  }
+
+  auto top_label = std::make_shared<Label>("Baseline check");
+  top_label->SetFontSize(14.0);
+  root->AddSubview(top_label);
+  top_label->SetFrame(nativeapi::Rectangle{10.0, 10.0, 200.0, 80.0});
+
+  auto centered_label = std::make_shared<Label>("Baseline check");
+  centered_label->SetFontSize(14.0);
+  centered_label->SetBorder(nativeapi::Color::FromRGBA(40, 80, 160, 255), 4.0);
+  centered_label->SetTextVerticalAlignment(TextVerticalAlignment::Center);
+  root->AddSubview(centered_label);
+  centered_label->SetFrame(nativeapi::Rectangle{10.0, 100.0, 200.0, 80.0});
+
+  auto wrapped_label = std::make_shared<Label>(
+      "The quick brown fox jumps over the lazy dog across multiple wrapped lines");
+  wrapped_label->SetFontSize(14.0);
+  root->AddSubview(wrapped_label);
+  wrapped_label->SetFrame(nativeapi::Rectangle{220.0, 10.0, 120.0, 140.0});
+
+  // Fitting 3-line and monospaced 2-line labels sized to their intrinsic bounds must
+  // report exact laid-out visual line counts without spurious self-overflow/truncation.
+  auto fit_multiline = std::make_shared<Label>("One\nTwo words\nThree longer words");
+  fit_multiline->SetFontSize(13.0);
+  root->AddSubview(fit_multiline);
+  const Size fit_multi_size = fit_multiline->GetIntrinsicSize();
+  const double fit_multi_w = fit_multi_size.width > 1.0 ? fit_multi_size.width : 1.0;
+  const double fit_multi_h = fit_multi_size.height > 1.0 ? fit_multi_size.height : 1.0;
+  fit_multiline->SetFrame(nativeapi::Rectangle{10.0, 195.0, fit_multi_w, fit_multi_h});
+
+  auto fit_mono = std::make_shared<Label>("0123456789\nABCDEFGHIJ");
+  fit_mono->SetFontFamily("monospace");
+  fit_mono->SetFontSize(13.0);
+  root->AddSubview(fit_mono);
+  const Size fit_mono_size = fit_mono->GetIntrinsicSize();
+  const double fit_mono_w = fit_mono_size.width > 1.0 ? fit_mono_size.width : 1.0;
+  const double fit_mono_h = fit_mono_size.height > 1.0 ? fit_mono_size.height : 1.0;
+  fit_mono->SetFrame(
+      nativeapi::Rectangle{10.0, 195.0 + fit_multi_h + 15.0, fit_mono_w, fit_mono_h});
+
+  // Show and pump WinUI 3 so XAML elements load and complete layout frames.
+  window->Show();
+  PumpWinUI3Frames();
+
+  const ViewDiagnostics top_d = top_label->GetDiagnostics();
+  const ViewDiagnostics centered_d = centered_label->GetDiagnostics();
+  const ViewDiagnostics wrapped_d = wrapped_label->GetDiagnostics();
+  const ViewDiagnostics fit_multi_d = fit_multiline->GetDiagnostics();
+  const ViewDiagnostics fit_mono_d = fit_mono->GetDiagnostics();
+
+  check(top_d.valid && top_d.mounted && top_d.actual_backend == ViewBackend::WinUI3,
+        "live WinUI3 top_label is valid and mounted");
+  check(top_d.text.has_baselines && top_d.text.first_baseline > 0.0 &&
+            top_d.text.has_layout_bounds && top_d.text.layout_bounds.width > 0.0 &&
+            top_d.text.layout_bounds.height > 0.0,
+        "live WinUI3 top_label reports positive baseline and layout_bounds");
+  if (top_d.text.has_ink_bounds) {
+    check(top_d.text.ink_bounds.width > 0.0 && top_d.text.ink_bounds.height > 0.0,
+          "live WinUI3 top_label reports positive ink_bounds when available");
+  }
+
+  check(centered_d.text.has_baselines &&
+            centered_d.text.first_baseline > top_d.text.first_baseline + 10.0,
+        "live WinUI3 bordered + vertically centered label includes offset_y in first_baseline");
+
+  check(wrapped_d.text.has_line_count && wrapped_d.text.line_count >= 2,
+        "live WinUI3 wrapped label reports line_count >= 2 after layout");
+  check(wrapped_d.text.has_baselines && wrapped_d.text.first_baseline > 0.0 &&
+            wrapped_d.text.last_baseline > wrapped_d.text.first_baseline,
+        "live WinUI3 wrapped label reports last_baseline > first_baseline");
+  check(wrapped_d.text.has_layout_bounds && wrapped_d.text.layout_bounds.width > 0.0 &&
+            wrapped_d.text.layout_bounds.height > 0.0,
+        "live WinUI3 wrapped label reports positive layout_bounds");
+
+  check(fit_multi_d.text.has_line_count && fit_multi_d.text.line_count == 3,
+        "live WinUI3 fitting 3-line Label sized to intrinsic bounds reports line_count == 3");
+  check(fit_multi_d.text.has_truncation && !fit_multi_d.text.is_truncated &&
+            !fit_multi_d.clipped_by_self_overflow,
+        "live WinUI3 fitting 3-line Label does not over-report truncation or self overflow");
+
+  check(fit_mono_d.text.has_line_count && fit_mono_d.text.line_count == 2,
+        "live WinUI3 fitting 2-line monospace Label sized to intrinsic bounds reports line_count == 2");
+  check(fit_mono_d.text.has_truncation && !fit_mono_d.text.is_truncated &&
+            !fit_mono_d.clipped_by_self_overflow,
+        "live WinUI3 fitting 2-line monospace Label does not over-report truncation or self overflow");
+
+  root->RemoveSubview(fit_mono);
+  root->RemoveSubview(fit_multiline);
+  root->RemoveSubview(wrapped_label);
+  root->RemoveSubview(centered_label);
+  root->RemoveSubview(top_label);
+  window->Hide();
+  window->Close();
+  PumpWinUI3Frames(3);
+}
+#endif
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -496,8 +632,10 @@ int main(int argc, char** argv) {
 
 #ifdef NATIVEAPI_TEST_WINUI3
   // Run with default backend (WinUI 3 if runtime starts, or verified Win32/GDI fallback),
+  // exercise live WinUI 3 after showing and pumping frames when available,
   // AND explicitly test the independent classic Win32/GDI path.
   RunBackendSuite(failures, "windows-default");
+  RunWinUI3LiveDiagnosticsSuite(failures);
   if (View::SetDefaultBackend(ViewBackend::Native)) {
     RunBackendSuite(failures, "windows-win32-native");
     View::SetDefaultBackend(ViewBackend::WinUI3);

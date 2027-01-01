@@ -4389,10 +4389,10 @@ void InspectWinUI3TextWithDirectWrite(const std::wstring& wide_text,
 
   IDWriteFactory* factory = GetWinUI3DirectWriteFactory();
   if (!factory) {
-    if (has_live_baseline) {
+    if (has_live_baseline && live_baseline > 0.0) {
       td.has_baselines = true;
-      td.first_baseline = live_baseline;
-      td.last_baseline = live_baseline;
+      td.first_baseline = offset_y + live_baseline;
+      td.last_baseline = offset_y + live_baseline;
     }
     td.has_truncation = true;
     td.is_truncated = live_is_trimmed;
@@ -4481,10 +4481,9 @@ void InspectWinUI3TextWithDirectWrite(const std::wstring& wide_text,
         y_acc += static_cast<double>(line_metrics[i].height);
       }
       double last_bl = y_acc + static_cast<double>(line_metrics[effective_lines - 1].baseline);
-      double baseline_shift = 0.0;
       if (has_live_baseline && live_baseline > 0.0) {
-        baseline_shift = live_baseline - (offset_y + first_bl);
-        first_bl = live_baseline - offset_y;
+        const double baseline_shift = live_baseline - first_bl;
+        first_bl = live_baseline;
         last_bl += baseline_shift;
       }
       td.has_baselines = true;
@@ -4557,6 +4556,156 @@ void InspectWinUI3TextWithDirectWrite(const std::wstring& wide_text,
 
   td.has_truncation = true;
   td.is_truncated = truncated_by_limit || overflows_h || overflows_v;
+}
+
+bool TryInspectLiveWinUI3TextBlock(const C::TextBlock& tb,
+                                   int max_lines,
+                                   double offset_x,
+                                   double offset_y,
+                                   double view_width,
+                                   double view_height,
+                                   bool live_is_trimmed,
+                                   ViewTextDiagnostics& td,
+                                   ViewDiagnostics& diag) try {
+  if (!tb || !tb.IsLoaded()) {
+    return false;
+  }
+  const double actual_w = tb.ActualWidth();
+  const double actual_h = tb.ActualHeight();
+  if (!(actual_w > 0.0 || actual_h > 0.0)) {
+    return false;
+  }
+
+  auto start = tb.ContentStart();
+  auto end = tb.ContentEnd();
+  if (!start || !end) {
+    return false;
+  }
+
+  const int32_t start_offset = start.Offset();
+  const int32_t end_offset = end.Offset();
+  if (end_offset <= start_offset) {
+    return false;
+  }
+
+  struct LiveLineBand {
+    double top = 0.0;
+    double bottom = 0.0;
+    double left = 0.0;
+    double right = 0.0;
+  };
+  std::vector<LiveLineBand> bands;
+  auto add_rect = [&](const winrt::Windows::Foundation::Rect& r) {
+    if (!std::isfinite(r.X) || !std::isfinite(r.Y) || !std::isfinite(r.Width) ||
+        !std::isfinite(r.Height) || r.Height <= 0.0f) {
+      return;
+    }
+    const double r_top = static_cast<double>(r.Y);
+    const double r_bottom = r_top + static_cast<double>(r.Height);
+    const double r_left = static_cast<double>(r.X);
+    const double r_right = r_left + (std::max)(0.0, static_cast<double>(r.Width));
+    for (auto& band : bands) {
+      const double overlap = (std::min)(band.bottom, r_bottom) - (std::max)(band.top, r_top);
+      const double min_h = (std::min)(band.bottom - band.top, r_bottom - r_top);
+      if (overlap > min_h * 0.5 || std::fabs(band.top - r_top) <= 1.0) {
+        band.top = (std::min)(band.top, r_top);
+        band.bottom = (std::max)(band.bottom, r_bottom);
+        band.left = (std::min)(band.left, r_left);
+        band.right = (std::max)(band.right, r_right);
+        return;
+      }
+    }
+    bands.push_back(LiveLineBand{r_top, r_bottom, r_left, r_right});
+  };
+
+  constexpr int kMaxWalkSteps = 4096;
+  int steps = 0;
+  auto cur = start;
+  while (cur && cur.Offset() < end_offset && steps < kMaxWalkSteps) {
+    add_rect(cur.GetCharacterRect(X::Documents::LogicalDirection::Forward));
+    add_rect(cur.GetCharacterRect(X::Documents::LogicalDirection::Backward));
+    const int32_t prev_offset = cur.Offset();
+    auto next = cur.GetPositionAtOffset(1, X::Documents::LogicalDirection::Forward);
+    if (!next || next.Offset() <= prev_offset) {
+      return false;
+    }
+    cur = next;
+    ++steps;
+  }
+  if (!cur || cur.Offset() < end_offset || steps >= kMaxWalkSteps) {
+    return false;
+  }
+  add_rect(end.GetCharacterRect(X::Documents::LogicalDirection::Backward));
+  add_rect(end.GetCharacterRect(X::Documents::LogicalDirection::Forward));
+
+  if (bands.empty()) {
+    return false;
+  }
+
+  std::sort(bands.begin(), bands.end(),
+            [](const LiveLineBand& a, const LiveLineBand& b) { return a.top < b.top; });
+
+  bool truncated_by_limit = live_is_trimmed;
+  const int tb_max_lines = tb.MaxLines();
+  const int effective_limit = max_lines > 0 ? max_lines : (tb_max_lines > 0 ? tb_max_lines : 0);
+  if (effective_limit > 0 && bands.size() > static_cast<size_t>(effective_limit)) {
+    bands.resize(static_cast<size_t>(effective_limit));
+    truncated_by_limit = true;
+  }
+
+  td.has_line_count = true;
+  td.line_count = static_cast<int>(bands.size());
+
+  const double live_bl = tb.BaselineOffset();
+  const double first_band_h = (std::max)(0.0, bands.front().bottom - bands.front().top);
+  const double first_bl =
+      (live_bl > 0.0 && std::isfinite(live_bl)) ? live_bl : (bands.front().top + first_band_h * 0.8);
+  const double bl_in_band = first_bl - bands.front().top;
+  const double last_bl =
+      bands.size() == 1 ? first_bl : (bands.back().top + bl_in_band);
+  td.has_baselines = true;
+  td.first_baseline = offset_y + first_bl;
+  td.last_baseline = offset_y + last_bl;
+
+  double min_x = bands.front().left;
+  double max_x = bands.front().right;
+  for (const auto& band : bands) {
+    min_x = (std::min)(min_x, band.left);
+    max_x = (std::max)(max_x, band.right);
+  }
+  const double min_y = bands.front().top;
+  const double max_y = bands.back().bottom;
+  const double layout_w = (std::max)(0.0, max_x - min_x);
+  const double layout_h = (std::max)(0.0, max_y - min_y);
+  td.has_layout_bounds = true;
+  td.layout_bounds = Rectangle{
+      offset_x + min_x,
+      offset_y + min_y,
+      layout_w,
+      layout_h > 0.0 ? layout_h : (std::max)(0.0, actual_h),
+  };
+  td.has_ink_bounds = false;
+  td.ink_bounds = Rectangle{0.0, 0.0, 0.0, 0.0};
+
+  const bool overflows_h =
+      (view_width > 0.0) &&
+      (td.layout_bounds.x + td.layout_bounds.width > view_width + 0.5 ||
+       td.layout_bounds.x < -0.5);
+  const bool overflows_v =
+      (view_height > 0.0) &&
+      (td.layout_bounds.y + td.layout_bounds.height > view_height + 0.5 ||
+       td.layout_bounds.y < -0.5);
+
+  diag.has_content_overflow = true;
+  diag.overflows_horizontally = overflows_h;
+  diag.overflows_vertically = overflows_v;
+  diag.clipped_by_self_overflow = overflows_h || overflows_v;
+
+  td.has_truncation = true;
+  td.is_truncated = truncated_by_limit || overflows_h || overflows_v;
+  return true;
+} catch (const winrt::hresult_error&) {
+  return false;
 }
 
 }  // namespace
@@ -4846,16 +4995,86 @@ ViewDiagnostics XamlView::GetDiagnostics() const {
 
       const auto htext = s.label_text.Text();
       const std::wstring wide(htext.c_str(), htext.size());
+      const double canvas_left = C::Canvas::GetLeft(s.label_text);
+      const double canvas_top = C::Canvas::GetTop(s.label_text);
+      const double offset_x =
+          s.cached_border_width + (std::isfinite(canvas_left) ? canvas_left : 0.0);
+      const double offset_y =
+          s.cached_border_width + (std::isfinite(canvas_top) ? canvas_top : 0.0);
       const double live_bl = s.label_text.IsLoaded() ? s.label_text.BaselineOffset() : 0.0;
-      const bool live_trimmed = s.label_text.IsLoaded() ? s.label_text.IsTextTrimmed() : false;
+      const bool live_trimmed =
+          (s.label_text.IsLoaded() && s.label_text.IsTextTrimmed()) || s.label_display_truncated;
       const double layout_w =
           s.label_text.ActualWidth() > 0.0 ? s.label_text.ActualWidth() : diag.actual_frame.width;
       const bool wrap = s.label_text.TextWrapping() != X::TextWrapping::NoWrap;
-      InspectWinUI3TextWithDirectWrite(
-          wide, resolved_w, fs, fw,
-          s.label_text.FontStyle() == winrt::Windows::UI::Text::FontStyle::Italic, s.tracking,
-          s.EffectiveLineHeight(), s.line_limit, wrap, 0.0, 0.0, layout_w, diag.actual_frame.width,
-          diag.actual_frame.height, live_bl > 0.0, live_bl, live_trimmed, diag.text, diag);
+      const bool is_italic =
+          s.label_text.FontStyle() == winrt::Windows::UI::Text::FontStyle::Italic;
+      if (wide.empty()) {
+        InspectWinUI3TextWithDirectWrite(
+            wide, resolved_w, fs, fw, is_italic, s.tracking, s.EffectiveLineHeight(),
+            s.line_limit, wrap, offset_x, offset_y, layout_w, diag.actual_frame.width,
+            diag.actual_frame.height, live_bl > 0.0, live_bl, live_trimmed, diag.text, diag);
+      } else if (TryInspectLiveWinUI3TextBlock(s.label_text, s.line_limit, offset_x, offset_y,
+                                               diag.actual_frame.width, diag.actual_frame.height,
+                                               live_trimmed, diag.text, diag)) {
+        // Retain accurate DirectWrite tight glyph ink bounds only when geometrically
+        // compatible with the live layout; otherwise leave has_ink_bounds == false.
+        ViewTextDiagnostics dw_td{};
+        ViewDiagnostics dw_diag{};
+        InspectWinUI3TextWithDirectWrite(
+            wide, resolved_w, fs, fw, is_italic, s.tracking, s.EffectiveLineHeight(),
+            s.line_limit, wrap, offset_x, offset_y, layout_w, diag.actual_frame.width,
+            diag.actual_frame.height, live_bl > 0.0, live_bl, live_trimmed, dw_td, dw_diag);
+        if (dw_td.has_ink_bounds && dw_td.has_line_count && dw_td.has_layout_bounds &&
+            diag.text.has_layout_bounds && dw_td.line_count == diag.text.line_count) {
+          const double dx = diag.text.layout_bounds.x - dw_td.layout_bounds.x;
+          const double dy = diag.text.layout_bounds.y - dw_td.layout_bounds.y;
+          const double w_tol = (std::max)(2.0, diag.text.layout_bounds.width * 0.05);
+          const double h_tol = (std::max)(2.0, diag.text.layout_bounds.height * 0.15);
+          const bool size_agrees =
+              std::fabs(diag.text.layout_bounds.width - dw_td.layout_bounds.width) <= w_tol &&
+              std::fabs(diag.text.layout_bounds.height - dw_td.layout_bounds.height) <= h_tol;
+          bool ink_compatible = false;
+          Rectangle adjusted_ink = dw_td.ink_bounds;
+          if (diag.text.line_count == 1) {
+            if (size_agrees && std::isfinite(dx) && std::isfinite(dy)) {
+              adjusted_ink.x += dx;
+              adjusted_ink.y += dy;
+              ink_compatible = true;
+            }
+          } else {
+            const bool origin_agrees = std::fabs(dx) <= 2.0 && std::fabs(dy) <= 2.0;
+            if (origin_agrees && size_agrees) {
+              ink_compatible = true;
+            }
+          }
+          if (ink_compatible) {
+            diag.text.has_ink_bounds = true;
+            diag.text.ink_bounds = adjusted_ink;
+            if (diag.actual_frame.width > 0.0 &&
+                (diag.text.ink_bounds.x + diag.text.ink_bounds.width >
+                     diag.actual_frame.width + 0.5 ||
+                 diag.text.ink_bounds.x < -0.5)) {
+              diag.overflows_horizontally = true;
+              diag.clipped_by_self_overflow = true;
+              diag.text.is_truncated = true;
+            }
+            if (diag.actual_frame.height > 0.0 &&
+                (diag.text.ink_bounds.y + diag.text.ink_bounds.height >
+                     diag.actual_frame.height + 0.5 ||
+                 diag.text.ink_bounds.y < -0.5)) {
+              diag.overflows_vertically = true;
+              diag.clipped_by_self_overflow = true;
+              diag.text.is_truncated = true;
+            }
+          }
+        }
+      } else {
+        InspectWinUI3TextWithDirectWrite(
+            wide, resolved_w, fs, fw, is_italic, s.tracking, s.EffectiveLineHeight(),
+            s.line_limit, wrap, offset_x, offset_y, layout_w, diag.actual_frame.width,
+            diag.actual_frame.height, live_bl > 0.0, live_bl, live_trimmed, diag.text, diag);
+      }
     } else if (s.kind == ViewKind::Button && s.button) {
       diag.text.is_text_control = true;
       diag.text.available = true;
