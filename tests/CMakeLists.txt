@@ -23,7 +23,7 @@ if(WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
   add_test(NAME wasi_web_hosts_test COMMAND wasi_web_hosts_test)
 
   # These tests exercise shared arithmetic without desktop APIs or threads.
-  foreach(test haptics window_shape view_layout pixel_rounding view_frame_notification screen_layout positioning_strategy ohos_window_mask window_shadow_blur menu_backend_support share_manager secure_storage in_app_review window_mobile biometric_auth contact_picker view_backend_feature_support text_metrics view_interaction_state canvas_stroke_style text_truncation image_bytes linux_workarea window_capture_content)
+  foreach(test haptics window_shape view_layout pixel_rounding view_frame_notification screen_layout positioning_strategy ohos_window_mask ohos_text_metrics window_shadow_blur menu_backend_support share_manager secure_storage in_app_review window_mobile biometric_auth contact_picker view_backend_feature_support text_metrics view_interaction_state canvas_stroke_style text_truncation image_bytes linux_workarea window_capture_content)
 
     add_executable(${test}_test ${test}_test.cpp)
     target_link_libraries(${test}_test PRIVATE nativeapi)
@@ -137,6 +137,14 @@ add_test(NAME menu_backend_support_test COMMAND menu_backend_support_test)
 add_executable(ohos_window_mask_test ohos_window_mask_test.cpp)
 target_link_libraries(ohos_window_mask_test PRIVATE nativeapi)
 add_test(NAME ohos_window_mask_test COMMAND ohos_window_mask_test)
+
+# SDK-independent OpenHarmony text unit conversion, typography math, and lifecycle helpers.
+add_executable(ohos_text_metrics_test ohos_text_metrics_test.cpp)
+target_link_libraries(ohos_text_metrics_test PRIVATE nativeapi)
+if(MSVC)
+  target_compile_options(ohos_text_metrics_test PRIVATE /utf-8)
+endif()
+add_test(NAME ohos_text_metrics_test COMMAND ohos_text_metrics_test)
 
 add_executable(view_layout_test view_layout_test.cpp)
 target_link_libraries(view_layout_test PRIVATE nativeapi)
