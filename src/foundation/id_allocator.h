@@ -102,6 +102,7 @@ class AudioCapturer;
 class RunningApplication;
 class ClipboardScope;
 class Separator;
+class PermissionBatchResult;
 class WebAuthSession;
 class PickedContact;
 class ContactPickSession;
@@ -306,6 +307,10 @@ template <>
 struct IdTypeTag<Separator> {
   static constexpr uint32_t value = 44;
   using Base = View;
+};
+template <>
+struct IdTypeTag<PermissionBatchResult> {
+  static constexpr uint32_t value = 45;
 };
 template <>
 struct IdTypeTag<WebAuthSession> {
