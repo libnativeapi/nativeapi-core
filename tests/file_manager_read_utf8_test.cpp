@@ -1,3 +1,4 @@
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -35,18 +36,30 @@ int main() {
   using nativeapi::FileReadTextStatus;
 
   const auto& fm = FileManager::GetInstance();
+  const auto unique_suffix = std::to_string(
+      std::chrono::steady_clock::now().time_since_epoch().count());
   const auto tmp_dir =
-      std::filesystem::temp_directory_path() / "nativeapi_read_utf8_test_126";
-  std::filesystem::remove_all(tmp_dir);
-  std::filesystem::create_directories(tmp_dir);
+      std::filesystem::temp_directory_path() / ("nativeapi_read_utf8_test_" + unique_suffix);
+  std::error_code setup_ec;
+  const bool created_tmp_dir = std::filesystem::create_directory(tmp_dir, setup_ec);
+  if (setup_ec || !created_tmp_dir) {
+    std::cerr << "FAIL: create temporary test directory ("
+              << (setup_ec ? setup_ec.message() : "already exists") << ")"
+              << std::endl;
+    return 1;
+  }
 
   struct Cleanup {
     std::filesystem::path dir;
+    bool owned = false;
     ~Cleanup() {
+      if (!owned) {
+        return;
+      }
       std::error_code ec;
       std::filesystem::remove_all(dir, ec);
     }
-  } cleanup{tmp_dir};
+  } cleanup{tmp_dir, true};
 
   // 1. Invalid path (empty or embedded NUL).
   {

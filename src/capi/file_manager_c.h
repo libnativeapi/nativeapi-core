@@ -24,6 +24,12 @@ extern "C" {
 typedef unsigned int native_file_watch_id_t;
 
 typedef enum {
+  NATIVE_FILE_PATH_KIND_UNKNOWN = 0,
+  NATIVE_FILE_PATH_KIND_FILE = 1,
+  NATIVE_FILE_PATH_KIND_DIRECTORY = 2,
+} native_file_path_kind_t;
+
+typedef enum {
   NATIVE_FILE_READ_TEXT_STATUS_OK = 0,
   NATIVE_FILE_READ_TEXT_STATUS_INVALID_PATH = 1,
   NATIVE_FILE_READ_TEXT_STATUS_NOT_FOUND = 2,
@@ -93,6 +99,9 @@ void native_file_import_result_free(native_file_import_result_t* value);
 
 FFI_PLUGIN_EXPORT
 bool native_file_manager_is_supported(void);
+
+FFI_PLUGIN_EXPORT
+native_file_path_kind_t native_file_manager_get_path_kind(const char* path);
 
 FFI_PLUGIN_EXPORT
 bool native_file_manager_is_disk_space_supported(void);
@@ -189,6 +198,8 @@ void free_c_file_watch_event(native_file_watch_event_t* value);
 
 // Conversion helpers between these C types and their C++ originals.
 
+inline native_file_path_kind_t to_c_file_path_kind(nativeapi::FilePathKind value);
+inline nativeapi::FilePathKind to_cpp_file_path_kind(native_file_path_kind_t value);
 inline native_file_read_text_status_t to_c_file_read_text_status(nativeapi::FileReadTextStatus value);
 inline nativeapi::FileReadTextStatus to_cpp_file_read_text_status(native_file_read_text_status_t value);
 inline native_file_read_text_result_t to_c_file_read_text_result(const nativeapi::FileReadTextResult& value);
@@ -197,6 +208,32 @@ inline native_disk_space_t to_c_disk_space(const nativeapi::DiskSpace& value);
 inline nativeapi::DiskSpace to_cpp_disk_space(const native_disk_space_t& value);
 inline native_file_import_result_t to_c_file_import_result(const nativeapi::FileImportResult& value);
 inline nativeapi::FileImportResult to_cpp_file_import_result(const native_file_import_result_t& value);
+
+inline native_file_path_kind_t to_c_file_path_kind(nativeapi::FilePathKind value) {
+  switch (value) {
+    case nativeapi::FilePathKind::Unknown:
+      return NATIVE_FILE_PATH_KIND_UNKNOWN;
+    case nativeapi::FilePathKind::File:
+      return NATIVE_FILE_PATH_KIND_FILE;
+    case nativeapi::FilePathKind::Directory:
+      return NATIVE_FILE_PATH_KIND_DIRECTORY;
+    default:
+      return NATIVE_FILE_PATH_KIND_UNKNOWN;
+  }
+}
+
+inline nativeapi::FilePathKind to_cpp_file_path_kind(native_file_path_kind_t value) {
+  switch (value) {
+    case NATIVE_FILE_PATH_KIND_UNKNOWN:
+      return nativeapi::FilePathKind::Unknown;
+    case NATIVE_FILE_PATH_KIND_FILE:
+      return nativeapi::FilePathKind::File;
+    case NATIVE_FILE_PATH_KIND_DIRECTORY:
+      return nativeapi::FilePathKind::Directory;
+    default:
+      return static_cast<nativeapi::FilePathKind>(value);
+  }
+}
 
 inline native_file_read_text_status_t to_c_file_read_text_status(nativeapi::FileReadTextStatus value) {
   switch (value) {

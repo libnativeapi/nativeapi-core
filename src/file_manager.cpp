@@ -116,6 +116,13 @@ DiskSpace FileManager::GetDiskSpaceForPath(const std::string& path) const {
   return QueryDiskSpace(path);
 }
 
+FilePathKind FileManager::GetPathKind(const std::string& path) const {
+  if (path.empty() || path.find('\0') != std::string::npos || !IsValidUtf8(path)) {
+    return FilePathKind::Unknown;
+  }
+  return QueryPathKind(path);
+}
+
 bool FileManager::Reveal(const std::string& path) const {
   if (path.empty()) {
     return false;

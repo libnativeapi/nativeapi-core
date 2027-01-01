@@ -29,6 +29,10 @@ bool native_file_manager_is_supported(void) {
   return nativeapi::capi::Call<bool>("native_file_manager_is_supported", false, [&]() -> bool { return nativeapi::FileManager::GetInstance().IsSupported(); });
 }
 
+native_file_path_kind_t native_file_manager_get_path_kind(const char* path) {
+  return nativeapi::capi::Call<native_file_path_kind_t>("native_file_manager_get_path_kind", static_cast<native_file_path_kind_t>(NATIVE_FILE_PATH_KIND_UNKNOWN), [&]() -> native_file_path_kind_t { return to_c_file_path_kind(nativeapi::FileManager::GetInstance().GetPathKind(std::string(path ? path : ""))); });
+}
+
 bool native_file_manager_is_disk_space_supported(void) {
   return nativeapi::capi::Call<bool>("native_file_manager_is_disk_space_supported", false, [&]() -> bool { return nativeapi::FileManager::GetInstance().IsDiskSpaceSupported(); });
 }

@@ -14,4 +14,8 @@ DiskSpace FileManager::QueryDiskSpace(const std::string&) const {
   return {};
 }
 
+FilePathKind FileManager::QueryPathKind(const std::string&) const {
+  return FilePathKind::Unknown;
+}
+
 }  // namespace nativeapi

@@ -529,6 +529,33 @@ DiskSpace FileManager::QueryDiskSpace(const std::string& path) const {
   return {true, total.QuadPart, total.QuadPart - available.QuadPart, available.QuadPart};
 }
 
+FilePathKind FileManager::QueryPathKind(const std::string& path) const {
+  const std::wstring wide = Utf8ToWide(path);
+  if (wide.empty()) {
+    return FilePathKind::Unknown;
+  }
+  HANDLE handle = CreateFileW(
+      wide.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+      OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+  if (handle == INVALID_HANDLE_VALUE) {
+    return FilePathKind::Unknown;
+  }
+  const DWORD file_type = GetFileType(handle);
+  BY_HANDLE_FILE_INFORMATION info{};
+  const BOOL got_info = GetFileInformationByHandle(handle, &info);
+  CloseHandle(handle);
+  if (file_type != FILE_TYPE_DISK || !got_info) {
+    return FilePathKind::Unknown;
+  }
+  if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+    return FilePathKind::Directory;
+  }
+  if ((info.dwFileAttributes & FILE_ATTRIBUTE_DEVICE) != 0) {
+    return FilePathKind::Unknown;
+  }
+  return FilePathKind::File;
+}
+
 bool FileManager::IsDirectoryWatchingSupported() {
   return true;
 }

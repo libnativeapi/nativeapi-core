@@ -51,6 +51,16 @@ class FileWatchChangedEvent : public FileWatchEvent {
   std::string GetTypeName() const override { return "FileWatchChangedEvent"; }
 };
 
+/** Classification of a filesystem path returned by FileManager::GetPathKind(). */
+enum class FilePathKind {
+  /** Path is invalid, missing, inaccessible, unsupported, or not a regular file or directory. */
+  Unknown = 0,
+  /** Path resolves to a regular file. */
+  File,
+  /** Path resolves to a directory. */
+  Directory
+};
+
 /** Status code returned by FileManager::ReadUtf8TextFile(). */
 enum class FileReadTextStatus {
   /** File was read successfully and contains valid UTF-8 (including empty files). */
@@ -129,6 +139,29 @@ class FileManager : public EventEmitter<FileWatchEvent> {
 
   /** Checks for desktop file manager operations. See IsDiskSpaceSupported() for storage. */
   bool IsSupported() const;
+
+  /**
+   * @brief Classifies a local filesystem path as a regular file or directory, following symlinks.
+   *
+   * Inspects filesystem metadata without reading file contents. Returns
+   * FilePathKind::Unknown for empty paths, paths with interior NUL bytes or
+   * invalid UTF-8, missing or inaccessible paths, special files (such as
+   * FIFOs, sockets, or device nodes), and unsupported platforms.
+   *
+   * @param path Local UTF-8 filesystem path to inspect.
+   * @return FilePathKind::File for a regular file, FilePathKind::Directory
+   *         for a directory, or FilePathKind::Unknown otherwise.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - POSIX stat() metadata query following symlinks.
+   * - Windows: ✅ Fully supported - Win32 UTF-16 metadata query following symlinks and reparse points.
+   * - Linux: ✅ Fully supported - POSIX stat() metadata query following symlinks.
+   * - Android: ✅ Fully supported - POSIX stat() metadata query on app-accessible local paths.
+   * - iOS: ✅ Fully supported - POSIX stat() metadata query on app-accessible local paths.
+   * - OpenHarmony: ✅ Fully supported - POSIX stat() metadata query on app-accessible local paths.
+   * - WebAssembly: ❌ Not applicable - Returns FilePathKind::Unknown.
+   */
+  FilePathKind GetPathKind(const std::string& path) const;
 
   /**
    * @brief Checks whether filesystem space queries are implemented.
@@ -468,6 +501,7 @@ class FileManager : public EventEmitter<FileWatchEvent> {
 
   std::vector<std::string> EnumerateDiskMountPoints() const;
   DiskSpace QueryDiskSpace(const std::string& path) const;
+  FilePathKind QueryPathKind(const std::string& path) const;
 
   std::unique_ptr<Impl> pimpl_;
 };
