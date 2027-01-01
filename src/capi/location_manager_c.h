@@ -41,7 +41,6 @@ typedef enum {
   NATIVE_LOCATION_STATUS_UNSUPPORTED = 7,
 } native_location_status_t;
 
-typedef struct native_location_query_result_t native_location_query_result_t;
 /// Opaque GeocodeSession handle.
 ///
 /// A generational index into the library's handle table, NOT a pointer:
@@ -53,6 +52,7 @@ typedef uint64_t native_geocode_session_t;
 /// Never refers to a live GeocodeSession.
 #define NATIVE_INVALID_GEOCODE_SESSION ((native_geocode_session_t)0)
 
+typedef struct native_location_query_result_t native_location_query_result_t;
 /// Arguments are borrowed until event_delivery_complete(delivery, ...), which is required exactly once.
 typedef void (*native_location_manager_request_single_location_callback_t)(const native_location_query_result_t* arg0, native_event_delivery_t delivery, void* user_data);
 

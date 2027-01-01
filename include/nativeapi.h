@@ -34,7 +34,6 @@
 #include "../src/launch_at_login.h"
 #include "../src/location_manager.h"
 #include "../src/media_library.h"
-
 #include "../src/menu.h"
 #include "../src/message_dialog.h"
 #include "../src/network_monitor.h"
@@ -99,7 +98,6 @@
 #include "../src/capi/launch_at_login_c.h"
 #include "../src/capi/location_manager_c.h"
 #include "../src/capi/media_library_c.h"
-
 #include "../src/capi/menu_c.h"
 #include "../src/capi/message_dialog_c.h"
 #include "../src/capi/network_monitor_c.h"

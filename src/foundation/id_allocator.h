@@ -104,7 +104,8 @@ class ClipboardScope;
 class Separator;
 class PermissionBatchResult;
 class GeoPlace;
-class GeocodeSession;class Barcode;
+class GeocodeSession;
+class Barcode;
 class BarcodeScanSession;
 class WebAuthSession;
 class PickedContact;
@@ -319,6 +320,14 @@ struct IdTypeTag<PermissionBatchResult> {
 template <>
 struct IdTypeTag<WebAuthSession> {
   static constexpr uint32_t value = 48;
+};
+template <>
+struct IdTypeTag<Barcode> {
+  static constexpr uint32_t value = 49;
+};
+template <>
+struct IdTypeTag<BarcodeScanSession> {
+  static constexpr uint32_t value = 50;
 };
 template <>
 struct IdTypeTag<GeoPlace> {
