@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "../../application.h"
+#include "../shared/application_environment_posix.inl"
 #include "../../application_quit_dispatch.h"
 #include "../../foundation/dispatcher.h"
 #include "../../foundation/log.h"

@@ -896,6 +896,24 @@ class Application::Impl {
   }
 };
 
+std::optional<std::string> Application::GetEnvironmentValue(const std::string& name) const {
+  if (name.empty() || name.find_first_of("=\0", 0, 2) != std::string::npos) return std::nullopt;
+  const auto key = StringToWString(name);
+  if (key.empty()) return std::nullopt;
+  std::wstring value(256, L'\0');
+  for (;;) {
+    SetLastError(ERROR_SUCCESS);
+    const DWORD size = GetEnvironmentVariableW(key.c_str(), value.data(),
+                                                static_cast<DWORD>(value.size()));
+    if (size == 0 && GetLastError() != ERROR_SUCCESS) return std::nullopt;
+    if (size < value.size()) {
+      value.resize(size);
+      return WideToUtf8(value);
+    }
+    value.resize(size);
+  }
+}
+
 Application::Application()
     : initialized_(true), running_(false), exit_code_(0), pimpl_(std::make_unique<Impl>(this)) {
   // Perform platform-specific initialization automatically

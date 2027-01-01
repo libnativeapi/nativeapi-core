@@ -80,4 +80,12 @@ DeviceInfo::DeviceInfo() : pimpl_(std::make_unique<MacosDeviceInfoImpl>()) {}
 
 DeviceInfo::~DeviceInfo() = default;
 
+bool DeviceInfo::IsTouchInputDetectionSupported() {
+  return true;
+}
+
+bool DeviceInfo::HasTouchInput() const {
+  return false;
+}
+
 }  // namespace nativeapi

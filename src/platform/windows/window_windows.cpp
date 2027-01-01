@@ -33,6 +33,7 @@
 #include "image_windows.h"
 #include "string_utils_windows.h"
 #include "ui_thread_windows.h"
+#include "window_frame_drag_windows.h"
 #include "window_identity_windows.h"
 #include "window_message_dispatcher.h"
 #include "../../window_property_dispatch.h"
@@ -3849,12 +3850,11 @@ static void StartSystemFrameDrag(HWND hwnd, WPARAM hit_test) {
   if ((GetAsyncKeyState(primary) & 0x8000) == 0) {
     return;
   }
-  // The caller is inside a mouse-down handler, which typically holds capture (Flutter's view
-  // does); release it, or the system frame never gets the drag.
-  ReleaseCapture();
-  POINT cursor;
-  GetCursorPos(&cursor);
-  PostMessage(hwnd, WM_NCLBUTTONDOWN, hit_test, MAKELPARAM(cursor.x, cursor.y));
+  POINT cursor = {};
+  if (!GetCursorPos(&cursor)) {
+    return;
+  }
+  detail::PostSystemFrameDrag(hwnd, hit_test, cursor);
 }
 
 namespace {

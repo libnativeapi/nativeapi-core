@@ -115,4 +115,12 @@ DeviceInfo::DeviceInfo() : pimpl_(std::make_unique<WindowsDeviceInfoImpl>()) {}
 
 DeviceInfo::~DeviceInfo() = default;
 
+bool DeviceInfo::IsTouchInputDetectionSupported() {
+  return true;
+}
+
+bool DeviceInfo::HasTouchInput() const {
+  return GetSystemMetrics(SM_MAXIMUMTOUCHES) > 0;
+}
+
 }  // namespace nativeapi

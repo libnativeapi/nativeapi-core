@@ -139,6 +139,26 @@ class DeviceInfo {
   DeviceFormFactor GetFormFactor() const;
 
   /**
+   * @brief Whether direct touch input detection is available on this host.
+   * Returns false when the platform cannot report touchscreen capability.
+   * @note Platform availability:
+   * - macOS: Supported, reports no touchscreen.
+   * - Windows: Uses the system touch contact count.
+   * - Linux: Requires readable input device information in sysfs.
+   * - Android: Requires an initialized application context.
+   * - iOS: Supported for phones and tablets.
+   * - OpenHarmony: Uses device form factor.
+   * - WASI: Unsupported.
+   */
+  static bool IsTouchInputDetectionSupported();
+
+  /**
+   * @brief Whether the device has direct touch input, excluding trackpads.
+   * Returns false when unavailable. See IsTouchInputDetectionSupported().
+   */
+  bool HasTouchInput() const;
+
+  /**
    * @brief Get the kernel version.
    *
    * - macOS / iOS / Linux / Android / OHOS: the uname release, e.g. "23.5.0"
