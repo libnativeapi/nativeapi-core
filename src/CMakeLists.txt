@@ -20,6 +20,11 @@ set(NATIVEAPI_LINUX_BACKEND "GTK4" CACHE STRING "Linux GTK backend (GTK4 or GTK3
 set_property(CACHE NATIVEAPI_LINUX_BACKEND PROPERTY STRINGS GTK4 GTK3)
 set(NATIVEAPI_INCLUDE_MODULES "" CACHE STRING "Comma/semicolon-separated module stems to include (with automatic dependency resolution)")
 set(NATIVEAPI_EXCLUDE_MODULES "" CACHE STRING "Comma/semicolon-separated module stems or features to exclude")
+set(NATIVEAPI_MOBILE_EXCLUDE_MODULES
+    "tray_icon,tray_manager,window_taskbar,launch_at_login,screen_capturer,screen_recorder,audio_capturer"
+    CACHE STRING "Desktop-only module stems excluded when NATIVEAPI_MOBILE_PRESET is enabled")
+option(NATIVEAPI_MOBILE_PRESET
+    "Exclude desktop-only modules (NATIVEAPI_MOBILE_EXCLUDE_MODULES) for leaner mobile builds" OFF)
 
 # Enable Objective-C++
 if(APPLE)
@@ -74,6 +79,27 @@ elseif(WIN32)
     endif()
 else()
     set(PLATFORM_SOURCES "")
+endif()
+
+# Apply optional mobile pruning preset before module filtering.
+set(_nativeapi_mobile_preset "${NATIVEAPI_MOBILE_PRESET}")
+if(NOT _nativeapi_mobile_preset AND DEFINED ENV{NATIVEAPI_MOBILE_PRESET})
+  string(TOUPPER "$ENV{NATIVEAPI_MOBILE_PRESET}" _env_mobile_preset)
+  if(_env_mobile_preset STREQUAL "1" OR _env_mobile_preset STREQUAL "ON" OR
+     _env_mobile_preset STREQUAL "TRUE" OR _env_mobile_preset STREQUAL "YES")
+    set(_nativeapi_mobile_preset ON)
+  endif()
+endif()
+if(_nativeapi_mobile_preset)
+  set(_effective_exclude "${NATIVEAPI_EXCLUDE_MODULES}")
+  if("${_effective_exclude}" STREQUAL "" AND DEFINED ENV{NATIVEAPI_EXCLUDE_MODULES})
+    set(_effective_exclude "$ENV{NATIVEAPI_EXCLUDE_MODULES}")
+  endif()
+  if("${_effective_exclude}" STREQUAL "")
+    set(NATIVEAPI_EXCLUDE_MODULES "${NATIVEAPI_MOBILE_EXCLUDE_MODULES}")
+  else()
+    set(NATIVEAPI_EXCLUDE_MODULES "${_effective_exclude},${NATIVEAPI_MOBILE_EXCLUDE_MODULES}")
+  endif()
 endif()
 
 # Apply optional module include/exclude filtering before creating the library target.

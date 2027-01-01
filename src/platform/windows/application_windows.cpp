@@ -30,7 +30,9 @@
 #include "single_instance_windows.h"
 #include "string_utils_windows.h"
 #include "window_identity_windows.h"
+#ifndef NATIVEAPI_EXCLUDE_WINDOW_TASKBAR
 #include "window_taskbar_windows.h"
+#endif
 #if defined(NATIVEAPI_ENABLE_WINUI3) && !defined(NATIVEAPI_EXCLUDE_VIEW)
 #include "../../view.h"
 #include "view_winui3_windows.h"
@@ -497,14 +499,23 @@ class Application::Impl {
   }
 
   bool SetProgressBar(double progress) {
+#ifdef NATIVEAPI_EXCLUDE_WINDOW_TASKBAR
+    (void)progress;
+    return false;
+#else
     HWND hwnd = TaskbarTargetWindow();
     if (!hwnd) {
       return false;
     }
     return detail::ApplyApplicationProgressToWindow(hwnd, progress);
+#endif
   }
 
   bool SetBadgeLabel(const std::string& label) {
+#ifdef NATIVEAPI_EXCLUDE_WINDOW_TASKBAR
+    (void)label;
+    return false;
+#else
     HWND hwnd = TaskbarTargetWindow();
     if (!hwnd) {
       return false;
@@ -521,6 +532,7 @@ class Application::Impl {
     }
 
     return detail::ApplyApplicationOverlayIconToWindow(hwnd, icon, description);
+#endif
   }
 
   bool SetBrightness(Brightness brightness) {
