@@ -29,6 +29,41 @@ std::shared_ptr<Display> DisplayManager::GetPrimary() {
   return displays.empty() ? nullptr : displays.front();
 }
 
+std::shared_ptr<Display> DisplayManager::GetDisplayContaining(Point point) {
+  auto displays = GetAll();
+  if (displays.empty()) {
+    return nullptr;
+  }
+  std::shared_ptr<Display> boundary_match;
+  for (const auto& display : displays) {
+    if (!display) {
+      continue;
+    }
+    const Point pos = display->GetPosition();
+    const Size size = display->GetSize();
+    if (size.width <= 0 || size.height <= 0) {
+      continue;
+    }
+    const double right = pos.x + size.width;
+    const double bottom = pos.y + size.height;
+    if (point.x >= pos.x && point.x < right && point.y >= pos.y && point.y < bottom) {
+      return display;
+    }
+    if (!boundary_match && point.x >= pos.x && point.x <= right && point.y >= pos.y &&
+        point.y <= bottom) {
+      boundary_match = display;
+    }
+  }
+  return boundary_match;
+}
+
+std::shared_ptr<Display> DisplayManager::GetDisplayAtCursor() {
+  if (auto display = GetDisplayContaining(GetCursorPosition())) {
+    return display;
+  }
+  return GetPrimary();
+}
+
 std::vector<std::shared_ptr<Display>> DisplayManager::Reconcile(
     const std::vector<NativeDisplayInfo>& natives,
     std::vector<std::shared_ptr<Display>>* added,

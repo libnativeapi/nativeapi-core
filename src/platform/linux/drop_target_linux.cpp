@@ -475,4 +475,6 @@ void DropTarget::Impl::Unregister() {
   g_object_unref(widget);
 }
 
+void DropTarget::Impl::ReleaseTemporaryFiles() {}
+
 }  // namespace nativeapi

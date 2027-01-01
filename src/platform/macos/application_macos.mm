@@ -1,5 +1,6 @@
 #import <Cocoa/Cocoa.h>
 #import <Foundation/Foundation.h>
+#include <atomic>
 #include <fcntl.h>
 #import <objc/runtime.h>
 #include <sys/stat.h>
@@ -11,10 +12,16 @@
 #include "../../application_quit_dispatch.h"
 #include "../../foundation/dispatcher.h"
 #include "../../foundation/log.h"
+#include "../../image.h"
 #include "../../menu.h"
+#include "../../running_application_internal.h"
 #include "../../window_manager.h"
 #include "../single_instance_posix.h"
 #include "application_quit_macos.h"
+#include "image_macos.h"
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+#include "../../system_colors_impl.h"
+#endif
 
 @interface NativeApplicationDelegate : NSObject <NSApplicationDelegate> {
  @public
@@ -334,6 +341,14 @@ class Application::Impl {
     delegate_.quitRequested = NO;
   }
 
+  void RefreshDockTileIcon() {
+    NSDockTile* dock_tile = [NSApp dockTile];
+    if (dock_icon_view_) {
+      dock_icon_view_.image = [NSApp applicationIconImage];
+    }
+    [dock_tile display];
+  }
+
   bool SetIcon(const std::string& icon_path) {
     if (icon_path.empty()) {
       return false;
@@ -348,6 +363,29 @@ class Application::Impl {
     }
 
     [NSApp setApplicationIconImage:icon];
+#if !__has_feature(objc_arc)
+    [icon release];
+#endif
+    RefreshDockTileIcon();
+    return true;
+  }
+
+  bool SetIconImage(std::shared_ptr<Image> image) {
+    if (!image) {
+      return ResetIcon();
+    }
+    NSImage* icon = (__bridge NSImage*)image->GetNativeObject();
+    if (!icon) {
+      return false;
+    }
+    [NSApp setApplicationIconImage:icon];
+    RefreshDockTileIcon();
+    return true;
+  }
+
+  bool ResetIcon() {
+    [NSApp setApplicationIconImage:nil];
+    RefreshDockTileIcon();
     return true;
   }
 
@@ -364,19 +402,36 @@ class Application::Impl {
     auto policy = visible ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory;
     if (policy == previous) return true;
     if (![NSApp setActivationPolicy:policy]) return false;
-    if (visible) {
-      if (@available(macOS 14.0, *)) {
-        [NSApp activate];
+
+    auto gen_counter = dock_visibility_generation_;
+    const uint64_t generation = gen_counter->fetch_add(1, std::memory_order_acq_rel) + 1;
+
+    auto apply_activation = ^{
+      if (visible) {
+        if (@available(macOS 14.0, *)) {
+          [NSApp activate];
+        } else {
+          [NSApp activateIgnoringOtherApps:YES];
+        }
       } else {
-        [NSApp activateIgnoringOtherApps:YES];
+        for (NSWindow* window in NSApp.windows) {
+          if (window.visible && !window.miniaturized && window.canBecomeKeyWindow &&
+              !(window.styleMask & NSWindowStyleMaskNonactivatingPanel)) return;
+        }
+        [NSApp deactivate];
       }
-    } else {
-      for (NSWindow* window in NSApp.windows) {
-        if (window.visible && !window.miniaturized && window.canBecomeKeyWindow &&
-            !(window.styleMask & NSWindowStyleMaskNonactivatingPanel)) return true;
-      }
-      [NSApp deactivate];
-    }
+    };
+
+    apply_activation();
+
+    // AppKit often ignores activation/deactivation requested in the same
+    // run-loop turn as setActivationPolicy:; re-apply on the next main-queue
+    // turn unless superseded by a newer SetDockIconVisible call.
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (gen_counter->load(std::memory_order_acquire) != generation) return;
+      if (NSApp.activationPolicy != policy) return;
+      apply_activation();
+    });
     return true;
   }
 
@@ -440,6 +495,9 @@ class Application::Impl {
           break;  // nil = inherit from the system
       }
       NSApp.appearance = appearance;
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+      detail::NotifySystemColorsApplicationAppearanceChanged();
+#endif
       return true;
     }
     // Dark mode does not exist before 10.14, so only "light" and "system" are
@@ -551,6 +609,61 @@ class Application::Impl {
                         SystemSessionChangeReason::ConsoleDisconnect, GetCurrentMacSessionId());
                   }];
       [workspace_observers_ addObject:session_resign];
+
+      auto snapshot_from_note = [](NSNotification* note) -> std::shared_ptr<RunningApplication> {
+        NSRunningApplication* running = note.userInfo[NSWorkspaceApplicationKey];
+        if (!running || running.processIdentifier <= 0) {
+          return nullptr;
+        }
+        detail::RunningApplicationData data;
+        data.pid = static_cast<uint32_t>(running.processIdentifier);
+        if (NSString* bid = running.bundleIdentifier; bid.length > 0) {
+          data.identifier = bid.UTF8String;
+        } else if (NSString* exe = running.executableURL.lastPathComponent; exe.length > 0) {
+          data.identifier = exe.UTF8String;
+        }
+        if (NSString* name = running.localizedName; name.length > 0) {
+          data.name = name.UTF8String;
+        } else {
+          data.name = data.identifier;
+        }
+        if (NSImage* icon_img = running.icon) {
+          NSRect bounds = NSMakeRect(0, 0, 64, 64);
+          CGImageRef cg = [icon_img CGImageForProposedRect:&bounds context:nil hints:nil];
+          if (cg) {
+            data.icon = CreateImageFromCGImage(cg, "PNG");
+          }
+        }
+        NSRunningApplication* front = NSWorkspace.sharedWorkspace.frontmostApplication;
+        data.frontmost = front && front.processIdentifier == running.processIdentifier;
+        return Application::MakeRunningApplication(std::move(data));
+      };
+
+      id app_launched = [ws_center
+          addObserverForName:NSWorkspaceDidLaunchApplicationNotification
+                      object:nil
+                       queue:nil
+                  usingBlock:^(NSNotification* note) {
+                    @autoreleasepool {
+                      if (auto snapshot = snapshot_from_note(note)) {
+                        app->Emit<RunningApplicationLaunchedEvent>(std::move(snapshot));
+                      }
+                    }
+                  }];
+      [workspace_observers_ addObject:app_launched];
+
+      id app_terminated = [ws_center
+          addObserverForName:NSWorkspaceDidTerminateApplicationNotification
+                      object:nil
+                       queue:nil
+                  usingBlock:^(NSNotification* note) {
+                    @autoreleasepool {
+                      if (auto snapshot = snapshot_from_note(note)) {
+                        app->Emit<RunningApplicationTerminatedEvent>(std::move(snapshot));
+                      }
+                    }
+                  }];
+      [workspace_observers_ addObject:app_terminated];
     }
 
     if (!distributed_session_observers_) {
@@ -714,6 +827,8 @@ class Application::Impl {
   std::shared_ptr<Menu> main_menu_;
   NSImageView* dock_icon_view_ = nil;
   NSProgressIndicator* dock_progress_ = nil;
+  std::shared_ptr<std::atomic<uint64_t>> dock_visibility_generation_ =
+      std::make_shared<std::atomic<uint64_t>>(0);
 };
 
 Application::Application()
@@ -849,6 +964,14 @@ bool Application::SetIcon(const std::string& icon_path) {
   return pimpl_->SetIcon(icon_path);
 }
 
+bool Application::SetIconImage(std::shared_ptr<Image> image) {
+  return pimpl_->SetIconImage(std::move(image));
+}
+
+bool Application::ResetIcon() {
+  return pimpl_->ResetIcon();
+}
+
 bool Application::SetTerminateAfterLastWindowClosed(bool is_enabled) {
   return pimpl_->SetTerminateAfterLastWindowClosed(is_enabled);
 }
@@ -932,6 +1055,128 @@ FrontmostApplication Application::GetFrontmostApplication() const {
     }
   }
   return info;
+}
+
+std::vector<std::shared_ptr<RunningApplication>> Application::GetRunningApplications() const {
+  std::vector<std::shared_ptr<RunningApplication>> result;
+  @autoreleasepool {
+    NSWorkspace* workspace = NSWorkspace.sharedWorkspace;
+    const pid_t front = workspace.frontmostApplication.processIdentifier;
+    for (NSRunningApplication* app in workspace.runningApplications) {
+      if (app.activationPolicy != NSApplicationActivationPolicyRegular || app.terminated ||
+          app.processIdentifier <= 0) {
+        continue;
+      }
+      @autoreleasepool {
+        detail::RunningApplicationData data;
+        data.pid = static_cast<uint32_t>(app.processIdentifier);
+        if (NSString* bid = app.bundleIdentifier; bid.length > 0) {
+          data.identifier = bid.UTF8String;
+        } else if (NSString* exe = app.executableURL.lastPathComponent; exe.length > 0) {
+          data.identifier = exe.UTF8String;
+        }
+        if (NSString* name = app.localizedName; name.length > 0) {
+          data.name = name.UTF8String;
+        } else {
+          data.name = data.identifier;
+        }
+        if (NSImage* icon_img = app.icon) {
+          NSRect bounds = NSMakeRect(0, 0, 64, 64);
+          CGImageRef cg = [icon_img CGImageForProposedRect:&bounds context:nil hints:nil];
+          if (cg) {
+            data.icon = CreateImageFromCGImage(cg, "PNG");
+          }
+        }
+        data.frontmost = (app.processIdentifier == front);
+        result.push_back(MakeRunningApplication(std::move(data)));
+      }
+    }
+  }
+  return result;
+}
+
+ApplicationMetadata Application::ResolveAppMetadata(const std::string& identifier_or_path) const {
+  ApplicationMetadata meta;
+  if (identifier_or_path.empty()) {
+    return meta;
+  }
+  @autoreleasepool {
+    NSString* input = [NSString stringWithUTF8String:identifier_or_path.c_str()];
+    if (!input.length) {
+      return meta;
+    }
+    NSFileManager* fm = [NSFileManager defaultManager];
+    NSWorkspace* ws = [NSWorkspace sharedWorkspace];
+    NSURL* app_url = nil;
+
+    NSString* expanded = [input stringByExpandingTildeInPath];
+    if ([expanded hasPrefix:@"/"] && [fm fileExistsAtPath:expanded]) {
+      app_url = [NSURL fileURLWithPath:expanded];
+    } else {
+      app_url = [ws URLForApplicationWithBundleIdentifier:input];
+    }
+
+    if (app_url) {
+      NSBundle* bundle = [NSBundle bundleWithURL:app_url];
+      if (bundle.bundleIdentifier.length > 0) {
+        meta.identifier = bundle.bundleIdentifier.UTF8String;
+      } else {
+        meta.identifier = identifier_or_path;
+      }
+
+      NSString* display_name = [bundle objectForInfoDictionaryKey:@"CFBundleDisplayName"];
+      if (![display_name isKindOfClass:[NSString class]] || display_name.length == 0) {
+        display_name = [bundle objectForInfoDictionaryKey:@"CFBundleName"];
+      }
+      if (![display_name isKindOfClass:[NSString class]] || display_name.length == 0) {
+        display_name = [fm displayNameAtPath:app_url.path];
+        if ([display_name hasSuffix:@".app"]) {
+          display_name = [display_name stringByDeletingPathExtension];
+        }
+      }
+      if (display_name.length > 0) {
+        meta.name = display_name.UTF8String;
+      } else {
+        meta.name = meta.identifier;
+      }
+
+      NSImage* icon_img = [ws iconForFile:app_url.path];
+      if (icon_img) {
+        NSRect bounds = NSMakeRect(0, 0, 64, 64);
+        CGImageRef cg = [icon_img CGImageForProposedRect:&bounds context:nil hints:nil];
+        if (cg) {
+          meta.icon = CreateImageFromCGImage(cg, "PNG");
+        }
+      }
+      return meta;
+    }
+
+    // Fallback: match against currently running applications by bundle ID or name.
+    for (NSRunningApplication* app in ws.runningApplications) {
+      if ((app.bundleIdentifier && [app.bundleIdentifier isEqualToString:input]) ||
+          (app.localizedName && [app.localizedName isEqualToString:input])) {
+        if (app.bundleIdentifier.length > 0) {
+          meta.identifier = app.bundleIdentifier.UTF8String;
+        } else if (app.executableURL.lastPathComponent.length > 0) {
+          meta.identifier = app.executableURL.lastPathComponent.UTF8String;
+        }
+        if (app.localizedName.length > 0) {
+          meta.name = app.localizedName.UTF8String;
+        } else {
+          meta.name = meta.identifier;
+        }
+        if (NSImage* icon_img = app.icon) {
+          NSRect bounds = NSMakeRect(0, 0, 64, 64);
+          CGImageRef cg = [icon_img CGImageForProposedRect:&bounds context:nil hints:nil];
+          if (cg) {
+            meta.icon = CreateImageFromCGImage(cg, "PNG");
+          }
+        }
+        return meta;
+      }
+    }
+  }
+  return meta;
 }
 
 }  // namespace nativeapi

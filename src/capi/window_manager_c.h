@@ -41,6 +41,18 @@ native_window_t native_window_manager_get_current(void);
 
 /// Caller owns the returned handle; release it with native_window_free().
 FFI_PLUGIN_EXPORT
+native_window_t native_window_manager_get_focused(void);
+
+/// Caller owns the returned handle; release it with native_window_free().
+FFI_PLUGIN_EXPORT
+native_window_t native_window_manager_get_key_window(void);
+
+/// Caller owns the returned handle; release it with native_window_free().
+FFI_PLUGIN_EXPORT
+native_window_t native_window_manager_get_main_window(void);
+
+/// Caller owns the returned handle; release it with native_window_free().
+FFI_PLUGIN_EXPORT
 native_window_t native_window_manager_get_window_at_point(native_point_t point, native_window_id_t excluded_window_id);
 
 FFI_PLUGIN_EXPORT

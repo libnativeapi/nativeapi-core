@@ -14,6 +14,7 @@ class WindowRegistry {
   static WindowRegistry& GetInstance();
 
   void Add(WindowId id, const std::shared_ptr<Window>& window);
+  std::shared_ptr<Window> GetOrAdd(WindowId id, const std::shared_ptr<Window>& window);
   std::shared_ptr<Window> Get(WindowId id) const;
   std::vector<std::shared_ptr<Window>> GetAll() const;
   bool Contains(WindowId id) const;

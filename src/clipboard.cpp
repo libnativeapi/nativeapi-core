@@ -170,6 +170,9 @@ bool Clipboard::HasImage() const {
 bool Clipboard::HasFilePaths() const {
   return IsSupported() && pimpl_->HasFormat(ClipboardReadFormat::FilePaths);
 }
+bool Clipboard::HasImageFile() const {
+  return IsSupported() && pimpl_->HasFormat(ClipboardReadFormat::ImageFile);
+}
 bool Clipboard::HasFormat(const std::string& format) const {
   return IsSupported() && !format.empty() && clipboard_internal::ValidString(format) &&
          pimpl_->HasCustomFormat(format);
@@ -356,6 +359,10 @@ bool ClipboardScope::HasFilePaths() const {
   return IsSupported() && !IsReleased() && pimpl_->HasFormat(ClipboardReadFormat::FilePaths);
 }
 
+bool ClipboardScope::HasImageFile() const {
+  return IsSupported() && !IsReleased() && pimpl_->HasFormat(ClipboardReadFormat::ImageFile);
+}
+
 bool ClipboardScope::HasFormat(const std::string& format) const {
   return IsSupported() && !IsReleased() && !format.empty() &&
          clipboard_internal::ValidString(format) && pimpl_->HasCustomFormat(format);
@@ -501,6 +508,8 @@ void ReadMemoryScope(MemoryScopeState* state,
           result.image = store.data.image;
         if (mask & FormatBit(ClipboardReadFormat::FilePaths))
           result.file_paths = store.data.file_paths;
+        result.is_concealed = store.data.is_concealed;
+        result.is_local_only = store.data.is_local_only;
       });
 }
 
@@ -520,10 +529,12 @@ void ReadMemoryScopeCustomFormatBase64(
 bool WriteMemoryScope(MemoryScopeState* state, const ClipboardData& data) {
   if (!state || state->released || !state->store)
     return false;
+  const bool is_empty = !data.text && !data.html && !data.rtf && !data.image &&
+                        data.file_paths.empty();
   auto store = state->store;
   {
     std::lock_guard<std::mutex> lock(store->mutex);
-    store->data = data;
+    store->data = is_empty ? ClipboardData{} : data;
     store->custom_formats.clear();
     store->change_count++;
   }
@@ -559,6 +570,13 @@ int64_t GetMemoryScopeChangeCount(const MemoryScopeState* state) {
   return state->store->change_count;
 }
 
+bool IsMemoryScopeConcealed(const MemoryScopeState* state) {
+  if (!state || state->released || !state->store)
+    return false;
+  std::lock_guard<std::mutex> lock(state->store->mutex);
+  return state->store->data.is_concealed;
+}
+
 bool HasMemoryScopeFormat(const MemoryScopeState* state, ClipboardReadFormat format) {
   if (!state || state->released || !state->store)
     return false;
@@ -574,6 +592,12 @@ bool HasMemoryScopeFormat(const MemoryScopeState* state, ClipboardReadFormat for
       return state->store->data.image != nullptr;
     case ClipboardReadFormat::FilePaths:
       return !state->store->data.file_paths.empty();
+    case ClipboardReadFormat::ImageFile:
+      for (const auto& path : state->store->data.file_paths) {
+        if (IsImageFilePath(path))
+          return true;
+      }
+      return false;
     default:
       return false;
   }

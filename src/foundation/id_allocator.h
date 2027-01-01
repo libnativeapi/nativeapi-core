@@ -103,6 +103,9 @@ class RunningApplication;
 class ClipboardScope;
 class Separator;
 class PermissionBatchResult;
+class WebAuthSession;
+class PickedContact;
+class ContactPickSession;
 namespace capi { class EventDelivery; }
 
 // ---------------------------------------------------------------------------
@@ -308,6 +311,18 @@ struct IdTypeTag<Separator> {
 template <>
 struct IdTypeTag<PermissionBatchResult> {
   static constexpr uint32_t value = 45;
+};
+template <>
+struct IdTypeTag<WebAuthSession> {
+  static constexpr uint32_t value = 48;
+};
+template <>
+struct IdTypeTag<PickedContact> {
+  static constexpr uint32_t value = 55;
+};
+template <>
+struct IdTypeTag<ContactPickSession> {
+  static constexpr uint32_t value = 56;
 };
 
 /**

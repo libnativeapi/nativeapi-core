@@ -42,9 +42,12 @@ bool SetWinUI3Frameless(HWND window) {
 bool SetWinUI3TitleBarStyle(HWND window, TitleBarStyle style) {
   try {
     auto presenter = GetAppWindow(window).Presenter().try_as<W::OverlappedPresenter>();
-    if (!presenter || (style != TitleBarStyle::Normal && style != TitleBarStyle::Hidden)) return false;
+    if (!presenter || (style != TitleBarStyle::Normal && style != TitleBarStyle::Hidden &&
+                       style != TitleBarStyle::Compact)) {
+      return false;
+    }
     presenter.SetBorderAndTitleBar(true, style == TitleBarStyle::Normal);
-    if (style == TitleBarStyle::Hidden) {
+    if (style == TitleBarStyle::Hidden || style == TitleBarStyle::Compact) {
       // Ensure Windows 11 keeps hardware rounded corners when the system
       // titlebar is hidden behind custom app chrome.
       constexpr DWORD kDwmWindowCornerPreference = 33;

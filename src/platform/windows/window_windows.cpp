@@ -13,13 +13,16 @@
 #include <climits>
 #include <cmath>
 #include <iostream>
+#include <mutex>
 #include <optional>
 #include <unordered_map>
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/keyboard.h"
 #include "../../foundation/log.h"
+#include "../../pixel_rounding.h"
 #include "../../window.h"
 #include "../../window_close_dispatch.h"
+#include "../../window_mobile_helpers.h"
 #include "../../window_shape.h"
 #include "../../window_manager.h"
 #include "../../window_registry.h"
@@ -27,9 +30,13 @@
 #include "dpi_utils_windows.h"
 #include "string_utils_windows.h"
 #include "ui_thread_windows.h"
+#include "window_identity_windows.h"
 #include "window_message_dispatcher.h"
 #include "../../window_property_dispatch.h"
 #include "window_shape_shadow_windows.h"
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+#include "../../system_colors_impl.h"
+#endif
 
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "ole32.lib")
@@ -45,7 +52,42 @@ struct ControlButtonPolicy {
 };
 
 // Property name for storing window ID in HWND
-static const wchar_t* kWindowIdProperty = L"NativeAPIWindowId";
+static const wchar_t* kWindowIdProperty = detail::kWindowIdProperty;
+
+namespace detail {
+
+WindowId GetOrAssignWindowId(HWND hwnd, bool* newly_assigned) {
+  if (newly_assigned) {
+    *newly_assigned = false;
+  }
+  if (!hwnd || !IsWindow(hwnd)) {
+    return IdAllocator::kInvalidId;
+  }
+  static auto* mutex = new std::mutex();  // Outlives exit.
+  std::lock_guard<std::mutex> lock(*mutex);
+  if (!IsWindow(hwnd)) {
+    return IdAllocator::kInvalidId;
+  }
+  HANDLE prop_handle = GetPropW(hwnd, kWindowIdProperty);
+  WindowId id = prop_handle ? static_cast<WindowId>(reinterpret_cast<uintptr_t>(prop_handle))
+                            : IdAllocator::kInvalidId;
+  if (id != IdAllocator::kInvalidId && id != 0) {
+    return id;
+  }
+  id = IdAllocator::Allocate<Window>();
+  if (id == IdAllocator::kInvalidId) {
+    return IdAllocator::kInvalidId;
+  }
+  if (!SetPropW(hwnd, kWindowIdProperty, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(id)))) {
+    return IdAllocator::kInvalidId;
+  }
+  if (newly_assigned) {
+    *newly_assigned = true;
+  }
+  return id;
+}
+
+}  // namespace detail
 // Set while the title bar is hidden. Kept on the HWND, like the style itself, so every
 // wrapper of the window agrees and the frame handling below outlives any one wrapper.
 static const wchar_t* kTitleBarHiddenProperty = L"NativeAPITitleBarHidden";
@@ -997,10 +1039,12 @@ static void UpdateFrameRendering(HWND hwnd, bool keep_content) {
   DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, &policy, sizeof(policy));
   constexpr DWORD kDwmwaWindowCornerPreference = 33;
   constexpr DWORD kDwmwaBorderColor = 34;
-  const COLORREF border_color =
-      (hidden && (!compositor || GetPropW(hwnd, kTranslucentBackgroundProperty) != nullptr))
-          ? 0xFFFFFFFEu
-          : 0xFFFFFFFFu;
+#ifdef NATIVEAPI_ENABLE_WINUI3
+  const bool suppress_border = hidden && (!compositor || (translucent && no_redirection));
+#else
+  const bool suppress_border = hidden && !compositor;
+#endif
+  const COLORREF border_color = suppress_border ? 0xFFFFFFFEu : 0xFFFFFFFFu;
   DwmSetWindowAttribute(hwnd, kDwmwaBorderColor, &border_color, sizeof(border_color));
 #ifdef NATIVEAPI_ENABLE_WINUI3
   if (hidden && !shadow && !GetPropW(hwnd, kCornerPreferenceProperty)) {
@@ -1421,6 +1465,7 @@ class Window::Impl {
   bool has_observed_modifiers_ = false;
   std::unordered_map<WindowFocusId, HWND> saved_focus_;
   WindowFocusId next_focus_id_ = 1;
+  std::string accessibility_title_;
 };
 
 static uint32_t ReadCurrentWindowsModifiers() {
@@ -1598,8 +1643,9 @@ Window::Window() {
     return;
   }
 
-  // Allocate window ID using IdAllocator
-  WindowId id = IdAllocator::Allocate<Window>();
+  // Allocate and attach window ID atomically so concurrent wrappers never
+  // assign a second ID to the same HWND.
+  WindowId id = detail::GetOrAssignWindowId(hwnd);
   if (id == IdAllocator::kInvalidId) {
     NATIVEAPI_LOG_ERROR("Window", "Failed to allocate window ID");
     DestroyWindow(hwnd);
@@ -1607,8 +1653,6 @@ Window::Window() {
     return;
   }
 
-  // Store window ID as a custom property in HWND for easy retrieval in WindowProc
-  SetPropW(hwnd, kWindowIdProperty, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(id)));
   detail::InvalidateUiThreadCache();
   pimpl_ = std::make_unique<Impl>(hwnd, id);
   pimpl_->AttachTracking(*this);
@@ -1621,17 +1665,18 @@ Window::Window(void* native_window) {
     return;
   }
 
-  HANDLE prop_handle = GetPropW(hwnd, kWindowIdProperty);
-  WindowId id = prop_handle ? static_cast<WindowId>(reinterpret_cast<uintptr_t>(prop_handle))
-                            : IdAllocator::kInvalidId;
-  if (id == IdAllocator::kInvalidId || id == 0) {
-    id = IdAllocator::Allocate<Window>();
-    if (id == IdAllocator::kInvalidId) {
-      NATIVEAPI_LOG_ERROR("Window", "Failed to allocate window ID");
-      pimpl_ = std::make_unique<Impl>(nullptr, IdAllocator::kInvalidId);
+  bool newly_assigned = false;
+  WindowId id = detail::GetOrAssignWindowId(hwnd, &newly_assigned);
+  if (id == IdAllocator::kInvalidId) {
+    if (!IsWindow(hwnd)) {
+      pimpl_ = std::make_unique<Impl>(hwnd, IdAllocator::Allocate<Window>());
       return;
     }
-    SetPropW(hwnd, kWindowIdProperty, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(id)));
+    NATIVEAPI_LOG_ERROR("Window", "Failed to allocate window ID");
+    pimpl_ = std::make_unique<Impl>(nullptr, IdAllocator::kInvalidId);
+    return;
+  }
+  if (newly_assigned) {
     detail::InvalidateUiThreadCache();
   }
 
@@ -1732,12 +1777,19 @@ void Window::Blur() {
 }
 
 bool Window::IsFocused() const {
-  if (!pimpl_->hwnd_ || GetForegroundWindow() != pimpl_->hwnd_) return false;
+  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_) || GetForegroundWindow() != pimpl_->hwnd_) {
+    return false;
+  }
   // A foreground window may deliberately have no keyboard focus. Flutter and
   // other hosts put focus on a child HWND, so inspect the whole toplevel.
   HWND focused = FocusedHwndForThread(pimpl_->hwnd_);
   return focused && GetAncestor(focused, GA_ROOT) == pimpl_->hwnd_;
 }
+
+bool Window::IsKeyWindow() const { return false; }
+bool Window::IsKeyWindowSupported() { return false; }
+bool Window::IsMainWindow() const { return false; }
+bool Window::IsMainWindowSupported() { return false; }
 
 uint32_t Window::GetCurrentModifiers() const {
   return ReadCurrentWindowsModifiers();
@@ -1758,7 +1810,31 @@ void Window::StartModifierObservation() {
   impl->modifier_handler_id_ = WindowMessageDispatcher::GetInstance().RegisterHandler(
       pimpl_->hwnd_,
       {WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_ACTIVATE, WM_SETFOCUS, WM_KILLFOCUS},
-      [impl, owner](HWND, UINT msg, WPARAM wparam, LPARAM) -> std::optional<LRESULT> {
+      [impl, owner](HWND hwnd, UINT msg, WPARAM wparam, LPARAM) -> std::optional<LRESULT> {
+        if (msg == WM_KEYDOWN && wparam == 'V') {
+          const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+          const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+          const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+          const bool meta =
+              (GetKeyState(VK_LWIN) & 0x8000) != 0 || (GetKeyState(VK_RWIN) & 0x8000) != 0;
+          if (ctrl && !alt && !shift && !meta) {
+            HWND focused = GetFocus();
+            bool is_text_input = false;
+            if (focused && focused != hwnd) {
+              wchar_t class_name[64] = {};
+              if (GetClassNameW(focused, class_name, 64) > 0) {
+                is_text_input =
+                    _wcsicmp(class_name, L"Edit") == 0 ||
+                    _wcsnicmp(class_name, L"RichEdit", 8) == 0 ||
+                    _wcsnicmp(class_name, L"RICHEDIT", 8) == 0;
+              }
+            }
+            if (!is_text_input) {
+              owner->Emit(WindowPasteRequestedEvent(impl->window_id_));
+            }
+          }
+          return std::nullopt;
+        }
         if (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP) {
           switch (wparam) {
             case VK_SHIFT:
@@ -1816,7 +1892,18 @@ WindowFocusId Window::SaveFocus() {
 void Window::ClearFocus() {
   HWND focused = (pimpl_->hwnd_ && IsWindow(pimpl_->hwnd_)) ? FocusedHwndForThread(pimpl_->hwnd_)
                                                             : nullptr;
-  if (focused && GetAncestor(focused, GA_ROOT) == pimpl_->hwnd_) {
+  if (!focused || GetAncestor(focused, GA_ROOT) != pimpl_->hwnd_) {
+    return;
+  }
+  // Move keyboard focus from the child control back to the top-level window so
+  // the control blurs without blurring the window itself (matching macOS, Linux,
+  // and XamlView::Blur()). Only clear thread focus to nullptr when the window
+  // itself is non-focusable.
+  if (IsFocusable()) {
+    if (focused != pimpl_->hwnd_) {
+      SetFocus(pimpl_->hwnd_);
+    }
+  } else {
     SetFocus(nullptr);
   }
 }
@@ -1959,6 +2046,10 @@ WindowOcclusionState Window::GetOcclusionState() const {
 }
 
 bool Window::IsOcclusionStateSupported() {
+  return true;
+}
+
+bool Window::IsPositioningSupported() {
   return true;
 }
 
@@ -2241,8 +2332,9 @@ void Window::SetSize(Size size, bool /*animate*/) {
   if (HWND hwnd = pimpl_->hwnd_) {
     const bool sync_client = RestoreWindowForGeometryChange(*this, hwnd);
     const double scale = SafeScaleFactor(hwnd);
-    SetWindowPos(hwnd, nullptr, 0, 0, static_cast<int>(std::lround(size.width * scale)),
-                 static_cast<int>(std::lround(size.height * scale)),
+    SetWindowPos(hwnd, nullptr, 0, 0,
+                 static_cast<int>(pixel_rounding::SnapSizeToPixels(size.width, scale)),
+                 static_cast<int>(pixel_rounding::SnapSizeToPixels(size.height, scale)),
                  PositionFlags(hwnd, SWP_NOMOVE | SWP_NOZORDER, /*check_exstyle=*/true));
     if (sync_client) SyncFullScreenClientArea(hwnd);
   }
@@ -2267,8 +2359,10 @@ void Window::SetContentSize(Size size) {
     const int borderHeight = (windowRect.bottom - windowRect.top) - clientRect.bottom;
     const double scale = SafeScaleFactor(hwnd);
     SetWindowPos(hwnd, nullptr, 0, 0,
-                 static_cast<int>(std::lround(size.width * scale)) + borderWidth,
-                 static_cast<int>(std::lround(size.height * scale)) + borderHeight,
+                 static_cast<int>(pixel_rounding::SnapSizeToPixels(size.width, scale)) +
+                     borderWidth,
+                 static_cast<int>(pixel_rounding::SnapSizeToPixels(size.height, scale)) +
+                     borderHeight,
                  PositionFlags(hwnd, SWP_NOMOVE | SWP_NOZORDER, /*check_exstyle=*/true));
     if (sync_client) SyncFullScreenClientArea(hwnd);
   }
@@ -2325,8 +2419,8 @@ Rectangle Window::GetContentBounds() const {
 Point Window::ClientToScreen(Point client_point) const {
   if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_)) return {0.0, 0.0};
   const double scale = SafeScaleFactor(pimpl_->hwnd_);
-  POINT pt = {static_cast<LONG>(std::lround(client_point.x * scale)),
-              static_cast<LONG>(std::lround(client_point.y * scale))};
+  POINT pt = {static_cast<LONG>(pixel_rounding::SnapCoordinateToPixel(client_point.x, scale)),
+              static_cast<LONG>(pixel_rounding::SnapCoordinateToPixel(client_point.y, scale))};
   return ::ClientToScreen(pimpl_->hwnd_, &pt) ? PhysicalToLogicalPoint(pt) : Point{0.0, 0.0};
 }
 
@@ -2358,6 +2452,13 @@ EdgeInsets Window::GetFrameInsets() const {
                      scale),
       (std::max)(0.0, static_cast<double>(client_origin.x - window_rect.left) / scale),
   };
+}
+
+double Window::GetScaleFactor() const {
+  if (!pimpl_->hwnd_ || !IsWindow(pimpl_->hwnd_)) {
+    return 1.0;
+  }
+  return pixel_rounding::SafeScaleFactor(GetScaleFactorForWindow(pimpl_->hwnd_));
 }
 
 // Helper function: resolves the nativeapi Window that owns an HWND via the
@@ -3022,9 +3123,16 @@ void Window::SetTitleBarStyle(TitleBarStyle style) {
   }
 #endif
   // Read by WM_NCCALCSIZE during the frame change below.
-  SetFlagProp(hwnd, kTitleBarHiddenProperty, style == TitleBarStyle::Hidden);
+  // Store 1 for Hidden and 2 for Compact so all titlebar-hidden checks handle both
+  // while GetTitleBarStyle() preserves the distinction.
+  if (style == TitleBarStyle::Normal) {
+    RemovePropW(hwnd, kTitleBarHiddenProperty);
+  } else {
+    const INT_PTR code = style == TitleBarStyle::Compact ? 2 : 1;
+    SetPropW(hwnd, kTitleBarHiddenProperty, reinterpret_cast<HANDLE>(code));
+  }
 #ifndef NATIVEAPI_ENABLE_WINUI3
-  if (style == TitleBarStyle::Hidden) {
+  if (style != TitleBarStyle::Normal) {
     EnumChildWindows(hwnd, AttachTopEdgeChild, 0);
   }
 #endif
@@ -3044,8 +3152,12 @@ void Window::SetTitleBarStyle(TitleBarStyle style) {
 }
 
 TitleBarStyle Window::GetTitleBarStyle() const {
-  if (pimpl_->hwnd_ && GetPropW(pimpl_->hwnd_, kTitleBarHiddenProperty))
-    return TitleBarStyle::Hidden;
+  if (pimpl_->hwnd_) {
+    const auto stored =
+        reinterpret_cast<INT_PTR>(GetPropW(pimpl_->hwnd_, kTitleBarHiddenProperty));
+    if (stored == 2) return TitleBarStyle::Compact;
+    if (stored != 0) return TitleBarStyle::Hidden;
+  }
   return TitleBarStyle::Normal;
 }
 
@@ -3113,6 +3225,32 @@ WindowCornerPreference Window::GetCornerPreference() const {
 
 bool Window::IsCornerPreferenceSupported() {
   return WindowsBuildNumber() >= kBuildCornerPreference;
+}
+
+bool Window::SetCornerRadius(double) {
+  return false;
+}
+
+double Window::GetCornerRadius() const {
+  return 0.0;
+}
+
+bool Window::HasAttachedSheet() const {
+  return false;
+}
+
+void Window::SetAccessibilityTitle(const std::string& title) {
+  pimpl_->accessibility_title_ = title;
+}
+
+std::string Window::GetAccessibilityTitle() const {
+  return pimpl_->accessibility_title_;
+}
+
+void Window::SetCloseButtonAccessibilityIdentifier(const std::string&) {}
+
+std::string Window::GetCloseButtonAccessibilityIdentifier() const {
+  return {};
 }
 
 // The client area can be given the caption band (WM_NCCALCSIZE), but the caption buttons
@@ -3237,7 +3375,16 @@ bool Window::SetBrightness(Brightness brightness) {
   if (!pimpl_ || !pimpl_->hwnd_) {
     return false;
   }
-  return SetWindowBrightnessOverride(pimpl_->hwnd_, brightness);
+  const bool ok = SetWindowBrightnessOverride(pimpl_->hwnd_, brightness);
+  if (ok) {
+#if defined(NATIVEAPI_ENABLE_WINUI3) && !defined(NATIVEAPI_EXCLUDE_VIEW)
+    XamlView::SyncWindowBrightness(pimpl_->hwnd_);
+#endif
+#ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
+    detail::NotifySystemColorsWindowAppearanceChanged(GetId());
+#endif
+  }
+  return ok;
 }
 
 Brightness Window::GetBrightness() const {
@@ -3284,6 +3431,7 @@ void Window::SetBackgroundColor(const Color& color) {
     RemovePropW(pimpl_->hwnd_, kTranslucentBackgroundProperty);
     if (!GetPropW(pimpl_->hwnd_, kVisualEffectProperty))
       ApplyBackgroundAccent(pimpl_->hwnd_);
+    UpdateFrameRendering(pimpl_->hwnd_, true);
     UpdateFrameExtent(pimpl_->hwnd_);
   }
 #if defined(NATIVEAPI_ENABLE_WINUI3) && !defined(NATIVEAPI_EXCLUDE_VIEW)
@@ -3880,6 +4028,99 @@ WindowDockSide Window::GetDockSide() const {
 }
 
 bool Window::IsDockingSupported() { return GetShellWindow() != nullptr; }
+
+namespace {
+detail::KeepScreenOnRegistry& WinKeepScreenOnRegistry() {
+  static auto* registry = new detail::KeepScreenOnRegistry(
+      []() -> bool {
+        return SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED) != 0;
+      },
+      []() {
+        SetThreadExecutionState(ES_CONTINUOUS);
+      });
+  return *registry;
+}
+
+uintptr_t WinKeepScreenOnKey(HWND hwnd) {
+  return reinterpret_cast<uintptr_t>(hwnd);
+}
+
+const wchar_t* kKeepScreenOnHandlerProp = L"NativeAPIKeepScreenOnHandler";
+
+void EnsureWinKeepScreenOnObserver(HWND hwnd) {
+  if (!hwnd || GetPropW(hwnd, kKeepScreenOnHandlerProp)) {
+    return;
+  }
+  auto& dispatcher = WindowMessageDispatcher::GetInstance();
+  int handler_id = dispatcher.RegisterHandler(
+      hwnd, {WM_SHOWWINDOW, WM_SIZE, WM_DESTROY, WM_NCDESTROY},
+      [hwnd](HWND target, UINT msg, WPARAM wparam, LPARAM) -> std::optional<LRESULT> {
+        if (target != hwnd) return std::nullopt;
+        if (msg == WM_SHOWWINDOW) {
+          WinKeepScreenOnRegistry().SetVisible(WinKeepScreenOnKey(hwnd),
+                                               wparam != FALSE && !IsIconic(hwnd));
+        } else if (msg == WM_SIZE) {
+          if (wparam == SIZE_MINIMIZED) {
+            WinKeepScreenOnRegistry().SetVisible(WinKeepScreenOnKey(hwnd), false);
+          } else if (IsWindowVisible(hwnd)) {
+            WinKeepScreenOnRegistry().SetVisible(WinKeepScreenOnKey(hwnd), true);
+          }
+        } else if (msg == WM_DESTROY || msg == WM_NCDESTROY) {
+          WinKeepScreenOnRegistry().Unregister(WinKeepScreenOnKey(hwnd));
+          HANDLE prop = RemovePropW(hwnd, kKeepScreenOnHandlerProp);
+          if (prop) {
+            int id = static_cast<int>(reinterpret_cast<intptr_t>(prop));
+            WindowMessageDispatcher::GetInstance().UnregisterHandler(id);
+          }
+        }
+        return std::nullopt;
+      });
+  if (handler_id != 0) {
+    SetPropW(hwnd, kKeepScreenOnHandlerProp,
+             reinterpret_cast<HANDLE>(static_cast<intptr_t>(handler_id)));
+  }
+}
+}  // namespace
+
+EdgeInsets Window::GetSafeAreaInsets() const { return {0.0, 0.0, 0.0, 0.0}; }
+EdgeInsets Window::GetKeyboardInsets() const { return {0.0, 0.0, 0.0, 0.0}; }
+bool Window::SetEdgeToEdge(bool) { return false; }
+bool Window::IsEdgeToEdge() const { return false; }
+bool Window::SetSystemBarContentBrightness(Brightness) { return false; }
+Brightness Window::GetSystemBarContentBrightness() const { return Brightness::System; }
+
+bool Window::SetKeepScreenOn(bool is_keep_screen_on) {
+  HWND hwnd = pimpl_->hwnd_;
+  if (NeedsOwnerThreadMarshal(hwnd)) {
+    return RunOnOwnerThread(hwnd, GetId(), false, [is_keep_screen_on](Window& w) {
+      return w.SetKeepScreenOn(is_keep_screen_on);
+    });
+  }
+  if (!hwnd || !::IsWindow(hwnd)) {
+    return false;
+  }
+  if (is_keep_screen_on) {
+    EnsureWinKeepScreenOnObserver(hwnd);
+  }
+  const bool visible = IsWindowVisible(hwnd) != FALSE && !IsIconic(hwnd);
+  return WinKeepScreenOnRegistry().SetRequested(WinKeepScreenOnKey(hwnd), is_keep_screen_on,
+                                                visible);
+}
+
+bool Window::IsKeepScreenOn() const {
+  HWND hwnd = pimpl_->hwnd_;
+  if (!hwnd || !::IsWindow(hwnd)) {
+    return false;
+  }
+  return WinKeepScreenOnRegistry().IsRequested(WinKeepScreenOnKey(hwnd));
+}
+
+bool Window::SetPreferredOrientation(WindowOrientation) { return false; }
+WindowOrientation Window::GetPreferredOrientation() const {
+  return WindowOrientation::Unspecified;
+}
+bool Window::SetScreenLuminance(double) { return false; }
+double Window::GetScreenLuminance() const { return -1.0; }
 
 }  // namespace nativeapi
 

@@ -13,32 +13,6 @@
 namespace nativeapi {
 using detail::AudioState;
 
-class RunningApplication::Impl {
- public:
-  detail::AudioApplication data;
-};
-
-RunningApplication::RunningApplication(detail::AudioApplication application)
-    : pimpl_(std::make_unique<Impl>()) {
-  pimpl_->data = std::move(application);
-}
-RunningApplication::~RunningApplication() = default;
-size_t RunningApplication::GetProcessId() const {
-  return pimpl_->data.pid;
-}
-std::string RunningApplication::GetIdentifier() const {
-  return pimpl_->data.identifier;
-}
-std::string RunningApplication::GetName() const {
-  return pimpl_->data.name;
-}
-std::shared_ptr<Image> RunningApplication::GetIcon() const {
-  return pimpl_->data.icon;
-}
-bool RunningApplication::IsFrontmost() const {
-  return pimpl_->data.frontmost;
-}
-
 void detail::AudioSession::Samples(const void* bytes, size_t length) {
   // Bound the UI backlog to 16 buffers. Never block the audio callback on UI.
   const auto epoch = generation.load();

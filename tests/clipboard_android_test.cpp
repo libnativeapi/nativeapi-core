@@ -125,7 +125,15 @@ int Tick(int fd, int, void*) {
         break;
       case 2:
         Check(events == 0, "no initial notification");
-        Check(board.WriteText("中文🙂"), "unicode write");
+        Check(!board.HasText() && !board.HasHtml() && !board.HasImage(),
+              "zero-toast empty format probes");
+        {
+          const int64_t before = board.GetChangeCount();
+          Check(board.WriteText("中文🙂"), "unicode write");
+          Check(board.GetChangeCount() > before, "change count advances on write");
+          Check(board.HasText() && !board.HasHtml() && !board.HasImage() && !board.IsConcealed(),
+                "zero-toast plain-text format probes");
+        }
         ReadText("中文🙂");
         ++stage;
         break;
@@ -134,13 +142,16 @@ int Tick(int fd, int, void*) {
         ClipboardData content;
         content.text = "fallback";
         content.html = "<b>中文🙂</b>";
-        Check(board.Write(content), "text HTML write");
+        content.is_concealed = true;
+        Check(board.Write(content), "text HTML concealed write");
+        Check(board.HasText() && board.HasHtml() && board.IsConcealed(),
+              "zero-toast HTML and concealed probes");
         read_done = false;
         board.Read([content](bool ok, ClipboardData data) {
           try {
             Check(ok && data.text == content.text && data.html == content.html && !data.image &&
-                      data.file_paths.empty(),
-                  "multi-format snapshot");
+                      data.file_paths.empty() && data.is_concealed,
+                  "multi-format concealed snapshot");
             read_done = true;
           } catch (...) {
             Finish(false);
@@ -156,9 +167,12 @@ int Tick(int fd, int, void*) {
             "iZk9HQAAAABJRU5ErkJggg==");
         Check(image && image->GetSize().width == 1 && !image->ToBase64().empty(),
               "native Bitmap PNG round trip");
+        // Bare NativeActivity fixture has no FileProvider configured; WriteImage must
+        // fail cleanly and file paths remain unsupported.
         Check(!board.WriteImage(image) && !board.WriteFilePaths({"/tmp/private.txt"}),
-              "unsupported publication fails explicitly");
+              "unconfigured image provider and file paths fail explicitly");
         Check(board.WriteText(""), "empty text write");
+        Check(!board.IsConcealed(), "plain write resets concealed flag");
         ReadText("");
         ++stage;
         break;

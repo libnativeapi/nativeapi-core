@@ -4,6 +4,7 @@
 #include <cmath>
 #include <map>
 #include <set>
+#include "../../foundation/dispatcher.h"
 #include "../../foundation/dispatcher_common.h"
 #include "../../foundation/log.h"
 #include "../../image.h"
@@ -21,6 +22,46 @@ bool View::Impl::RequestNativeUpdate() { return PostUpdate(); }
 
 void View::Impl::BeginNativeUpdates() {}
 void View::Impl::EndNativeUpdates(bool) {}
+
+ViewFrameStage View::Impl::GetGuaranteedNativeFrameStage() const {
+  return View::IsSupported() ? ViewFrameStage::LayoutCommitted : ViewFrameStage::None;
+}
+
+ViewFrameNotificationStatus View::Impl::QueryNativeFrameWindowState() const {
+  if (!View::IsSupported() || !native) {
+    return ViewFrameNotificationStatus::Unsupported;
+  }
+  auto w = owner ? owner->GetWindow() : nullptr;
+  auto state = w ? ohos::FindWindowState(w->GetNativeObject()) : nullptr;
+  if (!w || !state || !state->alive || state->destroying) {
+    return ViewFrameNotificationStatus::WindowClosed;
+  }
+  if (w->IsMinimized()) {
+    return ViewFrameNotificationStatus::WindowMinimized;
+  }
+  if (!w->IsVisible()) {
+    return ViewFrameNotificationStatus::WindowHidden;
+  }
+  return ViewFrameNotificationStatus::Completed;
+}
+
+void View::Impl::BeginNativeFrameFence(uint64_t fence_token, ViewFrameStage requested_stage) {
+  const ViewFrameNotificationStatus state = QueryNativeFrameWindowState();
+  if (state != ViewFrameNotificationStatus::Completed) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::None, state);
+    return;
+  }
+  if (requested_stage == ViewFrameStage::LayoutCommitted) {
+    CompleteNativeFrameFence(fence_token, ViewFrameStage::LayoutCommitted,
+                             ViewFrameNotificationStatus::Completed);
+    return;
+  }
+  // ArkUI C NDK does not expose a public paint/presentation completion signal.
+  CompleteNativeFrameFence(fence_token, ViewFrameStage::LayoutCommitted,
+                           ViewFrameNotificationStatus::Unsupported);
+}
+
+void View::Impl::CancelNativeFrameFence() {}
 namespace {
 using Impl = ViewInternal::Impl;
 using ohos::NodeApi;
@@ -185,6 +226,7 @@ struct View::Impl::Platform {
         if (impl->platform->tooltip_hovered) impl->platform->ShowTooltip(*impl);
         else impl->platform->HideTooltip();
       } catch (...) { impl->platform->tooltip_hovered = false; }
+      if (impl->platform->listening) impl->NotifyInteractionStateChanged();
       return;
     }
     if (target == 7 || target == 8) {
@@ -213,9 +255,11 @@ struct View::Impl::Platform {
     switch (target) {
       case 1:
         impl->Emit(ViewFocusedEvent(impl->id));
+        impl->NotifyInteractionStateChanged();
         break;
       case 2:
         impl->Emit(ViewBlurredEvent(impl->id));
+        impl->NotifyInteractionStateChanged();
         break;
       case 3:
         impl->Emit(ButtonClickedEvent(impl->id));
@@ -321,6 +365,7 @@ View::Impl::Impl(View* owner, void* value, bool owned)
     : owner(owner),
       native(value ? value : CreateNativeContainer()),
       owned(owned),
+      requested_backend(View::GetDefaultBackend()),
       id(IdAllocator::Allocate<View>()),
       platform(std::make_unique<Platform>()) {
   if (!Main() || !native) {
@@ -402,6 +447,125 @@ Rectangle View::Impl::GetNativeBoundsInRoot(const Impl& root) const {
     return {};
   return AccumulateBoundsInRoot(root);
 }
+
+ViewDiagnostics View::Impl::GetNativeDiagnostics() const {
+  ViewDiagnostics diag{};
+  FillSharedDiagnosticsBase(diag);
+  diag.backend_name = "ArkUI";
+  if (!Main() || !native) {
+    diag.valid = false;
+    FinalizeDiagnostics(diag);
+    return diag;
+  }
+  diag.valid = true;
+
+  auto win = OwningWindow();
+  diag.mounted = (win != nullptr);
+  if (win) {
+    const double scale = ohos::WindowScale(ohos::FindWindowState(win->GetNativeObject()));
+    if (scale > 0.0 && std::isfinite(scale)) {
+      diag.has_window_scale_factor = true;
+      diag.window_scale_factor = scale;
+    }
+  }
+
+  bool eff_visible = visible;
+  for (View* cur = LogicalParent(); cur != nullptr; cur = ViewInternal::Of(*cur).LogicalParent()) {
+    if (!ViewInternal::Of(*cur).visible) {
+      eff_visible = false;
+      break;
+    }
+  }
+  diag.is_visible = eff_visible;
+
+  diag.actual_frame = GetNativeFrame();
+  diag.has_actual_frame = true;
+
+  auto compute_in_root = [](const Impl& node) -> Rectangle {
+    const Rectangle own = node.GetNativeFrame();
+    if (node.is_root || !node.LogicalParent()) {
+      return Rectangle{0.0, 0.0, own.width, own.height};
+    }
+    double x = own.x;
+    double y = own.y;
+    for (View* cur = node.LogicalParent(); cur != nullptr;) {
+      const auto& ci = ViewInternal::Of(*cur);
+      if (ci.is_root || !ci.LogicalParent()) {
+        break;
+      }
+      const Rectangle cf = ci.GetNativeFrame();
+      x += cf.x;
+      y += cf.y;
+      cur = ci.LogicalParent();
+    }
+    return Rectangle{x, y, own.width, own.height};
+  };
+
+  diag.bounds_in_root = compute_in_root(*this);
+  diag.has_bounds_in_root = true;
+
+  for (View* anc = LogicalParent(); anc != nullptr; anc = ViewInternal::Of(*anc).LogicalParent()) {
+    const auto& ai = ViewInternal::Of(*anc);
+    const Rectangle anc_rect = compute_in_root(ai);
+    if (ai.is_scroll_viewport) {
+      diag.inside_scroll_viewport = true;
+      ++diag.scroll_viewport_depth;
+      if (!diag.has_scroll_viewport_bounds) {
+        diag.scroll_viewport_bounds_in_root = anc_rect;
+        diag.has_scroll_viewport_bounds = true;
+      } else {
+        diag.scroll_viewport_bounds_in_root =
+            IntersectRectangles(diag.scroll_viewport_bounds_in_root, anc_rect);
+      }
+    } else if (ai.clip_to_bounds || ai.is_root) {
+      if (!diag.has_parent_clip_bounds) {
+        diag.parent_clip_bounds_in_root = anc_rect;
+        diag.has_parent_clip_bounds = true;
+      } else {
+        diag.parent_clip_bounds_in_root =
+            IntersectRectangles(diag.parent_clip_bounds_in_root, anc_rect);
+      }
+    }
+  }
+
+  if (diag.has_parent_clip_bounds) {
+    diag.clipped_by_parent = IsRectClippedBy(diag.bounds_in_root, diag.parent_clip_bounds_in_root);
+  }
+  if (diag.has_scroll_viewport_bounds) {
+    diag.clipped_by_scroll_viewport =
+        IsRectClippedBy(diag.bounds_in_root, diag.scroll_viewport_bounds_in_root);
+  }
+  Rectangle vis = diag.bounds_in_root;
+  if (!diag.is_visible) {
+    vis.width = 0.0;
+    vis.height = 0.0;
+  } else {
+    if (diag.has_parent_clip_bounds) {
+      vis = IntersectRectangles(vis, diag.parent_clip_bounds_in_root);
+    }
+    if (diag.has_scroll_viewport_bounds) {
+      vis = IntersectRectangles(vis, diag.scroll_viewport_bounds_in_root);
+    }
+  }
+  diag.visible_bounds_in_root = vis;
+  diag.has_visible_bounds = true;
+
+  const ArkUI_NodeType node_type = platform ? platform->type : ARKUI_NODE_STACK;
+  if (node_type == ARKUI_NODE_TEXT || node_type == ARKUI_NODE_BUTTON ||
+      node_type == ARKUI_NODE_TEXT_INPUT || node_type == ARKUI_NODE_TEXT_AREA) {
+    diag.text.is_text_control = true;
+    diag.text.is_secure = secure;
+    if (font_family) {
+      diag.text.requested_font_family = *font_family;
+    }
+    // Public ArkUI C NDK does not expose resolved font family, baselines,
+    // tight ink bounds, or native line truncation; keep fields explicitly unavailable.
+    diag.text.available = false;
+  }
+
+  FinalizeDiagnostics(diag);
+  return diag;
+}
 Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
   if (Main() && text.find('\0') == text.npos &&
       options.font_family.find('\0') == options.font_family.npos) {
@@ -454,9 +618,100 @@ Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOpt
   return MeasureTextFallback(text, options);
 }
 
+TextMetrics View::Impl::MeasureNativeTextMetrics(const std::string& text,
+                                                 const TextMeasureOptions& options) {
+  TextMetrics metrics{};
+  metrics.backend = ViewBackend::Native;
+  metrics.ink_source = TextInkMetricsSource::Unavailable;
+  if (!Main() || text.find('\0') != text.npos ||
+      options.font_family.find('\0') != options.font_family.npos) {
+    return metrics;
+  }
+  if (text.empty()) {
+    metrics.valid = true;
+    FinalizeTextMetrics(metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
+    return metrics;
+  }
+  auto host = WindowManager::GetInstance().GetCurrent();
+  auto state = host ? ohos::FindWindowState(host->GetNativeObject()) : nullptr;
+  Size result{};
+  bool ok = false;
+  ohos::UseWindow(state, [&] {
+    napi_value context, measure, js_options, measured, value;
+    const auto env = state->env;
+    if (!ohos::js::Call(env, ohos::WindowObject(state), "getUIContext", {}, context) ||
+        !ohos::js::Call(env, context, "getMeasureUtils", {}, measure))
+      return;
+    napi_create_object(env, &js_options);
+    napi_set_named_property(env, js_options, "textContent", ohos::String(env, text));
+    napi_set_named_property(env, js_options, "fontSize",
+                            ohos::Number(env, options.font_size > 0 ? options.font_size : 16));
+    napi_set_named_property(env, js_options, "fontWeight",
+                            ohos::Number(env, options.font_weight));
+    if (!options.font_family.empty() && options.font_family != "system-ui") {
+      napi_set_named_property(env, js_options, "fontFamily",
+                              ohos::String(env, options.font_family));
+    }
+    if (options.max_width > 0.0) {
+      napi_set_named_property(env, js_options, "constraintWidth",
+                              ohos::Number(env, options.max_width));
+    }
+    if (options.line_limit > 0) {
+      napi_set_named_property(env, js_options, "maxLines",
+                              ohos::Number(env, options.line_limit));
+    }
+    if (options.tracking != 0.0) {
+      napi_set_named_property(env, js_options, "letterSpacing",
+                              ohos::Number(env, options.tracking));
+    }
+    if (!ohos::js::Call(env, measure, "measureTextSize", {js_options}, measured))
+      return;
+    if (ohos::js::Property(env, measured, "width", value))
+      napi_get_value_double(env, value, &result.width);
+    if (ohos::js::Property(env, measured, "height", value))
+      napi_get_value_double(env, value, &result.height);
+    const auto scale = ohos::WindowScale(state);
+    result.width = std::max(0.0, result.width / scale);
+    result.height = std::max(0.0, result.height / scale);
+    ok = true;
+  });
+  if (!ok) {
+    return metrics;
+  }
+  metrics.valid = true;
+  metrics.layout_bounds = Rectangle{0.0, 0.0, result.width, result.height};
+  metrics.measured_size = result;
+  // ArkUI measureUtils.measureTextSize does not expose glyph ink extents.
+  FinalizeTextMetrics(metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
+  return metrics;
+}
+
 FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions&) {
   return FontMetrics{};
 }
+
+TextLayoutMetrics View::Impl::MeasureNativeTextLayout(const std::string&,
+                                                      const TextLayoutOptions&) {
+  return TextLayoutMetrics{};
+}
+
+TextLayoutMetrics View::Impl::MeasureNativeTextRunsLayout(const std::vector<TextRun>&,
+                                                          const TextLayoutOptions&) {
+  return TextLayoutMetrics{};
+}
+
+TextLayoutMetrics View::Impl::GetNativeLabelTextLayoutMetrics() const {
+  return TextLayoutMetrics{};
+}
+
+ControlMeasureResult View::Impl::MeasureNativeControl(const ControlMeasureOptions&,
+                                                      const std::vector<std::string>&,
+                                                      const std::shared_ptr<Window>&) {
+  return ControlMeasureResult{};
+}
+
+void View::Impl::ReleaseNativeControlMeasureResources() {}
+
 Size View::Impl::GetNativeIntrinsicSize() const {
   if (!Main() || !native)
     return {};
@@ -606,8 +861,42 @@ void View::Impl::NativeBlur() {
 bool View::Impl::IsNativeFocused() const {
   return Int(Node(*this), NODE_FOCUS_STATUS) != 0;
 }
+ViewInteractionState View::Impl::GetNativeInteractionState() const {
+  ViewInteractionState state{};
+  if (!Main() || !native) {
+    return state;
+  }
+  const auto type = platform->type;
+  const bool focusable = type == ARKUI_NODE_BUTTON || type == ARKUI_NODE_TEXT_INPUT ||
+                         type == ARKUI_NODE_TEXT_AREA;
+  const bool enabled = IsNativeEnabled();
+  state.disabled = enabled ? ViewStateValue::Inactive : ViewStateValue::Active;
+  auto win = owner ? owner->GetWindow() : nullptr;
+  state.window_focused =
+      (win && win->IsFocused()) ? ViewStateValue::Active : ViewStateValue::Inactive;
+  state.focused = focusable ? ((enabled && IsNativeFocused()) ? ViewStateValue::Active
+                                                              : ViewStateValue::Inactive)
+                            : ViewStateValue::NotApplicable;
+  state.hovered = (enabled && visible && hit_test_visible && platform->tooltip_hovered)
+                      ? ViewStateValue::Active
+                      : ViewStateValue::Inactive;
+  state.pressed =
+      (type == ARKUI_NODE_BUTTON) ? ViewStateValue::Unsupported : ViewStateValue::NotApplicable;
+  state.checked = ViewStateValue::NotApplicable;
+  state.selected = ViewStateValue::NotApplicable;
+  return state;
+}
+void View::Impl::ResetNativeTransientInteractionState() {
+  if (platform) {
+    platform->tooltip_hovered = false;
+  }
+}
+void View::Impl::SyncNativeWindowObservation() {}
 void View::Impl::StartNativeListening() {
   platform->listening = true;
+  if (Main() && native) {
+    platform->HookTooltip(*this);
+  }
 }
 void View::Impl::StopNativeListening() {
   platform->listening = false;
@@ -634,6 +923,77 @@ bool View::SetDefaultBackend(ViewBackend backend) {
 }
 ViewBackend View::GetDefaultBackend() {
   return ViewBackend::Native;
+}
+
+uint64_t View::Impl::GetNativeFeatureContextToken(ViewBackend backend) {
+  if (backend != ViewBackend::Native) {
+    return 0;
+  }
+  uint64_t token = ohos::EnvironmentGeneration() << 3;
+  if (Main()) token |= 4ULL;
+  if (NodeApi() != nullptr) token |= 2ULL;
+  if (IsMainThreadDispatchSupported()) token |= 1ULL;
+  return token;
+}
+
+ViewFeatureSupport View::Impl::QueryNativeBackendFeatureSupport(ViewBackend backend,
+                                                                ViewFeature feature) {
+  if (backend != ViewBackend::Native) {
+    return ViewFeatureSupport::Unavailable;
+  }
+  if (feature == ViewFeature::PartialCapture) {
+    return ViewFeatureSupport::Unavailable;
+  }
+  const bool host_ready = Main() && NodeApi() != nullptr;
+  if (feature == ViewFeature::FrameNotification) {
+    return (host_ready && IsMainThreadDispatchSupported()) ? ViewFeatureSupport::Approximate
+                                                           : ViewFeatureSupport::Unavailable;
+  }
+  if (!host_ready) {
+    return ViewFeatureSupport::Unknown;
+  }
+  switch (feature) {
+    case ViewFeature::FixedLineHeight:
+      return ViewFeatureSupport::StoredOnly;
+    case ViewFeature::TextTruncation:
+      return ViewFeatureSupport::Approximate;
+    case ViewFeature::FontWeightResolution:
+      return ViewFeatureSupport::Approximate;
+    case ViewFeature::RoundedCornerClipping:
+      return ViewFeatureSupport::Native;
+    case ViewFeature::Antialiasing:
+      return ViewFeatureSupport::Native;
+    case ViewFeature::PartialCapture:
+      return ViewFeatureSupport::Unavailable;
+    case ViewFeature::FrameNotification:
+      return IsMainThreadDispatchSupported() ? ViewFeatureSupport::Approximate
+                                             : ViewFeatureSupport::Unavailable;
+  }
+  return ViewFeatureSupport::Unknown;
+}
+
+ViewFeatureSupport View::Impl::QueryNativeFeatureSupport(ViewFeature feature) const {
+  if (feature == ViewFeature::PartialCapture) {
+    return ViewFeatureSupport::Unavailable;
+  }
+  const bool host_ready = Main() && NodeApi() != nullptr;
+  if (feature == ViewFeature::FrameNotification) {
+    return (host_ready && native != nullptr && IsMainThreadDispatchSupported())
+               ? ViewFeatureSupport::Approximate
+               : ViewFeatureSupport::Unavailable;
+  }
+  if (editor != nullptr) {
+    // TextView has no native ArkUI control implementation on OpenHarmony.
+    return ViewFeatureSupport::Unavailable;
+  }
+  if (!host_ready || !native) {
+    return ViewFeatureSupport::Unknown;
+  }
+  if (feature == ViewFeature::Antialiasing && is_canvas) {
+    // CanvasView records drawing state on an ArkUI container without native drawing.
+    return ViewFeatureSupport::StoredOnly;
+  }
+  return View::GetBackendFeatureSupport(backend, feature);
 }
 std::shared_ptr<View> Window::GetContentView() const {
   auto state = ohos::FindWindowState(GetNativeObject());
@@ -735,10 +1095,30 @@ void View::Impl::ApplyNativeFont() {
 void View::Impl::ApplyNativeTextAlignment() {
   if (Main() && native) NodeInt(Node(*this), NODE_TEXT_ALIGN, static_cast<int>(text_alignment));
 }
+void View::Impl::ApplyNativeTextVerticalAlignment() {}
 void View::Impl::ApplyNativeLabelTypography(double) {
   if (!Main() || !native) return;
-  if (line_limit > 0) NodeInt(Node(*this), NODE_TEXT_MAX_LINES, line_limit);
-  else NodeApi()->resetAttribute(Node(*this), NODE_TEXT_MAX_LINES);
+  if (line_limit > 0) {
+    NodeInt(Node(*this), NODE_TEXT_MAX_LINES, line_limit);
+    const TextTruncationMode mode = NormalizeTextTruncationMode(truncation_mode);
+    if (mode == TextTruncationMode::None) {
+      NodeInt(Node(*this), NODE_TEXT_OVERFLOW, ARKUI_TEXT_OVERFLOW_CLIP);
+      NodeApi()->resetAttribute(Node(*this), NODE_TEXT_ELLIPSIS_MODE);
+    } else {
+      NodeInt(Node(*this), NODE_TEXT_OVERFLOW, ARKUI_TEXT_OVERFLOW_ELLIPSIS);
+      int32_t ellipsis_mode = ARKUI_ELLIPSIS_MODE_END;
+      if (mode == TextTruncationMode::Head) {
+        ellipsis_mode = ARKUI_ELLIPSIS_MODE_START;
+      } else if (mode == TextTruncationMode::Middle) {
+        ellipsis_mode = ARKUI_ELLIPSIS_MODE_CENTER;
+      }
+      NodeInt(Node(*this), NODE_TEXT_ELLIPSIS_MODE, ellipsis_mode);
+    }
+  } else {
+    NodeApi()->resetAttribute(Node(*this), NODE_TEXT_MAX_LINES);
+    NodeApi()->resetAttribute(Node(*this), NODE_TEXT_OVERFLOW);
+    NodeApi()->resetAttribute(Node(*this), NODE_TEXT_ELLIPSIS_MODE);
+  }
   if (tracking != 0.0)
     NodeFloat(Node(*this), NODE_TEXT_LETTER_SPACING, static_cast<float>(tracking));
   else
