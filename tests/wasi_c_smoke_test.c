@@ -50,6 +50,10 @@ int wasi_c_smoke_test(void) {
   int write_called = 0;
   native_clipboard_write_text_async("hello", write_text_callback, &write_called, NULL);
   return ok && called && write_called && !native_clipboard_is_supported() &&
+         !native_media_session_is_supported() &&
+         !native_media_session_set_active(true) &&
+         !native_media_session_is_active() &&
+         native_media_session_get_playback_state() == NATIVE_MEDIA_PLAYBACK_STATE_NONE &&
          !native_audio_session_is_supported() &&
          !native_audio_session_set_active(true) &&
          native_audio_session_get_current_route() == NATIVE_AUDIO_ROUTE_UNKNOWN &&

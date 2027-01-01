@@ -29,6 +29,7 @@ int main() {
   ok &= check(!View::IsSupported() && !FileDialog::IsSupported() && !SecureStorage::IsAvailable() &&
                   !Preferences::IsSupported() && !Preferences().GetOptional("k").has_value() &&
                   !LaunchAtLogin::IsSupported() && !NotificationManager::IsSupported() &&
+                  !MediaSession::IsSupported() &&
                   !AudioSession::IsSupported() && !AudioPlayer::IsSupported() &&
                   !InAppReview::IsSupported() && !TrayManager::GetInstance().IsSupported(),
               "Desktop services must report unavailable");
@@ -64,6 +65,12 @@ int main() {
     ok &= check(review_called && listing_called,
                 "Unsupported InAppReview calls must complete with failure");
   }
+
+  ok &= check(MediaSession::GetInstance().GetPlaybackState() == MediaPlaybackState::None &&
+                  !MediaSession::GetInstance().IsCommandEnabled(MediaRemoteCommand::Play) &&
+                  !MediaSession::GetInstance().SetActive(true) &&
+                  !MediaSession::GetInstance().IsActive(),
+              "WASI MediaSession must remain unsupported");
   {
     FileDialog dialog(FileDialogMode::OpenFile);
     bool picker_called = false;
