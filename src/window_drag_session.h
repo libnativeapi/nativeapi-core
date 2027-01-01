@@ -126,6 +126,57 @@ class WindowDragSession : public EventEmitter<WindowDragEvent> {
    */
   static bool IsRecommendedForCapturedGesture();
 
+  /**
+   * @brief Computes the client-coordinate hit rectangle for a window resize edge.
+   *
+   * Returns half-open bounds `[x, x + width) x [y, y + height)` in client
+   * coordinates (origin at the top-left of the client area, logical pixels).
+   * Corner handles take priority over side handles, and handle thickness is
+   * clamped to half of the corresponding client dimension so opposite handles
+   * never overlap. When clamping eliminates a side handle's span, an empty
+   * rectangle `{0, 0, 0, 0}` is returned.
+   *
+   * @param size Client area dimensions in logical pixels. Must be finite and
+   *        strictly positive in both width and height.
+   * @param thickness Desired resize border thickness in logical pixels. Must be
+   *        finite and strictly positive.
+   * @param edge Which of the eight resize edges or corners to compute.
+   * @return The half-open handle rectangle, or `{0, 0, 0, 0}` on invalid input
+   *         or when the side handle collapses to zero extent.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported
+   * - Windows: ✅ Fully supported
+   * - Linux: ✅ Fully supported
+   * - Android: ✅ Fully supported
+   * - iOS: ✅ Fully supported
+   * - OpenHarmony: ✅ Fully supported
+   * - WASI: ✅ Fully supported
+   */
+  static Rectangle GetResizeHandleBounds(Size size, double thickness, ResizeEdge edge);
+
+  /**
+   * @brief Reports whether a pointer displacement has reached the drag threshold.
+   *
+   * Uses a Euclidean distance threshold of at least 2 logical pixels
+   * (`hypot(dx, dy) >= 2.0`).
+   *
+   * @param displacement Pointer displacement from the press origin in logical
+   *        pixels.
+   * @return true if both components are finite and their Euclidean distance is
+   *         at least 2 logical pixels; false otherwise (including NaN or infinity).
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported
+   * - Windows: ✅ Fully supported
+   * - Linux: ✅ Fully supported
+   * - Android: ✅ Fully supported
+   * - iOS: ✅ Fully supported
+   * - OpenHarmony: ✅ Fully supported
+   * - WASI: ✅ Fully supported
+   */
+  static bool HasReachedDragThreshold(Point displacement);
+
   WindowDragSession();
   virtual ~WindowDragSession();
 

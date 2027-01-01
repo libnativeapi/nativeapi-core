@@ -19,6 +19,26 @@ bool native_window_drag_session_is_recommended_for_captured_gesture(void) {
   return nativeapi::capi::Call<bool>("native_window_drag_session_is_recommended_for_captured_gesture", false, [&]() -> bool { return nativeapi::WindowDragSession::IsRecommendedForCapturedGesture(); });
 }
 
+native_rectangle_t native_window_drag_session_get_resize_handle_bounds(native_size_t size, double thickness, native_resize_edge_t edge) {
+  return nativeapi::capi::Call<native_rectangle_t>("native_window_drag_session_get_resize_handle_bounds", native_rectangle_t{}, [&]() -> native_rectangle_t {
+    nativeapi::Size size_cpp = {};
+    if (!try_to_cpp_size(size, size_cpp)) {
+        return native_rectangle_t{};
+    }
+    return to_c_rectangle(nativeapi::WindowDragSession::GetResizeHandleBounds(size_cpp, thickness, to_cpp_resize_edge(edge)));
+  });
+}
+
+bool native_window_drag_session_has_reached_drag_threshold(native_point_t displacement) {
+  return nativeapi::capi::Call<bool>("native_window_drag_session_has_reached_drag_threshold", false, [&]() -> bool {
+    nativeapi::Point displacement_cpp = {};
+    if (!try_to_cpp_point(displacement, displacement_cpp)) {
+        return false;
+    }
+    return nativeapi::WindowDragSession::HasReachedDragThreshold(displacement_cpp);
+  });
+}
+
 bool native_window_drag_session_start(native_window_drag_session_t window_drag_session, native_window_t window, native_point_t anchor) {
   return nativeapi::capi::WithHandle<nativeapi::WindowDragSession, bool>(window_drag_session, "native_window_drag_session_start", false, [&](const auto& self) -> bool {
     auto window_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);

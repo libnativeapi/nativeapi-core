@@ -1,8 +1,62 @@
 #include "window_drag_session.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace nativeapi {
+
+Rectangle WindowDragSession::GetResizeHandleBounds(Size size, double thickness, ResizeEdge edge) {
+  if (!std::isfinite(size.width) || !std::isfinite(size.height) || !std::isfinite(thickness) ||
+      size.width <= 0.0 || size.height <= 0.0 || thickness <= 0.0) {
+    return Rectangle{0.0, 0.0, 0.0, 0.0};
+  }
+
+  const double clamped_x = std::min(thickness, size.width * 0.5);
+  const double clamped_y = std::min(thickness, size.height * 0.5);
+  const double inner_width = std::max(0.0, size.width - 2.0 * clamped_x);
+  const double inner_height = std::max(0.0, size.height - 2.0 * clamped_y);
+
+  switch (edge) {
+    case ResizeEdge::TopLeft:
+      return Rectangle{0.0, 0.0, clamped_x, clamped_y};
+    case ResizeEdge::TopRight:
+      return Rectangle{size.width - clamped_x, 0.0, clamped_x, clamped_y};
+    case ResizeEdge::BottomLeft:
+      return Rectangle{0.0, size.height - clamped_y, clamped_x, clamped_y};
+    case ResizeEdge::BottomRight:
+      return Rectangle{size.width - clamped_x, size.height - clamped_y, clamped_x, clamped_y};
+    case ResizeEdge::Top:
+      if (inner_width <= 0.0) {
+        return Rectangle{0.0, 0.0, 0.0, 0.0};
+      }
+      return Rectangle{clamped_x, 0.0, inner_width, clamped_y};
+    case ResizeEdge::Bottom:
+      if (inner_width <= 0.0) {
+        return Rectangle{0.0, 0.0, 0.0, 0.0};
+      }
+      return Rectangle{clamped_x, size.height - clamped_y, inner_width, clamped_y};
+    case ResizeEdge::Left:
+      if (inner_height <= 0.0) {
+        return Rectangle{0.0, 0.0, 0.0, 0.0};
+      }
+      return Rectangle{0.0, clamped_y, clamped_x, inner_height};
+    case ResizeEdge::Right:
+      if (inner_height <= 0.0) {
+        return Rectangle{0.0, 0.0, 0.0, 0.0};
+      }
+      return Rectangle{size.width - clamped_x, clamped_y, clamped_x, inner_height};
+  }
+
+  return Rectangle{0.0, 0.0, 0.0, 0.0};
+}
+
+bool WindowDragSession::HasReachedDragThreshold(Point displacement) {
+  if (!std::isfinite(displacement.x) || !std::isfinite(displacement.y)) {
+    return false;
+  }
+  constexpr double kDragThresholdLogicalPixels = 2.0;
+  return std::hypot(displacement.x, displacement.y) >= kDragThresholdLogicalPixels;
+}
 
 bool WindowDragSession::Start(std::shared_ptr<Window> window, Point anchor) {
   Point cursor_position{0, 0};
