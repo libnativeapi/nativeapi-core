@@ -111,6 +111,7 @@ class WebAuthSession;
 class PickedContact;
 class ContactPickSession;
 class BlePeripheral;
+class AudioPlayer;
 namespace capi { class EventDelivery; }
 
 // ---------------------------------------------------------------------------
@@ -329,6 +330,10 @@ struct IdTypeTag<Barcode> {
 template <>
 struct IdTypeTag<BarcodeScanSession> {
   static constexpr uint32_t value = 50;
+};
+template <>
+struct IdTypeTag<AudioPlayer> {
+  static constexpr uint32_t value = 52;
 };
 template <>
 struct IdTypeTag<GeoPlace> {

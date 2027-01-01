@@ -1412,6 +1412,16 @@ target_link_libraries(bluetooth_le_test PRIVATE nativeapi Threads::Threads)
 add_test(NAME bluetooth_le_test COMMAND bluetooth_le_test)
 set_tests_properties(bluetooth_le_test PROPERTIES TIMEOUT 20)
 
+add_executable(audio_session_test audio_session_test.cpp)
+target_link_libraries(audio_session_test PRIVATE nativeapi)
+add_test(NAME audio_session_test COMMAND audio_session_test)
+set_tests_properties(audio_session_test PROPERTIES TIMEOUT 20)
+
+add_executable(audio_player_test audio_player_test.cpp)
+target_link_libraries(audio_player_test PRIVATE nativeapi)
+add_test(NAME audio_player_test COMMAND audio_player_test)
+set_tests_properties(audio_player_test PROPERTIES TIMEOUT 30)
+
 add_executable(media_library_test media_library_test.cpp)
 target_link_libraries(media_library_test PRIVATE nativeapi Threads::Threads)
 add_test(NAME media_library_test COMMAND media_library_test)

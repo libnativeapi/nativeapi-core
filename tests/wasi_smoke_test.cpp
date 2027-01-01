@@ -29,8 +29,25 @@ int main() {
   ok &= check(!View::IsSupported() && !FileDialog::IsSupported() && !SecureStorage::IsAvailable() &&
                   !Preferences::IsSupported() && !Preferences().GetOptional("k").has_value() &&
                   !LaunchAtLogin::IsSupported() && !NotificationManager::IsSupported() &&
+                  !AudioSession::IsSupported() && !AudioPlayer::IsSupported() &&
                   !InAppReview::IsSupported() && !TrayManager::GetInstance().IsSupported(),
               "Desktop services must report unavailable");
+  ok &= check(!AudioSession::GetInstance().Configure(AudioSessionCategory::Playback, false) &&
+                  AudioSession::GetInstance().GetCategory() == AudioSessionCategory::Ambient &&
+                  !AudioSession::GetInstance().SetActive(true) &&
+                  !AudioSession::GetInstance().IsActive() &&
+                  !AudioSession::GetInstance().SetSpeakerphoneOn(true) &&
+                  !AudioSession::GetInstance().IsSpeakerphoneOn() &&
+                  AudioSession::GetInstance().GetCurrentRoute() == AudioRoute::Unknown,
+              "WASI AudioSession must remain unsupported");
+  {
+    AudioPlayer player;
+    ok &= check(!player.SetSourceFile("/test.wav") && !player.SetSourceUrl("https://example.com/a.mp3") &&
+                    !player.Play() && !player.Pause() && !player.Stop() && !player.Seek(0.5) &&
+                    !player.SetPlaybackRate(1.5) && player.GetState() == AudioPlayerState::Idle &&
+                    !player.IsPlaying() && player.GetDuration() == 0.0 && player.GetPosition() == 0.0,
+                "WASI AudioPlayer must remain unsupported");
+  }
   {
     CanvasView canvas;
     ok &= check(!CanvasView::IsAntialiasingControlSupported() && canvas.IsAntialiased() &&
