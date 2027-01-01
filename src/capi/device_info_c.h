@@ -56,6 +56,12 @@ int native_device_info_get_os_api_level(void);
 FFI_PLUGIN_EXPORT
 native_device_form_factor_t native_device_info_get_form_factor(void);
 
+FFI_PLUGIN_EXPORT
+bool native_device_info_is_touch_input_detection_supported(void);
+
+FFI_PLUGIN_EXPORT
+bool native_device_info_has_touch_input(void);
+
 /// Caller owns the returned string; free it with free_c_str().
 FFI_PLUGIN_EXPORT
 char* native_device_info_get_kernel_version(void);

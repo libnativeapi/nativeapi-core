@@ -1,4 +1,5 @@
 #include "../../application.h"
+#include "../shared/application_environment_posix.inl"
 #include "../../foundation/dispatcher.h"
 #include "../../foundation/log.h"
 #include "../../window_manager.h"

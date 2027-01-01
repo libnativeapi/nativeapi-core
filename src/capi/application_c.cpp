@@ -56,6 +56,10 @@ void native_running_application_free(native_running_application_t running_applic
 void native_running_application_list_free(native_running_application_list_t* list) { nativeapi::capi::FreeHandleList<native_running_application_list_t, native_running_application_t, &native_running_application_list_t::running_applications>(list); }
 void native_running_application_list_release(native_running_application_list_t* list) { nativeapi::capi::ReleaseHandleList<native_running_application_list_t, native_running_application_t, &native_running_application_list_t::running_applications>(list); }
 
+char* native_application_get_environment_value(const char* name) {
+  return nativeapi::capi::Call<char*>("native_application_get_environment_value", nullptr, [&]() -> char* { return nativeapi::capi::OptionalToCStr(nativeapi::Application::GetInstance().GetEnvironmentValue(std::string(name ? name : ""))); });
+}
+
 int native_application_run(void) {
   return nativeapi::capi::Call<int>("native_application_run", 0, [&]() -> int { return nativeapi::Application::GetInstance().Run(); });
 }

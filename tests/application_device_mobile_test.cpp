@@ -1,3 +1,6 @@
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <cassert>
 #include <iostream>
 #include <string>
@@ -236,6 +239,22 @@ void TestLiveHostApi() {
   assert(loc_ev.GetTypeName() == "ApplicationLocaleChangedEvent");
 
   auto& info = nativeapi::DeviceInfo::GetInstance();
+  assert(app.GetEnvironmentValue("PATH").has_value());
+  assert(!app.GetEnvironmentValue("NATIVEAPI_MISSING_ENVIRONMENT_VARIABLE_246"));
+  assert(!app.GetEnvironmentValue(""));
+  assert(!app.GetEnvironmentValue("A=B"));
+  assert(!app.GetEnvironmentValue(std::string("PATH\0extra", 10)));
+  char* path = native_application_get_environment_value("PATH");
+  assert(path && std::string(path) == *app.GetEnvironmentValue("PATH"));
+  free_c_str(path);
+  assert(!native_application_get_environment_value("NATIVEAPI_MISSING_ENVIRONMENT_VARIABLE_246"));
+  const bool supported = nativeapi::DeviceInfo::IsTouchInputDetectionSupported();
+  assert(native_device_info_is_touch_input_detection_supported() == supported);
+  assert(native_device_info_has_touch_input() == info.HasTouchInput());
+  assert(supported || !info.HasTouchInput());
+#if defined(__APPLE__)
+  assert(supported && !info.HasTouchInput());
+#endif
   assert(info.GetOsApiLevel() > 0);
   assert(info.GetFormFactor() == nativeapi::DeviceFormFactor::Desktop);
 

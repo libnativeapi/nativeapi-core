@@ -245,4 +245,30 @@ DeviceInfo::DeviceInfo() : pimpl_(std::make_unique<AndroidDeviceInfoImpl>()) {}
 
 DeviceInfo::~DeviceInfo() = default;
 
+bool DeviceInfo::IsTouchInputDetectionSupported() {
+  return android::ApplicationContext() != nullptr;
+}
+
+bool DeviceInfo::HasTouchInput() const {
+  android::Environment env;
+  jobject context = android::ApplicationContext();
+  if (!env || !context) return false;
+  auto* jni = env.get();
+  if (jni->PushLocalFrame(8) != 0) {
+    android::ClearException(jni);
+    return false;
+  }
+  jclass cls = jni->GetObjectClass(context);
+  jmethodID get_pm = cls ? jni->GetMethodID(cls, "getPackageManager",
+                                              "()Landroid/content/pm/PackageManager;") : nullptr;
+  jobject pm = get_pm ? jni->CallObjectMethod(context, get_pm) : nullptr;
+  jclass pm_cls = !android::ClearException(jni) && pm ? jni->GetObjectClass(pm) : nullptr;
+  jmethodID has = pm_cls ? jni->GetMethodID(pm_cls, "hasSystemFeature",
+                                              "(Ljava/lang/String;)Z") : nullptr;
+  const bool found = !android::ClearException(jni) &&
+                     HasSystemFeature(jni, pm, has, "android.hardware.touchscreen");
+  jni->PopLocalFrame(nullptr);
+  return found;
+}
+
 }  // namespace nativeapi

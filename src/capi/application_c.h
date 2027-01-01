@@ -208,6 +208,10 @@ void native_running_application_list_free(native_running_application_list_t* lis
 FFI_PLUGIN_EXPORT
 void native_running_application_list_release(native_running_application_list_t* list);
 
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_application_get_environment_value(const char* name);
+
 FFI_PLUGIN_EXPORT
 int native_application_run(void);
 
