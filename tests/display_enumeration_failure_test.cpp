@@ -24,6 +24,12 @@ Display::~Display() = default;
 DisplayId Display::GetId() const {
   return pimpl_->id;
 }
+Point Display::GetPosition() const {
+  return {0, 0};
+}
+Size Display::GetSize() const {
+  return {800, 600};
+}
 void* Display::GetNativeObjectInternal() const {
   return pimpl_->token;
 }
@@ -55,6 +61,8 @@ int main() {
   auto& manager = DisplayManager::GetInstance();
   auto original = manager.GetPrimary();
   assert(original && manager.GetAll().at(0) == original);
+  const Point center{400, 300};
+  assert(manager.GetDisplayContaining(center) == original);
   int added = 0, removed = 0;
   std::shared_ptr<Display> removed_display;
   auto listener = manager.AddListener<DisplayEvent>([&](const auto& event) {
@@ -68,11 +76,13 @@ int main() {
   fail_enumeration = true;
   assert(manager.GetAll().empty());
   assert(!manager.GetPrimary());
+  assert(!manager.GetDisplayContaining(center));
   native_notice();
   assert(added == 0 && removed == 0);
   fail_enumeration = false;
   auto recovered = manager.GetPrimary();
   assert(recovered == original && recovered->GetId() == original->GetId());
+  assert(manager.GetDisplayContaining(center) == original);
   native_notice();
   assert(added == 0 && removed == 0);
   connected.clear();
