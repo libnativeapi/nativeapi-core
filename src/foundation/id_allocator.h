@@ -113,6 +113,7 @@ class ContactPickSession;
 class BlePeripheral;
 class AudioPlayer;
 class AudioRecorder;
+class NfcTag;
 namespace capi { class EventDelivery; }
 
 // ---------------------------------------------------------------------------
@@ -355,6 +356,10 @@ struct IdTypeTag<PickedContact> {
 template <>
 struct IdTypeTag<ContactPickSession> {
   static constexpr uint32_t value = 56;
+};
+template <>
+struct IdTypeTag<NfcTag> {
+  static constexpr uint32_t value = 57;
 };
 template <>
 struct IdTypeTag<BlePeripheral> {
