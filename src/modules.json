@@ -5,10 +5,10 @@
   "winui3_replaced_sources": ["platform/windows/message_dialog_windows.cpp"],
   "platform_links": {
     "android": {"libs": ["log", "android"]},
-    "ios": {"frameworks": ["UIKit", "Foundation", "CoreGraphics", "Security", "LocalAuthentication", "UserNotifications", "StoreKit", "Network", "CoreTelephony", "Contacts", "ContactsUI", "AuthenticationServices"]},
+    "ios": {"frameworks": ["UIKit", "Foundation", "CoreGraphics", "Security", "LocalAuthentication", "UserNotifications", "StoreKit", "Network", "CoreTelephony", "Contacts", "ContactsUI", "AuthenticationServices", "CoreMedia", "AVFoundation", "AudioToolbox", "CoreAudio", "MediaPlayer", "ImageIO", "CoreImage", "Vision", "CoreBluetooth", "BackgroundTasks"], "weak_frameworks": ["CoreHaptics", "CoreNFC", "CoreMotion", "UniformTypeIdentifiers", "PhotosUI", "Speech"]},
     "linux": {"libs": ["pthread", "dl", "m"]},
     "macos": {
-      "frameworks": ["Cocoa", "CoreServices", "Security", "StoreKit", "LocalAuthentication", "Contacts", "ContactsUI", "QuartzCore", "Carbon", "IOKit", "CoreGraphics", "ApplicationServices", "AVFoundation", "CoreMedia", "CoreVideo", "VideoToolbox"],
+      "frameworks": ["Cocoa", "CoreServices", "Security", "StoreKit", "LocalAuthentication", "Contacts", "ContactsUI", "QuartzCore", "Carbon", "IOKit", "CoreGraphics", "ApplicationServices", "AVFoundation", "CoreMedia", "CoreVideo", "VideoToolbox", "CoreImage", "Vision", "MediaPlayer", "ImageIO", "AudioToolbox", "CoreAudio", "CoreBluetooth"],
       "weak_frameworks": ["ServiceManagement", "ScreenCaptureKit", "UniformTypeIdentifiers", "Network", "AuthenticationServices"]
     },
     "windows": {"libs": ["user32", "shell32", "ole32", "oleaut32", "uuid", "comctl32", "dwmapi", "gdi32", "gdiplus", "crypt32", "advapi32", "version", "psapi", "shlwapi", "ws2_32", "d3d11", "dxgi", "windowsapp", "runtimeobject", "mfplat", "mfreadwrite", "mfuuid", "windowscodecs"]}
