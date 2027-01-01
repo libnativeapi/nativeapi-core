@@ -15,8 +15,56 @@ void native_font_family_info_free(native_font_family_info_t* value) {
   value->display_name = nullptr;
 }
 
+void native_font_match_options_free(native_font_match_options_t* value) {
+  if (!value) return;
+  free_c_str(value->font_family);
+  value->font_family = nullptr;
+  free_c_str(value->sample_text);
+  value->sample_text = nullptr;
+}
+
+void native_font_match_result_free(native_font_match_result_t* value) {
+  if (!value) return;
+  free_c_str(value->backend);
+  value->backend = nullptr;
+  free_c_str(value->requested_family);
+  value->requested_family = nullptr;
+  free_c_str(value->resolved_family);
+  value->resolved_family = nullptr;
+  free_c_str(value->resolved_face);
+  value->resolved_face = nullptr;
+  free_c_str(value->postscript_name);
+  value->postscript_name = nullptr;
+  native_string_list_free(&value->glyph_fallback_families);
+}
+
+void native_font_face_info_free(native_font_face_info_t* value) {
+  if (!value) return;
+  free_c_str(value->family_name);
+  value->family_name = nullptr;
+  free_c_str(value->face_name);
+  value->face_name = nullptr;
+  free_c_str(value->postscript_name);
+  value->postscript_name = nullptr;
+}
+
+void native_font_family_capabilities_free(native_font_family_capabilities_t* value) {
+  if (!value) return;
+  free_c_str(value->backend);
+  value->backend = nullptr;
+  free_c_str(value->requested_family);
+  value->requested_family = nullptr;
+  free_c_str(value->resolved_family);
+  value->resolved_family = nullptr;
+  native_string_list_free(&value->face_names);
+}
+
 bool native_font_manager_is_supported(void) {
   return nativeapi::capi::Call<bool>("native_font_manager_is_supported", false, [&]() -> bool { return nativeapi::FontManager::GetInstance().IsSupported(); });
+}
+
+bool native_font_manager_is_font_matching_supported(void) {
+  return nativeapi::capi::Call<bool>("native_font_manager_is_font_matching_supported", false, [&]() -> bool { return nativeapi::FontManager::GetInstance().IsFontMatchingSupported(); });
 }
 
 native_string_list_t native_font_manager_get_families(void) {
@@ -33,6 +81,24 @@ native_font_family_info_t native_font_manager_get_family_info(const char* family
 
 bool native_font_manager_has_family(const char* family_name) {
   return nativeapi::capi::Call<bool>("native_font_manager_has_family", false, [&]() -> bool { return nativeapi::FontManager::GetInstance().HasFamily(std::string(family_name ? family_name : "")); });
+}
+
+native_font_match_result_t native_font_manager_resolve_font(native_font_match_options_t options) {
+  return nativeapi::capi::Call<native_font_match_result_t>("native_font_manager_resolve_font", native_font_match_result_t{}, [&]() -> native_font_match_result_t {
+    nativeapi::FontMatchOptions options_cpp = {};
+    if (!try_to_cpp_font_match_options(options, options_cpp)) {
+        return native_font_match_result_t{};
+    }
+    return to_c_font_match_result(nativeapi::FontManager::GetInstance().ResolveFont(options_cpp));
+  });
+}
+
+native_font_family_capabilities_t native_font_manager_get_family_capabilities(const char* family_name) {
+  return nativeapi::capi::Call<native_font_family_capabilities_t>("native_font_manager_get_family_capabilities", native_font_family_capabilities_t{}, [&]() -> native_font_family_capabilities_t { return to_c_font_family_capabilities(nativeapi::FontManager::GetInstance().GetFamilyCapabilities(std::string(family_name ? family_name : ""))); });
+}
+
+native_font_face_info_t native_font_manager_get_family_face_at(const char* family_name, unsigned long index) {
+  return nativeapi::capi::Call<native_font_face_info_t>("native_font_manager_get_family_face_at", native_font_face_info_t{}, [&]() -> native_font_face_info_t { return to_c_font_face_info(nativeapi::FontManager::GetInstance().GetFamilyFaceAt(std::string(family_name ? family_name : ""), index)); });
 }
 
 bool native_font_manager_refresh(void) {

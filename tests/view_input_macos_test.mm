@@ -13,6 +13,8 @@
 using nativeapi::Application;
 using nativeapi::View;
 using nativeapi::ViewKeyEvent;
+using nativeapi::ViewMouseEnteredEvent;
+using nativeapi::ViewMouseExitedEvent;
 using nativeapi::ViewPointerEvent;
 using nativeapi::ViewPointerEventKind;
 using nativeapi::Window;
@@ -48,8 +50,16 @@ int main() {
     check(ns_child.trackingAreas.count == 0, "no tracking area before listening");
 
     std::vector<ViewPointerEvent> pointer_events;
+    int mouse_entered_count = 0;
+    int mouse_exited_count = 0;
     auto listener_id = child->AddListener<ViewPointerEvent>([&](const ViewPointerEvent& ev) {
       pointer_events.push_back(ev);
+    });
+    auto enter_id = child->AddListener<ViewMouseEnteredEvent>([&](const ViewMouseEnteredEvent& ev) {
+      if (ev.GetViewId() == child->GetId()) ++mouse_entered_count;
+    });
+    auto exit_id = child->AddListener<ViewMouseExitedEvent>([&](const ViewMouseExitedEvent& ev) {
+      if (ev.GetViewId() == child->GetId()) ++mouse_exited_count;
     });
 
     check(ns_child.trackingAreas.count == 1, "tracking area installed while listening");
@@ -109,6 +119,8 @@ int main() {
       [owner mouseExited:exit_ev];  // duplicate exit must be ignored
 
       check(pointer_events.size() == 3, "exactly Enter, Move, Leave emitted");
+      check(mouse_entered_count == 1, "ViewMouseEnteredEvent emitted once");
+      check(mouse_exited_count == 1, "ViewMouseExitedEvent emitted once");
       if (pointer_events.size() == 3) {
         check(pointer_events[0].GetKind() == ViewPointerEventKind::Enter &&
                   std::fabs(pointer_events[0].GetRootX() - 40.0) < 0.5 &&
@@ -128,6 +140,8 @@ int main() {
     }
 
     child->RemoveListener(listener_id);
+    child->RemoveListener(enter_id);
+    child->RemoveListener(exit_id);
     check(ns_child.trackingAreas.count == 0, "tracking area removed when last listener removed");
 
     if (failures == 0) {

@@ -5,6 +5,7 @@
 #include <commctrl.h>
 // clang-format on
 #include "dpi_utils_windows.h"
+#include "window_identity_windows.h"
 
 #include <algorithm>
 #include <atomic>
@@ -260,6 +261,7 @@ inline void Update(HWND hwnd, HRGN region, double scale) {
         WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!layer)
       return;
+    nativeapi::detail::MarkInternalWindow(layer);
     state = new State{};
     state->layer = layer;
     state->target = hwnd;

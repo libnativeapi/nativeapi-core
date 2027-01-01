@@ -78,6 +78,17 @@ int main(int argc, char** argv) {
             std::isfinite(insets.left) && insets.left >= 0.0,
         "Window GetFrameInsets returns finite non-negative insets");
 
+  const double scale = window->GetScaleFactor();
+  check(std::isfinite(scale) && scale > 0.0,
+        "Window GetScaleFactor returns finite positive scale");
+
+  const Point neg_client{-12.5, -7.5};
+  const Point neg_screen = window->ClientToScreen(neg_client);
+  const Point neg_roundtrip = window->ScreenToClient(neg_screen);
+  check(ApproxEqual(neg_roundtrip.x, neg_client.x, 1.0) &&
+            ApproxEqual(neg_roundtrip.y, neg_client.y, 1.0),
+        "Window ClientToScreen/ScreenToClient round-trip at negative half-pixel point");
+
   check(!window->IsLightDismiss(), "Window light-dismiss default false");
 #if defined(__linux__) && !defined(__ANDROID__) && GTK_MAJOR_VERSION >= 4 && defined(GDK_WINDOWING_X11)
   // In a non-composited X11 session a custom title bar gives GTK a solid
@@ -123,6 +134,7 @@ int main(int argc, char** argv) {
   check(clear_ok && !window->IsLightDismiss(), "Window SetLightDismiss(false)");
 
   window->Close();
+  check(window->GetScaleFactor() == 1.0, "Closed window GetScaleFactor returns 1.0");
 
   if (failures == 0) {
     std::cout << "window_geometry_test: all passed" << std::endl;

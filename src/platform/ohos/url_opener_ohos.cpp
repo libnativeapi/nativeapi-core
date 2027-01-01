@@ -1,29 +1,35 @@
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <condition_variable>
 #include <exception>
+#include <memory>
 #include <mutex>
+#include <string>
+#include <utility>
+
 #include "../../foundation/dispatcher.h"
 #include "../../foundation/log.h"
 #include "../../url_opener.h"
+#include "../shared/protocol_link_utils.h"
 #include "ohos_napi.h"
 #include "ohos_runtime.h"
 
 namespace nativeapi {
 namespace {
+
 UrlOpenResult Failure(const std::string& message) {
   return {false, UrlOpenErrorCode::kInvocationFailed, message};
 }
 
+UrlOpenResult Success() {
+  return {true, UrlOpenErrorCode::kNone, {}};
+}
+
 std::string Link(const std::string& raw) {
-  auto first =
-      std::find_if_not(raw.begin(), raw.end(), [](unsigned char c) { return std::isspace(c); });
-  auto last = std::find_if_not(raw.rbegin(), raw.rend(), [](unsigned char c) {
-                return std::isspace(c);
-              }).base();
-  if (first >= last)
+  std::string link = detail::TrimUri(raw);
+  if (link.empty())
     return {};
-  std::string link(first, last);
   auto colon = link.find(':');
   if (colon == link.npos)
     return link;
@@ -47,23 +53,161 @@ std::string Error(napi_env env, napi_value value) {
     napi_get_value_int32(env, value, &code);
   else if (ohos::js::Property(env, value, "code", code_value))
     napi_get_value_int32(env, code_value, &code);
-  return "System URL dispatch failed (" + std::to_string(code) +
-         "): " + ohos::js::StringProperty(env, value, "message");
+  std::string message = ohos::js::ErrorMessage(env, value);
+  return "System URL dispatch failed (" + std::to_string(code) + "): " + message;
+}
+
+bool HasFunctionProperty(napi_env env, napi_value object, const char* name, napi_value& out) {
+  napi_valuetype type = napi_undefined;
+  if (!ohos::js::Property(env, object, name, out) || !out ||
+      napi_typeof(env, out, &type) != napi_ok || type != napi_function) {
+    ohos::js::ClearException(env);
+    out = nullptr;
+    return false;
+  }
+  return true;
 }
 
 bool ValidLink(napi_env env, const std::string& link) {
-  if (link.find('\0') != link.npos ||
-      std::any_of(link.begin(), link.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; }))
+  const auto scheme = detail::ExtractUriScheme(link);
+  if (!scheme)
     return false;
-  napi_value module = nullptr, constructor = nullptr, parsed = nullptr;
-  auto input = Text(env, link);
-  if (!ohos::js::Module(env, "@ohos.url", module) ||
-      !ohos::js::Property(env, module, "URL", constructor) ||
-      napi_new_instance(env, constructor, 1, &input, &parsed) != napi_ok) {
-    ohos::js::ClearException(env);
+  if (*scheme == "http" || *scheme == "https") {
+    napi_value module = nullptr, constructor = nullptr, parsed = nullptr;
+    auto input = Text(env, link);
+    if (!ohos::js::Module(env, "@ohos.url", module) ||
+        !ohos::js::Property(env, module, "URL", constructor) ||
+        napi_new_instance(env, constructor, 1, &input, &parsed) != napi_ok) {
+      ohos::js::ClearException(env);
+      return false;
+    }
+    return !ohos::js::StringProperty(env, parsed, "hostname").empty();
+  }
+  return true;
+}
+
+struct AsyncOpenState {
+  std::atomic<bool> completed{false};
+  std::function<void(const UrlOpenResult&)> callback;
+
+  void Complete(UrlOpenResult result) {
+    if (completed.exchange(true, std::memory_order_acq_rel))
+      return;
+    auto cb = std::move(callback);
+    callback = {};
+    if (!cb)
+      return;
+    try {
+      cb(result);
+    } catch (const std::exception& e) {
+      NATIVEAPI_LOG_ERROR("UrlOpener", "OpenAsync callback threw: " << e.what());
+    } catch (...) {
+      NATIVEAPI_LOG_ERROR("UrlOpener", "OpenAsync callback threw an unknown exception");
+    }
+  }
+};
+
+bool AttachOpenPromise(napi_env env,
+                       napi_value promise,
+                       const std::shared_ptr<AsyncOpenState>& state) {
+  if (!ohos::js::IsPromise(env, promise)) {
+    state->Complete(Failure("System URL dispatch did not return a Promise"));
     return false;
   }
-  return !ohos::js::StringProperty(env, parsed, "hostname").empty();
+
+  const bool attached = ohos::AttachPromiseCallbacks(
+      env, promise,
+      [state](napi_env, napi_value) { state->Complete(Success()); },
+      [state](napi_env callback_env, napi_value reason) {
+        const auto detail = Error(callback_env, reason);
+        NATIVEAPI_LOG_WARN("UrlOpener", detail);
+        state->Complete(Failure(detail));
+      },
+      [state]() {
+        state->Complete(
+            Failure("URL dispatch was cancelled because the UIAbility or environment was destroyed"));
+      });
+  if (!attached) {
+    state->Complete(Failure("Failed to attach Promise callbacks for URL dispatch"));
+    return false;
+  }
+  return true;
+}
+
+void ReportSyncCallError(napi_env env,
+                         const char* method_name,
+                         const std::shared_ptr<AsyncOpenState>& state) {
+  bool pending = false;
+  napi_value exception = nullptr;
+  if (napi_is_exception_pending(env, &pending) == napi_ok && pending &&
+      napi_get_and_clear_last_exception(env, &exception) == napi_ok && exception) {
+    const auto detail = Error(env, exception);
+    NATIVEAPI_LOG_ERROR("UrlOpener", detail);
+    state->Complete(Failure(detail));
+    return;
+  }
+  ohos::js::ClearException(env);
+  const std::string fallback = std::string(method_name) + " invocation failed";
+  NATIVEAPI_LOG_ERROR("UrlOpener", fallback);
+  state->Complete(Failure(fallback));
+}
+
+void StartAsyncViaStartAbility(napi_env env,
+                               napi_value context,
+                               const std::string& link,
+                               const std::shared_ptr<AsyncOpenState>& state) {
+  napi_value method = nullptr;
+  if (!HasFunctionProperty(env, context, "startAbility", method)) {
+    state->Complete(Failure("UIAbilityContext.startAbility is unavailable"));
+    return;
+  }
+
+  napi_value want = nullptr;
+  if (napi_create_object(env, &want) != napi_ok ||
+      napi_set_named_property(env, want, "uri", Text(env, link)) != napi_ok ||
+      napi_set_named_property(env, want, "action", Text(env, "ohos.want.action.viewData")) !=
+          napi_ok) {
+    ohos::js::ClearException(env);
+    state->Complete(Failure("Failed to construct Want for startAbility"));
+    return;
+  }
+
+  napi_value promise = nullptr;
+  napi_value argv[] = {want};
+  if (napi_call_function(env, context, method, 1, argv, &promise) != napi_ok) {
+    ReportSyncCallError(env, "startAbility", state);
+    return;
+  }
+
+  (void)AttachOpenPromise(env, promise, state);
+}
+
+void StartAsyncOnUiThread(napi_env env,
+                          napi_value context,
+                          const std::string& link,
+                          const std::shared_ptr<AsyncOpenState>& state) {
+  if (!ValidLink(env, link)) {
+    state->Complete(Failure("Cannot dispatch URL: invalid link"));
+    return;
+  }
+
+  const auto scheme = detail::ExtractUriScheme(link);
+  const bool prefer_start_ability = scheme && detail::IsNonAuthoritySystemScheme(*scheme);
+
+  napi_value open_link_method = nullptr;
+  if (!prefer_start_ability && HasFunctionProperty(env, context, "openLink", open_link_method)) {
+    napi_value link_value = Text(env, link);
+    napi_value promise = nullptr;
+    napi_value argv[] = {link_value};
+    if (napi_call_function(env, context, open_link_method, 1, argv, &promise) != napi_ok) {
+      ReportSyncCallError(env, "openLink", state);
+      return;
+    }
+    (void)AttachOpenPromise(env, promise, state);
+    return;
+  }
+
+  StartAsyncViaStartAbility(env, context, link, state);
 }
 
 struct Dispatch : std::enable_shared_from_this<Dispatch> {
@@ -117,7 +261,7 @@ struct Dispatch : std::enable_shared_from_this<Dispatch> {
       if (type == napi_object && !is_null && ohos::js::Property(env, error, "code", code_value))
         zero = napi_get_value_int32(env, code_value, &code) == napi_ok && code == 0;
       if (type == napi_undefined || is_null || zero) {
-        self->Finish(UrlOpenResult{true, UrlOpenErrorCode::kNone, {}});
+        self->Finish(Success());
       } else {
         auto detail = Error(env, error);
         NATIVEAPI_LOG_WARN("UrlOpener", detail);
@@ -183,9 +327,8 @@ class OhosUrlOpenerImpl final : public UrlOpener::Impl {
     bool supported = false;
     ohos::WithContext([&](napi_env env, napi_value context) {
       napi_value method = nullptr;
-      napi_valuetype type;
-      supported = ohos::js::Property(env, context, "startAbility", method) &&
-                  napi_typeof(env, method, &type) == napi_ok && type == napi_function;
+      supported = HasFunctionProperty(env, context, "openLink", method) ||
+                  HasFunctionProperty(env, context, "startAbility", method);
     });
     return supported;
   }
@@ -205,7 +348,8 @@ class OhosUrlOpenerImpl final : public UrlOpener::Impl {
   UrlOpenResult Open(const std::string& raw) const override {
     try {
       if (IsMainThread())
-        return Failure("Open URLs from a worker; the ArkTS UI thread must remain responsive");
+        return Failure(
+            "Open URLs from a worker or use OpenAsync(); the ArkTS UI thread must remain responsive");
       auto session = std::make_shared<Dispatch>();
       const auto link = Link(raw);
       if (!ohos::RunSync([&] {
@@ -227,6 +371,26 @@ class OhosUrlOpenerImpl final : public UrlOpener::Impl {
     } catch (...) {
       NATIVEAPI_LOG_ERROR("UrlOpener", "Open threw an unknown exception");
       return Failure("Unexpected URL dispatch failure");
+    }
+  }
+
+  void OpenAsync(const std::string& raw,
+                 std::function<void(const UrlOpenResult&)> callback) const override {
+    auto state = std::make_shared<AsyncOpenState>();
+    state->callback = std::move(callback);
+    const auto link = Link(raw);
+
+    const bool posted = ohos::Post([state, link] {
+      const bool attached = ohos::WithContext([&](napi_env env, napi_value context) {
+        StartAsyncOnUiThread(env, context, link, state);
+      });
+      if (!attached) {
+        state->Complete(Failure("The URL dispatch UIAbilityContext is not attached"));
+      }
+    });
+
+    if (!posted) {
+      state->Complete(Failure("The URL dispatch UI host is not initialized or is shutting down"));
     }
   }
 };

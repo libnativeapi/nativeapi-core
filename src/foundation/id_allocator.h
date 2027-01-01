@@ -102,6 +102,15 @@ class AudioCapturer;
 class RunningApplication;
 class ClipboardScope;
 class Separator;
+class PermissionBatchResult;
+class GeoPlace;
+class GeocodeSession;
+class Barcode;
+class BarcodeScanSession;
+class WebAuthSession;
+class PickedContact;
+class ContactPickSession;
+class BlePeripheral;
 class AudioPlayer;
 namespace capi { class EventDelivery; }
 
@@ -305,10 +314,46 @@ struct IdTypeTag<Separator> {
   static constexpr uint32_t value = 44;
   using Base = View;
 };
-// Reserved Wave 2/3 slots 45..51 belong to sibling modules in epic #144.
+template <>
+struct IdTypeTag<PermissionBatchResult> {
+  static constexpr uint32_t value = 45;
+};
+// Slots 46-47 and 51-52 are reserved for other Wave 3 modules.
+template <>
+struct IdTypeTag<WebAuthSession> {
+  static constexpr uint32_t value = 48;
+};
+template <>
+struct IdTypeTag<Barcode> {
+  static constexpr uint32_t value = 49;
+};
+template <>
+struct IdTypeTag<BarcodeScanSession> {
+  static constexpr uint32_t value = 50;
+};
 template <>
 struct IdTypeTag<AudioPlayer> {
   static constexpr uint32_t value = 52;
+};
+template <>
+struct IdTypeTag<GeoPlace> {
+  static constexpr uint32_t value = 53;
+};
+template <>
+struct IdTypeTag<GeocodeSession> {
+  static constexpr uint32_t value = 54;
+};
+template <>
+struct IdTypeTag<PickedContact> {
+  static constexpr uint32_t value = 55;
+};
+template <>
+struct IdTypeTag<ContactPickSession> {
+  static constexpr uint32_t value = 56;
+};
+template <>
+struct IdTypeTag<BlePeripheral> {
+  static constexpr uint32_t value = 58;
 };
 
 /**

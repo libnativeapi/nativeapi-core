@@ -1,7 +1,10 @@
 #import <Cocoa/Cocoa.h>
 
 #include <unistd.h>
+#include <algorithm>
+#include <cctype>
 #include <thread>
+#include <unordered_set>
 #include "../../audio_capturer_impl.h"
 #include "../../image.h"
 #include "../../screen_capturer.h"
@@ -12,6 +15,38 @@
 asm(".linker_option \"-framework\", \"ScreenCaptureKit\"");
 
 namespace nativeapi::detail {
+namespace {
+std::string ToLowerAscii(std::string value) {
+  std::transform(value.begin(), value.end(), value.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return value;
+}
+
+bool MatchesBundleIdentifier(const std::string& candidate, const std::string& target_lower) {
+  if (candidate.empty() || target_lower.empty())
+    return false;
+  const std::string lower = ToLowerAscii(candidate);
+  if (lower == target_lower)
+    return true;
+  // Match Chromium/Electron helper bundles such as "<bundle_id>.helper*".
+  return lower.size() > target_lower.size() &&
+         lower.compare(0, target_lower.size(), target_lower) == 0 &&
+         lower[target_lower.size()] == '.';
+}
+
+int PickScreenCaptureSampleRate(int requested_rate) {
+  switch (requested_rate) {
+    case 8000:
+    case 16000:
+    case 24000:
+    case 48000:
+      return requested_rate;
+    default:
+      return 48000;
+  }
+}
+}  // namespace
+
 AudioCapabilities AudioBackend() {
   if (@available(macOS 13.0, *)) {
     return {true, true, true, static_cast<uint32_t>(getpid()), ScreenCapturer::HasPermission()};
@@ -43,6 +78,8 @@ std::vector<AudioApplication> AudioApplications() {
 
 struct AudioOutput {
   std::shared_ptr<AudioSession> session;
+  int target_sample_rate = 48000;
+  int target_channels = 2;
   std::mutex mutex;
   std::string failure;
   void Fail(std::string message) {
@@ -84,7 +121,9 @@ API_AVAILABLE(macos(13.0))
   bool ok = format &&
             CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
                 sample, nullptr, list, sizeof(storage), nullptr, nullptr, 0, &block) == noErr &&
-            nativeapi::detail::ConvertAudioPCM(*format, *list, frames, pcm);
+            nativeapi::detail::ConvertAudioPCM(*format, *list, frames, pcm,
+                                               output->target_sample_rate,
+                                               output->target_channels);
   if (block)
     CFRelease(block);
   if (ok)
@@ -95,13 +134,59 @@ API_AVAILABLE(macos(13.0))
 @end
 
 namespace nativeapi::detail {
-std::string StreamAudio(const std::shared_ptr<AudioSession>& session, uint32_t pid, bool exclude) {
+std::string StreamAudio(const std::shared_ptr<AudioSession>& session,
+                        const AudioStreamConfig& stream_config) {
   if (@available(macOS 13.0, *)) {
     @autoreleasepool {
+      const uint32_t pid = stream_config.pid;
+      const std::string target_bundle_lower = ToLowerAscii(stream_config.application_identifier);
+      const bool by_bundle = !target_bundle_lower.empty();
+
       NSRunningApplication* target =
           pid ? [NSRunningApplication runningApplicationWithProcessIdentifier:pid] : nil;
       if (pid && !target)
         return "Application exited";
+
+      std::vector<std::string> matched_bundle_paths;
+      NSMutableArray<NSRunningApplication*>* matched_running_apps = [NSMutableArray array];
+      if (by_bundle) {
+        for (NSRunningApplication* running in NSWorkspace.sharedWorkspace.runningApplications) {
+          if (running.terminated || running.processIdentifier <= 0)
+            continue;
+          const std::string bid = ToStdString(running.bundleIdentifier);
+          if (MatchesBundleIdentifier(bid, target_bundle_lower)) {
+            [matched_running_apps addObject:running];
+            if (ToLowerAscii(bid) == target_bundle_lower && running.bundleURL.path) {
+              std::string path = ToStdString(running.bundleURL.path);
+              if (!path.empty()) {
+                if (path.back() != '/')
+                  path.push_back('/');
+                matched_bundle_paths.push_back(std::move(path));
+              }
+            }
+          }
+        }
+        // Also include helper apps nested inside the matched .app bundle directory.
+        if (!matched_bundle_paths.empty()) {
+          std::unordered_set<pid_t> seen_pids;
+          for (NSRunningApplication* existing in matched_running_apps)
+            seen_pids.insert(existing.processIdentifier);
+          for (NSRunningApplication* running in NSWorkspace.sharedWorkspace.runningApplications) {
+            if (running.terminated || running.processIdentifier <= 0 ||
+                seen_pids.count(running.processIdentifier) || !running.bundleURL.path)
+              continue;
+            const std::string path = ToStdString(running.bundleURL.path);
+            for (const auto& root : matched_bundle_paths) {
+              if (path.size() >= root.size() && path.compare(0, root.size(), root) == 0) {
+                [matched_running_apps addObject:running];
+                seen_pids.insert(running.processIdentifier);
+                break;
+              }
+            }
+          }
+        }
+      }
+
       auto sources = std::make_shared<Completion>();
       [SCShareableContent getShareableContentExcludingDesktopWindows:NO
                                                  onScreenWindowsOnly:NO
@@ -119,7 +204,32 @@ std::string StreamAudio(const std::shared_ptr<AudioSession>& session, uint32_t p
       if (!display)
         return "No display available for audio capture";
       SCContentFilter* filter = nil;
-      if (pid) {
+      if (by_bundle) {
+        std::unordered_set<pid_t> matched_pids;
+        for (NSRunningApplication* running in matched_running_apps)
+          matched_pids.insert(running.processIdentifier);
+
+        NSMutableArray<SCRunningApplication*>* included = [NSMutableArray array];
+        for (SCRunningApplication* app in sources->content.get().applications) {
+          const std::string bid = ToStdString(app.bundleIdentifier);
+          if (MatchesBundleIdentifier(bid, target_bundle_lower) ||
+              matched_pids.count(app.processID)) {
+            [included addObject:app];
+            if (!matched_pids.count(app.processID)) {
+              if (NSRunningApplication* running =
+                      [NSRunningApplication runningApplicationWithProcessIdentifier:app.processID]) {
+                [matched_running_apps addObject:running];
+                matched_pids.insert(app.processID);
+              }
+            }
+          }
+        }
+        if ([included count] == 0)
+          return "Application unavailable for capture";
+        filter = Autorelease([[SCContentFilter alloc] initWithDisplay:display
+                                                includingApplications:included
+                                                     exceptingWindows:@[]]);
+      } else if (pid) {
         for (SCRunningApplication* app in sources->content.get().applications) {
           if (app.processID == static_cast<pid_t>(pid)) {
             filter = Autorelease([[SCContentFilter alloc] initWithDisplay:display
@@ -136,14 +246,16 @@ std::string StreamAudio(const std::shared_ptr<AudioSession>& session, uint32_t p
       }
       auto config = Autorelease([[SCStreamConfiguration alloc] init]);
       config.capturesAudio = YES;
-      config.excludesCurrentProcessAudio = exclude;
-      config.sampleRate = 48000;
-      config.channelCount = 2;
+      config.excludesCurrentProcessAudio = stream_config.exclude_own_audio;
+      config.sampleRate = PickScreenCaptureSampleRate(stream_config.sample_rate);
+      config.channelCount = stream_config.channel_count;
       config.width = config.height = 2;
       config.minimumFrameInterval = CMTimeMake(1, 1);
       auto receiver = Autorelease([[NativeAPIAudioOutput alloc] init]);
       auto output = std::make_shared<AudioOutput>();
       output->session = session;
+      output->target_sample_rate = stream_config.sample_rate;
+      output->target_channels = stream_config.channel_count;
       receiver->output = output;
       auto stream = Autorelease([[SCStream alloc] initWithFilter:filter
                                                    configuration:config
@@ -173,9 +285,22 @@ std::string StreamAudio(const std::shared_ptr<AudioSession>& session, uint32_t p
             }
           }
           @autoreleasepool {
-            if (target.terminated) {
+            if (target && target.terminated) {
               error = "Application exited";
               break;
+            }
+            if (by_bundle && [matched_running_apps count] > 0) {
+              bool any_alive = false;
+              for (NSRunningApplication* running in matched_running_apps) {
+                if (!running.terminated) {
+                  any_alive = true;
+                  break;
+                }
+              }
+              if (!any_alive) {
+                error = "Application exited";
+                break;
+              }
             }
             if (!ScreenCapturer::HasPermission()) {
               error = "Capture permission revoked";

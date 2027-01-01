@@ -10,11 +10,13 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include "../../application.h"
 #include "../../display_manager.h"
 #include "../../foundation/id_allocator.h"
 #include "../../foundation/log.h"
 #include "../../window.h"
 #include "../../window_manager.h"
+#include "../../window_mobile_helpers.h"
 #include "../../window_property_dispatch.h"
 #include "ohos_application.h"
 #include "ohos_napi.h"
@@ -400,6 +402,14 @@ EdgeInsets Window::GetFrameInsets() const {
   return {top, right, bottom, left};
 }
 
+double Window::GetScaleFactor() const {
+  if (!pimpl_->state_) {
+    return 1.0;
+  }
+  const double scale = ohos::WindowScale(pimpl_->state_);
+  return (std::isfinite(scale) && scale > 0.0) ? scale : 1.0;
+}
+
 void Window::SetMinimumSize(Size size) {
   SetLimits(pimpl_->state_, size, false);
 }
@@ -677,6 +687,7 @@ void Window::SetTitleBarStyle(TitleBarStyle style) {
                      [state = pimpl_->state_, style](bool ok, napi_value) {
                        if (ok) {
                          const bool visible = style == TitleBarStyle::Normal;
+                         state->title_bar_style = style;
                          state->shadow_captionless_without_query = !visible;
                          ApplyControlButtons(state,
                              {state->minimizable, state->maximizable, state->closable}, visible);
@@ -689,8 +700,14 @@ void Window::SetTitleBarStyle(TitleBarStyle style) {
 TitleBarStyle Window::GetTitleBarStyle() const {
   if (!GetNativeObject())
     return TitleBarStyle::Normal;
-  return ohos::WindowBoolean(pimpl_->state_, "getWindowDecorVisible") ? TitleBarStyle::Normal
-                                                                      : TitleBarStyle::Hidden;
+  if (ohos::WindowBoolean(pimpl_->state_, "getWindowDecorVisible"))
+    return TitleBarStyle::Normal;
+  TitleBarStyle style = TitleBarStyle::Hidden;
+  ohos::UseWindow(pimpl_->state_, [&] {
+    if (pimpl_->state_->title_bar_style == TitleBarStyle::Compact)
+      style = TitleBarStyle::Compact;
+  });
+  return style;
 }
 
 bool Window::SetContentUnderTitleBar(bool is_content_under_title_bar) try {
@@ -817,6 +834,30 @@ WindowCornerPreference Window::GetCornerPreference() const {
 
 bool Window::IsCornerPreferenceSupported() {
   return WindowSessionSupported();
+}
+
+bool Window::SetCornerRadius(double) {
+  return false;
+}
+
+double Window::GetCornerRadius() const {
+  return 0.0;
+}
+
+bool Window::HasAttachedSheet() const {
+  return false;
+}
+
+void Window::SetAccessibilityTitle(const std::string&) {}
+
+std::string Window::GetAccessibilityTitle() const {
+  return {};
+}
+
+void Window::SetCloseButtonAccessibilityIdentifier(const std::string&) {}
+
+std::string Window::GetCloseButtonAccessibilityIdentifier() const {
+  return {};
 }
 
 bool Window::IsContentUnderTitleBarSupported() {
@@ -1082,6 +1123,194 @@ std::shared_ptr<WindowShadow> Window::GetCustomShadow() const {
   return ohos::WindowCustomShadow(pimpl_->state_);
 }
 
+EdgeInsets Window::GetSafeAreaInsets() const {
+  return ohos::ReadWindowSafeAreaInsets(pimpl_->state_);
+}
+
+EdgeInsets Window::GetKeyboardInsets() const {
+  return ohos::ReadWindowKeyboardInsets(pimpl_->state_);
+}
+
+bool Window::SetEdgeToEdge(bool is_edge_to_edge) {
+  const auto state = pimpl_->state_;
+  bool submitted = false;
+  ohos::UseWindow(state, [&] {
+    if (state->destroying) return;
+    submitted = ohos::CallWindow(
+        state, "setWindowLayoutFullScreen", {ohos::Boolean(state->env, is_edge_to_edge)},
+        [state, is_edge_to_edge](bool ok, napi_value) {
+          if (ok) {
+            state->edge_to_edge = is_edge_to_edge;
+            ohos::RefreshWindowFullscreen(state);
+          }
+        });
+    if (submitted && is_edge_to_edge) {
+      napi_value props = nullptr;
+      if (napi_create_object(state->env, &props) == napi_ok) {
+        napi_set_named_property(state->env, props, "statusBarColor",
+                                ohos::String(state->env, "#00000000"));
+        napi_set_named_property(state->env, props, "navigationBarColor",
+                                ohos::String(state->env, "#00000000"));
+        ohos::CallWindow(state, "setWindowSystemBarProperties", {props});
+      }
+    }
+  });
+  return submitted;
+}
+
+bool Window::IsEdgeToEdge() const {
+  WindowManager_WindowProperties properties{};
+  if (ohos::ReadWindow(pimpl_->state_, properties)) {
+    return properties.isLayoutFullScreen;
+  }
+  return Cached(pimpl_->state_, &ohos::WindowState::edge_to_edge);
+}
+
+bool Window::SetSystemBarContentBrightness(Brightness brightness) {
+  if (!detail::IsValidBrightness(brightness)) {
+    return false;
+  }
+  const auto state = pimpl_->state_;
+  bool submitted = false;
+  ohos::UseWindow(state, [&] {
+    if (state->destroying) return;
+    Brightness resolved = brightness;
+    if (resolved == Brightness::System) {
+      resolved = Application::GetInstance().GetSystemBrightness() == Brightness::Dark
+                     ? Brightness::Light
+                     : Brightness::Dark;
+    }
+    const char* color = (resolved == Brightness::Light) ? "#FFFFFF" : "#000000";
+    napi_value props = nullptr;
+    if (napi_create_object(state->env, &props) != napi_ok) return;
+    napi_set_named_property(state->env, props, "statusBarContentColor",
+                            ohos::String(state->env, color));
+    napi_set_named_property(state->env, props, "navigationBarContentColor",
+                            ohos::String(state->env, color));
+    submitted = ohos::CallWindow(
+        state, "setWindowSystemBarProperties", {props}, [state, brightness](bool ok, napi_value) {
+          if (ok) {
+            state->system_bar_content_brightness = brightness;
+          }
+        });
+  });
+  return submitted;
+}
+
+Brightness Window::GetSystemBarContentBrightness() const {
+  Brightness result = Brightness::System;
+  ohos::UseWindow(pimpl_->state_,
+                  [&] { result = pimpl_->state_->system_bar_content_brightness; });
+  return result;
+}
+
+bool Window::SetKeepScreenOn(bool is_keep_screen_on) {
+  const auto state = pimpl_->state_;
+  bool submitted = false;
+  ohos::UseWindow(state, [&] {
+    if (state->destroying) return;
+    submitted = ohos::CallWindow(
+        state, "setWindowKeepScreenOn", {ohos::Boolean(state->env, is_keep_screen_on)},
+        [state, is_keep_screen_on](bool ok, napi_value) {
+          if (ok) {
+            state->keep_screen_on = is_keep_screen_on;
+          }
+        });
+  });
+  return submitted;
+}
+
+bool Window::IsKeepScreenOn() const {
+  bool result = false;
+  const auto state = pimpl_->state_;
+  ohos::UseWindow(state, [&] {
+    napi_value props = nullptr, val = nullptr;
+    bool live = false;
+    if (ohos::js::Call(state->env, ohos::WindowObject(state), "getWindowProperties", {}, props) &&
+        ohos::js::Property(state->env, props, "isKeepScreenOn", val) &&
+        napi_get_value_bool(state->env, val, &live) == napi_ok) {
+      result = live;
+    } else {
+      result = state->keep_screen_on;
+    }
+  });
+  return result;
+}
+
+bool Window::SetPreferredOrientation(WindowOrientation orientation) {
+  int32_t ohos_orientation = 0;
+  if (!detail::WindowOrientationToOhosOrientation(orientation, ohos_orientation)) {
+    return false;
+  }
+  const auto state = pimpl_->state_;
+  bool submitted = false;
+  ohos::UseWindow(state, [&] {
+    if (state->destroying) return;
+    napi_value arg = nullptr;
+    if (napi_create_int32(state->env, ohos_orientation, &arg) != napi_ok) return;
+    submitted = ohos::CallWindow(
+        state, "setPreferredOrientation", {arg}, [state, orientation](bool ok, napi_value) {
+          if (ok) {
+            state->preferred_orientation = orientation;
+          }
+        });
+  });
+  return submitted;
+}
+
+WindowOrientation Window::GetPreferredOrientation() const {
+  WindowOrientation result = WindowOrientation::Unspecified;
+  const auto state = pimpl_->state_;
+  ohos::UseWindow(state, [&] {
+    napi_value val = nullptr;
+    int32_t raw = 0;
+    if (ohos::js::Call(state->env, ohos::WindowObject(state), "getPreferredOrientation", {}, val) &&
+        napi_get_value_int32(state->env, val, &raw) == napi_ok) {
+      result = detail::OhosOrientationToWindowOrientation(raw);
+    } else {
+      result = state->preferred_orientation;
+    }
+  });
+  return result;
+}
+
+bool Window::SetScreenLuminance(double luminance) {
+  double normalized = -1.0;
+  if (!detail::NormalizeScreenLuminance(luminance, normalized)) {
+    return false;
+  }
+  const auto state = pimpl_->state_;
+  bool submitted = false;
+  ohos::UseWindow(state, [&] {
+    if (state->destroying) return;
+    submitted = ohos::CallWindow(
+        state, "setWindowBrightness", {ohos::Number(state->env, normalized)},
+        [state, normalized](bool ok, napi_value) {
+          if (ok) {
+            state->screen_luminance = normalized;
+          }
+        });
+  });
+  return submitted;
+}
+
+double Window::GetScreenLuminance() const {
+  double result = -1.0;
+  const auto state = pimpl_->state_;
+  ohos::UseWindow(state, [&] {
+    napi_value props = nullptr, val = nullptr;
+    double live = -1.0;
+    if (ohos::js::Call(state->env, ohos::WindowObject(state), "getWindowProperties", {}, props) &&
+        ohos::js::Property(state->env, props, "brightness", val) &&
+        napi_get_value_double(state->env, val, &live) == napi_ok && std::isfinite(live)) {
+      result = (live < 0.0) ? -1.0 : std::clamp(live, 0.0, 1.0);
+    } else {
+      result = state->screen_luminance;
+    }
+  });
+  return result;
+}
+
 #define NATIVEAPI_WINDOW_CUSTOM_OCCLUSION
 #define NATIVEAPI_WINDOW_CUSTOM_MAXIMIZE
 #define NATIVEAPI_WINDOW_CUSTOM_CONTENT_BOUNDS
@@ -1105,6 +1334,7 @@ std::shared_ptr<WindowShadow> Window::GetCustomShadow() const {
 #define NATIVEAPI_WINDOW_CUSTOM_START_DRAGGING
 #define NATIVEAPI_WINDOW_CUSTOM_SHAPE
 #define NATIVEAPI_WINDOW_CUSTOM_CUSTOM_SHADOW
+#define NATIVEAPI_WINDOW_CUSTOM_MOBILE_POLICIES
 #include "../shared/stubs/window_desktop_noop.inl"
 
 }  // namespace nativeapi
