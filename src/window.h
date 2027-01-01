@@ -449,7 +449,12 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
    * Accepted handle types by platform:
    * - macOS: `NSWindow*`
    * - Windows: `HWND`
-   * - Linux: `GtkWindow*` (`GtkWidget*`; GTK3 also accepts `GdkWindow*`)
+   * - Linux: `GtkWindow*` (`GtkWidget*`); GTK 3 and GTK 4 also accept the
+   *   toplevel `GdkWindow*` / `GdkSurface*` of a `GtkWindow`. A bare X11
+   *   `Window` XID or a `wl_surface*` cannot be wrapped: the Linux backend is
+   *   a `GtkWindow` wrapper, and an integer XID would not survive GTK's pointer
+   *   type checks. On GTK 4 a surface without a `GtkWindow` owner yields an
+   *   invalid window (GetNativeObject() returns nullptr).
    * - iOS: `UIWindow*`
    * - Android: `ANativeWindow*`
    * - OpenHarmony: borrowed opaque token returned by an attached Window's
