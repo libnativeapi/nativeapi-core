@@ -27,6 +27,9 @@ using namespace nativeapi;
 namespace {
 
 int alpha_clicks = 0, beta_clicks = 0, alpha_inside = 0, beta_inside = 0;
+int alpha_validating = 0, alpha_validating_inside = 0;
+bool alpha_validating_for_alpha = true;
+int alpha_any_validating = 0, alpha_any_clicks = 0, alpha_any_other = 0;
 int opened = 0, closed = 0;
 bool inside_open = false;
 int failures = 0;
@@ -113,6 +116,22 @@ int main(int argc, char** argv) {
     ++alpha_clicks;
     if (inside_open) ++alpha_inside;
   });
+  alpha->AddListener<MenuItemValidatingEvent>([&](const MenuItemValidatingEvent& event) {
+    ++alpha_validating;
+    if (inside_open) ++alpha_validating_inside;
+    if (event.GetItemId() != alpha->GetId()) alpha_validating_for_alpha = false;
+  });
+  alpha->AddListener<MenuEvent>([&](const MenuEvent& event) {
+    if (const auto* validating = dynamic_cast<const MenuItemValidatingEvent*>(&event)) {
+      ++alpha_any_validating;
+      if (validating->GetItemId() != alpha->GetId()) alpha_validating_for_alpha = false;
+    } else if (const auto* clicked = dynamic_cast<const MenuItemClickedEvent*>(&event)) {
+      ++alpha_any_clicks;
+      if (clicked->GetItemId() != alpha->GetId()) ++alpha_any_other;
+    } else {
+      ++alpha_any_other;
+    }
+  });
   beta->AddListener<MenuItemClickedEvent>([&](const MenuItemClickedEvent&) {
     ++beta_clicks;
     if (inside_open) ++beta_inside;
@@ -149,6 +168,12 @@ int main(int argc, char** argv) {
   Check(returned, "Open() reported success");
   Check(opened == 1 && closed == 1, "one opened and one closed event");
   Check(GetForegroundWindow() == host, "owner remains foreground after the menu closes");
+  Check(alpha_validating >= 1 && alpha_validating == alpha_validating_inside,
+        "alpha validating event occurred on open");
+  Check(alpha_validating_for_alpha, "alpha validating event is for alpha");
+  Check(alpha_any_validating == alpha_validating && alpha_any_clicks == alpha_clicks &&
+            alpha_any_other == 0,
+        "untyped alpha listener saw only matching validating/click events");
   if (round == "pick_top_level") {
     Check(alpha_inside == 1, "the click reached the listener before Open() returned");
     Check(beta_clicks == 0, "no other item fired");
@@ -161,8 +186,10 @@ int main(int argc, char** argv) {
   }
 
   const int before = alpha_clicks + beta_clicks;
+  const int before_any_clicks = alpha_any_clicks;
   Pump(1500);  // a posted WM_COMMAND would be dispatched in here
-  Check(alpha_clicks + beta_clicks == before, "no second click arrives after Open() returned");
+  Check(alpha_clicks + beta_clicks == before && alpha_any_clicks == before_any_clicks,
+        "no second click arrives after Open() returned");
 
   DestroyWindow(host);
   std::cout << (failures ? "FAILED" : "OK") << std::endl;
