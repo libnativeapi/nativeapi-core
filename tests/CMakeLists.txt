@@ -1430,6 +1430,13 @@ target_link_libraries(audio_player_test PRIVATE nativeapi)
 add_test(NAME audio_player_test COMMAND audio_player_test)
 set_tests_properties(audio_player_test PROPERTIES TIMEOUT 30)
 
+# Layer-1 primitives (#249): timers, the frame clock, HTTP and file locks.
+add_executable(timer_test timer_test.cpp)
+target_link_libraries(timer_test PRIVATE nativeapi)
+add_test(NAME timer_test COMMAND timer_test)
+set_tests_properties(timer_test PROPERTIES TIMEOUT 90)
+>>>>>>> 0c32e2c (feat(timer): add cross-platform Timer and FrameClock)
+
 add_executable(media_library_test media_library_test.cpp)
 target_link_libraries(media_library_test PRIVATE nativeapi Threads::Threads)
 add_test(NAME media_library_test COMMAND media_library_test)

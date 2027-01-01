@@ -112,6 +112,8 @@ class PickedContact;
 class ContactPickSession;
 class BlePeripheral;
 class AudioPlayer;
+class Timer;
+class FrameClock;
 namespace capi { class EventDelivery; }
 
 // ---------------------------------------------------------------------------
@@ -528,3 +530,13 @@ class IdAllocator {
 };
 
 }  // namespace nativeapi
+
+// 59-62 are reserved by the parallel module groups in flight (#250); do not renumber.
+template <>
+struct IdTypeTag<Timer> {
+  static constexpr uint32_t value = 63;
+};
+template <>
+struct IdTypeTag<FrameClock> {
+  static constexpr uint32_t value = 64;
+};
