@@ -1,7 +1,3 @@
-add_executable(url_opener_test url_opener_test.cpp)
-target_link_libraries(url_opener_test PRIVATE nativeapi Threads::Threads)
-add_test(NAME url_opener_test COMMAND url_opener_test)
-
 if(WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
   # Link every object, including the generated C ABI: building a static archive
   # alone cannot detect missing platform implementations.
@@ -21,6 +17,10 @@ if(WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
   add_executable(wasi_clipboard_test wasi_clipboard_test.cpp)
   target_link_libraries(wasi_clipboard_test PRIVATE nativeapi)
   add_test(NAME wasi_clipboard_test COMMAND wasi_clipboard_test)
+
+  add_executable(wasi_web_hosts_test wasi_web_hosts_test.cpp)
+  target_link_libraries(wasi_web_hosts_test PRIVATE nativeapi)
+  add_test(NAME wasi_web_hosts_test COMMAND wasi_web_hosts_test)
 
   # These tests exercise shared arithmetic without desktop APIs or threads.
   foreach(test window_shape view_layout pixel_rounding view_frame_notification screen_layout positioning_strategy ohos_window_mask window_shadow_blur menu_backend_support secure_storage in_app_review window_mobile biometric_auth contact_picker view_backend_feature_support text_metrics view_interaction_state canvas_stroke_style text_truncation image_bytes linux_workarea)
@@ -690,6 +690,9 @@ endif()
 # the platform dispatcher. The test installs its own dispatcher (see
 # FakeMainThread) so no run loop is required at runtime.
 find_package(Threads REQUIRED)
+add_executable(url_opener_test url_opener_test.cpp)
+target_link_libraries(url_opener_test PRIVATE nativeapi Threads::Threads)
+add_test(NAME url_opener_test COMMAND url_opener_test)
 if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS"))
   if(APPLE)
     set_source_files_properties(application_quit_request_test.cpp PROPERTIES LANGUAGE OBJCXX)
