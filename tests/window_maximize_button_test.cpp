@@ -35,11 +35,27 @@ struct Received {
 };
 std::vector<Received> received;
 bool capture_on_press = false;
+bool track_mouse_leave_on_move = false;
+bool tracking_mouse_leave = false;
+int set_cursor_client_count = 0;
 
 LRESULT CALLBACK ContentProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
   if (message == WM_MOUSEMOVE || message == WM_LBUTTONDOWN || message == WM_LBUTTONUP ||
       message == WM_MOUSELEAVE)
     received.push_back({message, wp, static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))});
+  if (message == WM_SETCURSOR && LOWORD(lp) == HTCLIENT) {
+    ++set_cursor_client_count;
+    return TRUE;
+  }
+  // Flutter's FLUTTERVIEW arms TrackMouseEvent(TME_LEAVE) on WM_MOUSEMOVE and
+  // clears tracking on WM_MOUSELEAVE.
+  if (track_mouse_leave_on_move && message == WM_MOUSEMOVE && !tracking_mouse_leave) {
+    TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, hwnd, 0};
+    tracking_mouse_leave = TrackMouseEvent(&track) != FALSE;
+  }
+  if (message == WM_MOUSELEAVE) {
+    tracking_mouse_leave = false;
+  }
   // Flutter captures on a left press and releases on up. Its pointer must
   // survive leaving the non-client maximize area during that drag.
   if (capture_on_press && message == WM_LBUTTONDOWN) SetCapture(hwnd);
@@ -47,9 +63,24 @@ LRESULT CALLBACK ContentProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
   return DefWindowProcW(hwnd, message, wp, lp);
 }
 
+void DrainContentMouseLeave(HWND content) {
+  MSG msg;
+  while (PeekMessageW(&msg, content, WM_MOUSELEAVE, WM_MOUSELEAVE, PM_REMOVE)) {
+    TranslateMessage(&msg);
+    DispatchMessageW(&msg);
+  }
+}
+
 // --serve: a window for a real-pointer check (tools/gui/core_window_snap_layout_test.ps1).
 // Prints the button's screen rectangle, then logs what the content receives.
 LRESULT CALLBACK LoggingContentProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
+  static bool serve_tracking = false;
+  if (message == WM_MOUSEMOVE && !serve_tracking) {
+    TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, hwnd, 0};
+    serve_tracking = TrackMouseEvent(&track) != FALSE;
+  } else if (message == WM_MOUSELEAVE) {
+    serve_tracking = false;
+  }
   const char* name = message == WM_MOUSEMOVE     ? "WM_MOUSEMOVE"
                      : message == WM_MOUSELEAVE  ? "WM_MOUSELEAVE"
                      : message == WM_LBUTTONDOWN ? "WM_LBUTTONDOWN"
@@ -229,6 +260,48 @@ int main(int argc, char** argv) {
   SendMessageW(root, WM_NCMOUSELEAVE, 0, 0);
   Check(received.size() == 1 && received[0].message == WM_MOUSELEAVE,
         "hover-only leave forwarding resumes after the drag");
+
+  // Regression for nativeapi#259: Flutter's FLUTTERVIEW calls
+  // TrackMouseEvent(TME_LEAVE) on WM_MOUSEMOVE. Because the content window
+  // returns HTTRANSPARENT over the maximize button, Win32 immediately posts
+  // WM_MOUSELEAVE; that spurious leave must be suppressed while hovering the
+  // maximize button so button hover styles stay active.
+  track_mouse_leave_on_move = true;
+  tracking_mouse_leave = false;
+  received.clear();
+  SendMessageW(root, WM_NCMOUSEMOVE, HTMAXBUTTON, inside);
+  DrainContentMouseLeave(content);
+  Check(received.size() == 1 && received[0].message == WM_MOUSEMOVE,
+        "TrackMouseEvent(TME_LEAVE) during forwarded hover does not cancel hover with WM_MOUSELEAVE");
+  // Moving back into client area before WM_NCMOUSELEAVE must not let a delayed
+  // WM_NCMOUSELEAVE cancel hover on the new client target.
+  POINT outside_client = {static_cast<short>(LOWORD(outside)), static_cast<short>(HIWORD(outside))};
+  ScreenToClient(content, &outside_client);
+  received.clear();
+  SendMessageW(content, WM_MOUSEMOVE, 0, MAKELPARAM(outside_client.x, outside_client.y));
+  SendMessageW(root, WM_NCMOUSELEAVE, 0, 0);
+  Check(received.size() == 1 && received[0].message == WM_MOUSEMOVE,
+        "a delayed WM_NCMOUSELEAVE after returning to client area does not drop hover");
+  // Leaving the maximize button (without returning to client area) still delivers
+  // WM_MOUSELEAVE cleanly.
+  SendMessageW(root, WM_NCMOUSEMOVE, HTMAXBUTTON, inside);
+  DrainContentMouseLeave(content);
+  received.clear();
+  SendMessageW(root, WM_NCMOUSELEAVE, 0, 0);
+  Check(received.size() == 1 && received[0].message == WM_MOUSELEAVE,
+        "leaving the maximize button still forwards WM_MOUSELEAVE to content");
+  track_mouse_leave_on_move = false;
+  tracking_mouse_leave = false;
+
+  // WM_SETCURSOR over HTMAXBUTTON delegates to the content window as HTCLIENT
+  // so Flutter's custom hover cursor (e.g. hand cursor on TextButton) is kept.
+  set_cursor_client_count = 0;
+  SendMessageW(root, WM_NCMOUSEMOVE, HTMAXBUTTON, inside);
+  Check(SendMessageW(root, WM_SETCURSOR, reinterpret_cast<WPARAM>(root),
+                     MAKELPARAM(HTMAXBUTTON, WM_NCMOUSEMOVE)) == TRUE &&
+            set_cursor_client_count == 1,
+        "WM_SETCURSOR over HTMAXBUTTON forwards to content as HTCLIENT");
+  SendMessageW(root, WM_NCMOUSELEAVE, 0, 0);
 
   // A separate background window both owns unrelated capture and exercises
   // applications whose content lives directly in the root HWND.
