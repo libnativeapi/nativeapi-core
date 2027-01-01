@@ -99,6 +99,8 @@ class LoopbackServer {
       const int n =
 #if defined(_WIN32)
           static_cast<int>(::send(socket, text.data() + sent, static_cast<int>(text.size() - sent), 0));
+#elif defined(MSG_NOSIGNAL)
+          static_cast<int>(::send(socket, text.data() + sent, text.size() - sent, MSG_NOSIGNAL));
 #else
           static_cast<int>(::write(socket, text.data() + sent, text.size() - sent));
 #endif
@@ -120,6 +122,10 @@ class LoopbackServer {
       const int client = static_cast<int>(::accept(listen_, nullptr, nullptr));
       if (client < 0)
         continue;
+#if defined(__APPLE__) && defined(SO_NOSIGPIPE)
+      int no_sigpipe = 1;
+      ::setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe, sizeof(no_sigpipe));
+#endif
       Handle(client);
 #if defined(_WIN32)
       closesocket(client);
