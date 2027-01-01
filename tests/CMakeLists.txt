@@ -1445,6 +1445,11 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NA
   target_link_libraries(window_popup_test PRIVATE nativeapi)
   add_test(NAME window_popup_test COMMAND window_popup_test)
   set_tests_properties(window_popup_test PROPERTIES TIMEOUT 60)
+
+  add_executable(window_initial_visibility_test window_initial_visibility_test.cpp)
+  target_link_libraries(window_initial_visibility_test PRIVATE nativeapi)
+  add_test(NAME window_initial_visibility_test COMMAND window_initial_visibility_test)
+  set_tests_properties(window_initial_visibility_test PROPERTIES TIMEOUT 60)
 endif()
 
 add_executable(notification_manager_test notification_manager_test.cpp)
