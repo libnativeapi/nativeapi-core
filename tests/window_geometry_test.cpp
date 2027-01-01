@@ -15,6 +15,7 @@
 using nativeapi::Application;
 using nativeapi::EdgeInsets;
 using nativeapi::Point;
+using nativeapi::Rectangle;
 using nativeapi::Size;
 using nativeapi::WindowDismissRequestedEvent;
 
@@ -89,6 +90,32 @@ int main(int argc, char** argv) {
             ApproxEqual(neg_roundtrip.y, neg_client.y, 1.0),
         "Window ClientToScreen/ScreenToClient round-trip at negative half-pixel point");
 
+  const Rectangle rect_cases[] = {
+      {0.0, 0.0, 120.5, 45.25},
+      {123.5, 87.25, 210.75, 64.5},
+      {-12.5, -7.5, 33.25, 18.75},
+  };
+  for (const Rectangle& client_rect : rect_cases) {
+    const Point expected_screen_origin = window->ClientToScreen(Point{client_rect.x, client_rect.y});
+    const Rectangle screen_rect = window->ClientRectToScreen(client_rect);
+    check(screen_rect.x == expected_screen_origin.x &&
+              screen_rect.y == expected_screen_origin.y &&
+              screen_rect.width == client_rect.width &&
+              screen_rect.height == client_rect.height,
+          "Window ClientRectToScreen matches ClientToScreen origin and preserves size exactly");
+
+    const Point expected_client_origin = window->ScreenToClient(Point{screen_rect.x, screen_rect.y});
+    const Rectangle roundtrip_rect = window->ScreenRectToClient(screen_rect);
+    check(roundtrip_rect.x == expected_client_origin.x &&
+              roundtrip_rect.y == expected_client_origin.y &&
+              roundtrip_rect.width == client_rect.width &&
+              roundtrip_rect.height == client_rect.height,
+          "Window ScreenRectToClient matches ScreenToClient origin and preserves size exactly");
+    check(ApproxEqual(roundtrip_rect.x, client_rect.x, 1.0) &&
+              ApproxEqual(roundtrip_rect.y, client_rect.y, 1.0),
+          "Window ClientRectToScreen/ScreenRectToClient round-trip origin");
+  }
+
   check(!window->IsLightDismiss(), "Window light-dismiss default false");
 #if defined(__linux__) && !defined(__ANDROID__) && GTK_MAJOR_VERSION >= 4 && defined(GDK_WINDOWING_X11)
   // In a non-composited X11 session a custom title bar gives GTK a solid
@@ -135,6 +162,24 @@ int main(int argc, char** argv) {
 
   window->Close();
   check(window->GetScaleFactor() == 1.0, "Closed window GetScaleFactor returns 1.0");
+  {
+    const Rectangle closed_rect{12.5, -4.25, 88.75, 42.5};
+    const Point closed_screen_pt = window->ClientToScreen(Point{closed_rect.x, closed_rect.y});
+    const Rectangle closed_screen_rect = window->ClientRectToScreen(closed_rect);
+    check(closed_screen_rect.x == closed_screen_pt.x &&
+              closed_screen_rect.y == closed_screen_pt.y &&
+              closed_screen_rect.width == closed_rect.width &&
+              closed_screen_rect.height == closed_rect.height,
+          "Closed window ClientRectToScreen matches ClientToScreen and preserves size");
+
+    const Point closed_client_pt = window->ScreenToClient(Point{closed_rect.x, closed_rect.y});
+    const Rectangle closed_client_rect = window->ScreenRectToClient(closed_rect);
+    check(closed_client_rect.x == closed_client_pt.x &&
+              closed_client_rect.y == closed_client_pt.y &&
+              closed_client_rect.width == closed_rect.width &&
+              closed_client_rect.height == closed_rect.height,
+          "Closed window ScreenRectToClient matches ScreenToClient and preserves size");
+  }
 
   if (failures == 0) {
     std::cout << "window_geometry_test: all passed" << std::endl;

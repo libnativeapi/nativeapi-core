@@ -1,4 +1,5 @@
 #include "device_info.h"
+#include "platform/shared/device_info_utils.h"
 
 namespace nativeapi {
 
@@ -33,6 +34,16 @@ int DeviceInfo::GetOsApiLevel() const {
 
 DeviceFormFactor DeviceInfo::GetFormFactor() const {
   return pimpl_->GetFormFactor();
+}
+
+DesktopEnvironment DeviceInfo::GetDesktopEnvironment() const {
+  return pimpl_->GetDesktopEnvironment();
+}
+
+DesktopEnvironment DeviceInfo::ResolveDesktopEnvironment(
+    const std::vector<std::string>& environment,
+    const std::string& os_name) const {
+  return detail::ResolveDesktopEnvironment(environment, os_name);
 }
 
 std::string DeviceInfo::GetKernelVersion() const {

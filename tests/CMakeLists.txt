@@ -23,7 +23,7 @@ if(WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
   add_test(NAME wasi_web_hosts_test COMMAND wasi_web_hosts_test)
 
   # These tests exercise shared arithmetic without desktop APIs or threads.
-  foreach(test haptics nfc window_shape view_layout pixel_rounding view_frame_notification screen_layout positioning_strategy ohos_window_mask ohos_text_metrics window_shadow_blur menu_backend_support share_manager secure_storage in_app_review window_mobile biometric_auth contact_picker view_backend_feature_support text_metrics view_interaction_state canvas_stroke_style text_truncation image_bytes linux_workarea window_capture_content speech window_drag_session_policy application_preferred_languages)
+  foreach(test haptics nfc window_shape view_layout pixel_rounding view_frame_notification screen_layout positioning_strategy ohos_window_mask ohos_text_metrics window_shadow_blur menu_backend_support share_manager secure_storage in_app_review window_mobile biometric_auth contact_picker view_backend_feature_support text_metrics view_interaction_state canvas_stroke_style text_truncation image_bytes linux_workarea window_capture_content speech window_drag_session_policy application_preferred_languages device_info_desktop_environment)
 
     add_executable(${test}_test ${test}_test.cpp)
     target_link_libraries(${test}_test PRIVATE nativeapi)
@@ -161,6 +161,10 @@ add_test(NAME menu_backend_support_test COMMAND menu_backend_support_test)
 add_executable(window_drag_session_policy_test window_drag_session_policy_test.cpp)
 target_link_libraries(window_drag_session_policy_test PRIVATE nativeapi)
 add_test(NAME window_drag_session_policy_test COMMAND window_drag_session_policy_test)
+
+add_executable(device_info_desktop_environment_test device_info_desktop_environment_test.cpp)
+target_link_libraries(device_info_desktop_environment_test PRIVATE nativeapi)
+add_test(NAME device_info_desktop_environment_test COMMAND device_info_desktop_environment_test)
 
 # SDK-independent polygon/raster math; no window/input or OHOS headers required.
 add_executable(ohos_window_mask_test ohos_window_mask_test.cpp)

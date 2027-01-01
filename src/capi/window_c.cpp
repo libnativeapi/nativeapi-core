@@ -259,6 +259,26 @@ native_point_t native_window_screen_to_client(native_window_t window, native_poi
   });
 }
 
+native_rectangle_t native_window_client_rect_to_screen(native_window_t window, native_rectangle_t client_rect) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_rectangle_t>(window, "native_window_client_rect_to_screen", native_rectangle_t{}, [&](const auto& self) -> native_rectangle_t {
+    nativeapi::Rectangle client_rect_cpp = {};
+    if (!try_to_cpp_rectangle(client_rect, client_rect_cpp)) {
+        return native_rectangle_t{};
+    }
+    return to_c_rectangle(self->ClientRectToScreen(client_rect_cpp));
+  });
+}
+
+native_rectangle_t native_window_screen_rect_to_client(native_window_t window, native_rectangle_t screen_rect) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_rectangle_t>(window, "native_window_screen_rect_to_client", native_rectangle_t{}, [&](const auto& self) -> native_rectangle_t {
+    nativeapi::Rectangle screen_rect_cpp = {};
+    if (!try_to_cpp_rectangle(screen_rect, screen_rect_cpp)) {
+        return native_rectangle_t{};
+    }
+    return to_c_rectangle(self->ScreenRectToClient(screen_rect_cpp));
+  });
+}
+
 native_edge_insets_t native_window_get_frame_insets(native_window_t window) {
   return nativeapi::capi::WithHandle<nativeapi::Window, native_edge_insets_t>(window, "native_window_get_frame_insets", native_edge_insets_t{}, [&](const auto& self) -> native_edge_insets_t { return to_c_edge_insets(self->GetFrameInsets()); });
 }

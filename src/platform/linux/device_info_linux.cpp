@@ -4,8 +4,10 @@
 #include <sys/utsname.h>
 #include <unistd.h>
 
-#include <fstream>
+#include <cstdlib>
 #include <dirent.h>
+#include <fstream>
+#include <vector>
 
 namespace nativeapi {
 namespace {
@@ -91,6 +93,27 @@ class LinuxDeviceInfoImpl final : public DeviceInfo::Impl {
   }
 
   DeviceFormFactor GetFormFactor() const override { return DeviceFormFactor::Desktop; }
+
+  DesktopEnvironment GetDesktopEnvironment() const override {
+    static constexpr const char* kEnvKeys[] = {
+        "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_DESKTOP",
+        "DESKTOP_SESSION",
+        "GDMSESSION",
+        "OMARCHY_PATH",
+        "OMARCHY_STATE_DIR",
+        "HYPRLAND_INSTANCE_SIGNATURE",
+        "KDE_FULL_SESSION",
+    };
+    std::vector<std::string> environment;
+    environment.reserve(sizeof(kEnvKeys) / sizeof(kEnvKeys[0]));
+    for (const char* key : kEnvKeys) {
+      if (const char* value = std::getenv(key)) {
+        environment.push_back(std::string(key) + "=" + value);
+      }
+    }
+    return detail::ResolveDesktopEnvironment(environment, GetOsName());
+  }
 
   std::string GetKernelVersion() const override { return UnameRelease(); }
 

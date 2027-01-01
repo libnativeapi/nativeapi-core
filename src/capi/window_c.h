@@ -386,6 +386,12 @@ FFI_PLUGIN_EXPORT
 native_point_t native_window_screen_to_client(native_window_t window, native_point_t screen_point);
 
 FFI_PLUGIN_EXPORT
+native_rectangle_t native_window_client_rect_to_screen(native_window_t window, native_rectangle_t client_rect);
+
+FFI_PLUGIN_EXPORT
+native_rectangle_t native_window_screen_rect_to_client(native_window_t window, native_rectangle_t screen_rect);
+
+FFI_PLUGIN_EXPORT
 native_edge_insets_t native_window_get_frame_insets(native_window_t window);
 
 FFI_PLUGIN_EXPORT

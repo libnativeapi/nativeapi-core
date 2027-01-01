@@ -33,6 +33,20 @@ native_device_form_factor_t native_device_info_get_form_factor(void) {
   return nativeapi::capi::Call<native_device_form_factor_t>("native_device_info_get_form_factor", static_cast<native_device_form_factor_t>(NATIVE_DEVICE_FORM_FACTOR_UNKNOWN), [&]() -> native_device_form_factor_t { return to_c_device_form_factor(nativeapi::DeviceInfo::GetInstance().GetFormFactor()); });
 }
 
+native_desktop_environment_t native_device_info_get_desktop_environment(void) {
+  return nativeapi::capi::Call<native_desktop_environment_t>("native_device_info_get_desktop_environment", static_cast<native_desktop_environment_t>(NATIVE_DESKTOP_ENVIRONMENT_UNKNOWN), [&]() -> native_desktop_environment_t { return to_c_desktop_environment(nativeapi::DeviceInfo::GetInstance().GetDesktopEnvironment()); });
+}
+
+native_desktop_environment_t native_device_info_resolve_desktop_environment(native_string_list_t environment, const char* os_name) {
+  return nativeapi::capi::Call<native_desktop_environment_t>("native_device_info_resolve_desktop_environment", static_cast<native_desktop_environment_t>(NATIVE_DESKTOP_ENVIRONMENT_UNKNOWN), [&]() -> native_desktop_environment_t {
+    std::vector<std::string> environment_cpp;
+    for (long i = 0; i < environment.count; ++i) {
+      environment_cpp.emplace_back(environment.items[i] ? environment.items[i] : "");
+    }
+    return to_c_desktop_environment(nativeapi::DeviceInfo::GetInstance().ResolveDesktopEnvironment(environment_cpp, std::string(os_name ? os_name : "")));
+  });
+}
+
 bool native_device_info_is_touch_input_detection_supported(void) {
   return nativeapi::capi::Call<bool>("native_device_info_is_touch_input_detection_supported", false, [&]() -> bool { return nativeapi::DeviceInfo::GetInstance().IsTouchInputDetectionSupported(); });
 }

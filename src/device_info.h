@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace nativeapi {
 
@@ -23,6 +24,37 @@ enum class DeviceFormFactor {
   Wearable,
   /** Television or set-top box. */
   Tv
+};
+
+/**
+ * @brief Linux desktop environment or session style.
+ *
+ * Ubuntu and Omarchy represent distinct session styles built on top of GNOME
+ * and Hyprland respectively. Non-Linux platforms always report Unknown.
+ */
+enum class DesktopEnvironment {
+  /** Desktop environment is unavailable, unrecognized, or not applicable. */
+  Unknown,
+  /** GNOME desktop environment. */
+  Gnome,
+  /** KDE Plasma desktop environment. */
+  Kde,
+  /** Ubuntu GNOME session style (e.g. ubuntu:GNOME). */
+  Ubuntu,
+  /** Hyprland Wayland compositor session. */
+  Hyprland,
+  /** Omarchy session style (Hyprland-based). */
+  Omarchy,
+  /** Xfce desktop environment. */
+  Xfce,
+  /** Cinnamon desktop environment. */
+  Cinnamon,
+  /** MATE desktop environment. */
+  Mate,
+  /** LXQt desktop environment. */
+  Lxqt,
+  /** Unity desktop environment. */
+  Unity
 };
 
 /**
@@ -139,6 +171,41 @@ class DeviceInfo {
   DeviceFormFactor GetFormFactor() const;
 
   /**
+   * @brief Get the active Linux desktop environment or session style.
+   *
+   * Reads standard Linux session environment variables (such as
+   * XDG_CURRENT_DESKTOP, XDG_SESSION_DESKTOP, DESKTOP_SESSION, GDMSESSION,
+   * OMARCHY_PATH, OMARCHY_STATE_DIR, HYPRLAND_INSTANCE_SIGNATURE, and
+   * KDE_FULL_SESSION) and falls back to the OS name when no explicit session
+   * is present.
+   *
+   * @note Platform availability:
+   * - macOS: ❌ Not applicable - Always returns DesktopEnvironment::Unknown
+   * - Windows: ❌ Not applicable - Always returns DesktopEnvironment::Unknown
+   * - Linux: ✅ Fully supported - Resolves from session environment and OS name
+   * - Android: ❌ Not applicable - Always returns DesktopEnvironment::Unknown
+   * - iOS: ❌ Not applicable - Always returns DesktopEnvironment::Unknown
+   * - OpenHarmony: ❌ Not applicable - Always returns DesktopEnvironment::Unknown
+   *
+   * @return The detected DesktopEnvironment, or DesktopEnvironment::Unknown if unavailable.
+   */
+  DesktopEnvironment GetDesktopEnvironment() const;
+
+  /**
+   * @brief Resolve a Linux desktop environment from a caller-supplied environment list.
+   *
+   * Pure, portable resolver that inspects the provided @c KEY=value entries and
+   * @p os_name without reading the current process environment. Explicit
+   * session variables take precedence over OS name fallbacks.
+   *
+   * @param environment List of environment entries in @c KEY=value format.
+   * @param os_name Operating system or distribution name for fallback detection.
+   * @return The resolved DesktopEnvironment, or DesktopEnvironment::Unknown if unrecognized.
+   */
+  DesktopEnvironment ResolveDesktopEnvironment(const std::vector<std::string>& environment,
+                                               const std::string& os_name) const;
+
+  /**
    * @brief Whether direct touch input detection is available on this host.
    * Returns false when the platform cannot report touchscreen capability.
    * @note Platform availability:
@@ -205,6 +272,9 @@ class DeviceInfo {
     virtual std::string GetOsVersion() const = 0;
     virtual int GetOsApiLevel() const = 0;
     virtual DeviceFormFactor GetFormFactor() const = 0;
+    virtual DesktopEnvironment GetDesktopEnvironment() const {
+      return DesktopEnvironment::Unknown;
+    }
     virtual std::string GetKernelVersion() const = 0;
     virtual std::string GetArchitecture() const = 0;
   };
