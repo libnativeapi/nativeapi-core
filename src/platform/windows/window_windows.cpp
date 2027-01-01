@@ -2049,6 +2049,10 @@ bool Window::IsOcclusionStateSupported() {
   return true;
 }
 
+bool Window::IsPositioningSupported() {
+  return true;
+}
+
 void Window::Maximize() {
   if (!pimpl_->hwnd_ || IsMaximized()) return;
   if (!IsWindowVisible(pimpl_->hwnd_)) {

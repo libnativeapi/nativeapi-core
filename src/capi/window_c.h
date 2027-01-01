@@ -488,6 +488,9 @@ FFI_PLUGIN_EXPORT
 native_point_t native_window_get_position(native_window_t window);
 
 FFI_PLUGIN_EXPORT
+bool native_window_is_positioning_supported(void);
+
+FFI_PLUGIN_EXPORT
 void native_window_center(native_window_t window);
 
 FFI_PLUGIN_EXPORT

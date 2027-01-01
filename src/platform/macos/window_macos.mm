@@ -1608,6 +1608,10 @@ bool Window::IsOcclusionStateSupported() {
   return true;
 }
 
+bool Window::IsPositioningSupported() {
+  return true;
+}
+
 static void NativeApiProgrammaticZoom(NSWindow* window) {
   NSNumber* previous = objc_getAssociatedObject(window, kWindowZoomBypassKey);
   objc_setAssociatedObject(window, kWindowZoomBypassKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
