@@ -46,6 +46,7 @@
 #include "image_windows.h"
 #include "view_internal_windows.h"
 #include "window_message_dispatcher.h"
+#include "window_snapshot_windows.h"
 
 namespace nativeapi::detail {
 namespace {
@@ -845,46 +846,15 @@ void CaptureWin32DirectSnapshot(const std::shared_ptr<View>& view,
     return;
   }
 
-  HDC screen_dc = GetDC(nullptr);
-  HDC mem_dc = screen_dc ? CreateCompatibleDC(screen_dc) : nullptr;
-  if (!screen_dc || !mem_dc) {
-    if (mem_dc) DeleteDC(mem_dc);
-    if (screen_dc) ReleaseDC(nullptr, screen_dc);
-    fail(ViewCaptureStatus::Failed, "Failed to create Win32 memory DC for DirectSnapshot");
+  int full_w = 0;
+  int full_h = 0;
+  std::vector<uint8_t> full_bgra;
+  const bool printed = CaptureWin32ClientAreaBgra(resolved.owning_hwnd, full_w, full_h, full_bgra,
+                                                  /*force_opaque=*/true);
+  if (!IsWindow(resolved.owning_hwnd)) {
+    fail(ViewCaptureStatus::WindowDestroyed, "Owning Win32 window was destroyed during capture");
     return;
   }
-
-  BITMAPINFO bmi{};
-  bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-  bmi.bmiHeader.biWidth = resolved.client_pixel_width;
-  bmi.bmiHeader.biHeight = -resolved.client_pixel_height;  // top-down
-  bmi.bmiHeader.biPlanes = 1;
-  bmi.bmiHeader.biBitCount = 32;
-  bmi.bmiHeader.biCompression = BI_RGB;
-
-  void* dib_bits = nullptr;
-  HBITMAP dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &dib_bits, nullptr, 0);
-  if (!dib || !dib_bits) {
-    if (dib) DeleteObject(dib);
-    DeleteDC(mem_dc);
-    ReleaseDC(nullptr, screen_dc);
-    fail(ViewCaptureStatus::Failed, "Failed to allocate Win32 DIB section");
-    return;
-  }
-
-  HGDIOBJ old_obj = SelectObject(mem_dc, dib);
-  std::memset(dib_bits, 0,
-              static_cast<size_t>(resolved.client_pixel_width) *
-                  static_cast<size_t>(resolved.client_pixel_height) * 4);
-
-  // PW_CLIENTONLY | PW_RENDERFULLCONTENT renders the window's composed DWM client
-  // surface (including child HWNDs and layered child views) without external occlusion.
-  constexpr UINT kPwRenderFullContent = 0x00000002;
-  BOOL printed = PrintWindow(resolved.owning_hwnd, mem_dc, PW_CLIENTONLY | kPwRenderFullContent);
-  if (!printed) {
-    printed = PrintWindow(resolved.owning_hwnd, mem_dc, PW_CLIENTONLY);
-  }
-  GdiFlush();
 
   std::shared_ptr<Image> image;
   const int cx = static_cast<int>(resolved.client_pixel_rect.x);
@@ -892,34 +862,20 @@ void CaptureWin32DirectSnapshot(const std::shared_ptr<View>& view,
   const int cw = static_cast<int>(resolved.client_pixel_rect.width);
   const int ch = static_cast<int>(resolved.client_pixel_rect.height);
 
-  if (printed && IsWindow(resolved.owning_hwnd)) {
+  if (printed && cx >= 0 && cy >= 0 && cw > 0 && ch > 0 && cx + cw <= full_w &&
+      cy + ch <= full_h) {
     std::vector<uint8_t> cropped(static_cast<size_t>(cw) * static_cast<size_t>(ch) * 4);
-    const auto* src_base = static_cast<const uint8_t*>(dib_bits);
-    const size_t src_stride = static_cast<size_t>(resolved.client_pixel_width) * 4;
+    const size_t src_stride = static_cast<size_t>(full_w) * 4;
     const size_t dst_stride = static_cast<size_t>(cw) * 4;
     for (int y = 0; y < ch; ++y) {
       const uint8_t* srow =
-          src_base + static_cast<size_t>(y + cy) * src_stride + static_cast<size_t>(cx) * 4;
+          full_bgra.data() + static_cast<size_t>(y + cy) * src_stride + static_cast<size_t>(cx) * 4;
       uint8_t* drow = cropped.data() + static_cast<size_t>(y) * dst_stride;
-      for (int x = 0; x < cw; ++x) {
-        drow[x * 4 + 0] = srow[x * 4 + 0];
-        drow[x * 4 + 1] = srow[x * 4 + 1];
-        drow[x * 4 + 2] = srow[x * 4 + 2];
-        drow[x * 4 + 3] = 255;
-      }
+      std::memcpy(drow, srow, dst_stride);
     }
     image = CreateImageFromBgraPixels(cropped.data(), cw, ch, cw * 4, "PNG");
   }
 
-  SelectObject(mem_dc, old_obj);
-  DeleteObject(dib);
-  DeleteDC(mem_dc);
-  ReleaseDC(nullptr, screen_dc);
-
-  if (!IsWindow(resolved.owning_hwnd)) {
-    fail(ViewCaptureStatus::WindowDestroyed, "Owning Win32 window was destroyed during capture");
-    return;
-  }
   if (!printed || !image) {
     fail(ViewCaptureStatus::Failed, "Win32 PrintWindow DirectSnapshot failed");
     return;
