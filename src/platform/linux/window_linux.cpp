@@ -3532,7 +3532,6 @@ Window::Window(void* native_window) {
   bool created_new_window = false;
   if (native_window && GTK_IS_WINDOW(native_window)) {
     widget = GTK_WIDGET(native_window);
-#if GTK_CHECK_VERSION(4, 0, 0)
   } else if (native_window && GDK_IS_SURFACE(native_window)) {
     // Both GtkWindow and GdkSurface are GObjects, so the type check above is
     // safe for either pointer; only the GtkWindow that owns a toplevel surface
@@ -3546,17 +3545,6 @@ Window::Window(void* native_window) {
       // caller meant to wrap.
       NATIVEAPI_LOG_WARN("Window", "native handle is a GdkSurface without a GtkWindow owner; not wrapping it");
     }
-#else
-  } else if (native_window && GDK_IS_WINDOW(native_window)) {
-    // GTK 3: a toplevel GdkWindow carries its owning widget as user data.
-    gpointer owner = gdk_window_get_user_data(GDK_WINDOW(native_window));
-    if (owner && GTK_IS_WIDGET(owner) && gtk_widget_is_toplevel(GTK_WIDGET(owner))) {
-      widget = GTK_WIDGET(owner);
-    }
-    if (!widget) {
-      NATIVEAPI_LOG_WARN("Window", "native handle is a GdkWindow without a GtkWindow owner; not wrapping it");
-    }
-#endif
   } else if (gdk_display_get_default()) {
     GApplication* def_app = g_application_get_default();
     if (def_app && GTK_IS_APPLICATION(def_app)) {
