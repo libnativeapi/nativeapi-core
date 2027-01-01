@@ -1,10 +1,12 @@
 #include "../message_dialog_state.h"
 #import <Cocoa/Cocoa.h>
 #include <algorithm>
+#include <functional>
 #include <memory>
 #include <vector>
 #include "../../dialog.h"
 #include "../../message_dialog.h"
+#include "../shared/file_io_common.h"
 
 namespace nativeapi {
 
@@ -91,6 +93,41 @@ class MessageDialog::Impl {
       return result;
     }
     return OpenOnMainThread(modality);
+  }
+
+  void OpenAsync(DialogModality modality, std::function<void(bool)> callback) {
+    std::shared_ptr<bool> alive = alive_;
+    auto cb_shared = std::make_shared<std::function<void(bool)>>(std::move(callback));
+    auto start = [this, alive, modality, cb_shared]() {
+      if (!*alive) {
+        if (*cb_shared) (*cb_shared)(false);
+        return;
+      }
+      if (state_.open) {
+        if (*cb_shared) (*cb_shared)(false);
+        return;
+      }
+      pending_async_callback_ = *cb_shared;
+      const bool started = OpenOnMainThread(modality);
+      if (!started) {
+        auto cb = std::move(pending_async_callback_);
+        pending_async_callback_ = {};
+        if (cb) cb(false);
+      }
+    };
+
+    if ([NSThread isMainThread]) {
+      // If a parent window is set, beginSheetModalForWindow returns immediately
+      // without blocking. For parentless modal alerts, defer onto the main queue
+      // so OpenAsync itself returns immediately.
+      if (state_.parent) {
+        start();
+      } else {
+        file_io::DeliverOnMainOrInline(std::move(start));
+      }
+    } else {
+      file_io::DeliverOnMainOrInline(std::move(start));
+    }
   }
 
   bool OpenOnMainThread(DialogModality /*modality*/) {
@@ -309,6 +346,12 @@ class MessageDialog::Impl {
     input_field_ = nil;
     progress_bar_ = nil;
     state_.open = false;
+
+    auto cb = std::move(pending_async_callback_);
+    pending_async_callback_ = {};
+    if (cb) {
+      cb(true);
+    }
   }
 
   std::string title_;
@@ -318,6 +361,7 @@ class MessageDialog::Impl {
   NSTextField* input_field_;
   NSProgressIndicator* progress_bar_;
   std::vector<MessageDialogResult> button_results_;
+  std::function<void(bool)> pending_async_callback_;
   std::shared_ptr<bool> alive_;
 };
 
@@ -357,6 +401,10 @@ void MessageDialog::SetModality(DialogModality modality) {
 bool MessageDialog::Open() {
   DialogModality modality = GetModality();
   return pimpl_->Open(modality);
+}
+
+void MessageDialog::OpenAsync(std::function<void(bool)> callback) {
+  pimpl_->OpenAsync(GetModality(), std::move(callback));
 }
 
 bool MessageDialog::Close() {

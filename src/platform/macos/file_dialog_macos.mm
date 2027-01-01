@@ -13,9 +13,11 @@ asm(".linker_option \"-framework\", \"UniformTypeIdentifiers\"");
 
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 #include "../../file_dialog_impl.h"
 #include "../../foundation/log.h"
+#include "../shared/file_io_common.h"
 #include "string_utils_macos.h"
 
 namespace nativeapi {
@@ -147,13 +149,280 @@ bool FileDialog::IsModeSupported(FileDialogMode mode) {
   return mode >= FileDialogMode::OpenFile && mode <= FileDialogMode::SelectFolders;
 }
 
-FileDialog::Impl::~Impl() = default;
+FileDialog::Impl::~Impl() {
+  if (alive) {
+    alive->store(false, std::memory_order_release);
+  }
+}
 
 bool FileDialog::Impl::Close() {
   if (![NSThread isMainThread]) {
     return false;
   }
   return open && cancel && cancel();
+}
+
+void FileDialog::Impl::OpenAsync(std::function<void(bool)> callback) {
+  auto alive_token = alive;
+  auto cb_shared = std::make_shared<std::function<void(bool)>>(std::move(callback));
+
+  auto start_on_main = [this, alive_token, cb_shared]() {
+    if (!alive_token->load(std::memory_order_acquire)) {
+      if (*cb_shared) (*cb_shared)(false);
+      return;
+    }
+
+    @autoreleasepool {
+      @try {
+        [NSApplication sharedApplication];
+
+        FileDialogMode local_mode;
+        std::shared_ptr<Window> local_parent;
+        std::vector<std::string> local_extensions;
+        std::string local_suggested;
+        std::string local_prompt;
+        std::string local_message;
+        bool local_can_create = false;
+        {
+          std::lock_guard<std::mutex> lock(state_mutex);
+          local_mode = mode;
+          local_parent = parent;
+          local_extensions = extensions;
+          local_suggested = suggested_name;
+          local_prompt = prompt;
+          local_message = message;
+          local_can_create = can_create_directories;
+        }
+
+        NSWindow* parent_window = nil;
+        if (local_parent) {
+          parent_window = (__bridge NSWindow*)local_parent->GetNativeObject();
+          if (!parent_window || ![parent_window isKindOfClass:[NSWindow class]] ||
+              !parent_window.visible || parent_window.miniaturized || parent_window.attachedSheet) {
+            {
+              std::lock_guard<std::mutex> lock(state_mutex);
+              opening = false;
+              open = false;
+              result = FileDialogResult::Failed;
+              error = "Picker parent must be visible and have no attached sheet";
+            }
+            if (*cb_shared) (*cb_shared)(false);
+            return;
+          }
+        }
+
+        NSSavePanel* panel = nil;
+        if (local_mode == FileDialogMode::SaveFile) {
+          panel = [NSSavePanel savePanel];
+        } else {
+          NSOpenPanel* open_panel = [NSOpenPanel openPanel];
+          const BOOL select_folder = IsDirectoryMode(local_mode) ? YES : NO;
+          [open_panel setCanChooseFiles:(select_folder ? NO : YES)];
+          [open_panel setCanChooseDirectories:(select_folder ? YES : NO)];
+          [open_panel setAllowsMultipleSelection:(IsMultipleMode(local_mode) ? YES : NO)];
+          panel = open_panel;
+        }
+        if (!panel) {
+          {
+            std::lock_guard<std::mutex> lock(state_mutex);
+            opening = false;
+            open = false;
+            result = FileDialogResult::Failed;
+            error = "Failed to create native file panel";
+          }
+          if (*cb_shared) (*cb_shared)(false);
+          return;
+        }
+
+        [panel setCanCreateDirectories:(local_can_create ? YES : NO)];
+        if (!local_prompt.empty()) {
+          if (NSString* prompt_str = ToNSString(local_prompt)) {
+            [panel setPrompt:prompt_str];
+          }
+        }
+        if (!local_message.empty()) {
+          if (NSString* message_str = ToNSString(local_message)) {
+            [panel setMessage:message_str];
+          }
+        }
+        if (local_mode == FileDialogMode::SaveFile && !local_suggested.empty()) {
+          if (NSString* name_str = ToNSString(local_suggested)) {
+            [panel setNameFieldStringValue:name_str];
+          }
+        }
+        ApplyFileTypes(panel, local_mode, local_extensions);
+
+#if !__has_feature(objc_arc)
+        [panel retain];
+#endif
+        struct AsyncState {
+          FileDialog::Impl* impl;
+          std::shared_ptr<std::atomic<bool>> alive;
+          std::shared_ptr<std::function<void(bool)>> cb;
+          FileDialogMode mode;
+          NSSavePanel* panel;
+          NSWindow* parent_window;
+          std::atomic<bool> done{false};
+        };
+        auto state = std::make_shared<AsyncState>();
+        state->impl = this;
+        state->alive = alive_token;
+        state->cb = cb_shared;
+        state->mode = local_mode;
+        state->panel = panel;
+        state->parent_window = parent_window;
+
+        {
+          std::lock_guard<std::mutex> lock(state_mutex);
+          open = true;
+          cancel = [state]() -> bool {
+            if (![NSThread isMainThread] || state->done.load(std::memory_order_acquire)) {
+              return false;
+            }
+            [state->panel cancel:nil];
+            if (!state->done.load(std::memory_order_acquire) && state->parent_window &&
+                [state->parent_window attachedSheet] == state->panel) {
+              [state->parent_window endSheet:state->panel returnCode:NSModalResponseCancel];
+            }
+            return true;
+          };
+        }
+
+        auto* state_holder = new std::shared_ptr<AsyncState>(state);
+        void (^on_complete)(NSModalResponse) = ^(NSModalResponse resp) {
+          std::unique_ptr<std::shared_ptr<AsyncState>> owned(state_holder);
+          auto s = *owned;
+          bool expected = false;
+          if (!s->done.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+            return;
+          }
+
+          std::vector<std::string> picked;
+          if (resp == NSModalResponseOK) {
+            CollectSelectedPaths(s->panel, s->mode, picked);
+          }
+
+#if !__has_feature(objc_arc)
+          if (s->panel) {
+            [s->panel release];
+            s->panel = nil;
+          }
+#endif
+
+          bool accepted = false;
+          if (s->alive->load(std::memory_order_acquire)) {
+            std::lock_guard<std::mutex> lock(s->impl->state_mutex);
+            s->impl->cancel = {};
+            s->impl->open = false;
+            s->impl->opening = false;
+            if (resp == NSModalResponseOK) {
+              if (picked.empty()) {
+                s->impl->paths.clear();
+                s->impl->error = "The file panel returned no usable file URL";
+                s->impl->result = FileDialogResult::Failed;
+              } else {
+                s->impl->paths = std::move(picked);
+                s->impl->error.clear();
+                s->impl->result = FileDialogResult::Accepted;
+                accepted = true;
+              }
+            } else {
+              s->impl->paths.clear();
+              s->impl->error.clear();
+              s->impl->result = FileDialogResult::Cancelled;
+            }
+          }
+          if (*s->cb) {
+            (*s->cb)(accepted);
+          }
+        };
+
+        if (parent_window) {
+          [panel beginSheetModalForWindow:parent_window completionHandler:on_complete];
+        } else {
+          [panel beginWithCompletionHandler:on_complete];
+        }
+      } @catch (NSException* ex) {
+        std::string reason = ToStdString([ex reason]);
+        {
+          std::lock_guard<std::mutex> lock(state_mutex);
+          cancel = {};
+          open = false;
+          opening = false;
+          paths.clear();
+          error = reason.empty() ? "Native file panel threw an exception" : reason;
+          result = FileDialogResult::Failed;
+        }
+        NATIVEAPI_LOG_ERROR("FileDialog", "OpenAsync failed: " << error);
+        if (*cb_shared) (*cb_shared)(false);
+      }
+    }
+  };
+
+  if ([NSThread isMainThread]) {
+    start_on_main();
+  } else {
+    file_io::DeliverOnMainOrInline(std::move(start_on_main));
+  }
+}
+
+int64_t FileDialog::Impl::GetSelectedFileSize(size_t index) const {
+  std::string path;
+  {
+    std::lock_guard<std::mutex> lock(state_mutex);
+    if (opening) return -1;
+    if (index < selected_files.size() && selected_files[index].byte_size >= 0) {
+      return selected_files[index].byte_size;
+    }
+    if (index >= paths.size()) return -1;
+    path = paths[index];
+  }
+  return file_io::GetPosixFileSize(path);
+}
+
+void FileDialog::Impl::CopySelectedFileToPathAsync(size_t index,
+                                                   const std::string& destination_path,
+                                                   std::function<void(bool)> callback) const {
+  std::string src_path;
+  {
+    std::lock_guard<std::mutex> lock(state_mutex);
+    if (opening || index >= paths.size()) {
+      file_io::DeliverOnMainOrInline([cb = std::move(callback)]() {
+        if (cb) cb(false);
+      });
+      return;
+    }
+    src_path = paths[index];
+  }
+
+  std::thread([src_path, dst = destination_path, cb = std::move(callback)]() mutable {
+    const bool ok = (file_io::StreamCopyPosixFile(src_path, dst) == FileReadTextStatus::Ok);
+    file_io::DeliverOnMainOrInline([cb = std::move(cb), ok]() {
+      if (cb) cb(ok);
+    });
+  }).detach();
+}
+
+void FileDialog::Impl::WriteSavedFileFromPathAsync(const std::string& source_path,
+                                                   std::function<void(bool)> callback) const {
+  std::string dst_path;
+  {
+    std::lock_guard<std::mutex> lock(state_mutex);
+    if (opening || paths.empty()) {
+      file_io::DeliverOnMainOrInline([cb = std::move(callback)]() {
+        if (cb) cb(false);
+      });
+      return;
+    }
+    dst_path = paths.front();
+  }
+
+  std::thread([src = source_path, dst_path, cb = std::move(callback)]() mutable {
+    const bool ok = (file_io::StreamCopyPosixFile(src, dst_path) == FileReadTextStatus::Ok);
+    file_io::DeliverOnMainOrInline([cb = std::move(cb), ok]() {
+      if (cb) cb(ok);
+    });
+  }).detach();
 }
 
 bool FileDialog::Impl::Open() {

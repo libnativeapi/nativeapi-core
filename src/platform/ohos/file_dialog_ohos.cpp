@@ -7,9 +7,11 @@
 #include "../../foundation/dispatcher.h"
 #include "../../foundation/log.h"
 #include "../../window_manager.h"
+#include "../shared/file_io_common.h"
 #include "ohos_arkui.h"
 #include "ohos_napi.h"
 #include "ohos_runtime.h"
+#include "ohos_uri_stream.h"
 #include "ohos_window.h"
 
 namespace nativeapi {
@@ -453,6 +455,7 @@ bool FileDialog::IsModeSupported(FileDialogMode mode) {
   return supported;
 }
 FileDialog::Impl::~Impl() {
+  alive->store(false, std::memory_order_release);
   std::function<void(bool)> pending_cb;
   if (ohos_anchor) {
     std::lock_guard<std::mutex> lock(ohos_anchor->mutex);
@@ -466,33 +469,23 @@ FileDialog::Impl::~Impl() {
 }
 bool FileDialog::Impl::Open() {
   if (IsMainThread()) {
-    error = "Open the system picker from a worker; the ArkTS UI thread must remain responsive";
+    error = "Open the system picker from a worker or use OpenAsync() on the ArkTS UI thread";
     result = FileDialogResult::Failed;
     return false;
   }
-  for (const auto& extension : extensions) {
-    if (extension.find(',') != extension.npos) {
-      error = "The system picker cannot represent a literal comma inside a file extension";
-      result = FileDialogResult::Failed;
-      return false;
-    }
-  }
-  auto session = std::make_shared<PickSession>();
-  const bool dispatched = ohos::RunSync([&] {
-    (void)StartSessionOnUiThread(session, parent, mode, extensions, suggested_name);
+  std::mutex wait_mutex;
+  std::condition_variable cv;
+  bool done = false;
+  OpenAsync([&](bool) {
+    std::lock_guard<std::mutex> lock(wait_mutex);
+    done = true;
+    cv.notify_all();
   });
-  if (!dispatched) {
-    error = "The ArkTS UI host is not initialized or is shutting down";
-    result = FileDialogResult::Failed;
-    return false;
-  }
-  std::unique_lock<std::mutex> lock(session->mutex);
-  session->changed.wait(lock, [&] { return session->done; });
-  result = session->result;
-  paths = session->paths;
-  error = session->error;
+  std::unique_lock<std::mutex> lock(wait_mutex);
+  cv.wait(lock, [&] { return done; });
   return result == FileDialogResult::Accepted || result == FileDialogResult::Cancelled;
 }
+
 void FileDialog::Impl::OpenAsync(std::function<void(bool)> callback) {
   if (!FileDialog::IsModeSupported(mode)) {
     {
@@ -588,4 +581,81 @@ bool FileDialog::Impl::Close() {
   // the caller as cancelled while a live system picker remains on screen.
   return false;
 }
+int64_t FileDialog::Impl::GetSelectedFileSize(size_t index) const {
+  std::string uri;
+  {
+    std::lock_guard<std::mutex> lock(state_mutex);
+    if (opening) return -1;
+    if (index < selected_files.size() && selected_files[index].byte_size >= 0) {
+      return selected_files[index].byte_size;
+    }
+    if (index >= paths.size()) return -1;
+    uri = paths[index];
+  }
+  return ohos::QueryUriSize(uri);
+}
+
+void FileDialog::Impl::CopySelectedFileToPathAsync(size_t index,
+                                                   const std::string& destination_path,
+                                                   std::function<void(bool)> callback) const {
+  std::string uri;
+  {
+    std::lock_guard<std::mutex> lock(state_mutex);
+    if (opening || index >= paths.size()) {
+      file_io::DeliverOnMainOrInline([cb = std::move(callback)]() {
+        if (cb) cb(false);
+      });
+      return;
+    }
+    uri = paths[index];
+  }
+
+  std::thread([uri, dst = destination_path, cb = std::move(callback)]() mutable {
+    bool ok = false;
+    if (ohos::IsVirtualDocumentUri(uri)) {
+      int dup_fd = -1;
+      if (ohos::OpenUriAsDupFd(uri, false, dup_fd)) {
+        ok = (file_io::StreamCopyPosixFdToPath(dup_fd, dst) == FileReadTextStatus::Ok);
+        ::close(dup_fd);
+      }
+    } else {
+      ok = (file_io::StreamCopyPosixFile(uri, dst) == FileReadTextStatus::Ok);
+    }
+    file_io::DeliverOnMainOrInline([cb = std::move(cb), ok]() {
+      if (cb) cb(ok);
+    });
+  }).detach();
+}
+
+void FileDialog::Impl::WriteSavedFileFromPathAsync(const std::string& source_path,
+                                                   std::function<void(bool)> callback) const {
+  std::string dst_uri;
+  {
+    std::lock_guard<std::mutex> lock(state_mutex);
+    if (opening || paths.empty()) {
+      file_io::DeliverOnMainOrInline([cb = std::move(callback)]() {
+        if (cb) cb(false);
+      });
+      return;
+    }
+    dst_uri = paths.front();
+  }
+
+  std::thread([src = source_path, dst_uri, cb = std::move(callback)]() mutable {
+    bool ok = false;
+    if (ohos::IsVirtualDocumentUri(dst_uri)) {
+      int dup_fd = -1;
+      if (ohos::OpenUriAsDupFd(dst_uri, true, dup_fd)) {
+        ok = (file_io::StreamCopyPosixPathToFd(src, dup_fd) == FileReadTextStatus::Ok);
+        ::close(dup_fd);
+      }
+    } else {
+      ok = (file_io::StreamCopyPosixFile(src, dst_uri) == FileReadTextStatus::Ok);
+    }
+    file_io::DeliverOnMainOrInline([cb = std::move(cb), ok]() {
+      if (cb) cb(ok);
+    });
+  }).detach();
+}
+
 }  // namespace nativeapi
