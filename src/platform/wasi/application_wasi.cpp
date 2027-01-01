@@ -84,6 +84,11 @@ void NotifySystemBrightnessChanged(Brightness brightness) {
 
 class Application::Impl {};
 
+std::optional<std::string> Application::GetEnvironmentValue(const std::string& name) const {
+  if (name.empty() || name.find_first_of("=\0", 0, 2) != std::string::npos) return std::nullopt;
+  return std::nullopt;
+}
+
 Application::Application() : pimpl_(std::make_unique<Impl>()) {
   State().emit_brightness =
       CreateGuardedCallback<Brightness>(std::function<void(Brightness)>([this](Brightness mode) {

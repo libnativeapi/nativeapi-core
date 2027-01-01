@@ -121,4 +121,12 @@ DeviceInfo::DeviceInfo() : pimpl_(std::make_unique<IosDeviceInfoImpl>()) {}
 
 DeviceInfo::~DeviceInfo() = default;
 
+bool DeviceInfo::IsTouchInputDetectionSupported() {
+  return true;
+}
+
+bool DeviceInfo::HasTouchInput() const {
+  return GetFormFactor() == DeviceFormFactor::Phone || GetFormFactor() == DeviceFormFactor::Tablet;
+}
+
 }  // namespace nativeapi

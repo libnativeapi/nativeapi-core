@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -626,6 +627,21 @@ class Application : public EventEmitter<ApplicationEvent> {
    * This is automatically called when the application terminates.
    */
   virtual ~Application();
+
+  /**
+   * @brief Read a UTF-8 variable from the current process environment.
+   * Returns an empty string for a defined empty value and no value for an
+   * unset or invalid name. Names cannot contain '=' or embedded NULs.
+   * @note Platform availability:
+   * - macOS: Process environment, including launch-time variables.
+   * - Windows: Unicode process environment, case-insensitive names.
+   * - Linux: Process environment.
+   * - Android: Native process environment.
+   * - iOS: Process environment.
+   * - OpenHarmony: Native process environment.
+   * - WASI: Always returns no value.
+   */
+  std::optional<std::string> GetEnvironmentValue(const std::string& name) const;
 
   /**
    * @brief Run the application main event loop

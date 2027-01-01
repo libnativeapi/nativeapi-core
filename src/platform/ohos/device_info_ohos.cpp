@@ -86,4 +86,14 @@ class OhosDeviceInfoImpl final : public DeviceInfo::Impl {
 DeviceInfo::DeviceInfo() : pimpl_(std::make_unique<OhosDeviceInfoImpl>()) {}
 DeviceInfo::~DeviceInfo() = default;
 
+bool DeviceInfo::IsTouchInputDetectionSupported() {
+  return true;
+}
+
+bool DeviceInfo::HasTouchInput() const {
+  const auto form = GetFormFactor();
+  return form == DeviceFormFactor::Phone || form == DeviceFormFactor::Tablet ||
+         form == DeviceFormFactor::Foldable || form == DeviceFormFactor::Wearable;
+}
+
 }  // namespace nativeapi

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "../../application.h"
+#include "../shared/application_environment_posix.inl"
 #include "../../foundation/dispatcher.h"
 #include "../../window_manager.h"
 #include "../shared/application_mobile_utils.h"

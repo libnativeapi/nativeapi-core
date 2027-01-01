@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include <fstream>
+#include <dirent.h>
 
 namespace nativeapi {
 namespace {
@@ -101,5 +102,29 @@ class LinuxDeviceInfoImpl final : public DeviceInfo::Impl {
 DeviceInfo::DeviceInfo() : pimpl_(std::make_unique<LinuxDeviceInfoImpl>()) {}
 
 DeviceInfo::~DeviceInfo() = default;
+
+bool DeviceInfo::IsTouchInputDetectionSupported() {
+  return access("/sys/class/input", R_OK | X_OK) == 0;
+}
+
+bool DeviceInfo::HasTouchInput() const {
+  // INPUT_PROP_DIRECT distinguishes touchscreens from indirect multitouch
+  // devices. Only the low word is needed, even on 32-bit kernels.
+  DIR* inputs = opendir("/sys/class/input");
+  if (!inputs) return false;
+  bool found = false;
+  while (auto* entry = readdir(inputs)) {
+    const std::string name(entry->d_name);
+    if (name.rfind("input", 0) != 0) continue;
+    std::ifstream properties("/sys/class/input/" + name + "/properties");
+    unsigned long bits = 0;
+    if (properties >> std::hex >> bits && (bits & 2UL)) {
+      found = true;
+      break;
+    }
+  }
+  closedir(inputs);
+  return found;
+}
 
 }  // namespace nativeapi

@@ -33,6 +33,14 @@ native_device_form_factor_t native_device_info_get_form_factor(void) {
   return nativeapi::capi::Call<native_device_form_factor_t>("native_device_info_get_form_factor", static_cast<native_device_form_factor_t>(NATIVE_DEVICE_FORM_FACTOR_UNKNOWN), [&]() -> native_device_form_factor_t { return to_c_device_form_factor(nativeapi::DeviceInfo::GetInstance().GetFormFactor()); });
 }
 
+bool native_device_info_is_touch_input_detection_supported(void) {
+  return nativeapi::capi::Call<bool>("native_device_info_is_touch_input_detection_supported", false, [&]() -> bool { return nativeapi::DeviceInfo::GetInstance().IsTouchInputDetectionSupported(); });
+}
+
+bool native_device_info_has_touch_input(void) {
+  return nativeapi::capi::Call<bool>("native_device_info_has_touch_input", false, [&]() -> bool { return nativeapi::DeviceInfo::GetInstance().HasTouchInput(); });
+}
+
 char* native_device_info_get_kernel_version(void) {
   return nativeapi::capi::Call<char*>("native_device_info_get_kernel_version", nullptr, [&]() -> char* { return to_c_str(nativeapi::DeviceInfo::GetInstance().GetKernelVersion()); });
 }

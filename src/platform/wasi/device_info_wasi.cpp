@@ -22,4 +22,12 @@ class WasiDeviceInfoImpl final : public DeviceInfo::Impl {
 }  // namespace
 DeviceInfo::DeviceInfo() : pimpl_(std::make_unique<WasiDeviceInfoImpl>()) {}
 DeviceInfo::~DeviceInfo() = default;
+
+bool DeviceInfo::IsTouchInputDetectionSupported() {
+  return false;
+}
+
+bool DeviceInfo::HasTouchInput() const {
+  return false;
+}
 }  // namespace nativeapi
