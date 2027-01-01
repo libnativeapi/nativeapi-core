@@ -71,6 +71,9 @@ FFI_PLUGIN_EXPORT
 bool native_accessibility_manager_is_enabled(void);
 
 FFI_PLUGIN_EXPORT
+bool native_accessibility_manager_open_permission_settings(void);
+
+FFI_PLUGIN_EXPORT
 bool native_accessibility_manager_is_display_preferences_supported(void);
 
 FFI_PLUGIN_EXPORT

@@ -7,6 +7,7 @@
 #include <mutex>
 #include <vector>
 
+#include "../../pixel_rounding.h"
 #include "screen_layout_windows.h"
 
 namespace nativeapi {
@@ -131,7 +132,7 @@ std::shared_ptr<const CachedScreenLayout> CurrentLayout() {
 }
 
 double SafeScale(double scale) {
-  return scale > 0.0 ? scale : 1.0;
+  return pixel_rounding::SafeScaleFactor(scale);
 }
 
 }  // namespace
@@ -159,17 +160,33 @@ Rectangle PhysicalToLogicalRect(const RECT& rect, double scale) {
 }
 
 RECT LogicalToPhysicalRect(Rectangle bounds) {
-  const POINT origin = LogicalToPhysicalPoint({bounds.x, bounds.y});
-  auto sized = [&](double scale) {
+  const auto layout = CurrentLayout();
+  long ox = 0, oy = 0;
+  screen_layout::LogicalToPhysical(layout->monitors, {bounds.x, bounds.y}, &ox, &oy);
+  const POINT origin{ox, oy};
+  const screen_layout::Monitor* origin_monitor =
+      screen_layout::MonitorAtLogical(layout->monitors, {bounds.x, bounds.y});
+
+  auto sized = [&](double scale, const screen_layout::Monitor* mon) {
     scale = SafeScale(scale);
-    return RECT{origin.x, origin.y, origin.x + static_cast<LONG>(std::lround(bounds.width * scale)),
-                origin.y + static_cast<LONG>(std::lround(bounds.height * scale))};
+    if (mon && bounds.width >= 0.0 && bounds.height >= 0.0) {
+      long rx = ox, by = oy;
+      screen_layout::ToPhysical(*mon, {bounds.x + bounds.width, bounds.y + bounds.height}, &rx,
+                                &by);
+      if (rx < ox) rx = ox;
+      if (by < oy) by = oy;
+      return RECT{ox, oy, rx, by};
+    }
+    const long w = pixel_rounding::SnapSizeToPixels(bounds.width, scale);
+    const long h = pixel_rounding::SnapSizeToPixels(bounds.height, scale);
+    return RECT{ox, oy, ox + w, oy + h};
   };
+
   const double at_origin =
       GetScaleFactorForMonitor(MonitorFromPoint(origin, MONITOR_DEFAULTTONEAREST));
-  RECT rect = sized(at_origin);
+  RECT rect = sized(at_origin, origin_monitor);
   const double landing = GetScaleFactorForMonitor(MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST));
-  return landing == at_origin ? rect : sized(landing);
+  return landing == at_origin ? rect : sized(landing, nullptr);
 }
 
 bool GetMonitorLogicalRects(HMONITOR monitor, Rectangle* bounds, Rectangle* work_area) {

@@ -41,11 +41,18 @@ FFI_PLUGIN_EXPORT
 native_preferences_t native_preferences_create_with_scope(const char* scope);
 
 FFI_PLUGIN_EXPORT
+bool native_preferences_is_supported(void);
+
+FFI_PLUGIN_EXPORT
 bool native_preferences_set(native_preferences_t preferences, const char* key, const char* value);
 
 /// Caller owns the returned string; free it with free_c_str().
 FFI_PLUGIN_EXPORT
 char* native_preferences_get(native_preferences_t preferences, const char* key, const char* default_value);
+
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_preferences_get_optional(native_preferences_t preferences, const char* key);
 
 FFI_PLUGIN_EXPORT
 bool native_preferences_remove(native_preferences_t preferences, const char* key);
