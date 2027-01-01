@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -117,7 +118,7 @@ static std::string GetDesktopFilePath(const std::string& id) {
 }
 
 // Readlink for /proc/self/exe to get absolute program path
-static std::string DetectDefaultProgramPath() {
+static std::string DetectExecutablePath() {
   char buf[PATH_MAX] = {0};
   ssize_t len = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
   if (len > 0) {
@@ -125,6 +126,23 @@ static std::string DetectDefaultProgramPath() {
     return std::string(buf);
   }
   return std::string();
+}
+
+static std::string DetectDefaultProgramPath() {
+  const std::string executable = DetectExecutablePath();
+  const char* image = std::getenv("APPIMAGE");
+  const char* dir = std::getenv("APPDIR");
+  // Child processes may inherit these variables even when installed outside
+  // the image. Only replace paths inside this mount, at a directory boundary.
+  if (image && image[0] == '/' && dir && dir[0] == '/') {
+    std::string mount(dir);
+    while (mount.size() > 1 && mount.back() == '/') mount.pop_back();
+    if (mount.size() > 1 && executable.rfind(mount + "/", 0) == 0 &&
+        std::string(image).find_first_of("\r\n") == std::string::npos) {
+      return image;
+    }
+  }
+  return executable;
 }
 
 // Extract program name (basename) from a path
@@ -141,7 +159,7 @@ static std::string Basename(const std::string& path) {
 
 // Detect a default identifier: "com.nativeapi.launch_at_login.<program-name>"
 static std::string DetectDefaultId() {
-  std::string prog = DetectDefaultProgramPath();
+  std::string prog = DetectExecutablePath();
   std::string name = Basename(prog);
   if (name.empty())
     name = "app";
@@ -150,7 +168,7 @@ static std::string DetectDefaultId() {
 
 // Detect default display name: program name
 static std::string DetectDefaultDisplayName() {
-  std::string prog = DetectDefaultProgramPath();
+  std::string prog = DetectExecutablePath();
   std::string name = Basename(prog);
   if (name.empty())
     name = "Application";

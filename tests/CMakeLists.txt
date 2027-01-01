@@ -74,6 +74,10 @@ target_link_libraries(media_session_test PRIVATE nativeapi)
 add_test(NAME media_session_test COMMAND media_session_test)
 set_tests_properties(media_session_test PROPERTIES TIMEOUT 20)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(launch_at_login_appimage_test launch_at_login_appimage_test.cpp)
+  target_link_libraries(launch_at_login_appimage_test PRIVATE nativeapi)
+  add_test(NAME launch_at_login_appimage_test COMMAND launch_at_login_appimage_test)
+
   add_test(NAME audio_capturer_test_pipewire
            COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/audio_pipewire_fixture.sh $<TARGET_FILE:audio_capturer_test>)
   set_tests_properties(audio_capturer_test_pipewire PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
