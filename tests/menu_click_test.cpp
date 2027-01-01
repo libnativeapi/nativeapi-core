@@ -13,6 +13,7 @@
 //   menu_click_test dismiss          driver clicks the window, clear of the menu
 //   menu_click_test pick_submenu     driver opens "More" and clicks "Beta"
 //   menu_click_test close            the app cancels the menu after it opens
+//   menu_click_test tray_close       the app opens a tray context menu and cancels it
 //
 // The driver creates go.flag in the working directory once it has activated the
 // window, so that no activation click can race the menu open.
@@ -71,10 +72,11 @@ int main(int argc, char** argv) {
   if (argc <= 1) return 0;  // headless: nothing to drive the menu with
   const std::string round = argv[1];
   if (round != "pick_top_level" && round != "dismiss" && round != "pick_submenu" &&
-      round != "close") {
+      round != "close" && round != "tray_close") {
     std::cerr << "unknown round: " << round << '\n';
     return 2;
   }
+  const bool is_tray_round = (round == "tray_close");
 
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   Application::GetInstance();
@@ -97,20 +99,20 @@ int main(int argc, char** argv) {
   }
   std::cout << "READY" << std::endl;
 
-  Menu menu;
+  auto menu = std::make_shared<Menu>();
   POINT origin = {};
   ClientToScreen(host, &origin);
   const UINT dpi = GetDpiForWindow(host);
   auto owner = std::make_shared<Window>(host);
-  if (!Check(menu.SetBackend(MenuBackend::Native), "native backend selected")) return 1;
+  if (!Check(menu->SetBackend(MenuBackend::Native), "native backend selected")) return 1;
   auto alpha = std::make_shared<MenuItem>("Alpha");
-  menu.AddItem(alpha);
+  menu->AddItem(alpha);
   auto submenu = std::make_shared<Menu>();
   auto beta = std::make_shared<MenuItem>("Beta");
   submenu->AddItem(beta);
   auto more = std::make_shared<MenuItem>("More", MenuItemType::Submenu);
   more->SetSubmenu(submenu);
-  menu.AddItem(more);
+  menu->AddItem(more);
 
   alpha->AddListener<MenuItemClickedEvent>([&](const MenuItemClickedEvent&) {
     ++alpha_clicks;
@@ -136,12 +138,16 @@ int main(int argc, char** argv) {
     ++beta_clicks;
     if (inside_open) ++beta_inside;
   });
-  menu.AddListener<MenuOpenedEvent>([&](const MenuOpenedEvent&) {
+  menu->AddListener<MenuOpenedEvent>([&](const MenuOpenedEvent&) {
     ++opened;
-    Check(GetForegroundWindow() == host, "owner remains foreground while the menu is open");
-    if (round == "close") PostMessageW(host, WM_APP, 0, reinterpret_cast<LPARAM>(&menu));
+    if (!is_tray_round) {
+      Check(GetForegroundWindow() == host, "owner remains foreground while the menu is open");
+    }
+    if (round == "close" || is_tray_round) {
+      PostMessageW(host, WM_APP, 0, reinterpret_cast<LPARAM>(menu.get()));
+    }
   });
-  menu.AddListener<MenuClosedEvent>([&](const MenuClosedEvent&) { ++closed; });
+  menu->AddListener<MenuClosedEvent>([&](const MenuClosedEvent&) { ++closed; });
   int submenu_opened = 0, submenu_closed = 0;
   submenu->AddListener<MenuOpenedEvent>([&](const MenuOpenedEvent&) { ++submenu_opened; });
   submenu->AddListener<MenuClosedEvent>([&](const MenuClosedEvent&) { ++submenu_closed; });
@@ -159,15 +165,26 @@ int main(int argc, char** argv) {
   // never closes, which would hang Open(): say so rather than time out silently.
   if (!Check(foreground, "test window is in the foreground")) return 1;
 
-  inside_open = true;
-  const double scale = static_cast<double>(dpi) / 96.0;
-  const bool returned = menu.Open(
-      PositioningStrategy::Relative(owner, {(300 - origin.x) / scale, (300 - origin.y) / scale}));
-  inside_open = false;
+  bool returned = false;
+  if (is_tray_round) {
+    TrayIcon tray_icon;
+    tray_icon.SetContextMenu(menu);
+    inside_open = true;
+    returned = tray_icon.OpenContextMenu();
+    inside_open = false;
+  } else {
+    inside_open = true;
+    const double scale = static_cast<double>(dpi) / 96.0;
+    returned = menu->Open(
+        PositioningStrategy::Relative(owner, {(300 - origin.x) / scale, (300 - origin.y) / scale}));
+    inside_open = false;
+  }
 
   Check(returned, "Open() reported success");
   Check(opened == 1 && closed == 1, "one opened and one closed event");
-  Check(GetForegroundWindow() == host, "owner remains foreground after the menu closes");
+  if (!is_tray_round) {
+    Check(GetForegroundWindow() == host, "owner remains foreground after the menu closes");
+  }
   Check(alpha_validating >= 1 && alpha_validating == alpha_validating_inside,
         "alpha validating event occurred on open");
   Check(alpha_validating_for_alpha, "alpha validating event is for alpha");
