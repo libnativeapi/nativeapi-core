@@ -168,7 +168,7 @@ if(ANDROID)
     # position independent, which the NDK does not default to on x86_64.
     set_target_properties(nativeapi PROPERTIES POSITION_INDEPENDENT_CODE ON)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework UserNotifications")
+    target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework UserNotifications" "-framework AudioToolbox" "-weak_framework CoreHaptics")
     target_compile_definitions(nativeapi PRIVATE
       NATIVEAPI_APPLE_PERMISSION_CAMERA=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_CAMERA}>
       NATIVEAPI_APPLE_PERMISSION_MICROPHONE=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_MICROPHONE}>
@@ -203,6 +203,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     endif()
     target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework MediaPlayer" "-framework ImageIO" "-framework Security" "-framework LocalAuthentication" "-framework UserNotifications" "-framework StoreKit" "-framework Network" "-framework CoreTelephony" "-framework Contacts" "-framework ContactsUI" "-framework AuthenticationServices"
       "-weak_framework UniformTypeIdentifiers")
+
     target_compile_options(nativeapi PRIVATE "-x" "objective-c++")
 elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(nativeapi PUBLIC PkgConfig::GTK PkgConfig::X11 PkgConfig::XI pthread ${CMAKE_DL_LIBS})
@@ -250,7 +251,8 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     target_link_libraries(nativeapi PUBLIC hilog_ndk.z deviceinfo_ndk.z
       native_display_manager native_window_manager ohpreferences pasteboard udmf ace_napi.z uv dl
       image_source image_packer pixelmap image_common asset_ndk.z huks_ndk.z ohfileuri ace_ndk.z ohinput
-      net_connection)
+      net_connection ohvibrator.z)
+
     set_target_properties(nativeapi PROPERTIES POSITION_INDEPENDENT_CODE ON)
 elseif(WIN32)
     target_link_libraries(nativeapi PUBLIC user32 shell32 shlwapi ole32 uuid comctl32 dwmapi gdiplus crypt32 advapi32 version ws2_32)

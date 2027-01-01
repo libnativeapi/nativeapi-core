@@ -23,7 +23,8 @@ if(WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
   add_test(NAME wasi_web_hosts_test COMMAND wasi_web_hosts_test)
 
   # These tests exercise shared arithmetic without desktop APIs or threads.
-  foreach(test window_shape view_layout pixel_rounding view_frame_notification screen_layout positioning_strategy ohos_window_mask window_shadow_blur menu_backend_support share_manager secure_storage in_app_review window_mobile biometric_auth contact_picker view_backend_feature_support text_metrics view_interaction_state canvas_stroke_style text_truncation image_bytes linux_workarea window_capture_content)
+  foreach(test haptics window_shape view_layout pixel_rounding view_frame_notification screen_layout positioning_strategy ohos_window_mask window_shadow_blur menu_backend_support share_manager secure_storage in_app_review window_mobile biometric_auth contact_picker view_backend_feature_support text_metrics view_interaction_state canvas_stroke_style text_truncation image_bytes linux_workarea window_capture_content)
+
     add_executable(${test}_test ${test}_test.cpp)
     target_link_libraries(${test}_test PRIVATE nativeapi)
     add_test(NAME ${test}_test COMMAND ${test}_test)
@@ -97,6 +98,9 @@ add_executable(protocol_handler_test protocol_handler_test.cpp)
 target_link_libraries(protocol_handler_test PRIVATE nativeapi)
 add_test(NAME protocol_handler_test COMMAND protocol_handler_test)
 
+add_executable(haptics_test haptics_test.cpp)
+target_link_libraries(haptics_test PRIVATE nativeapi)
+add_test(NAME haptics_test COMMAND haptics_test)
 add_executable(preferences_test preferences_test.cpp)
 target_link_libraries(preferences_test PRIVATE nativeapi)
 add_test(NAME preferences_test COMMAND preferences_test)

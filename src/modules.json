@@ -239,6 +239,7 @@
       "file_manager": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "font_manager": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "geometry": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
+      "haptics": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "in_app_review": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "keyboard": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "keyboard_monitor": ["keyboard", "positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
