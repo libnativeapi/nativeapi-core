@@ -168,7 +168,7 @@ if(ANDROID)
     # position independent, which the NDK does not default to on x86_64.
     set_target_properties(nativeapi PROPERTIES POSITION_INDEPENDENT_CODE ON)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework UserNotifications" "-framework AVFoundation" "-framework AudioToolbox" "-framework CoreAudio" "-weak_framework CoreHaptics" "-weak_framework CoreNFC")
+    target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework CoreMedia" "-framework UserNotifications" "-framework AVFoundation" "-framework AudioToolbox" "-framework CoreAudio" "-weak_framework CoreHaptics" "-weak_framework CoreNFC")
     target_compile_definitions(nativeapi PRIVATE
       NATIVEAPI_APPLE_PERMISSION_CAMERA=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_CAMERA}>
       NATIVEAPI_APPLE_PERMISSION_MICROPHONE=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_MICROPHONE}>
@@ -203,6 +203,9 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     endif()
     if(NOT "NATIVEAPI_EXCLUDE_SPEECH_RECOGNIZER=1" IN_LIST NATIVEAPI_MODULE_DEFINES)
       target_link_libraries(nativeapi PUBLIC "-weak_framework Speech")
+    endif()
+    if(NOT "NATIVEAPI_EXCLUDE_MEDIA_PICKER=1" IN_LIST NATIVEAPI_MODULE_DEFINES)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework PhotosUI")
     endif()
     target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework MediaPlayer" "-framework ImageIO" "-framework Security" "-framework LocalAuthentication" "-framework UserNotifications" "-framework StoreKit" "-framework Network" "-framework CoreTelephony" "-framework Contacts" "-framework ContactsUI" "-framework AuthenticationServices"
       "-weak_framework UniformTypeIdentifiers")

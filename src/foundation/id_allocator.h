@@ -117,6 +117,8 @@ class SpeechRecognizer;
 class AudioPlayer;
 class AudioRecorder;
 class NfcTag;
+class MediaAsset;
+class MediaPickSession;
 namespace capi { class EventDelivery; }
 
 // ---------------------------------------------------------------------------
@@ -323,7 +325,14 @@ template <>
 struct IdTypeTag<PermissionBatchResult> {
   static constexpr uint32_t value = 45;
 };
-// Slots 46-47 and 51-52 are reserved for other Wave 3 modules.
+template <>
+struct IdTypeTag<MediaAsset> {
+  static constexpr uint32_t value = 46;
+};
+template <>
+struct IdTypeTag<MediaPickSession> {
+  static constexpr uint32_t value = 47;
+};
 template <>
 struct IdTypeTag<WebAuthSession> {
   static constexpr uint32_t value = 48;
