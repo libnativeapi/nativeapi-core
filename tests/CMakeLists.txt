@@ -1439,6 +1439,11 @@ target_link_libraries(audio_session_test PRIVATE nativeapi)
 add_test(NAME audio_session_test COMMAND audio_session_test)
 set_tests_properties(audio_session_test PROPERTIES TIMEOUT 20)
 
+add_executable(audio_recorder_test audio_recorder_test.cpp)
+target_link_libraries(audio_recorder_test PRIVATE nativeapi)
+add_test(NAME audio_recorder_test COMMAND audio_recorder_test)
+set_tests_properties(audio_recorder_test PROPERTIES TIMEOUT 30)
+
 add_executable(audio_player_test audio_player_test.cpp)
 target_link_libraries(audio_player_test PRIVATE nativeapi)
 add_test(NAME audio_player_test COMMAND audio_player_test)
