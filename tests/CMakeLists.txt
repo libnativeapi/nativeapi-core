@@ -1473,6 +1473,12 @@ add_executable(media_library_test media_library_test.cpp)
 target_link_libraries(media_library_test PRIVATE nativeapi Threads::Threads)
 add_test(NAME media_library_test COMMAND media_library_test)
 set_tests_properties(media_library_test PROPERTIES TIMEOUT 20)
+
+add_executable(media_picker_test media_picker_test.cpp)
+target_link_libraries(media_picker_test PRIVATE nativeapi Threads::Threads)
+add_test(NAME media_picker_test COMMAND media_picker_test)
+set_tests_properties(media_picker_test PROPERTIES TIMEOUT 20)
+
 add_executable(secure_storage_test secure_storage_test.cpp)
 target_link_libraries(secure_storage_test PRIVATE nativeapi)
 add_test(NAME secure_storage_test COMMAND secure_storage_test)

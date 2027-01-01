@@ -31,6 +31,7 @@ int main() {
                   !LaunchAtLogin::IsSupported() && !NotificationManager::IsSupported() &&
                   !MediaSession::IsSupported() &&
                   !AudioSession::IsSupported() && !AudioPlayer::IsSupported() &&
+                  !MediaPicker::IsSupported() && !MediaPicker::IsCameraSupported() &&
                   !InAppReview::IsSupported() && !TrayManager::GetInstance().IsSupported() &&
                   !BackgroundTaskManager::IsSupported() &&
                   BackgroundTaskManager::GetInstance().BeginTask("wasi", nullptr) == 0 &&
