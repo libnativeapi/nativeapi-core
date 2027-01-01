@@ -19,6 +19,8 @@ asm(".linker_option \"-framework\", \"CoreServices\"");
 
 #include "../../file_manager.h"
 #include "../../foundation/log.h"
+#include "../shared/disk_mounts_apple.inl"
+#include "../shared/disk_space_posix.inl"
 
 namespace nativeapi {
 namespace {

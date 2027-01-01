@@ -66,7 +66,8 @@ class MessageDialog : public Dialog {
    * - Linux: ✅ Supported (GTK 3 GtkMessageDialog and GTK 4 GtkAlertDialog).
    * - Android: ❌ Not supported.
    * - iOS: ❌ Not supported.
-   * - OpenHarmony: ✅ Native ArkUI controls after UI host initialization; API 23+.
+   * - OpenHarmony: ✅ Native ArkUI controls after UI host initialization (API 23+), with `@ohos.promptAction` fallback for basic alert/confirmation dialogs.
+   * - WASI: ⚠️ Opt-in browser host (`message-dialog-host.js` via `<dialog>` or `confirm`/`alert`); plain WASI commands report unsupported.
    */
   static bool IsExtendedSupported();
   /** Empty labels hide buttons. At least one label must be nonempty. Configure before Open. */

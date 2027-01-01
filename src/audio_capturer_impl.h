@@ -1,18 +1,13 @@
 #pragma once
 #include "audio_capturer.h"
+#include "running_application_internal.h"
 
 #include <atomic>
 #include <cstdint>
 #include <functional>
 
 namespace nativeapi::detail {
-struct AudioApplication {
-  uint32_t pid;
-  std::string identifier;
-  std::string name;
-  std::shared_ptr<Image> icon;
-  bool frontmost;
-};
+using AudioApplication = RunningApplicationData;
 
 struct AudioCapabilities {
   bool system = false;

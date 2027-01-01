@@ -16,7 +16,7 @@ struct WindowState {
   Size minimum{};
   TitleBarStyle title_bar_style = TitleBarStyle::Normal;
   double TitleInset() const {
-    return frameless || title_bar_style == TitleBarStyle::Hidden ? 0 : kTitleHeight;
+    return frameless || title_bar_style != TitleBarStyle::Normal ? 0 : kTitleHeight;
   }
   bool visible = false, shown = false, minimized = false, maximized = false;
   bool resizable = true, movable = true, closable = true, frameless = false;

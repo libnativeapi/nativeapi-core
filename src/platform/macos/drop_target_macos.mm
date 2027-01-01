@@ -336,4 +336,8 @@ void DropTarget::Impl::Unregister() {
   ReleaseIfManual(view);
 }
 
+void DropTarget::Impl::ReleaseTemporaryFiles() {
+  platform->completed.clear();
+}
+
 }  // namespace nativeapi

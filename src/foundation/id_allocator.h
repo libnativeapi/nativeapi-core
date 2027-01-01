@@ -104,7 +104,11 @@ class ClipboardScope;
 class Separator;
 class PermissionBatchResult;
 class GeoPlace;
-class GeocodeSession;
+class GeocodeSession;class Barcode;
+class BarcodeScanSession;
+class WebAuthSession;
+class PickedContact;
+class ContactPickSession;
 namespace capi { class EventDelivery; }
 
 // ---------------------------------------------------------------------------
@@ -311,7 +315,11 @@ template <>
 struct IdTypeTag<PermissionBatchResult> {
   static constexpr uint32_t value = 45;
 };
-// Slots 46..52 are reserved for parallel Wave 2/3 modules.
+// Slots 46-47 and 51-52 are reserved for other Wave 3 modules.
+template <>
+struct IdTypeTag<WebAuthSession> {
+  static constexpr uint32_t value = 48;
+};
 template <>
 struct IdTypeTag<GeoPlace> {
   static constexpr uint32_t value = 53;
@@ -319,6 +327,14 @@ struct IdTypeTag<GeoPlace> {
 template <>
 struct IdTypeTag<GeocodeSession> {
   static constexpr uint32_t value = 54;
+};
+template <>
+struct IdTypeTag<PickedContact> {
+  static constexpr uint32_t value = 55;
+};
+template <>
+struct IdTypeTag<ContactPickSession> {
+  static constexpr uint32_t value = 56;
 };
 
 /**

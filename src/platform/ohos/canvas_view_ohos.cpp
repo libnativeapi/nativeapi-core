@@ -16,4 +16,12 @@ void CanvasView::DetachNativeCanvas() {}
 
 void CanvasView::InvalidateNativeCanvas() {}
 
+bool CanvasView::IsAntialiasingControlSupported() {
+  return false;
+}
+
+bool CanvasView::IsNativeAntialiasingControlSupported() const {
+  return false;
+}
+
 }  // namespace nativeapi

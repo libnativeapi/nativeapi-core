@@ -22,6 +22,8 @@ class DropTarget::Impl {
   bool Register();
   // Undoes Register(). Only called while registered.
   void Unregister();
+  // Releases completed temporary drop directories (macOS); no-op elsewhere.
+  void ReleaseTemporaryFiles();
 
   // Called by the platform code on the main thread. Entered() decides whether
   // the drag is accepted; the others do nothing for a drag that was not.

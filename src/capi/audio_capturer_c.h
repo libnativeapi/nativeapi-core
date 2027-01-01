@@ -7,9 +7,9 @@
 #include <stdint.h>
 
 #include "common_c.h"
-typedef uint64_t native_image_t;
+typedef uint64_t native_running_application_t;
 
-#include "image_c.h"
+#include "application_c.h"
 
 #if _WIN32
 #define FFI_PLUGIN_EXPORT __declspec(dllexport)
@@ -22,23 +22,6 @@ typedef uint64_t native_image_t;
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-/// Opaque RunningApplication handle.
-///
-/// A generational index into the library's handle table, NOT a pointer:
-/// never dereference it, and compare it against NATIVE_INVALID_RUNNING_APPLICATION rather than NULL.
-/// Releasing a handle invalidates it; later calls fail safely instead of
-/// touching freed memory.
-typedef uint64_t native_running_application_t;
-
-/// Never refers to a live RunningApplication.
-#define NATIVE_INVALID_RUNNING_APPLICATION ((native_running_application_t)0)
-
-/// Owning list of RunningApplication handles.
-typedef struct {
-  native_running_application_t* running_applications;
-  long count;
-} native_running_application_list_t;
 
 /// Opaque AudioCapturer handle.
 ///
@@ -75,37 +58,6 @@ typedef struct {
 
 typedef void (*native_audio_capture_event_callback_t)(const native_audio_capture_event_t* event, void* user_data);
 typedef void (*native_audio_capture_event_callback_t_async)(const native_audio_capture_event_t* event, native_event_delivery_t delivery, void* user_data);
-
-FFI_PLUGIN_EXPORT
-unsigned long native_running_application_get_process_id(native_running_application_t running_application);
-
-/// Caller owns the returned string; free it with free_c_str().
-FFI_PLUGIN_EXPORT
-char* native_running_application_get_identifier(native_running_application_t running_application);
-
-/// Caller owns the returned string; free it with free_c_str().
-FFI_PLUGIN_EXPORT
-char* native_running_application_get_name(native_running_application_t running_application);
-
-/// Caller owns the returned handle; release it with native_image_free().
-FFI_PLUGIN_EXPORT
-native_image_t native_running_application_get_icon(native_running_application_t running_application);
-
-FFI_PLUGIN_EXPORT
-bool native_running_application_is_frontmost(native_running_application_t running_application);
-
-/// Releases the caller's reference. Safe to call with an invalid or
-/// already-released handle.
-FFI_PLUGIN_EXPORT
-void native_running_application_free(native_running_application_t running_application);
-
-/// Frees the array and releases every handle it contains.
-FFI_PLUGIN_EXPORT
-void native_running_application_list_free(native_running_application_list_t* list);
-
-/// Frees only the array; the caller takes over the handles.
-FFI_PLUGIN_EXPORT
-void native_running_application_list_release(native_running_application_list_t* list);
 
 /// Creates a AudioCapturer instance; release it with native_audio_capturer_free().
 FFI_PLUGIN_EXPORT
