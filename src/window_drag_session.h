@@ -107,6 +107,25 @@ class WindowDragCancelledEvent : public WindowDragEvent {
  */
 class WindowDragSession : public EventEmitter<WindowDragEvent> {
  public:
+  /**
+   * @brief Reports whether a host with an already-captured pointer should
+   *        prefer WindowDragSession over Window::StartDragging().
+   *
+   * @return true where handing a captured gesture to the OS system-move loop
+   *         is unreliable (Windows, losing native Snap/tiling); false
+   *         otherwise, without guaranteeing system-loop availability.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Returns false
+   * - Windows: ✅ Returns true
+   * - Linux: ✅ Returns false
+   * - Android: ✅ Returns false
+   * - iOS: ✅ Returns false
+   * - OpenHarmony: ✅ Returns false
+   * - WASI: ✅ Returns false
+   */
+  static bool IsRecommendedForCapturedGesture();
+
   WindowDragSession();
   virtual ~WindowDragSession();
 

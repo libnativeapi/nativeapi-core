@@ -5,6 +5,10 @@ namespace nativeapi {
 
 class WindowDragSession::Impl {};
 
+bool WindowDragSession::IsRecommendedForCapturedGesture() {
+  return false;
+}
+
 WindowDragSession::WindowDragSession() : pimpl_(std::make_unique<Impl>()) {}
 
 WindowDragSession::~WindowDragSession() {

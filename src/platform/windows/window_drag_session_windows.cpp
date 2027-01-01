@@ -38,6 +38,10 @@ class WindowDragSession::Impl {
   }
 };
 
+bool WindowDragSession::IsRecommendedForCapturedGesture() {
+  return true;
+}
+
 WindowDragSession::WindowDragSession() : pimpl_(std::make_unique<Impl>()) {}
 
 WindowDragSession::~WindowDragSession() {

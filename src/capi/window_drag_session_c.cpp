@@ -15,6 +15,10 @@ native_window_drag_session_t native_window_drag_session_create(void) {
   return nativeapi::capi::Call<native_window_drag_session_t>("native_window_drag_session_create", 0, [&]() -> native_window_drag_session_t { return nativeapi::capi::Insert(std::make_shared<nativeapi::WindowDragSession>()); });
 }
 
+bool native_window_drag_session_is_recommended_for_captured_gesture(void) {
+  return nativeapi::capi::Call<bool>("native_window_drag_session_is_recommended_for_captured_gesture", false, [&]() -> bool { return nativeapi::WindowDragSession::IsRecommendedForCapturedGesture(); });
+}
+
 bool native_window_drag_session_start(native_window_drag_session_t window_drag_session, native_window_t window, native_point_t anchor) {
   return nativeapi::capi::WithHandle<nativeapi::WindowDragSession, bool>(window_drag_session, "native_window_drag_session_start", false, [&](const auto& self) -> bool {
     auto window_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);

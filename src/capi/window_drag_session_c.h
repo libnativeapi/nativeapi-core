@@ -60,6 +60,9 @@ FFI_PLUGIN_EXPORT
 native_window_drag_session_t native_window_drag_session_create(void);
 
 FFI_PLUGIN_EXPORT
+bool native_window_drag_session_is_recommended_for_captured_gesture(void);
+
+FFI_PLUGIN_EXPORT
 bool native_window_drag_session_start(native_window_drag_session_t window_drag_session, native_window_t window, native_point_t anchor);
 
 FFI_PLUGIN_EXPORT
