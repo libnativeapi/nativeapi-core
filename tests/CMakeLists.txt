@@ -1397,6 +1397,11 @@ target_link_libraries(permission_manager_test PRIVATE nativeapi Threads::Threads
 add_test(NAME permission_manager_test COMMAND permission_manager_test)
 set_tests_properties(permission_manager_test PROPERTIES TIMEOUT 20)
 
+add_executable(barcode_scanner_test barcode_scanner_test.cpp)
+target_link_libraries(barcode_scanner_test PRIVATE nativeapi Threads::Threads)
+add_test(NAME barcode_scanner_test COMMAND barcode_scanner_test)
+set_tests_properties(barcode_scanner_test PROPERTIES TIMEOUT 30)
+
 add_executable(media_library_test media_library_test.cpp)
 target_link_libraries(media_library_test PRIVATE nativeapi Threads::Threads)
 add_test(NAME media_library_test COMMAND media_library_test)

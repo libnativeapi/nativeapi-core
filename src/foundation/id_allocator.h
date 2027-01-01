@@ -103,6 +103,8 @@ class RunningApplication;
 class ClipboardScope;
 class Separator;
 class PermissionBatchResult;
+class Barcode;
+class BarcodeScanSession;
 class WebAuthSession;
 class PickedContact;
 class ContactPickSession;
@@ -311,6 +313,15 @@ struct IdTypeTag<Separator> {
 template <>
 struct IdTypeTag<PermissionBatchResult> {
   static constexpr uint32_t value = 45;
+};
+// Slots 46-47 are reserved for other Wave 3 modules (LocationManager).
+template <>
+struct IdTypeTag<Barcode> {
+  static constexpr uint32_t value = 49;
+};
+template <>
+struct IdTypeTag<BarcodeScanSession> {
+  static constexpr uint32_t value = 50;
 };
 template <>
 struct IdTypeTag<WebAuthSession> {
