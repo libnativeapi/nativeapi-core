@@ -51,7 +51,6 @@ typedef enum {
 } native_permission_status_t;
 
 typedef struct { native_permission_status_t* values; long count; } native_permission_status_list_t;
-typedef struct native_permission_result_t native_permission_result_t;
 /// Opaque PermissionBatchResult handle.
 ///
 /// A generational index into the library's handle table, NOT a pointer:
@@ -63,6 +62,7 @@ typedef uint64_t native_permission_batch_result_t;
 /// Never refers to a live PermissionBatchResult.
 #define NATIVE_INVALID_PERMISSION_BATCH_RESULT ((native_permission_batch_result_t)0)
 
+typedef struct native_permission_result_t native_permission_result_t;
 /// Arguments are borrowed until event_delivery_complete(delivery, ...), which is required exactly once.
 typedef void (*native_permission_manager_request_callback_t)(const native_permission_result_t* arg0, native_event_delivery_t delivery, void* user_data);
 

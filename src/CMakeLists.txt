@@ -188,7 +188,7 @@ elseif(APPLE)
     target_link_libraries(nativeapi PUBLIC "-framework IOKit")
     target_link_libraries(nativeapi PUBLIC "-framework LocalAuthentication" "-framework Contacts" "-framework ContactsUI")
     target_link_libraries(nativeapi PUBLIC "-weak_framework ServiceManagement"
-      "-weak_framework UniformTypeIdentifiers")
+      "-weak_framework UniformTypeIdentifiers" "-weak_framework Network" "-weak_framework AuthenticationServices")
     target_compile_definitions(nativeapi PRIVATE
       NATIVEAPI_APPLE_PERMISSION_CAMERA=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_CAMERA}>
       NATIVEAPI_APPLE_PERMISSION_MICROPHONE=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_MICROPHONE}>
@@ -215,7 +215,6 @@ elseif(APPLE)
     if(NATIVEAPI_APPLE_PERMISSION_CALENDAR OR NATIVEAPI_APPLE_PERMISSION_REMINDERS)
       target_link_libraries(nativeapi PUBLIC "-weak_framework EventKit")
     endif()
-      "-weak_framework UniformTypeIdentifiers" "-weak_framework Network" "-weak_framework AuthenticationServices")
     target_compile_options(nativeapi PRIVATE "-x" "objective-c++")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     # Full Preferences enumeration/flush requires API 23; display queries use
