@@ -1,4 +1,6 @@
 #import <Cocoa/Cocoa.h>
+#include <chrono>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -37,6 +39,44 @@ static NSButton* FindButtonWithTitle(NSView* root, NSString* title) {
     }
   }
   return nil;
+}
+
+static void PollMainQueueWhenModalActive(
+    std::weak_ptr<MessageDialog> weak_dialog,
+    std::chrono::steady_clock::time_point deadline,
+    std::shared_ptr<std::function<void()>> action) {
+  bool is_open = false;
+  {
+    auto dialog = weak_dialog.lock();
+    if (!dialog) {
+      return;
+    }
+    is_open = dialog->IsOpen();
+  }
+  if (is_open && [NSApp modalWindow] != nil) {
+    if (action && *action) {
+      (*action)();
+    }
+    return;
+  }
+  if (std::chrono::steady_clock::now() >= deadline) {
+    return;
+  }
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_MSEC)),
+                 dispatch_get_main_queue(), ^{
+                   PollMainQueueWhenModalActive(weak_dialog, deadline, action);
+                 });
+}
+
+static void DispatchOnMainQueueWhenModalActive(
+    const std::weak_ptr<MessageDialog>& weak_dialog,
+    std::chrono::steady_clock::time_point deadline,
+    std::function<void()> action) {
+  std::weak_ptr<MessageDialog> weak_copy = weak_dialog;
+  auto shared_action = std::make_shared<std::function<void()>>(std::move(action));
+  dispatch_async(dispatch_get_main_queue(), ^{
+    PollMainQueueWhenModalActive(weak_copy, deadline, shared_action);
+  });
 }
 
 int main() {
@@ -86,8 +126,17 @@ int main() {
       check(dont_save_btn != nil, "Don't Save button present in sheet");
       check(cancel_btn != nil, "Cancel button present in sheet");
       if (save_btn) {
-        check([[save_btn keyEquivalent] isEqualToString:@"\r"],
-              "Primary button has Return keyEquivalent");
+        NSString* save_key_equiv = [save_btn keyEquivalent];
+        NSButtonCell* save_cell = [save_btn cell];
+        // On macOS 27, AppKit's _NSAlertButton leaves keyEquivalent empty and
+        // wires the Return default action via sheet.defaultButtonCell instead.
+        bool has_return_default =
+            [save_key_equiv isEqualToString:@"\r"] ||
+            ([save_key_equiv length] == 0 && save_cell != nil &&
+             [sheet defaultButtonCell] == save_cell);
+        check([save_btn isEnabled], "Primary button is enabled");
+        check(has_return_default,
+              "Primary button handles Return default action via keyEquivalent or defaultButtonCell");
       }
       if (cancel_btn) {
         check([[cancel_btn keyEquivalent] isEqualToString:@"\x1b"],
@@ -149,6 +198,100 @@ int main() {
     check(!dialog->IsOpen(), "IsOpen() is false after OpenAsync() dismissal");
     check(dialog->GetResult() == MessageDialogResult::Primary,
           "GetResult() is Primary inside/after OpenAsync() Confirm click");
+
+    // 4. Parentless OpenAsync() runs outside GCD main queue so main-queue Close() can cancel runModal.
+    {
+      auto modal_dialog =
+          std::make_shared<MessageDialog>("Parentless Async", "Cancel via GCD main queue");
+      check(modal_dialog->SetButtons("OK", "", "Cancel"),
+            "SetButtons for parentless OpenAsync");
+      int callback_count = 0;
+      bool callback_ok = false;
+      bool main_queue_ran_during_modal = false;
+      modal_dialog->OpenAsync([&](bool ok) {
+        ++callback_count;
+        callback_ok = ok;
+      });
+      check(callback_count == 0, "parentless OpenAsync() returns immediately");
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+      DispatchOnMainQueueWhenModalActive(modal_dialog, deadline, [&]() {
+        main_queue_ran_during_modal = modal_dialog->IsOpen();
+        modal_dialog->Close();
+      });
+      while (callback_count == 0 && std::chrono::steady_clock::now() < deadline) {
+        PumpRunLoop(0.05);
+      }
+      check(main_queue_ran_during_modal,
+            "GCD main queue block executed while parentless runModal was active");
+      check(callback_count == 1 && callback_ok,
+            "parentless OpenAsync() callback invoked once with true after Close()");
+      check(!modal_dialog->IsOpen(), "parentless dialog IsOpen() is false after Close()");
+      check(modal_dialog->GetResult() == MessageDialogResult::Close,
+            "parentless dialog GetResult() is Close after Close()");
+    }
+
+    // 5. Pending parentless OpenAsync() canceled via Close() before runloop drains.
+    {
+      auto pending_dialog =
+          std::make_shared<MessageDialog>("Pending Cancel", "Canceled before runModal");
+      int callback_count = 0;
+      bool callback_ok = true;
+      pending_dialog->OpenAsync([&](bool ok) {
+        ++callback_count;
+        callback_ok = ok;
+      });
+      check(callback_count == 0, "pending OpenAsync() has not invoked callback yet");
+      check(pending_dialog->Close(), "Close() cancels pending parentless OpenAsync()");
+      check(callback_count == 1 && !callback_ok,
+            "pending Close() invokes callback once with false");
+      PumpRunLoop(0.1);
+      check(callback_count == 1, "no spurious double callback after runloop drains");
+      check(!pending_dialog->IsOpen(), "canceled pending dialog never opens");
+    }
+
+    // 6. Pending parentless OpenAsync() disposed before runloop drains.
+    {
+      int callback_count = 0;
+      bool callback_ok = true;
+      {
+        auto disposed_dialog =
+            std::make_shared<MessageDialog>("Pending Dispose", "Disposed before runModal");
+        disposed_dialog->OpenAsync([&](bool ok) {
+          ++callback_count;
+          callback_ok = ok;
+        });
+      }
+      check(callback_count == 1 && !callback_ok,
+            "disposing pending OpenAsync() invokes callback once with false");
+      PumpRunLoop(0.1);
+      check(callback_count == 1,
+            "no spurious double callback or crash after disposing pending OpenAsync()");
+    }
+
+    // 7. Parentless OpenAsync() destroyed during active runModal does not UAF or double-callback.
+    {
+      int callback_count = 0;
+      bool callback_ok = true;
+      auto live_dialog =
+          std::make_shared<MessageDialog>("Dispose In Modal", "Destroyed during runModal");
+      live_dialog->OpenAsync([&](bool ok) {
+        ++callback_count;
+        callback_ok = ok;
+      });
+      std::shared_ptr<MessageDialog> holder = live_dialog;
+      live_dialog.reset();
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+      DispatchOnMainQueueWhenModalActive(holder, deadline, [&]() {
+        holder.reset();
+      });
+      while (callback_count == 0 && std::chrono::steady_clock::now() < deadline) {
+        PumpRunLoop(0.05);
+      }
+      check(callback_count == 1 && !callback_ok,
+            "destroying dialog during runModal invokes callback once with false");
+      PumpRunLoop(0.05);
+      check(callback_count == 1, "no spurious double callback after in-modal destruction");
+    }
 
     [ns_window close];
   }

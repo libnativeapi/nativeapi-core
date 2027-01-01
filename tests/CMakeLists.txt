@@ -1350,6 +1350,9 @@ endif()
 
 add_executable(message_dialog_extended_test message_dialog_extended_test.cpp)
 target_link_libraries(message_dialog_extended_test PRIVATE nativeapi)
+if(WIN32 AND NATIVEAPI_ENABLE_WINUI3)
+  target_compile_definitions(message_dialog_extended_test PRIVATE NATIVEAPI_TEST_WINUI3)
+endif()
 add_test(NAME message_dialog_extended_test COMMAND message_dialog_extended_test)
 set_tests_properties(message_dialog_extended_test PROPERTIES TIMEOUT 10)
 

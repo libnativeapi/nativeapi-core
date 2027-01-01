@@ -22,12 +22,19 @@ class MessageDialog::Impl {
         sheet_parent_(nil),
         input_field_(nil),
         progress_bar_(nil),
+        pending_async_open_(false),
+        async_open_seq_(0),
         alive_(std::make_shared<bool>(true)) {}
 
   ~Impl() {
     *alive_ = false;
-    if (state_.open) {
+    if (state_.open || pending_async_open_) {
       Close();
+    }
+    auto cb = std::move(pending_async_callback_);
+    pending_async_callback_ = {};
+    if (cb) {
+      cb(false);
     }
 #if !__has_feature(objc_arc)
     if (active_alert_) {
@@ -97,37 +104,86 @@ class MessageDialog::Impl {
 
   void OpenAsync(DialogModality modality, std::function<void(bool)> callback) {
     std::shared_ptr<bool> alive = alive_;
+
+    if ([NSThread isMainThread]) {
+      if (state_.open || pending_async_open_) {
+        if (callback) callback(false);
+        return;
+      }
+      // If a parent window is set, beginSheetModalForWindow returns immediately
+      // without blocking.
+      if (state_.parent) {
+        pending_async_callback_ = std::move(callback);
+        const bool started = OpenOnMainThread(modality);
+        if (!*alive) {
+          return;
+        }
+        if (!started) {
+          auto cb = std::move(pending_async_callback_);
+          pending_async_callback_ = {};
+          if (cb) cb(false);
+        }
+        return;
+      }
+
+      // For parentless modal alerts, schedule on the main CFRunLoop (outside the
+      // GCD main queue) so OpenAsync returns immediately and GCD/MainActor tasks
+      // (such as Swift Task cancellation) can still run while runModal is active.
+      pending_async_open_ = true;
+      const uint64_t token = ++async_open_seq_;
+      pending_async_callback_ = std::move(callback);
+      CFRunLoopRef main_rl = CFRunLoopGetMain();
+      CFRunLoopPerformBlock(main_rl, kCFRunLoopDefaultMode, ^{
+        if (!*alive) {
+          return;
+        }
+        if (!pending_async_open_ || async_open_seq_ != token) {
+          return;
+        }
+        pending_async_open_ = false;
+        if (state_.open) {
+          auto cb = std::move(pending_async_callback_);
+          pending_async_callback_ = {};
+          if (cb) cb(false);
+          return;
+        }
+        const bool started = OpenOnMainThread(modality);
+        if (!*alive) {
+          return;
+        }
+        if (!started) {
+          auto cb = std::move(pending_async_callback_);
+          pending_async_callback_ = {};
+          if (cb) cb(false);
+        }
+      });
+      CFRunLoopWakeUp(main_rl);
+      return;
+    }
+
     auto cb_shared = std::make_shared<std::function<void(bool)>>(std::move(callback));
-    auto start = [this, alive, modality, cb_shared]() {
+    CFRunLoopRef main_rl = CFRunLoopGetMain();
+    CFRunLoopPerformBlock(main_rl, kCFRunLoopDefaultMode, ^{
       if (!*alive) {
         if (*cb_shared) (*cb_shared)(false);
         return;
       }
-      if (state_.open) {
+      if (state_.open || pending_async_open_) {
         if (*cb_shared) (*cb_shared)(false);
         return;
       }
       pending_async_callback_ = *cb_shared;
       const bool started = OpenOnMainThread(modality);
+      if (!*alive) {
+        return;
+      }
       if (!started) {
         auto cb = std::move(pending_async_callback_);
         pending_async_callback_ = {};
         if (cb) cb(false);
       }
-    };
-
-    if ([NSThread isMainThread]) {
-      // If a parent window is set, beginSheetModalForWindow returns immediately
-      // without blocking. For parentless modal alerts, defer onto the main queue
-      // so OpenAsync itself returns immediately.
-      if (state_.parent) {
-        start();
-      } else {
-        file_io::DeliverOnMainOrInline(std::move(start));
-      }
-    } else {
-      file_io::DeliverOnMainOrInline(std::move(start));
-    }
+    });
+    CFRunLoopWakeUp(main_rl);
   }
 
   bool OpenOnMainThread(DialogModality /*modality*/) {
@@ -262,11 +318,12 @@ class MessageDialog::Impl {
     }
 
     // No parent window: run application-modal.
+    std::shared_ptr<bool> alive = alive_;
     NSModalResponse response = NSModalResponseCancel;
     @autoreleasepool {
       response = [alert runModal];
     }
-    if (*alive_) {
+    if (*alive) {
       FinishDismissal(response);
     }
     return true;
@@ -284,6 +341,16 @@ class MessageDialog::Impl {
   }
 
   bool CloseOnMainThread() {
+    if (pending_async_open_ && !state_.open) {
+      pending_async_open_ = false;
+      ++async_open_seq_;
+      auto cb = std::move(pending_async_callback_);
+      pending_async_callback_ = {};
+      if (cb) {
+        cb(false);
+      }
+      return true;
+    }
     if (!state_.open || !active_alert_) {
       return false;
     }
@@ -291,8 +358,12 @@ class MessageDialog::Impl {
       [sheet_parent_ endSheet:[active_alert_ window] returnCode:NSModalResponseCancel];
       return true;
     }
-    [NSApp abortModal];
-    return true;
+    NSWindow* alert_window = [active_alert_ window];
+    if (alert_window && [NSApp modalWindow] == alert_window) {
+      [NSApp abortModal];
+      return true;
+    }
+    return false;
   }
 
  private:
@@ -362,6 +433,8 @@ class MessageDialog::Impl {
   NSProgressIndicator* progress_bar_;
   std::vector<MessageDialogResult> button_results_;
   std::function<void(bool)> pending_async_callback_;
+  bool pending_async_open_;
+  uint64_t async_open_seq_;
   std::shared_ptr<bool> alive_;
 };
 
