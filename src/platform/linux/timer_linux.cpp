@@ -51,8 +51,10 @@ class LinuxTimerSource : public TimerSource {
     }
     if (fire)
       fire();
-    // Stop() or a restart inside the callback already detached this source.
-    return self->source_id_ == 0 ? G_SOURCE_REMOVE : G_SOURCE_CONTINUE;
+    // Stop() or a restart inside fire() destroys `self` and already removed
+    // this GSource; returning G_SOURCE_CONTINUE will not reschedule a removed
+    // source and avoids dereferencing `self` after destruction.
+    return G_SOURCE_CONTINUE;
   }
 
   guint source_id_ = 0;

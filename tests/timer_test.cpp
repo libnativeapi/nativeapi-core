@@ -98,6 +98,34 @@ int main() {
   Check(PumpUntil([&] { return restarted.ticks.load() >= 4; }, 5000), "timer keeps ticking after an in-callback restart");
   restart_timer.Stop();
 
+  // Repeating self-stop from inside the first callback must not UAF or tick again.
+  TickCounter self_stopped;
+  Timer self_stop_timer;
+  self_stop_timer.SetInterval(5);
+  self_stop_timer.AddListener<TimerTickEvent>([&](const TimerTickEvent&) {
+    ++self_stopped.ticks;
+    Check(self_stop_timer.Stop(), "Stop() from inside the first repeating tick returns true");
+  });
+  Check(self_stop_timer.Start(), "Start() before the self-stop scenario");
+  Check(PumpUntil([&] { return self_stopped.ticks.load() >= 1; }, 5000),
+        "self-stopping repeating timer fires once");
+  Check(!self_stop_timer.IsActive(), "self-stopped timer is inactive");
+  RunMainThreadLoopFor(60);
+  Check(self_stopped.ticks.load() == 1, "self-stopped repeating timer does not tick again");
+
+  // Repeating restart from inside the first callback must not UAF and keeps ticking.
+  TickCounter first_restart;
+  Timer first_restart_timer;
+  first_restart_timer.SetInterval(5);
+  first_restart_timer.AddListener<TimerTickEvent>([&](const TimerTickEvent&) {
+    if (++first_restart.ticks == 1)
+      Check(first_restart_timer.Start(), "Start() from inside the first repeating tick reschedules");
+  });
+  Check(first_restart_timer.Start(), "Start() before the first-tick restart scenario");
+  Check(PumpUntil([&] { return first_restart.ticks.load() >= 3; }, 5000),
+        "timer keeps ticking after a first-tick in-callback restart");
+  first_restart_timer.Stop();
+
   // One-shot: exactly one tick per Start(), then the timer is idle again.
   TickCounter one_shot;
   Timer single;

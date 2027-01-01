@@ -44,7 +44,11 @@ class AppleTimerSource : public TimerSource {
         fire_ = nullptr;
         return false;
       }
-      [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+      NSRunLoop* main_loop = [NSRunLoop mainRunLoop];
+      [main_loop addTimer:timer forMode:NSRunLoopCommonModes];
+      // Use Foundation string literals to avoid pulling in AppKit/UIKit.
+      [main_loop addTimer:timer forMode:@"NSEventTrackingRunLoopMode"];
+      [main_loop addTimer:timer forMode:@"UITrackingRunLoopMode"];
       timer_ = NATIVEAPI_TIMER_RETAIN(timer);
     }
     return true;
