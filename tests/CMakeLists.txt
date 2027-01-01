@@ -1442,6 +1442,11 @@ target_link_libraries(http_client_test PRIVATE nativeapi Threads::Threads)
 add_test(NAME http_client_test COMMAND http_client_test)
 set_tests_properties(http_client_test PROPERTIES TIMEOUT 120)
 
+add_executable(file_lock_test file_lock_test.cpp)
+target_link_libraries(file_lock_test PRIVATE nativeapi Threads::Threads)
+add_test(NAME file_lock_test COMMAND file_lock_test)
+set_tests_properties(file_lock_test PROPERTIES TIMEOUT 60)
+
 add_executable(media_library_test media_library_test.cpp)
 target_link_libraries(media_library_test PRIVATE nativeapi Threads::Threads)
 add_test(NAME media_library_test COMMAND media_library_test)
