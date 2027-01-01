@@ -208,6 +208,10 @@ bool AccessibilityManager::IsAnnouncementSupported() {
   return true;
 }
 
+bool AccessibilityManager::OpenPermissionSettings() {
+  return false;
+}
+
 bool AccessibilityManager::Announce(const std::string& message,
                                     AccessibilityAnnouncementPriority priority) {
   if (message.empty()) {
