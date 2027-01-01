@@ -317,6 +317,43 @@ class FileManager : public EventEmitter<FileWatchEvent> {
                                       size_t max_bytes = 1048576) const;
 
   /**
+   * @brief Atomically writes a UTF-8 text file with private owner-only permissions.
+   *
+   * Validates that @p path is non-empty, contains no embedded NUL bytes, and is
+   * valid UTF-8, and that @p text contains no embedded NUL bytes and is valid
+   * UTF-8 (empty @p text is permitted).
+   *
+   * Precondition: the parent directory of @p path must already exist, be
+   * writable by the caller, and be a private, trusted directory (not a
+   * world-writable shared directory where other local users can race symlinks
+   * or directory replacements). Missing parent directories are never created.
+   *
+   * Success guarantees: when this method returns true, the full @p text has
+   * been written to a freshly created exclusive temporary file in the same
+   * directory with verified private owner-only permissions (mode 0600 on POSIX;
+   * a protected owner-only DACL on Windows), its contents have been flushed to
+   * storage (fsync / FlushFileBuffers), and it has been atomically installed at
+   * @p path. Parent directory durability is best effort. On failure, returns
+   * false, attempts to clean up any created temporary file, and leaves any
+   * pre-existing file at @p path intact. No insecure fallback is ever used.
+   *
+   * @param path Local UTF-8 filesystem path of the target file.
+   * @param text Valid UTF-8 text content without embedded NUL bytes.
+   * @return true if the file contents were flushed and atomically installed; false otherwise.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Exclusive 0600 temp file, fsync, and atomic rename.
+   * - Windows: ✅ Fully supported - Exclusive owner-only DACL temp file, FlushFileBuffers, and atomic MoveFileExW replace.
+   * - Linux: ✅ Fully supported - Exclusive 0600 temp file, fsync, and atomic rename.
+   * - Android: ✅ Fully supported - Exclusive 0600 temp file, fsync, and atomic rename on app-accessible sandbox paths.
+   * - iOS: ✅ Fully supported - Exclusive 0600 temp file, fsync, and atomic rename on app-accessible sandbox paths.
+   * - OpenHarmony: ✅ Fully supported - Exclusive 0600 temp file, fsync, and atomic rename on app-accessible sandbox paths.
+   * - WebAssembly: ❌ Not applicable - Always returns false.
+   */
+  bool WritePrivateUtf8TextFileAtomically(const std::string& path,
+                                          const std::string& text) const;
+
+  /**
    * @brief Returns the user-level configuration root directory without creating it.
    *
    * This returns the shared user configuration root rather than an
@@ -502,6 +539,7 @@ class FileManager : public EventEmitter<FileWatchEvent> {
   std::vector<std::string> EnumerateDiskMountPoints() const;
   DiskSpace QueryDiskSpace(const std::string& path) const;
   FilePathKind QueryPathKind(const std::string& path) const;
+  bool WritePrivateFileAtomically(const std::string& path, const std::string& text) const;
 
   std::unique_ptr<Impl> pimpl_;
 };

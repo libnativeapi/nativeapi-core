@@ -181,6 +181,17 @@ FileReadTextResult FileManager::ReadUtf8TextFile(const std::string& path,
   return result;
 }
 
+bool FileManager::WritePrivateUtf8TextFileAtomically(const std::string& path,
+                                                     const std::string& text) const {
+  if (path.empty() || path.find('\0') != std::string::npos || !IsValidUtf8(path)) {
+    return false;
+  }
+  if (text.find('\0') != std::string::npos || !IsValidUtf8(text)) {
+    return false;
+  }
+  return WritePrivateFileAtomically(path, text);
+}
+
 std::string FileManager::GetUserConfigDirectory() const {
   return pimpl_->GetUserConfigDirectory();
 }

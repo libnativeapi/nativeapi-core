@@ -1,7 +1,12 @@
 #include <windows.h>
+#include <aclapi.h>
 #include <knownfolders.h>
 #include <shellapi.h>
 #include <shlobj.h>
+
+#if defined(_MSC_VER)
+#pragma comment(lib, "advapi32.lib")
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -554,6 +559,205 @@ FilePathKind FileManager::QueryPathKind(const std::string& path) const {
     return FilePathKind::Unknown;
   }
   return FilePathKind::File;
+}
+
+bool FileManager::WritePrivateFileAtomically(const std::string& path,
+                                             const std::string& text) const {
+  const std::wstring wide_path = Utf8ToWide(path);
+  if (wide_path.empty() || wide_path.back() == L'\\') {
+    return false;
+  }
+
+  std::wstring dir_prefix;
+  std::wstring base;
+  const size_t slash = wide_path.rfind(L'\\');
+  if (slash == std::wstring::npos) {
+    base = wide_path;
+  } else {
+    dir_prefix = wide_path.substr(0, slash + 1);
+    base = wide_path.substr(slash + 1);
+  }
+  if (base.empty() || base == L"." || base == L".." || base.find(L':') != std::wstring::npos) {
+    return false;
+  }
+
+  HANDLE token = nullptr;
+  if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token)) {
+    if (GetLastError() != ERROR_NO_TOKEN ||
+        !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+      return false;
+    }
+  }
+  struct TokenGuard {
+    HANDLE handle = nullptr;
+    ~TokenGuard() {
+      if (handle) {
+        CloseHandle(handle);
+      }
+    }
+  } token_guard{token};
+
+  DWORD token_len = 0;
+  GetTokenInformation(token, TokenUser, nullptr, 0, &token_len);
+  if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || token_len == 0) {
+    return false;
+  }
+  std::vector<uint8_t> token_buf(token_len);
+  if (!GetTokenInformation(token, TokenUser, token_buf.data(), token_len, &token_len)) {
+    return false;
+  }
+  const auto* token_user = reinterpret_cast<const TOKEN_USER*>(token_buf.data());
+  if (!token_user->User.Sid) {
+    return false;
+  }
+
+  EXPLICIT_ACCESSW ea{};
+  ea.grfAccessPermissions = FILE_ALL_ACCESS;
+  ea.grfAccessMode = SET_ACCESS;
+  ea.grfInheritance = NO_INHERITANCE;
+  BuildTrusteeWithSidW(&ea.Trustee, token_user->User.Sid);
+
+  PACL dacl = nullptr;
+  if (SetEntriesInAclW(1, &ea, nullptr, &dacl) != ERROR_SUCCESS || !dacl) {
+    return false;
+  }
+  struct AclGuard {
+    PACL acl = nullptr;
+    ~AclGuard() {
+      if (acl) {
+        LocalFree(acl);
+      }
+    }
+  } acl_guard{dacl};
+
+  SECURITY_DESCRIPTOR sd{};
+  if (!InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION) ||
+      !SetSecurityDescriptorDacl(&sd, TRUE, dacl, FALSE) ||
+      !SetSecurityDescriptorControl(&sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED)) {
+    return false;
+  }
+
+  SECURITY_ATTRIBUTES sa{};
+  sa.nLength = sizeof(SECURITY_ATTRIBUTES);
+  sa.lpSecurityDescriptor = &sd;
+  sa.bInheritHandle = FALSE;
+
+  auto verify_private_dacl = [](HANDLE handle, PSID expected_sid) -> bool {
+    PSECURITY_DESCRIPTOR actual_sd = nullptr;
+    PACL actual_dacl = nullptr;
+    const DWORD sec_err = GetSecurityInfo(handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                                          nullptr, nullptr, &actual_dacl, nullptr, &actual_sd);
+    struct SdGuard {
+      PSECURITY_DESCRIPTOR sd = nullptr;
+      ~SdGuard() {
+        if (sd) {
+          LocalFree(sd);
+        }
+      }
+    } sd_guard{actual_sd};
+
+    if (sec_err != ERROR_SUCCESS || !actual_sd || !actual_dacl) {
+      return false;
+    }
+
+    SECURITY_DESCRIPTOR_CONTROL control = 0;
+    DWORD revision = 0;
+    if (!GetSecurityDescriptorControl(actual_sd, &control, &revision) ||
+        (control & SE_DACL_PROTECTED) == 0) {
+      return false;
+    }
+
+    ACL_SIZE_INFORMATION acl_info{};
+    if (!GetAclInformation(actual_dacl, &acl_info, sizeof(acl_info), AclSizeInformation) ||
+        acl_info.AceCount != 1) {
+      return false;
+    }
+
+    LPVOID ace_ptr = nullptr;
+    if (!GetAce(actual_dacl, 0, &ace_ptr) || !ace_ptr) {
+      return false;
+    }
+    const auto* ace_header = static_cast<const ACE_HEADER*>(ace_ptr);
+    if (ace_header->AceType != ACCESS_ALLOWED_ACE_TYPE) {
+      return false;
+    }
+    const auto* allowed_ace = static_cast<const ACCESS_ALLOWED_ACE*>(ace_ptr);
+    const PSID ace_sid = reinterpret_cast<PSID>(const_cast<DWORD*>(&allowed_ace->SidStart));
+    return EqualSid(ace_sid, expected_sid) != FALSE;
+  };
+
+  static std::atomic<uint64_t> g_atomic_write_seq{0};
+  const std::wstring pid_str = std::to_wstring(GetCurrentProcessId());
+  HANDLE file_handle = INVALID_HANDLE_VALUE;
+  std::wstring tmp_path;
+  constexpr int kMaxAttempts = 32;
+  for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
+    const uint64_t seq = g_atomic_write_seq.fetch_add(1, std::memory_order_relaxed);
+    const ULONGLONG ticks = GetTickCount64();
+    tmp_path = dir_prefix + L".na." + pid_str + L"." + std::to_wstring(ticks) + L"." +
+               std::to_wstring(seq) + L".tmp";
+    file_handle = CreateFileW(tmp_path.c_str(), GENERIC_WRITE | DELETE | READ_CONTROL, 0, &sa,
+                              CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file_handle != INVALID_HANDLE_VALUE) {
+      break;
+    }
+    const DWORD err = GetLastError();
+    if (err != ERROR_FILE_EXISTS && err != ERROR_ALREADY_EXISTS) {
+      return false;
+    }
+  }
+  if (file_handle == INVALID_HANDLE_VALUE) {
+    return false;
+  }
+
+  struct FileCleanupGuard {
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    std::wstring path;
+    bool committed = false;
+    ~FileCleanupGuard() {
+      if (handle != INVALID_HANDLE_VALUE) {
+        CloseHandle(handle);
+      }
+      if (!committed && !path.empty()) {
+        DeleteFileW(path.c_str());
+      }
+    }
+  } file_guard{file_handle, tmp_path, false};
+
+  if (!verify_private_dacl(file_guard.handle, token_user->User.Sid)) {
+    return false;
+  }
+
+  constexpr size_t kMaxChunk = 1u << 20;
+  size_t written_total = 0;
+  while (written_total < text.size()) {
+    const DWORD to_write =
+        static_cast<DWORD>((std::min)(kMaxChunk, text.size() - written_total));
+    DWORD written = 0;
+    if (!WriteFile(file_guard.handle, text.data() + written_total, to_write, &written, nullptr) ||
+        written == 0) {
+      return false;
+    }
+    written_total += written;
+  }
+
+  if (!FlushFileBuffers(file_guard.handle)) {
+    return false;
+  }
+
+  const HANDLE handle_to_close = file_guard.handle;
+  file_guard.handle = INVALID_HANDLE_VALUE;
+  if (!CloseHandle(handle_to_close)) {
+    return false;
+  }
+
+  if (!MoveFileExW(file_guard.path.c_str(), wide_path.c_str(),
+                   MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    return false;
+  }
+
+  file_guard.committed = true;
+  return true;
 }
 
 bool FileManager::IsDirectoryWatchingSupported() {

@@ -243,3 +243,4 @@ FileManager::~FileManager() {
 #include "../shared/disk_mounts_linux.inl"
 #include "../shared/disk_space_posix.inl"
 #include "../shared/path_kind_posix.inl"
+#include "../shared/atomic_write_posix.inl"

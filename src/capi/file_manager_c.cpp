@@ -73,6 +73,10 @@ native_file_read_text_result_t native_file_manager_read_utf8_text_file(const cha
   return nativeapi::capi::Call<native_file_read_text_result_t>("native_file_manager_read_utf8_text_file", native_file_read_text_result_t{}, [&]() -> native_file_read_text_result_t { return to_c_file_read_text_result(nativeapi::FileManager::GetInstance().ReadUtf8TextFile(std::string(path ? path : ""), max_bytes)); });
 }
 
+bool native_file_manager_write_private_utf8_text_file_atomically(const char* path, const char* text) {
+  return nativeapi::capi::Call<bool>("native_file_manager_write_private_utf8_text_file_atomically", false, [&]() -> bool { return nativeapi::FileManager::GetInstance().WritePrivateUtf8TextFileAtomically(std::string(path ? path : ""), std::string(text ? text : "")); });
+}
+
 char* native_file_manager_get_user_config_directory(void) {
   return nativeapi::capi::Call<char*>("native_file_manager_get_user_config_directory", nullptr, [&]() -> char* { return to_c_str(nativeapi::FileManager::GetInstance().GetUserConfigDirectory()); });
 }

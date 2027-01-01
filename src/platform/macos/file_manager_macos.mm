@@ -24,6 +24,7 @@ asm(".linker_option \"-framework\", \"CoreServices\"");
 #include "../shared/disk_mounts_apple.inl"
 #include "../shared/disk_space_posix.inl"
 #include "../shared/path_kind_posix.inl"
+#include "../shared/atomic_write_posix.inl"
 
 namespace nativeapi {
 namespace {

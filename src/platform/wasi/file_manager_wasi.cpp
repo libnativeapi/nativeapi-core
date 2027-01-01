@@ -18,4 +18,9 @@ FilePathKind FileManager::QueryPathKind(const std::string&) const {
   return FilePathKind::Unknown;
 }
 
+bool FileManager::WritePrivateFileAtomically(const std::string&,
+                                             const std::string&) const {
+  return false;
+}
+
 }  // namespace nativeapi

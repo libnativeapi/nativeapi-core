@@ -133,6 +133,9 @@ bool native_file_manager_is_watching_directory(native_file_watch_id_t watch_id);
 FFI_PLUGIN_EXPORT
 native_file_read_text_result_t native_file_manager_read_utf8_text_file(const char* path, unsigned long max_bytes);
 
+FFI_PLUGIN_EXPORT
+bool native_file_manager_write_private_utf8_text_file_atomically(const char* path, const char* text);
+
 /// Caller owns the returned string; free it with free_c_str().
 FFI_PLUGIN_EXPORT
 char* native_file_manager_get_user_config_directory(void);
