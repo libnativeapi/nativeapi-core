@@ -16,7 +16,7 @@
 
 namespace nativeapi {
 
-enum class ClipboardReadFormat { None, Text, Html, Rtf, Image, FilePaths };
+enum class ClipboardReadFormat { None, Text, Html, Rtf, Image, FilePaths, ImageFile };
 
 class Clipboard::Impl {
  public:
@@ -144,6 +144,38 @@ inline bool ValidData(const ClipboardData& data) {
       return false;
   }
   return true;
+}
+
+// Lightweight extension-only image file check (never reads or decodes file contents).
+inline bool IsImageFilePath(const std::string& path) {
+  const size_t slash = path.find_last_of("/\\");
+  const size_t dot = path.find_last_of('.');
+  if (dot == std::string::npos || (slash != std::string::npos && dot <= slash + 1) ||
+      dot + 1 >= path.size()) {
+    return false;
+  }
+  std::string ext;
+  ext.reserve(path.size() - dot - 1);
+  for (size_t i = dot + 1; i < path.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(path[i]);
+    if (c >= 'A' && c <= 'Z') {
+      ext.push_back(static_cast<char>(c - 'A' + 'a'));
+    } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+      ext.push_back(static_cast<char>(c));
+    } else {
+      return false;
+    }
+  }
+  static constexpr std::array<const char*, 16> kImageExtensions = {
+      "png",  "jpg",  "jpeg", "webp", "gif",  "bmp",  "tif", "tiff",
+      "heic", "heif", "ico",  "avif", "svg",  "icns", "jp2", "jxl",
+  };
+  for (const char* candidate : kImageExtensions) {
+    if (ext == candidate) {
+      return true;
+    }
+  }
+  return false;
 }
 
 using detail::Base64;

@@ -543,6 +543,31 @@ bool Clipboard::Impl::HasFormat(ClipboardReadFormat format) const {
              IsClipboardFormatAvailable(CF_DIB) != FALSE;
     case ClipboardReadFormat::FilePaths:
       return IsClipboardFormatAvailable(CF_HDROP) != FALSE;
+    case ClipboardReadFormat::ImageFile: {
+      if (!IsClipboardFormatAvailable(CF_HDROP))
+        return false;
+      if (!OpenClipboard(nullptr))
+        return false;
+      bool found = false;
+      HDROP drop = static_cast<HDROP>(GetClipboardData(CF_HDROP));
+      if (drop) {
+        const UINT count = DragQueryFileW(drop, 0xffffffff, nullptr, 0);
+        for (UINT i = 0; i < count; ++i) {
+          const UINT size = DragQueryFileW(drop, i, nullptr, 0);
+          std::vector<wchar_t> path(size + 1);
+          if (DragQueryFileW(drop, i, path.data(), size + 1)) {
+            std::string utf8;
+            if (Utf8(std::wstring(path.data(), size), utf8) &&
+                clipboard_internal::IsImageFilePath(utf8)) {
+              found = true;
+              break;
+            }
+          }
+        }
+      }
+      CloseClipboard();
+      return found;
+    }
     default:
       return false;
   }

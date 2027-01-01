@@ -247,6 +247,23 @@ class Clipboard : public EventEmitter<ClipboardEvent> {
    */
   bool HasFilePaths() const;
   /**
+   * @brief Checks if the clipboard contains at least one local file path with an image file
+   *        extension without decoding image pixels.
+   *
+   * Inspects file URLs/paths only (e.g. `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`,
+   * `.tif`, `.tiff`, `.heic`, `.heif`, `.ico`, `.avif`, `.svg`). Returns false when only
+   * non-image files or non-file clipboard payloads are present.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Inspects NSPasteboard file URLs without decoding image data
+   * - Windows: ✅ Fully supported - Inspects CF_HDROP file paths without decoding image data
+   * - Linux: ⚠️ Partial support - Inspects local GTK3 URI lists or local GTK4 file providers without decoding
+   * - Android: ❌ Not applicable - Returns false without triggering paste toasts
+   * - iOS: ❌ Not applicable - Returns false without triggering paste prompts
+   * - OpenHarmony: ❌ Not applicable - Returns false without requiring paste authorization
+   */
+  bool HasImageFile() const;
+  /**
    * @brief Checks if a custom/registered format is currently available without decoding it.
    * @see HasText() for Android zero-toast and OpenHarmony permission-free preflight notes.
    */
@@ -403,6 +420,8 @@ class ClipboardScope : public EventEmitter<ClipboardEvent> {
   bool HasImage() const;
   /** @brief Checks if local file paths are currently available in this scope. */
   bool HasFilePaths() const;
+  /** @brief Checks if this scope contains at least one local file path with an image extension. */
+  bool HasImageFile() const;
   /** @brief Checks if a custom/registered format is currently available in this scope. */
   bool HasFormat(const std::string& format) const;
   /** @brief Checks if change monitoring is currently active on this scope. */

@@ -191,6 +191,9 @@ FFI_PLUGIN_EXPORT
 bool native_clipboard_has_file_paths(void);
 
 FFI_PLUGIN_EXPORT
+bool native_clipboard_has_image_file(void);
+
+FFI_PLUGIN_EXPORT
 bool native_clipboard_has_format(const char* format);
 
 FFI_PLUGIN_EXPORT
@@ -300,6 +303,9 @@ bool native_clipboard_scope_has_image(native_clipboard_scope_t clipboard_scope);
 
 FFI_PLUGIN_EXPORT
 bool native_clipboard_scope_has_file_paths(native_clipboard_scope_t clipboard_scope);
+
+FFI_PLUGIN_EXPORT
+bool native_clipboard_scope_has_image_file(native_clipboard_scope_t clipboard_scope);
 
 FFI_PLUGIN_EXPORT
 bool native_clipboard_scope_has_format(native_clipboard_scope_t clipboard_scope, const char* format);

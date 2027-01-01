@@ -210,6 +210,24 @@ bool BoardHasFormat(NSPasteboard* board, ClipboardReadFormat format) {
         return BoardHasImage(board);
       case ClipboardReadFormat::FilePaths:
         return Has(board, NSPasteboardTypeFileURL);
+      case ClipboardReadFormat::ImageFile: {
+        if (!Has(board, NSPasteboardTypeFileURL)) {
+          return false;
+        }
+        NSArray* urls = [board readObjectsForClasses:@[ [NSURL class] ]
+                                             options:@{
+                                               NSPasteboardURLReadingFileURLsOnlyKey : @YES
+                                             }];
+        for (NSURL* url in urls) {
+          if (url.isFileURL &&
+              (!url.host.length ||
+               [url.host caseInsensitiveCompare:@"localhost"] == NSOrderedSame) &&
+              clipboard_internal::IsImageFilePath(ToStdString(url.path))) {
+            return true;
+          }
+        }
+        return false;
+      }
       default:
         return false;
     }
