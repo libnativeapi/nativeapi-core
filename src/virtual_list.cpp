@@ -92,6 +92,7 @@ VirtualList::ExtentFenwick::Node VirtualList::ExtentFenwick::Prefix(int count_ro
 }
 
 VirtualList::VirtualList() : View(CreateNativeList()), state_(std::make_unique<State>()) {
+  pimpl_->is_scroll_viewport = true;
   AttachNativeList();
 }
 
@@ -178,10 +179,15 @@ void VirtualList::SetSlotContentView(int64_t slot_id, std::shared_ptr<View> cont
   }
   if (it->second.content_view != content_view) {
     if (it->second.content_view) {
+      auto& old_impl = ViewInternal::Of(*it->second.content_view);
+      if (old_impl.scroll_host == this) {
+        old_impl.scroll_host = nullptr;
+      }
       NativeDetachSlotView(slot_id, it->second.content_view);
     }
     it->second.content_view = std::move(content_view);
     if (it->second.content_view) {
+      ViewInternal::Of(*it->second.content_view).scroll_host = this;
       NativeAttachSlotView(slot_id, it->second.content_view);
     }
   }
@@ -521,6 +527,10 @@ void VirtualList::SyncViewportSlots(double scroll_offset,
       auto it = state_->slots.find(victim);
       if (it != state_->slots.end()) {
         if (it->second.content_view) {
+          auto& old_impl = ViewInternal::Of(*it->second.content_view);
+          if (old_impl.scroll_host == this) {
+            old_impl.scroll_host = nullptr;
+          }
           NativeDetachSlotView(victim, it->second.content_view);
         }
         state_->slots.erase(it);
@@ -549,6 +559,10 @@ void VirtualList::TeardownAllSlots() {
     auto content = std::move(it->second.content_view);
     state_->slots.erase(it);
     if (content) {
+      auto& old_impl = ViewInternal::Of(*content);
+      if (old_impl.scroll_host == this) {
+        old_impl.scroll_host = nullptr;
+      }
       NativeDetachSlotView(slot_id, content);
     }
     NotifyTeardownSlot(slot_id);

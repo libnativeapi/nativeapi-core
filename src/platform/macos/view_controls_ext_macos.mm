@@ -134,7 +134,7 @@ namespace detail {
 // ---------------------------------------------------------------------------
 
 ViewInternal::NativeControl CreateNativeToggle(bool is_checked) {
-  NSSwitch* sw = [[NSSwitch alloc] initWithFrame:NSZeroRect];
+  NativeApiSwitch* sw = [[NativeApiSwitch alloc] initWithFrame:NSZeroRect];
   sw.state = is_checked ? NSControlStateValueOn : NSControlStateValueOff;
   return Adopt(sw);
 }
@@ -144,6 +144,15 @@ void ApplyNativeToggleChecked(ViewInternal::Impl& impl, bool is_checked) {
   if ([view isKindOfClass:[NSSwitch class]]) {
     ((NSSwitch*)view).state = is_checked ? NSControlStateValueOn : NSControlStateValueOff;
   }
+}
+
+bool TryReadNativeToggleChecked(const ViewInternal::Impl& impl, bool* out_checked) {
+  NSView* view = impl.platform ? impl.platform->view : nil;
+  if (![view isKindOfClass:[NSSwitch class]] || !out_checked) {
+    return false;
+  }
+  *out_checked = (((NSSwitch*)view).state == NSControlStateValueOn);
+  return true;
 }
 
 void HookNativeToggle(ViewInternal::Impl& impl, std::function<void(bool)> on_change) {
@@ -167,7 +176,8 @@ void HookNativeToggle(ViewInternal::Impl& impl, std::function<void(bool)> on_cha
 // ---------------------------------------------------------------------------
 
 ViewInternal::NativeControl CreateNativeCheckbox(const std::string& text, bool is_checked) {
-  NSButton* btn = [[NSButton alloc] initWithFrame:NSZeroRect];
+  NativeApiButton* btn = [[NativeApiButton alloc] initWithFrame:NSZeroRect];
+  btn.isCheckbox = YES;
   [btn setButtonType:NSButtonTypeSwitch];
   btn.title = ToNSString(text);
   btn.state = is_checked ? NSControlStateValueOn : NSControlStateValueOff;
@@ -186,6 +196,15 @@ void ApplyNativeCheckboxChecked(ViewInternal::Impl& impl, bool is_checked) {
   if ([view isKindOfClass:[NSButton class]]) {
     ((NSButton*)view).state = is_checked ? NSControlStateValueOn : NSControlStateValueOff;
   }
+}
+
+bool TryReadNativeCheckboxChecked(const ViewInternal::Impl& impl, bool* out_checked) {
+  NSView* view = impl.platform ? impl.platform->view : nil;
+  if (![view isKindOfClass:[NSButton class]] || !out_checked) {
+    return false;
+  }
+  *out_checked = (((NSButton*)view).state == NSControlStateValueOn);
+  return true;
 }
 
 void HookNativeCheckbox(ViewInternal::Impl& impl, std::function<void(bool)> on_change) {
@@ -276,7 +295,8 @@ void HookNativeSlider(ViewInternal::Impl& impl, std::function<void(double)> on_c
 // ---------------------------------------------------------------------------
 
 ViewInternal::NativeControl CreateNativePicker() {
-  NSPopUpButton* popup = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+  NativeApiPopUpButton* popup = [[NativeApiPopUpButton alloc] initWithFrame:NSZeroRect
+                                                                  pullsDown:NO];
   popup.autoenablesItems = NO;
   return Adopt(popup);
 }
@@ -318,6 +338,15 @@ void ApplyNativePickerSelectedIndex(ViewInternal::Impl& impl, int selected_index
   } else {
     [popup selectItem:nil];
   }
+}
+
+bool TryReadNativePickerSelectedIndex(const ViewInternal::Impl& impl, int* out_index) {
+  NSView* view = impl.platform ? impl.platform->view : nil;
+  if (![view isKindOfClass:[NSPopUpButton class]] || !out_index) {
+    return false;
+  }
+  *out_index = static_cast<int>(((NSPopUpButton*)view).indexOfSelectedItem);
+  return true;
 }
 
 void HookNativePicker(ViewInternal::Impl& impl, std::function<void(int)> on_change) {

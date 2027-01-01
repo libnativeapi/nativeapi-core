@@ -180,7 +180,13 @@ UIViewController* SelectSplitViewChild(UISplitViewController* split) {
 
 - (id<UNUserNotificationCenterDelegate>)previousDelegate {
   @synchronized(self) {
-    return (id<UNUserNotificationCenterDelegate>)self.previousDelegateTable.anyObject;
+    id<UNUserNotificationCenterDelegate> delegate =
+        (id<UNUserNotificationCenterDelegate>)self.previousDelegateTable.anyObject;
+#if !__has_feature(objc_arc)
+    return [[delegate retain] autorelease];
+#else
+    return delegate;
+#endif
   }
 }
 
@@ -414,7 +420,7 @@ bool HandleOpenUrl(NSURL* url, bool is_launch) {
     if (!utf8 || utf8[0] == '\0')
       return false;
 
-    nativeapi::detail::ProtocolHandlerDispatch::Deliver(std::string(utf8), is_launch);
+    nativeapi::detail::ProtocolHandlerDispatch::DeliverFromRuntime(std::string(utf8), is_launch);
     return true;
   }
 }

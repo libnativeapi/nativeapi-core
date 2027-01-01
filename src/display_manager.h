@@ -104,6 +104,46 @@ class DisplayManager : public EventEmitter<DisplayEvent> {
    */
   Point GetCursorPosition();
 
+  /**
+   * @brief Returns the display whose bounds contain the given screen-coordinate point.
+   *
+   * Coordinates use the shared logical desktop space (origin at the primary
+   * display's top-left, positive X right, positive Y down).
+   *
+   * @param point Screen-coordinate point to hit-test
+   * @return Shared pointer to the matching Display, or nullptr if no display
+   *         contains @p point
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported
+   * - Windows: ✅ Fully supported
+   * - Linux: ✅ Fully supported
+   * - Android: ⚠️ Primary display bounds only
+   * - iOS: ⚠️ Primary display bounds only
+   * - OpenHarmony: ✅ Supported across connected displays
+   */
+  std::shared_ptr<Display> GetDisplayContaining(Point point);
+
+  /**
+   * @brief Returns the display currently containing the mouse cursor.
+   *
+   * Queries GetCursorPosition() and returns the containing display, falling
+   * back to GetPrimary() if the cursor falls outside all reported display
+   * bounds (or nullptr if no displays are available).
+   *
+   * @return Shared pointer to the active display under the cursor, or nullptr
+   *         if no display is available
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported
+   * - Windows: ✅ Fully supported
+   * - Linux: ✅ Fully supported
+   * - Android: ⚠️ Falls back to primary display
+   * - iOS: ⚠️ Falls back to primary display
+   * - OpenHarmony: ✅ Uses cursor position when authorized, else falls back to primary
+   */
+  std::shared_ptr<Display> GetDisplayAtCursor();
+
   // Prevent copy construction and assignment to maintain singleton property
   DisplayManager(const DisplayManager&) = delete;
   DisplayManager& operator=(const DisplayManager&) = delete;

@@ -8,6 +8,7 @@
 #include "../../foundation/geometry.h"
 #include "../../foundation/log.h"
 #include "../../image.h"
+#include "../../image_utils.h"
 #include "image_linux.h"
 
 namespace nativeapi {
@@ -126,6 +127,31 @@ std::shared_ptr<Image> Image::FromFile(const std::string& file_path) {
     return nullptr;
   }
 
+  return image;
+}
+
+std::shared_ptr<Image> Image::FromBytes(const std::vector<uint8_t>& data) {
+  if (data.empty()) {
+    return nullptr;
+  }
+  GError* error = nullptr;
+  GInputStream* stream = g_memory_input_stream_new_from_data(data.data(), data.size(), nullptr);
+  GdkPixbuf* pixbuf = gdk_pixbuf_new_from_stream(stream, nullptr, &error);
+  g_object_unref(stream);
+  if (!pixbuf) {
+    NATIVEAPI_LOG_ERROR("Image",
+                        "gdk_pixbuf_new_from_stream failed for raw bytes: "
+                            << (error ? error->message : "unknown"));
+    if (error) {
+      g_error_free(error);
+    }
+    return nullptr;
+  }
+  auto image = std::shared_ptr<Image>(new Image());
+  image->pimpl_->pixbuf_ = pixbuf;
+  image->pimpl_->size_ = {static_cast<double>(gdk_pixbuf_get_width(pixbuf)),
+                          static_cast<double>(gdk_pixbuf_get_height(pixbuf))};
+  image->pimpl_->format_ = detail::DetectImageFormatFromBytes(data.data(), data.size());
   return image;
 }
 
@@ -256,6 +282,99 @@ std::string Image::ToBase64() const {
   g_free(buffer);
 
   return "data:image/png;base64," + base64String;
+}
+
+std::vector<uint8_t> Image::ToPngData() const {
+  std::vector<unsigned char> png;
+  if (!EncodeImageToPngBytes(*this, png)) {
+    return {};
+  }
+  return std::vector<uint8_t>(png.begin(), png.end());
+}
+
+std::shared_ptr<Image> Image::MakeThumbnail(int max_pixel_size) const {
+  if (max_pixel_size <= 0 || !pimpl_->pixbuf_) {
+    return nullptr;
+  }
+  GdkPixbuf* oriented = gdk_pixbuf_apply_embedded_orientation(pimpl_->pixbuf_);
+  if (!oriented) {
+    return nullptr;
+  }
+  const int src_w = gdk_pixbuf_get_width(oriented);
+  const int src_h = gdk_pixbuf_get_height(oriented);
+  int dst_w = 0;
+  int dst_h = 0;
+  detail::ComputeScaledDimensions(src_w, src_h, max_pixel_size, dst_w, dst_h);
+  if (dst_w <= 0 || dst_h <= 0) {
+    g_object_unref(oriented);
+    return nullptr;
+  }
+  GdkPixbuf* target = oriented;
+  if (dst_w != src_w || dst_h != src_h) {
+    target = gdk_pixbuf_scale_simple(oriented, dst_w, dst_h, GDK_INTERP_BILINEAR);
+    g_object_unref(oriented);
+    if (!target) {
+      return nullptr;
+    }
+  }
+  auto image = std::shared_ptr<Image>(new Image());
+  image->pimpl_->pixbuf_ = target;
+  image->pimpl_->size_ = {static_cast<double>(dst_w), static_cast<double>(dst_h)};
+  image->pimpl_->format_ = pimpl_->format_;
+  return image;
+}
+
+ImageRGBABuffer Image::DecodeOrientedRGBA(int max_dimension) const {
+  ImageRGBABuffer result;
+  if (max_dimension < 0 || !pimpl_->pixbuf_) {
+    return result;
+  }
+  GdkPixbuf* oriented = gdk_pixbuf_apply_embedded_orientation(pimpl_->pixbuf_);
+  if (!oriented) {
+    return result;
+  }
+  const int src_w = gdk_pixbuf_get_width(oriented);
+  const int src_h = gdk_pixbuf_get_height(oriented);
+  int dst_w = 0;
+  int dst_h = 0;
+  detail::ComputeScaledDimensions(src_w, src_h, max_dimension, dst_w, dst_h);
+  if (dst_w <= 0 || dst_h <= 0) {
+    g_object_unref(oriented);
+    return result;
+  }
+  GdkPixbuf* scaled = oriented;
+  if (dst_w != src_w || dst_h != src_h) {
+    scaled = gdk_pixbuf_scale_simple(oriented, dst_w, dst_h, GDK_INTERP_BILINEAR);
+    g_object_unref(oriented);
+    if (!scaled) {
+      return result;
+    }
+  }
+  GdkPixbuf* rgba = scaled;
+  if (!gdk_pixbuf_get_has_alpha(scaled) || gdk_pixbuf_get_n_channels(scaled) != 4) {
+    rgba = gdk_pixbuf_add_alpha(scaled, FALSE, 0, 0, 0);
+    g_object_unref(scaled);
+    if (!rgba) {
+      return result;
+    }
+  }
+  const int width = gdk_pixbuf_get_width(rgba);
+  const int height = gdk_pixbuf_get_height(rgba);
+  const int rowstride = gdk_pixbuf_get_rowstride(rgba);
+  const guchar* src_pixels = gdk_pixbuf_get_pixels(rgba);
+  if (width > 0 && height > 0 && src_pixels) {
+    const size_t row_bytes = static_cast<size_t>(width) * 4;
+    std::vector<uint8_t> pixels(row_bytes * static_cast<size_t>(height));
+    for (int y = 0; y < height; ++y) {
+      std::memcpy(pixels.data() + static_cast<size_t>(y) * row_bytes,
+                  src_pixels + static_cast<size_t>(y) * static_cast<size_t>(rowstride), row_bytes);
+    }
+    result.width = width;
+    result.height = height;
+    result.pixels = std::move(pixels);
+  }
+  g_object_unref(rgba);
+  return result;
 }
 
 bool Image::SaveToFile(const std::string& file_path) const {

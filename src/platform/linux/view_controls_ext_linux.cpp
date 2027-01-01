@@ -178,6 +178,16 @@ void ApplyNativeToggleChecked(ViewInternal::Impl& impl, bool is_checked) {
   }
 }
 
+bool TryReadNativeToggleChecked(const ViewInternal::Impl& impl, bool* out_checked) {
+  if (!out_checked) return false;
+  if (GtkWidget* widget = impl.platform ? impl.platform->widget : nullptr;
+      widget && GTK_IS_SWITCH(widget)) {
+    *out_checked = gtk_switch_get_active(GTK_SWITCH(widget)) != FALSE;
+    return true;
+  }
+  return false;
+}
+
 void HookNativeToggle(ViewInternal::Impl& impl, std::function<void(bool)> on_change) {
   if (GtkWidget* widget = WidgetOf(impl); widget && GTK_IS_SWITCH(widget)) {
     InstallExtHook(widget, &GtkExtControlHook::bool_cb, std::move(on_change), "notify::active",
@@ -209,6 +219,18 @@ void ApplyNativeCheckboxChecked(ViewInternal::Impl& impl, bool is_checked) {
   if (GtkWidget* widget = WidgetOf(impl); IsCheckboxWidget(widget)) {
     SetCheckboxActive(widget, is_checked);
   }
+}
+
+bool TryReadNativeCheckboxChecked(const ViewInternal::Impl& impl, bool* out_checked) {
+  if (!out_checked) return false;
+  GtkWidget* widget = impl.platform ? impl.platform->widget : nullptr;
+  if (!IsCheckboxWidget(widget)) return false;
+#if NATIVEAPI_GTK4
+  *out_checked = gtk_check_button_get_active(GTK_CHECK_BUTTON(widget)) != FALSE;
+#else
+  *out_checked = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(widget)) != FALSE;
+#endif
+  return true;
 }
 
 void HookNativeCheckbox(ViewInternal::Impl& impl, std::function<void(bool)> on_change) {
@@ -320,6 +342,25 @@ void ApplyNativePickerSelectedIndex(ViewInternal::Impl& impl, int selected_index
 #else
   if (GTK_IS_COMBO_BOX(widget)) gtk_combo_box_set_active(GTK_COMBO_BOX(widget), selected_index);
 #endif
+}
+
+bool TryReadNativePickerSelectedIndex(const ViewInternal::Impl& impl, int* out_index) {
+  if (!out_index) return false;
+  GtkWidget* widget = impl.platform ? impl.platform->widget : nullptr;
+  if (!widget) return false;
+#if NATIVEAPI_GTK4
+  if (GTK_IS_DROP_DOWN(widget)) {
+    const guint selected = gtk_drop_down_get_selected(GTK_DROP_DOWN(widget));
+    *out_index = (selected == GTK_INVALID_LIST_POSITION) ? -1 : static_cast<int>(selected);
+    return true;
+  }
+#else
+  if (GTK_IS_COMBO_BOX(widget)) {
+    *out_index = static_cast<int>(gtk_combo_box_get_active(GTK_COMBO_BOX(widget)));
+    return true;
+  }
+#endif
+  return false;
 }
 
 void HookNativePicker(ViewInternal::Impl& impl, std::function<void(int)> on_change) {

@@ -124,11 +124,36 @@ struct CanvasViewMacBridge {
                                                stops.size());
   }
 
+  static CGLineCap ToCGLineCap(StrokeLineCap cap) {
+    switch (cap) {
+      case StrokeLineCap::Round:
+        return kCGLineCapRound;
+      case StrokeLineCap::Square:
+        return kCGLineCapSquare;
+      case StrokeLineCap::Butt:
+      default:
+        return kCGLineCapButt;
+    }
+  }
+
+  static CGLineJoin ToCGLineJoin(StrokeLineJoin join) {
+    switch (join) {
+      case StrokeLineJoin::Round:
+        return kCGLineJoinRound;
+      case StrokeLineJoin::Bevel:
+        return kCGLineJoinBevel;
+      case StrokeLineJoin::Miter:
+      default:
+        return kCGLineJoinMiter;
+    }
+  }
+
   static void Draw(CGContextRef ctx,
                    CGRect bounds,
                    CGFloat scale,
                    const std::vector<PathCommand>& commands,
                    bool even_odd,
+                   bool antialiased,
                    int fill_kind,
                    Color fill_color,
                    Point gradient_start,
@@ -142,6 +167,11 @@ struct CanvasViewMacBridge {
                    bool has_stroke,
                    Color stroke_color,
                    double stroke_width,
+                   StrokeLineCap stroke_line_cap,
+                   StrokeLineJoin stroke_line_join,
+                   double stroke_miter_limit,
+                   double stroke_dash_phase,
+                   const std::vector<double>& stroke_dashes,
                    void (*lut_fn)(const std::vector<GradientStop>&, double, bool, uint32_t*),
                    size_t lut_size,
                    double (*angular_fn)(double, double, double, double),
@@ -157,6 +187,7 @@ struct CanvasViewMacBridge {
 
     if (fill_kind == 1 && fill_color.a > 0) {
       CGContextSaveGState(ctx);
+      CGContextSetShouldAntialias(ctx, antialiased);
       CGContextAddPath(ctx, path);
       CGContextSetRGBFillColor(ctx, fill_color.r / 255.0, fill_color.g / 255.0,
                                fill_color.b / 255.0, fill_color.a / 255.0);
@@ -171,6 +202,7 @@ struct CanvasViewMacBridge {
       CGGradientRef gradient = CreateGradient(gradient_stops, space);
       if (gradient) {
         CGContextSaveGState(ctx);
+        CGContextSetShouldAntialias(ctx, antialiased);
         CGContextAddPath(ctx, path);
         if (even_odd) {
           CGContextEOClip(ctx);
@@ -263,6 +295,7 @@ struct CanvasViewMacBridge {
       }
       if (image) {
         CGContextSaveGState(ctx);
+        CGContextSetShouldAntialias(ctx, antialiased);
         CGContextAddPath(ctx, path);
         if (even_odd) {
           CGContextEOClip(ctx);
@@ -283,10 +316,25 @@ struct CanvasViewMacBridge {
 
     if (has_stroke && stroke_width > 0.0 && stroke_color.a > 0) {
       CGContextSaveGState(ctx);
+      CGContextSetShouldAntialias(ctx, antialiased);
       CGContextAddPath(ctx, path);
       CGContextSetRGBStrokeColor(ctx, stroke_color.r / 255.0, stroke_color.g / 255.0,
                                  stroke_color.b / 255.0, stroke_color.a / 255.0);
       CGContextSetLineWidth(ctx, static_cast<CGFloat>(stroke_width));
+      CGContextSetLineCap(ctx, ToCGLineCap(stroke_line_cap));
+      CGContextSetLineJoin(ctx, ToCGLineJoin(stroke_line_join));
+      CGContextSetMiterLimit(ctx, static_cast<CGFloat>(stroke_miter_limit));
+      if (!stroke_dashes.empty()) {
+        std::vector<CGFloat> cg_dashes;
+        cg_dashes.reserve(stroke_dashes.size());
+        for (double len : stroke_dashes) {
+          cg_dashes.push_back(static_cast<CGFloat>(len));
+        }
+        CGContextSetLineDash(ctx, static_cast<CGFloat>(stroke_dash_phase), cg_dashes.data(),
+                             cg_dashes.size());
+      } else {
+        CGContextSetLineDash(ctx, 0.0, nullptr, 0);
+      }
       CGContextStrokePath(ctx);
       CGContextRestoreGState(ctx);
     }
@@ -328,7 +376,16 @@ struct CanvasViewMacBridge {
   (void)dirtyRect;
   if (_canvasOwner && _drawCallback) {
     CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
-    CGFloat scale = self.window ? self.window.backingScaleFactor : 2.0;
+    CGFloat scale = 2.0;
+    if (self.window) {
+      scale = self.window.backingScaleFactor;
+    } else if (ctx) {
+      CGSize dev = CGContextConvertSizeToDeviceSpace(ctx, CGSizeMake(1.0, 1.0));
+      CGFloat detected = std::max(std::fabs(dev.width), std::fabs(dev.height));
+      if (detected >= 1.0) {
+        scale = detected;
+      }
+    }
     _drawCallback(_canvasOwner, ctx, self.bounds, scale);
   }
 }
@@ -360,12 +417,13 @@ void CanvasView::AttachNativeCanvas() {
       return;
     }
     auto* cache = static_cast<CanvasMacGradientCache*>(s->platform_data);
-    CanvasViewMacBridge::Draw(ctx, bounds, scale, s->commands, s->even_odd, s->fill_kind,
-                              s->fill_color, s->gradient_start, s->gradient_end,
+    CanvasViewMacBridge::Draw(ctx, bounds, scale, s->commands, s->even_odd, s->antialiased,
+                              s->fill_kind, s->fill_color, s->gradient_start, s->gradient_end,
                               s->gradient_center, s->gradient_start_radius, s->gradient_end_radius,
                               s->gradient_start_angle, s->gradient_end_angle, s->gradient_stops,
-                              s->has_stroke, s->stroke_color, s->stroke_width,
-                              &CanvasView::BuildPremultipliedGradientLut,
+                              s->has_stroke, s->stroke_color, s->stroke_width, s->stroke_line_cap,
+                              s->stroke_line_join, s->stroke_miter_limit, s->stroke_dash_phase,
+                              s->stroke_dashes, &CanvasView::BuildPremultipliedGradientLut,
                               CanvasView::kGradientLutSize, &CanvasView::AngularFraction, cache);
   };
 }
@@ -388,6 +446,15 @@ void CanvasView::InvalidateNativeCanvas() {
   if (impl.platform && impl.platform->view) {
     [impl.platform->view setNeedsDisplay:YES];
   }
+}
+
+bool CanvasView::IsAntialiasingControlSupported() {
+  return true;
+}
+
+bool CanvasView::IsNativeAntialiasingControlSupported() const {
+  const auto& impl = ViewInternal::Of(*this);
+  return impl.platform && [impl.platform->view isKindOfClass:[NativeApiCanvasView class]];
 }
 
 }  // namespace nativeapi
