@@ -91,16 +91,21 @@ std::string LocaleObjectToTag(JNIEnv* env, jobject locale_obj) {
   return detail::NormalizeBcp47Locale(raw);
 }
 
-std::string ReadLocaleFromConfig(JNIEnv* env, jobject config) {
+std::vector<std::string> ReadLocalesFromConfig(JNIEnv* env,
+                                               jobject config,
+                                               bool first_only = false) {
+  std::vector<std::string> raw;
   if (!env || !config) {
-    return "";
+    return raw;
   }
   jclass config_cls = env->GetObjectClass(config);
   if (android::ClearException(env) || !config_cls) {
-    return "";
+    if (config_cls) {
+      env->DeleteLocalRef(config_cls);
+    }
+    return raw;
   }
 
-  std::string result;
   if (android_get_device_api_level() >= 24) {
     jmethodID get_locales =
         env->GetMethodID(config_cls, "getLocales", "()Landroid/os/LocaleList;");
@@ -108,39 +113,68 @@ std::string ReadLocaleFromConfig(JNIEnv* env, jobject config) {
       jobject locale_list = env->CallObjectMethod(config, get_locales);
       if (!android::ClearException(env) && locale_list) {
         jclass list_cls = env->GetObjectClass(locale_list);
-        jmethodID is_empty = list_cls ? env->GetMethodID(list_cls, "isEmpty", "()Z") : nullptr;
-        jmethodID get_item =
-            list_cls ? env->GetMethodID(list_cls, "get", "(I)Ljava/util/Locale;") : nullptr;
-        if (!android::ClearException(env) && is_empty && get_item) {
-          const jboolean empty = env->CallBooleanMethod(locale_list, is_empty);
-          if (!android::ClearException(env) && empty == JNI_FALSE) {
-            jobject first = env->CallObjectMethod(locale_list, get_item, static_cast<jint>(0));
-            if (!android::ClearException(env) && first) {
-              result = LocaleObjectToTag(env, first);
-              env->DeleteLocalRef(first);
+        if (!android::ClearException(env) && list_cls) {
+          jmethodID size_method = env->GetMethodID(list_cls, "size", "()I");
+          if (!android::ClearException(env) && size_method) {
+            jmethodID get_item =
+                env->GetMethodID(list_cls, "get", "(I)Ljava/util/Locale;");
+            if (!android::ClearException(env) && get_item) {
+              const jint count = env->CallIntMethod(locale_list, size_method);
+              if (!android::ClearException(env) && count > 0) {
+                const jint limit = first_only ? 1 : count;
+                raw.reserve(static_cast<size_t>(limit));
+                for (jint i = 0; i < limit; ++i) {
+                  jobject item = env->CallObjectMethod(locale_list, get_item, i);
+                  if (android::ClearException(env)) {
+                    if (item) {
+                      env->DeleteLocalRef(item);
+                    }
+                    break;
+                  }
+                  if (item) {
+                    std::string tag = LocaleObjectToTag(env, item);
+                    env->DeleteLocalRef(item);
+                    if (!tag.empty()) {
+                      raw.push_back(std::move(tag));
+                    }
+                  }
+                }
+              }
             }
           }
         }
         if (list_cls) {
           env->DeleteLocalRef(list_cls);
         }
+      }
+      if (locale_list) {
         env->DeleteLocalRef(locale_list);
       }
     }
   }
 
-  if (result.empty()) {
+  if (raw.empty()) {
     jfieldID locale_field = env->GetFieldID(config_cls, "locale", "Ljava/util/Locale;");
     if (!android::ClearException(env) && locale_field) {
       jobject locale_obj = env->GetObjectField(config, locale_field);
       if (!android::ClearException(env) && locale_obj) {
-        result = LocaleObjectToTag(env, locale_obj);
+        std::string tag = LocaleObjectToTag(env, locale_obj);
+        if (!tag.empty()) {
+          raw.push_back(std::move(tag));
+        }
+      }
+      if (locale_obj) {
         env->DeleteLocalRef(locale_obj);
       }
     }
   }
   env->DeleteLocalRef(config_cls);
-  return result;
+  return raw;
+}
+
+std::string ReadLocaleFromConfig(JNIEnv* env, jobject config) {
+  auto locales = ReadLocalesFromConfig(env, config, true);
+  return locales.empty() ? "" : std::move(locales.front());
 }
 
 jobject AcquireContextConfig(JNIEnv* env, jobject context) {
@@ -270,6 +304,24 @@ std::string QueryAndroidSystemLocale() {
   }
   env.get()->DeleteLocalRef(locale_cls);
   return result;
+}
+
+std::vector<std::string> QueryAndroidPreferredLanguages() {
+  std::vector<std::string> raw;
+  android::Environment env;
+  if (env) {
+    if (jobject context = android::ApplicationContext()) {
+      if (jobject config = AcquireContextConfig(env.get(), context)) {
+        raw = ReadLocalesFromConfig(env.get(), config);
+        env.get()->DeleteLocalRef(config);
+      }
+    }
+  }
+  auto languages = detail::NormalizePreferredLanguages(raw);
+  if (!languages.empty()) {
+    return languages;
+  }
+  return detail::NormalizePreferredLanguages({}, QueryAndroidSystemLocale());
 }
 
 bool ApplyAndroidAppBrightness(Brightness brightness) {
@@ -543,6 +595,10 @@ Brightness Application::GetSystemBrightness() const {
 
 std::string Application::GetSystemLocale() const {
   return QueryAndroidSystemLocale();
+}
+
+std::vector<std::string> Application::GetPreferredLanguages() const {
+  return QueryAndroidPreferredLanguages();
 }
 
 #define NATIVEAPI_APPLICATION_CUSTOM_LIFECYCLE

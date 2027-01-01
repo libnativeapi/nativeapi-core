@@ -314,6 +314,21 @@ class Application::Impl {
     return "";
   }
 
+  std::vector<std::string> GetPreferredLanguages() const {
+    std::vector<std::string> raw;
+    const gchar* const* langs = g_get_language_names();
+    if (langs) {
+      for (int i = 0; langs[i] != nullptr; ++i) {
+        raw.emplace_back(langs[i]);
+      }
+    }
+    auto languages = detail::NormalizePreferredLanguages(raw);
+    if (!languages.empty()) {
+      return languages;
+    }
+    return detail::NormalizePreferredLanguages({}, GetSystemLocale());
+  }
+
   bool SetBrightness(Brightness brightness) {
     brightness_override_ = brightness;
     g_linux_application_brightness.store(brightness, std::memory_order_release);
@@ -1003,6 +1018,14 @@ void Application::ReleaseSingleInstanceLock() {
   pimpl_->ReleaseSingleInstanceLock();
 }
 
+bool Application::SetIdentifier(const std::string&) {
+  return false;
+}
+
+std::string Application::GetIdentifier() const {
+  return "";
+}
+
 // No application-level hiding here; see Application::Hide().
 bool Application::Show() {
   return false;
@@ -1099,6 +1122,10 @@ Brightness Application::GetSystemBrightness() const {
 
 std::string Application::GetSystemLocale() const {
   return pimpl_->GetSystemLocale();
+}
+
+std::vector<std::string> Application::GetPreferredLanguages() const {
+  return pimpl_->GetPreferredLanguages();
 }
 
 bool Application::SetMenuBar(std::shared_ptr<Menu> menu) {

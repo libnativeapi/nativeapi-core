@@ -644,6 +644,51 @@ class Application : public EventEmitter<ApplicationEvent> {
   std::optional<std::string> GetEnvironmentValue(const std::string& name) const;
 
   /**
+   * @brief Sets the runtime process application identifier.
+   *
+   * This sets the current process's runtime identity (such as the Windows
+   * explicit AppUserModelID used for taskbar grouping and notifications),
+   * which is explicitly distinct from AppInfo::GetIdentifier() (the static
+   * packaged bundle or package identifier).
+   *
+   * Call early during startup before creating windows. Rejects empty strings,
+   * strings containing embedded NUL bytes, ASCII spaces, invalid UTF-8, or
+   * identifiers exceeding the platform maximum length (128 UTF-16 code units
+   * on Windows).
+   *
+   * @param identifier Non-empty UTF-8 runtime process identifier
+   *        (e.g. "Company.Product.SubProduct").
+   * @return true if the runtime process identifier was applied; false if
+   *         @p identifier is invalid, the OS call failed, or the platform
+   *         does not support setting a runtime process identifier.
+   *
+   * @note Platform availability:
+   * - macOS: ❌ Not supported - Runtime process identity override is not
+   *   supported; always returns false.
+   * - Windows: ✅ Fully supported - Calls
+   *   `SetCurrentProcessExplicitAppUserModelID`.
+   * - Linux: ❌ Not supported - Runtime process identity override is not
+   *   supported; always returns false.
+   * - Android: ❌ Not applicable - Always returns false.
+   * - iOS: ❌ Not applicable - Always returns false.
+   * - OpenHarmony: ❌ Not applicable - Always returns false.
+   * - WASI: ❌ Not applicable - Always returns false.
+   */
+  bool SetIdentifier(const std::string& identifier);
+
+  /**
+   * @brief Gets the current runtime process application identifier.
+   *
+   * Strictly read-only with no side effects. Distinct from
+   * AppInfo::GetIdentifier(), which reports static package metadata.
+   *
+   * @return The current runtime process identifier (UTF-8), or an empty string
+   *         when none has been set or the platform does not support it.
+   * @see SetIdentifier() for platform availability.
+   */
+  std::string GetIdentifier() const;
+
+  /**
    * @brief Run the application main event loop
    *
    * Starts the main event loop and blocks until Quit() stops it.
@@ -1162,6 +1207,29 @@ class Application : public EventEmitter<ApplicationEvent> {
    * - OpenHarmony: ✅ Fully supported - Reads context.config.language / @ohos.i18n
    */
   std::string GetSystemLocale() const;
+
+  /**
+   * @brief Returns priority-ordered unique normalized UI language tags.
+   *
+   * Applies locale-style normalization (hyphen-separated language, script, and
+   * region subtags such as "zh-Hans-CN" or "en-US"), removes duplicates and
+   * POSIX sentinels ("C", "POSIX"), and preserves user preference order. Falls
+   * back to GetSystemLocale() when the preferred language list is empty.
+   *
+   * @return Priority-ordered vector of unique normalized language tags,
+   *         or an empty vector if unavailable.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Reads NSLocale preferredLanguages
+   * - Windows: ✅ Fully supported - Reads GetUserPreferredUILanguages(MUI_LANGUAGE_NAME)
+   * - Linux: ✅ Supported - Reads GLib g_get_language_names()
+   * - Android: ✅ Fully supported - Reads Configuration.getLocales() (API 24+) /
+   *   Configuration.locale
+   * - iOS: ✅ Fully supported - Reads NSLocale preferredLanguages
+   * - OpenHarmony: ✅ Supported - Reads @ohos.i18n.System.getPreferredLanguageList()
+   * - WASI: ⚠️ Fallback only - Falls back to GetSystemLocale()
+   */
+  std::vector<std::string> GetPreferredLanguages() const;
 
   /**
    * @brief Set the application menu bar

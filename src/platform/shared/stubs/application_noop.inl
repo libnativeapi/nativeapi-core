@@ -35,6 +35,11 @@ bool Application::RequestSingleInstanceLock(const std::string&, const std::vecto
 bool Application::HasSingleInstanceLock() const { return false; }
 void Application::ReleaseSingleInstanceLock() {}
 
+#ifndef NATIVEAPI_APPLICATION_CUSTOM_IDENTIFIER
+bool Application::SetIdentifier(const std::string&) { return false; }
+std::string Application::GetIdentifier() const { return ""; }
+#endif
+
 #ifndef NATIVEAPI_APPLICATION_CUSTOM_VISIBILITY
 bool Application::Show() { return false; }
 bool Application::Hide() { return false; }
@@ -82,6 +87,13 @@ Brightness Application::GetSystemBrightness() const { return Brightness::System;
 
 #ifndef NATIVEAPI_APPLICATION_CUSTOM_LOCALE
 std::string Application::GetSystemLocale() const { return ""; }
+std::vector<std::string> Application::GetPreferredLanguages() const {
+  const std::string locale = GetSystemLocale();
+  if (locale.empty()) {
+    return {};
+  }
+  return {locale};
+}
 #endif
 
 bool Application::SetMenuBar(std::shared_ptr<Menu>) { return false; }

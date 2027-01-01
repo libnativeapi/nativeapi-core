@@ -528,6 +528,35 @@ std::string Application::GetSystemLocale() const {
   }
   return result;
 }
+std::vector<std::string> Application::GetPreferredLanguages() const {
+  std::vector<std::string> raw;
+  ohos::WithEnvironment([&](napi_env env) {
+    napi_value i18n = nullptr, system_obj = nullptr, list_val = nullptr;
+    if (ohos::js::Module(env, "@ohos.i18n", i18n) &&
+        ohos::js::Property(env, i18n, "System", system_obj) &&
+        ohos::js::Call(env, system_obj, "getPreferredLanguageList", {}, list_val) &&
+        list_val != nullptr) {
+      bool is_array = false;
+      if (napi_is_array(env, list_val, &is_array) == napi_ok && is_array) {
+        uint32_t length = 0;
+        if (napi_get_array_length(env, list_val, &length) == napi_ok && length > 0) {
+          raw.reserve(length);
+          for (uint32_t i = 0; i < length; ++i) {
+            napi_value elem = nullptr;
+            if (napi_get_element(env, list_val, i, &elem) == napi_ok && elem != nullptr) {
+              raw.push_back(ohos::js::String(env, elem));
+            }
+          }
+        }
+      }
+    }
+  });
+  auto languages = detail::NormalizePreferredLanguages(raw);
+  if (!languages.empty()) {
+    return languages;
+  }
+  return detail::NormalizePreferredLanguages({}, GetSystemLocale());
+}
 std::shared_ptr<Window> Application::GetPrimaryWindow() const {
   std::shared_ptr<Window> result;
   ohos::WithEnvironment([&](napi_env) {

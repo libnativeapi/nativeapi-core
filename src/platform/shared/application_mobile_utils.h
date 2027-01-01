@@ -5,10 +5,12 @@
 // Kept free of platform SDK headers and unrelated modules so host CTest suites
 // can verify every branch directly without widening modules.json closures.
 
+#include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../../application.h"
@@ -65,6 +67,11 @@ inline bool LocaleIsAllDigitAscii(const std::string& value) {
     }
   }
   return true;
+}
+
+inline bool LocaleIsExtensionSingleton(const std::string& token) {
+  return token.size() == 1 &&
+         std::isalnum(static_cast<unsigned char>(token[0])) != 0;
 }
 
 // Normalizes platform locale strings (e.g. "zh_Hans_CN", "zh_CN_#Hans",
@@ -131,10 +138,16 @@ inline std::string NormalizeBcp47Locale(const std::string& raw) {
   std::string script;
   std::string region;
   std::vector<std::string> extras;
+  bool in_extension = LocaleIsExtensionSingleton(parts[0]);
 
   for (size_t idx = 1; idx < parts.size(); ++idx) {
     const std::string& token = parts[idx];
-    if (script.empty() && token.size() == 4 && LocaleIsAllAlphaAscii(token)) {
+    if (!in_extension && LocaleIsExtensionSingleton(token)) {
+      in_extension = true;
+    }
+    if (in_extension) {
+      extras.push_back(LocaleToLowerAscii(token));
+    } else if (script.empty() && token.size() == 4 && LocaleIsAllAlphaAscii(token)) {
       script = LocaleToLowerAscii(token);
       script[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(script[0])));
     } else if (region.empty() &&
@@ -142,7 +155,7 @@ inline std::string NormalizeBcp47Locale(const std::string& raw) {
                 (token.size() == 3 && LocaleIsAllDigitAscii(token)))) {
       region = LocaleToUpperAscii(token);
     } else {
-      extras.push_back(token);
+      extras.push_back(LocaleToLowerAscii(token));
     }
   }
 
@@ -165,6 +178,33 @@ inline std::string NormalizeBcp47Locale(const std::string& raw) {
     out += extra;
   }
   return out;
+}
+
+// Normalizes, filters out empty/POSIX sentinel ("C"/"POSIX") entries, and
+// deduplicates a priority-ordered list of raw locale/language tags while
+// preserving first-seen order. If the resulting list is empty and
+// `fallback_locale` normalizes to a non-empty tag, returns `{normalized}`.
+inline std::vector<std::string> NormalizePreferredLanguages(
+    const std::vector<std::string>& raw_languages,
+    const std::string& fallback_locale = "") {
+  std::vector<std::string> result;
+  result.reserve(raw_languages.size());
+  for (const auto& raw : raw_languages) {
+    std::string normalized = NormalizeBcp47Locale(raw);
+    if (normalized.empty()) {
+      continue;
+    }
+    if (std::find(result.begin(), result.end(), normalized) == result.end()) {
+      result.push_back(std::move(normalized));
+    }
+  }
+  if (result.empty() && !fallback_locale.empty()) {
+    std::string fallback = NormalizeBcp47Locale(fallback_locale);
+    if (!fallback.empty()) {
+      result.push_back(std::move(fallback));
+    }
+  }
+  return result;
 }
 
 // Maps Android ComponentCallbacks2 TRIM_MEMORY_* constants to MemoryPressureLevel.

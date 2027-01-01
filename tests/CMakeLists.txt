@@ -23,7 +23,7 @@ if(WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
   add_test(NAME wasi_web_hosts_test COMMAND wasi_web_hosts_test)
 
   # These tests exercise shared arithmetic without desktop APIs or threads.
-  foreach(test haptics nfc window_shape view_layout pixel_rounding view_frame_notification screen_layout positioning_strategy ohos_window_mask ohos_text_metrics window_shadow_blur menu_backend_support share_manager secure_storage in_app_review window_mobile biometric_auth contact_picker view_backend_feature_support text_metrics view_interaction_state canvas_stroke_style text_truncation image_bytes linux_workarea window_capture_content speech window_drag_session_policy)
+  foreach(test haptics nfc window_shape view_layout pixel_rounding view_frame_notification screen_layout positioning_strategy ohos_window_mask ohos_text_metrics window_shadow_blur menu_backend_support share_manager secure_storage in_app_review window_mobile biometric_auth contact_picker view_backend_feature_support text_metrics view_interaction_state canvas_stroke_style text_truncation image_bytes linux_workarea window_capture_content speech window_drag_session_policy application_preferred_languages)
 
     add_executable(${test}_test ${test}_test.cpp)
     target_link_libraries(${test}_test PRIVATE nativeapi)
@@ -1441,6 +1441,14 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NA
   add_test(NAME application_frontmost_test COMMAND application_frontmost_test)
   set_tests_properties(application_frontmost_test PROPERTIES TIMEOUT 20)
 
+  add_executable(application_identifier_test application_identifier_test.cpp)
+  target_link_libraries(application_identifier_test PRIVATE nativeapi)
+  if(MSVC)
+    target_compile_options(application_identifier_test PRIVATE /utf-8)
+  endif()
+  add_test(NAME application_identifier_test COMMAND application_identifier_test)
+  set_tests_properties(application_identifier_test PROPERTIES TIMEOUT 20)
+
   add_executable(window_popup_test window_popup_test.cpp)
   target_link_libraries(window_popup_test PRIVATE nativeapi)
   add_test(NAME window_popup_test COMMAND window_popup_test)
@@ -1552,6 +1560,11 @@ add_executable(application_device_mobile_test application_device_mobile_test.cpp
 target_link_libraries(application_device_mobile_test PRIVATE nativeapi Threads::Threads)
 add_test(NAME application_device_mobile_test COMMAND application_device_mobile_test)
 set_tests_properties(application_device_mobile_test PROPERTIES TIMEOUT 20)
+
+add_executable(application_preferred_languages_test application_preferred_languages_test.cpp)
+target_link_libraries(application_preferred_languages_test PRIVATE nativeapi)
+add_test(NAME application_preferred_languages_test COMMAND application_preferred_languages_test)
+set_tests_properties(application_preferred_languages_test PROPERTIES TIMEOUT 20)
 
 add_executable(linux_workarea_test linux_workarea_test.cpp)
 target_link_libraries(linux_workarea_test PRIVATE nativeapi)

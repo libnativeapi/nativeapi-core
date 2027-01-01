@@ -550,6 +550,38 @@ class Application::Impl {
     return detail::NormalizeBcp47Locale(WStringToString(locale_name));
   }
 
+  std::vector<std::string> GetPreferredLanguages() const {
+    std::vector<std::string> raw;
+    ULONG num_languages = 0;
+    ULONG buffer_size = 0;
+    if (GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &num_languages, nullptr, &buffer_size) &&
+        buffer_size > 1) {
+      std::vector<wchar_t> buffer(buffer_size, L'\0');
+      if (GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &num_languages, buffer.data(),
+                                      &buffer_size)) {
+        const wchar_t* cursor = buffer.data();
+        const wchar_t* end =
+            buffer.data() + std::min<size_t>(static_cast<size_t>(buffer_size), buffer.size());
+        while (cursor < end && *cursor != L'\0') {
+          const wchar_t* nul = std::find(cursor, end, L'\0');
+          const size_t len = static_cast<size_t>(nul - cursor);
+          if (len > 0) {
+            raw.push_back(WStringToString(std::wstring(cursor, len)));
+          }
+          if (nul == end) {
+            break;
+          }
+          cursor = nul + 1;
+        }
+      }
+    }
+    auto languages = detail::NormalizePreferredLanguages(raw);
+    if (!languages.empty()) {
+      return languages;
+    }
+    return detail::NormalizePreferredLanguages({}, GetSystemLocale());
+  }
+
   bool SetBrightness(Brightness brightness) {
     application_brightness.store(brightness);
     BOOL dark;
@@ -914,6 +946,46 @@ std::optional<std::string> Application::GetEnvironmentValue(const std::string& n
   }
 }
 
+bool Application::SetIdentifier(const std::string& identifier) {
+  constexpr size_t kMaxAumidUtf16Length = 128;
+  // Guard empty, embedded NUL, ASCII space, and oversized UTF-8 inputs before conversion.
+  if (identifier.empty() || identifier.find('\0') != std::string::npos ||
+      identifier.find(' ') != std::string::npos ||
+      identifier.size() > kMaxAumidUtf16Length * 4) {
+    return false;
+  }
+
+  const int wide_len = MultiByteToWideChar(
+      CP_UTF8, MB_ERR_INVALID_CHARS, identifier.data(),
+      static_cast<int>(identifier.size()), nullptr, 0);
+  if (wide_len <= 0 || static_cast<size_t>(wide_len) > kMaxAumidUtf16Length) {
+    return false;
+  }
+
+  std::wstring wide(static_cast<size_t>(wide_len), L'\0');
+  if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, identifier.data(),
+                          static_cast<int>(identifier.size()), wide.data(),
+                          wide_len) != wide_len) {
+    return false;
+  }
+
+  return SUCCEEDED(SetCurrentProcessExplicitAppUserModelID(wide.c_str()));
+}
+
+std::string Application::GetIdentifier() const {
+  PWSTR app_id = nullptr;
+  const HRESULT hr = GetCurrentProcessExplicitAppUserModelID(&app_id);
+  if (FAILED(hr) || !app_id) {
+    if (app_id) {
+      CoTaskMemFree(app_id);
+    }
+    return "";
+  }
+  std::string result = WideToUtf8(app_id);
+  CoTaskMemFree(app_id);
+  return result;
+}
+
 Application::Application()
     : initialized_(true), running_(false), exit_code_(0), pimpl_(std::make_unique<Impl>(this)) {
   // Perform platform-specific initialization automatically
@@ -1048,6 +1120,10 @@ Brightness Application::GetSystemBrightness() const {
 
 std::string Application::GetSystemLocale() const {
   return pimpl_->GetSystemLocale();
+}
+
+std::vector<std::string> Application::GetPreferredLanguages() const {
+  return pimpl_->GetPreferredLanguages();
 }
 
 bool Application::SetMenuBar(std::shared_ptr<Menu> menu) {

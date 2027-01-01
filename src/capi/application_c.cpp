@@ -60,6 +60,14 @@ char* native_application_get_environment_value(const char* name) {
   return nativeapi::capi::Call<char*>("native_application_get_environment_value", nullptr, [&]() -> char* { return nativeapi::capi::OptionalToCStr(nativeapi::Application::GetInstance().GetEnvironmentValue(std::string(name ? name : ""))); });
 }
 
+bool native_application_set_identifier(const char* identifier) {
+  return nativeapi::capi::Call<bool>("native_application_set_identifier", false, [&]() -> bool { return nativeapi::Application::GetInstance().SetIdentifier(std::string(identifier ? identifier : "")); });
+}
+
+char* native_application_get_identifier(void) {
+  return nativeapi::capi::Call<char*>("native_application_get_identifier", nullptr, [&]() -> char* { return to_c_str(nativeapi::Application::GetInstance().GetIdentifier()); });
+}
+
 int native_application_run(void) {
   return nativeapi::capi::Call<int>("native_application_run", 0, [&]() -> int { return nativeapi::Application::GetInstance().Run(); });
 }
@@ -174,6 +182,10 @@ native_brightness_t native_application_get_system_brightness(void) {
 
 char* native_application_get_system_locale(void) {
   return nativeapi::capi::Call<char*>("native_application_get_system_locale", nullptr, [&]() -> char* { return to_c_str(nativeapi::Application::GetInstance().GetSystemLocale()); });
+}
+
+native_string_list_t native_application_get_preferred_languages(void) {
+  return nativeapi::capi::Call<native_string_list_t>("native_application_get_preferred_languages", native_string_list_t{}, [&]() -> native_string_list_t { return to_c_string_list(nativeapi::Application::GetInstance().GetPreferredLanguages()); });
 }
 
 bool native_application_set_menu_bar(native_menu_t menu) {

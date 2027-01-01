@@ -542,6 +542,25 @@ class Application::Impl {
     return "";
   }
 
+  std::vector<std::string> GetPreferredLanguages() const {
+    std::vector<std::string> raw;
+    @autoreleasepool {
+      NSArray<NSString*>* preferred = [NSLocale preferredLanguages];
+      raw.reserve(preferred.count);
+      for (NSString* lang in preferred) {
+        const char* utf8 = [lang UTF8String];
+        if (utf8) {
+          raw.emplace_back(utf8);
+        }
+      }
+    }
+    auto languages = detail::NormalizePreferredLanguages(raw);
+    if (!languages.empty()) {
+      return languages;
+    }
+    return detail::NormalizePreferredLanguages({}, GetSystemLocale());
+  }
+
   bool SetBrightness(Brightness brightness) {
     if (@available(macOS 10.14, *)) {
       NSAppearance* appearance = nil;
@@ -1045,6 +1064,14 @@ void Application::ReleaseSingleInstanceLock() {
   pimpl_->ReleaseSingleInstanceLock();
 }
 
+bool Application::SetIdentifier(const std::string&) {
+  return false;
+}
+
+std::string Application::GetIdentifier() const {
+  return "";
+}
+
 bool Application::Show() {
   // unhide: brings the hidden windows back and activates the application; an
   // application that is not hidden is only brought to the front.
@@ -1132,6 +1159,10 @@ Brightness Application::GetSystemBrightness() const {
 
 std::string Application::GetSystemLocale() const {
   return pimpl_->GetSystemLocale();
+}
+
+std::vector<std::string> Application::GetPreferredLanguages() const {
+  return pimpl_->GetPreferredLanguages();
 }
 
 bool Application::SetMenuBar(std::shared_ptr<Menu> menu) {

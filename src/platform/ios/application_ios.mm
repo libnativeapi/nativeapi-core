@@ -124,6 +124,25 @@ std::string ReadIosSystemLocale() {
   return "";
 }
 
+std::vector<std::string> ReadIosPreferredLanguages() {
+  std::vector<std::string> raw;
+  @autoreleasepool {
+    NSArray<NSString*>* preferred = [NSLocale preferredLanguages];
+    raw.reserve(preferred.count);
+    for (NSString* lang in preferred) {
+      const char* utf8 = [lang UTF8String];
+      if (utf8) {
+        raw.emplace_back(utf8);
+      }
+    }
+  }
+  auto languages = detail::NormalizePreferredLanguages(raw);
+  if (!languages.empty()) {
+    return languages;
+  }
+  return detail::NormalizePreferredLanguages({}, ReadIosSystemLocale());
+}
+
 ApplicationLifecyclePhase ApplicationStateToPhase(UIApplicationState state) {
   switch (state) {
     case UIApplicationStateActive:
@@ -694,6 +713,10 @@ Brightness Application::GetSystemBrightness() const {
 
 std::string Application::GetSystemLocale() const {
   return ReadIosSystemLocale();
+}
+
+std::vector<std::string> Application::GetPreferredLanguages() const {
+  return ReadIosPreferredLanguages();
 }
 
 #define NATIVEAPI_APPLICATION_CUSTOM_LIFECYCLE

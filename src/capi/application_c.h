@@ -213,6 +213,13 @@ FFI_PLUGIN_EXPORT
 char* native_application_get_environment_value(const char* name);
 
 FFI_PLUGIN_EXPORT
+bool native_application_set_identifier(const char* identifier);
+
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_application_get_identifier(void);
+
+FFI_PLUGIN_EXPORT
 int native_application_run(void);
 
 FFI_PLUGIN_EXPORT
@@ -291,6 +298,9 @@ native_brightness_t native_application_get_system_brightness(void);
 /// Caller owns the returned string; free it with free_c_str().
 FFI_PLUGIN_EXPORT
 char* native_application_get_system_locale(void);
+
+FFI_PLUGIN_EXPORT
+native_string_list_t native_application_get_preferred_languages(void);
 
 FFI_PLUGIN_EXPORT
 bool native_application_set_menu_bar(native_menu_t menu);
