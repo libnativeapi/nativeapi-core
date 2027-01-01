@@ -1460,6 +1460,11 @@ target_link_libraries(application_display_helpers_test PRIVATE nativeapi)
 add_test(NAME application_display_helpers_test COMMAND application_display_helpers_test)
 set_tests_properties(application_display_helpers_test PROPERTIES TIMEOUT 20)
 
+add_executable(application_device_mobile_test application_device_mobile_test.cpp)
+target_link_libraries(application_device_mobile_test PRIVATE nativeapi Threads::Threads)
+add_test(NAME application_device_mobile_test COMMAND application_device_mobile_test)
+set_tests_properties(application_device_mobile_test PROPERTIES TIMEOUT 20)
+
 add_executable(linux_workarea_test linux_workarea_test.cpp)
 target_link_libraries(linux_workarea_test PRIVATE nativeapi)
 add_test(NAME linux_workarea_test COMMAND linux_workarea_test)

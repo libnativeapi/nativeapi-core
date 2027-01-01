@@ -16,6 +16,7 @@
 #include "../../menu.h"
 #include "../../running_application_internal.h"
 #include "../../window_manager.h"
+#include "../shared/application_mobile_utils.h"
 #include "../single_instance_posix.h"
 #include "application_quit_macos.h"
 #include "image_macos.h"
@@ -74,15 +75,37 @@
 - (void)applicationDidBecomeActive:(NSNotification*)notification {
   // Emit application activated event
   nativeapi::ApplicationActivatedEvent event;
-  if (!self.usesNotifications)
+  if (!self.usesNotifications && self.app) {
     self.app->Emit(event);
+    self.app->Emit(nativeapi::ApplicationLifecyclePhaseChangedEvent(
+        nativeapi::ApplicationLifecyclePhase::Active));
+  }
 }
 
 - (void)applicationDidResignActive:(NSNotification*)notification {
   // Emit application deactivated event
   nativeapi::ApplicationDeactivatedEvent event;
-  if (!self.usesNotifications)
+  if (!self.usesNotifications && self.app) {
     self.app->Emit(event);
+    self.app->Emit(nativeapi::ApplicationLifecyclePhaseChangedEvent(
+        nativeapi::ApplicationLifecyclePhase::Inactive));
+  }
+}
+
+- (void)applicationDidHide:(NSNotification*)notification {
+  if (!self.usesNotifications && self.app) {
+    self.app->Emit(nativeapi::ApplicationLifecyclePhaseChangedEvent(
+        nativeapi::ApplicationLifecyclePhase::Background));
+  }
+}
+
+- (void)applicationDidUnhide:(NSNotification*)notification {
+  if (!self.usesNotifications && self.app) {
+    const auto phase =
+        [NSApp isActive] ? nativeapi::ApplicationLifecyclePhase::Active
+                         : nativeapi::ApplicationLifecyclePhase::Inactive;
+    self.app->Emit(nativeapi::ApplicationLifecyclePhaseChangedEvent(phase));
+  }
 }
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender {
@@ -477,7 +500,45 @@ class Application::Impl {
   bool SetBadgeLabel(const std::string& label) {
     NSDockTile* dock_tile = [NSApp dockTile];
     dock_tile.badgeLabel = label.empty() ? nil : [NSString stringWithUTF8String:label.c_str()];
+    badge_label_ = label;
     return true;
+  }
+
+  std::string GetBadgeLabel() const {
+    if ([NSThread isMainThread] && NSApp) {
+      @autoreleasepool {
+        NSString* current = [[NSApp dockTile] badgeLabel];
+        if (!current) {
+          return "";
+        }
+        const char* utf8 = [current UTF8String];
+        return utf8 ? utf8 : "";
+      }
+    }
+    return badge_label_;
+  }
+
+  std::string GetSystemLocale() const {
+    @autoreleasepool {
+      NSArray<NSString*>* preferred = [NSLocale preferredLanguages];
+      if (preferred.count > 0) {
+        const char* utf8 = [preferred[0] UTF8String];
+        if (utf8) {
+          std::string normalized = detail::NormalizeBcp47Locale(utf8);
+          if (!normalized.empty()) {
+            return normalized;
+          }
+        }
+      }
+      NSString* identifier = [[NSLocale autoupdatingCurrentLocale] localeIdentifier];
+      if (identifier) {
+        const char* utf8 = [identifier UTF8String];
+        if (utf8) {
+          return detail::NormalizeBcp47Locale(utf8);
+        }
+      }
+    }
+    return "";
   }
 
   bool SetBrightness(Brightness brightness) {
@@ -690,6 +751,24 @@ class Application::Impl {
                   }];
       [distributed_session_observers_ addObject:screen_unlocked];
     }
+
+    if (!locale_observer_) {
+      last_system_locale_ = GetSystemLocale();
+      locale_observer_ = [[NSNotificationCenter defaultCenter]
+          addObserverForName:NSCurrentLocaleDidChangeNotification
+                      object:nil
+                       queue:NSOperationQueue.mainQueue
+                  usingBlock:^(NSNotification*) {
+                    std::string current = GetSystemLocale();
+                    if (!current.empty() && current != last_system_locale_) {
+                      last_system_locale_ = current;
+                      app->Emit<ApplicationLocaleChangedEvent>(std::move(current));
+                    }
+                  }];
+#if !__has_feature(objc_arc)
+      [locale_observer_ retain];
+#endif
+    }
   }
 
   void MonitorCurrentHost() {
@@ -709,20 +788,32 @@ class Application::Impl {
     NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
     for (NSNotificationName name in @[
            NSApplicationDidFinishLaunchingNotification, NSApplicationDidBecomeActiveNotification,
-           NSApplicationDidResignActiveNotification, NSApplicationWillTerminateNotification
+           NSApplicationDidResignActiveNotification, NSApplicationDidHideNotification,
+           NSApplicationDidUnhideNotification, NSApplicationWillTerminateNotification
          ]) {
       id token = [center
           addObserverForName:name
                       object:NSApp
                        queue:nil
                   usingBlock:^(NSNotification* note) {
-                    if ([note.name isEqualToString:NSApplicationDidFinishLaunchingNotification])
+                    if ([note.name isEqualToString:NSApplicationDidFinishLaunchingNotification]) {
                       app->Emit<ApplicationStartedEvent>();
-                    else if ([note.name isEqualToString:NSApplicationDidBecomeActiveNotification])
+                    } else if ([note.name isEqualToString:NSApplicationDidBecomeActiveNotification]) {
                       app->Emit<ApplicationActivatedEvent>();
-                    else if ([note.name isEqualToString:NSApplicationDidResignActiveNotification])
+                      app->Emit<ApplicationLifecyclePhaseChangedEvent>(
+                          ApplicationLifecyclePhase::Active);
+                    } else if ([note.name isEqualToString:NSApplicationDidResignActiveNotification]) {
                       app->Emit<ApplicationDeactivatedEvent>();
-                    else {
+                      app->Emit<ApplicationLifecyclePhaseChangedEvent>(
+                          ApplicationLifecyclePhase::Inactive);
+                    } else if ([note.name isEqualToString:NSApplicationDidHideNotification]) {
+                      app->Emit<ApplicationLifecyclePhaseChangedEvent>(
+                          ApplicationLifecyclePhase::Background);
+                    } else if ([note.name isEqualToString:NSApplicationDidUnhideNotification]) {
+                      const auto phase = [NSApp isActive] ? ApplicationLifecyclePhase::Active
+                                                          : ApplicationLifecyclePhase::Inactive;
+                      app->Emit<ApplicationLifecyclePhaseChangedEvent>(phase);
+                    } else {
                       try {
                         delegate_->quitPolicy->Exiting();
                         app->Emit<ApplicationExitingEvent>(app->exit_code_);
@@ -739,6 +830,13 @@ class Application::Impl {
 
   void StopEventMonitoring() {
     event_monitoring_ = false;
+    if (locale_observer_) {
+      [[NSNotificationCenter defaultCenter] removeObserver:locale_observer_];
+#if !__has_feature(objc_arc)
+      [locale_observer_ release];
+#endif
+      locale_observer_ = nil;
+    }
     if (theme_observer_) {
       [[NSDistributedNotificationCenter defaultCenter] removeObserver:theme_observer_];
 #if !__has_feature(objc_arc)
@@ -821,7 +919,10 @@ class Application::Impl {
   NSMutableArray* workspace_observers_ = nil;
   NSMutableArray* distributed_session_observers_ = nil;
   id theme_observer_ = nil;
+  id locale_observer_ = nil;
   Brightness last_system_brightness_ = Brightness::System;
+  std::string last_system_locale_;
+  std::string badge_label_;
   NSHashTable* delegate_hosts_ = nil;
   detail::SingleInstancePosix single_instance_;
   std::shared_ptr<Menu> main_menu_;
@@ -987,6 +1088,17 @@ bool Application::IsActive() const {
   return [NSThread isMainThread] && NSApp.active;
 }
 
+ApplicationLifecyclePhase Application::GetLifecyclePhase() const {
+  if (![NSThread isMainThread] || !NSApp) {
+    return ApplicationLifecyclePhase::Inactive;
+  }
+  if ([NSApp isHidden]) {
+    return ApplicationLifecyclePhase::Background;
+  }
+  return [NSApp isActive] ? ApplicationLifecyclePhase::Active
+                          : ApplicationLifecyclePhase::Inactive;
+}
+
 bool Application::Deactivate() {
   if (![NSThread isMainThread] || !NSApp) return false;
   [NSApp deactivate];
@@ -1005,12 +1117,20 @@ bool Application::SetBadgeLabel(const std::string& label) {
   return pimpl_->SetBadgeLabel(label);
 }
 
+std::string Application::GetBadgeLabel() const {
+  return pimpl_->GetBadgeLabel();
+}
+
 bool Application::SetBrightness(Brightness brightness) {
   return pimpl_->SetBrightness(brightness);
 }
 
 Brightness Application::GetSystemBrightness() const {
   return pimpl_->GetSystemBrightness();
+}
+
+std::string Application::GetSystemLocale() const {
+  return pimpl_->GetSystemLocale();
 }
 
 bool Application::SetMenuBar(std::shared_ptr<Menu> menu) {

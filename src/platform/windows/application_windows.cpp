@@ -24,6 +24,7 @@
 #include "../../menu.h"
 #include "../../running_application_internal.h"
 #include "../../window_manager.h"
+#include "../shared/application_mobile_utils.h"
 #include "application_theme_windows.h"
 #include "dpi_utils_windows.h"
 #include "image_windows.h"
@@ -531,8 +532,22 @@ class Application::Impl {
       }
     }
 
-    return detail::ApplyApplicationOverlayIconToWindow(hwnd, icon, description);
+    const bool ok = detail::ApplyApplicationOverlayIconToWindow(hwnd, icon, description);
+    if (ok) {
+      badge_label_ = label;
+    }
+    return ok;
 #endif
+  }
+
+  std::string GetBadgeLabel() const { return badge_label_; }
+
+  std::string GetSystemLocale() const {
+    wchar_t locale_name[LOCALE_NAME_MAX_LENGTH] = {0};
+    if (GetUserDefaultLocaleName(locale_name, LOCALE_NAME_MAX_LENGTH) <= 0) {
+      return "";
+    }
+    return detail::NormalizeBcp47Locale(WStringToString(locale_name));
   }
 
   bool SetBrightness(Brightness brightness) {
@@ -597,6 +612,7 @@ class Application::Impl {
     }
     monitoring_started_ = true;
     last_system_brightness_ = GetSystemBrightness();
+    last_system_locale_ = GetSystemLocale();
     const wchar_t* kClassName = L"NativeApiApplicationThemeWindow";
     WNDCLASSEXW wc = {};
     wc.cbSize = sizeof(wc);
@@ -740,6 +756,13 @@ class Application::Impl {
           self->app_->Emit<ApplicationSystemBrightnessChangedEvent>(current);
         }
       }
+      if (!section || _wcsicmp(section, L"intl") == 0) {
+        std::string current_locale = self->GetSystemLocale();
+        if (!current_locale.empty() && current_locale != self->last_system_locale_) {
+          self->last_system_locale_ = current_locale;
+          self->app_->Emit<ApplicationLocaleChangedEvent>(std::move(current_locale));
+        }
+      }
     } else if (self && msg == WM_QUERYENDSESSION) {
       const SystemShutdownReason reason =
           (lp & ENDSESSION_LOGOFF) != 0 ? SystemShutdownReason::Logoff
@@ -825,6 +848,8 @@ class Application::Impl {
   HWINEVENTHOOK destroy_hook_ = nullptr;
   std::shared_ptr<std::atomic<bool>> activation_lifetime_;
   Brightness last_system_brightness_ = Brightness::System;
+  std::string last_system_locale_;
+  std::string badge_label_;
   // SetIcon()'s icons, held by the windows they were set on.
   HICON big_icon_ = nullptr;
   HICON small_icon_ = nullptr;
@@ -973,6 +998,10 @@ bool Application::IsActive() const {
   return window && GetWindowThreadProcessId(window, &process) && process == GetCurrentProcessId();
 }
 
+ApplicationLifecyclePhase Application::GetLifecyclePhase() const {
+  return IsActive() ? ApplicationLifecyclePhase::Active : ApplicationLifecyclePhase::Inactive;
+}
+
 bool Application::Deactivate() { return false; }
 
 bool Application::SetDockIconVisible(bool visible) {
@@ -987,12 +1016,20 @@ bool Application::SetBadgeLabel(const std::string& label) {
   return pimpl_->SetBadgeLabel(label);
 }
 
+std::string Application::GetBadgeLabel() const {
+  return pimpl_->GetBadgeLabel();
+}
+
 bool Application::SetBrightness(Brightness brightness) {
   return pimpl_->SetBrightness(brightness);
 }
 
 Brightness Application::GetSystemBrightness() const {
   return pimpl_->GetSystemBrightness();
+}
+
+std::string Application::GetSystemLocale() const {
+  return pimpl_->GetSystemLocale();
 }
 
 bool Application::SetMenuBar(std::shared_ptr<Menu> menu) {

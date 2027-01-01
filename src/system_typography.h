@@ -172,9 +172,9 @@ class SystemTypography : public EventEmitter<SystemTypographyEvent> {
    * - macOS: ✅ Fully supported - AppKit NSFont & NSControlSize metrics
    * - Windows: ✅ Fully supported - Win32 NonClientMetrics & Accessibility scale
    * - Linux: ✅ Fully supported - GTK Settings / Pango defaults
-   * - Android: ❌ Not implemented - Returns false
-   * - iOS: ❌ Not implemented - Returns false
-   * - OpenHarmony: ❌ Not implemented - Returns false
+   * - Android: ✅ Supported - Reads Configuration.fontScale, fontWeightAdjustment, DisplayMetrics.density, and observes Configuration changes
+   * - iOS: ✅ Fully supported - Reads UIFont preferredFontForTextStyle, UIFontMetrics Dynamic Type scale, and observes UIContentSizeCategoryDidChangeNotification
+   * - OpenHarmony: ✅ Supported - Reads context.config.fontSizeScale, primary display density, and observes onConfigurationUpdate
    */
   static bool IsSupported();
 
