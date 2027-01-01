@@ -19,6 +19,7 @@
 // Static keys for associated objects
 static const void* kMenuItemIdKey = &kMenuItemIdKey;
 static const void* kMenuIdKey = &kMenuIdKey;
+static const void* kMenuOwnerKey = &kMenuOwnerKey;
 
 // Forward declarations - moved to global scope
 typedef void (^MenuItemClickedBlock)(nativeapi::MenuItemId item_id);
@@ -300,6 +301,72 @@ RoleAction ActionForRole(MenuItemRole role) {
       return {
         @selector(arrangeInFront:), @"", NSEventModifierFlagCommand, 0
       };
+    case MenuItemRole::FindAndReplace:
+      return {
+        @selector(performTextFinderAction:), @"f",
+            NSEventModifierFlagCommand | NSEventModifierFlagOption,
+            NSTextFinderActionShowReplaceInterface
+      };
+    case MenuItemRole::JumpToSelection:
+      return {
+        @selector(centerSelectionInVisibleArea:), @"j", NSEventModifierFlagCommand, 0
+      };
+    case MenuItemRole::CheckGrammarWithSpelling:
+      return {
+        @selector(toggleGrammarChecking:), @"", 0, 0
+      };
+    case MenuItemRole::CorrectSpellingAutomatically:
+      return {
+        @selector(toggleAutomaticSpellingCorrection:), @"", 0, 0
+      };
+    case MenuItemRole::ShowSubstitutions:
+      return {
+        @selector(orderFrontSubstitutionsPanel:), @"", 0, 0
+      };
+    case MenuItemRole::SmartCopyPaste:
+      return {
+        @selector(toggleSmartInsertDelete:), @"", 0, 0
+      };
+    case MenuItemRole::SmartQuotes:
+      return {
+        @selector(toggleAutomaticQuoteSubstitution:), @"", 0, 0
+      };
+    case MenuItemRole::SmartDashes:
+      return {
+        @selector(toggleAutomaticDashSubstitution:), @"", 0, 0
+      };
+    case MenuItemRole::SmartLinks:
+      return {
+        @selector(toggleAutomaticLinkDetection:), @"", 0, 0
+      };
+    case MenuItemRole::DataDetectors:
+      return {
+        @selector(toggleAutomaticDataDetection:), @"", 0, 0
+      };
+    case MenuItemRole::TextReplacement:
+      return {
+        @selector(toggleAutomaticTextReplacement:), @"", 0, 0
+      };
+    case MenuItemRole::Uppercase:
+      return {
+        @selector(uppercaseWord:), @"", 0, 0
+      };
+    case MenuItemRole::Lowercase:
+      return {
+        @selector(lowercaseWord:), @"", 0, 0
+      };
+    case MenuItemRole::Capitalize:
+      return {
+        @selector(capitalizeWord:), @"", 0, 0
+      };
+    case MenuItemRole::StartSpeaking:
+      return {
+        @selector(startSpeaking:), @"", 0, 0
+      };
+    case MenuItemRole::StopSpeaking:
+      return {
+        @selector(stopSpeaking:), @"", 0, 0
+      };
     default:
       return {nullptr, @"", 0, 0};
   }
@@ -386,13 +453,25 @@ class MenuItem::Impl {
     objc_setAssociatedObject(ns_menu_item_, kMenuItemIdKey, [NSNumber numberWithUnsignedInt:id_],
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     std::weak_ptr<bool> enabled = enabled_;
+    NSMenuItem* ns_item = ns_menu_item_;
+    MenuItemId item_id = id_;
     ns_menu_item_target_.validateBlock = ^BOOL {
+      if (NSMenu* parent_menu = [ns_item menu]) {
+        if (NSValue* owner_val = objc_getAssociatedObject(parent_menu, kMenuOwnerKey)) {
+          if (auto* parent = static_cast<Menu*>([owner_val pointerValue])) {
+            parent->Emit(MenuItemValidatingEvent(item_id));
+          }
+        }
+      }
+      if (enabled.expired()) {
+        return NO;
+      }
       owner->Emit(MenuItemValidatingEvent(owner->GetId()));
       auto state = enabled.lock();
       return state && *state;
     };
-    ns_menu_item_target_.clickedBlock = ^(MenuItemId item_id) {
-      owner->Emit(MenuItemClickedEvent(item_id));
+    ns_menu_item_target_.clickedBlock = ^(MenuItemId clicked_id) {
+      owner->Emit(MenuItemClickedEvent(clicked_id));
     };
   }
 };
@@ -491,7 +570,8 @@ KeyboardAccelerator MenuItem::GetAccelerator() const {
 }
 
 bool MenuItem::SetRole(MenuItemRole role) {
-  if (GetType() == MenuItemType::Separator || role < MenuItemRole::None || role > MenuItemRole::Help)
+  if (GetType() == MenuItemType::Separator || role < MenuItemRole::None ||
+      role > MenuItemRole::StopSpeaking)
     return false;
   NSMenuItem* item = pimpl_->ns_menu_item_;
   SetSystemMenu(pimpl_->role_, item.submenu, false);
@@ -525,7 +605,8 @@ bool MenuItem::IsEnabled() const {
 }
 
 void MenuItem::SetState(MenuItemState state) {
-  if (pimpl_->type_ == MenuItemType::Checkbox || pimpl_->type_ == MenuItemType::Radio) {
+  if (pimpl_->type_ == MenuItemType::Normal || pimpl_->type_ == MenuItemType::Checkbox ||
+      pimpl_->type_ == MenuItemType::Radio) {
     // Radio buttons don't support Mixed state
     if (pimpl_->type_ == MenuItemType::Radio && state == MenuItemState::Mixed) {
       return;
@@ -669,6 +750,8 @@ Menu::Menu(void* native_menu) {
   pimpl_ = std::make_unique<Impl>(id, ns_menu);
   objc_setAssociatedObject(ns_menu, kMenuIdKey, [NSNumber numberWithUnsignedInt:id],
                            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  objc_setAssociatedObject(ns_menu, kMenuOwnerKey, [NSValue valueWithPointer:this],
+                           OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
   // 设置默认的 Block 处理器，直接发送事件
   pimpl_->delegate_.openedBlock = ^(MenuId menu_id) {
@@ -680,7 +763,11 @@ Menu::Menu(void* native_menu) {
   };
 }
 
-Menu::~Menu() {}
+Menu::~Menu() {
+  if (pimpl_ && pimpl_->ns_menu_) {
+    objc_setAssociatedObject(pimpl_->ns_menu_, kMenuOwnerKey, nil, OBJC_ASSOCIATION_ASSIGN);
+  }
+}
 
 MenuId Menu::GetId() const {
   return pimpl_->id_;

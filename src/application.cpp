@@ -1,12 +1,45 @@
 #include <atomic>
 
 #include "application.h"
-#include "foundation/log.h"
 #include "application_quit_dispatch.h"
 #include "foundation/dispatcher.h"
 #include "foundation/event_request_dispatch.h"
+#include "foundation/log.h"
+#include "image.h"
+#include "running_application_internal.h"
 
 namespace nativeapi {
+
+class RunningApplication::Impl {
+ public:
+  detail::RunningApplicationData data;
+};
+
+RunningApplication::RunningApplication(detail::RunningApplicationData application)
+    : pimpl_(std::make_unique<Impl>()) {
+  pimpl_->data = std::move(application);
+}
+RunningApplication::~RunningApplication() = default;
+size_t RunningApplication::GetProcessId() const {
+  return pimpl_->data.pid;
+}
+std::string RunningApplication::GetIdentifier() const {
+  return pimpl_->data.identifier;
+}
+std::string RunningApplication::GetName() const {
+  return pimpl_->data.name;
+}
+std::shared_ptr<Image> RunningApplication::GetIcon() const {
+  return pimpl_->data.icon;
+}
+bool RunningApplication::IsFrontmost() const {
+  return pimpl_->data.frontmost;
+}
+
+std::shared_ptr<RunningApplication> Application::MakeRunningApplication(
+    detail::RunningApplicationData data) {
+  return std::shared_ptr<RunningApplication>(new RunningApplication(std::move(data)));
+}
 
 struct detail::ApplicationQuitState {
   std::shared_ptr<EventRequest> request;

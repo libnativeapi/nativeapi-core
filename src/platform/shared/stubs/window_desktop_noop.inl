@@ -15,9 +15,20 @@ bool Window::RestoreFocus(WindowFocusId) { return false; }
 bool Window::DiscardSavedFocus(WindowFocusId) { return false; }
 bool Window::IsTextComposing() const { return false; }
 
+#ifndef NATIVEAPI_WINDOW_CUSTOM_KEY_MAIN_WINDOW
+bool Window::IsKeyWindow() const { return false; }
+bool Window::IsKeyWindowSupported() { return false; }
+bool Window::IsMainWindow() const { return false; }
+bool Window::IsMainWindowSupported() { return false; }
+#endif
+
 #ifndef NATIVEAPI_WINDOW_CUSTOM_OCCLUSION
 WindowOcclusionState Window::GetOcclusionState() const { return WindowOcclusionState::Unknown; }
 bool Window::IsOcclusionStateSupported() { return false; }
+#endif
+
+#ifndef NATIVEAPI_WINDOW_CUSTOM_POSITIONING
+bool Window::IsPositioningSupported() { return false; }
 #endif
 
 #ifndef NATIVEAPI_WINDOW_CUSTOM_MAXIMIZE
@@ -129,6 +140,22 @@ WindowCornerPreference Window::GetCornerPreference() const {
   return WindowCornerPreference::Default;
 }
 bool Window::IsCornerPreferenceSupported() { return false; }
+#endif
+
+#ifndef NATIVEAPI_WINDOW_CUSTOM_CORNER_RADIUS
+bool Window::SetCornerRadius(double) { return false; }
+double Window::GetCornerRadius() const { return 0.0; }
+#endif
+
+#ifndef NATIVEAPI_WINDOW_CUSTOM_ATTACHED_SHEET
+bool Window::HasAttachedSheet() const { return false; }
+#endif
+
+#ifndef NATIVEAPI_WINDOW_CUSTOM_ACCESSIBILITY
+void Window::SetAccessibilityTitle(const std::string&) {}
+std::string Window::GetAccessibilityTitle() const { return {}; }
+void Window::SetCloseButtonAccessibilityIdentifier(const std::string&) {}
+std::string Window::GetCloseButtonAccessibilityIdentifier() const { return {}; }
 #endif
 
 #ifndef NATIVEAPI_WINDOW_CUSTOM_SHADOW
@@ -254,3 +281,20 @@ bool Window::GrabKeyboard() { return false; }
 bool Window::UngrabKeyboard() { return false; }
 bool Window::IsKeyboardGrabbed() const { return false; }
 bool Window::IsKeyboardGrabSupported() { return false; }
+
+#ifndef NATIVEAPI_WINDOW_CUSTOM_MOBILE_POLICIES
+EdgeInsets Window::GetSafeAreaInsets() const { return {0.0, 0.0, 0.0, 0.0}; }
+EdgeInsets Window::GetKeyboardInsets() const { return {0.0, 0.0, 0.0, 0.0}; }
+bool Window::SetEdgeToEdge(bool) { return false; }
+bool Window::IsEdgeToEdge() const { return false; }
+bool Window::SetSystemBarContentBrightness(Brightness) { return false; }
+Brightness Window::GetSystemBarContentBrightness() const { return Brightness::System; }
+bool Window::SetKeepScreenOn(bool) { return false; }
+bool Window::IsKeepScreenOn() const { return false; }
+bool Window::SetPreferredOrientation(WindowOrientation) { return false; }
+WindowOrientation Window::GetPreferredOrientation() const {
+  return WindowOrientation::Unspecified;
+}
+bool Window::SetScreenLuminance(double) { return false; }
+double Window::GetScreenLuminance() const { return -1.0; }
+#endif
