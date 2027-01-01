@@ -23,6 +23,8 @@
 #include "window_taskbar_c.h"
 #include "../window.h"
 
+void native_popup_window_options_free(native_popup_window_options_t* value) { (void)value; }
+
 native_window_t native_window_create(void) {
   return nativeapi::capi::Call<native_window_t>("native_window_create", 0, [&]() -> native_window_t { return nativeapi::capi::Insert(std::make_shared<nativeapi::Window>()); });
 }
@@ -434,6 +436,25 @@ bool native_window_set_light_dismiss(native_window_t window, bool is_light_dismi
 
 bool native_window_is_light_dismiss(native_window_t window) {
   return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_light_dismiss", false, [&](const auto& self) -> bool { return self->IsLightDismiss(); });
+}
+
+bool native_window_set_popup_window(native_window_t window, native_window_t parent, native_popup_window_options_t options) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_popup_window", false, [&](const auto& self) -> bool {
+    auto parent_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(parent);
+    nativeapi::PopupWindowOptions options_cpp = {};
+    if (!try_to_cpp_popup_window_options(options, options_cpp)) {
+        return false;
+    }
+    return self->SetPopupWindow(parent_cpp, options_cpp);
+  });
+}
+
+bool native_window_is_popup_window(native_window_t window) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_is_popup_window", false, [&](const auto& self) -> bool { return self->IsPopupWindow(); });
+}
+
+native_popup_window_options_t native_window_get_popup_window_options(native_window_t window) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_popup_window_options_t>(window, "native_window_get_popup_window_options", native_popup_window_options_t{}, [&](const auto& self) -> native_popup_window_options_t { return to_c_popup_window_options(self->GetPopupWindowOptions()); });
 }
 
 void native_window_set_position(native_window_t window, native_point_t point) {

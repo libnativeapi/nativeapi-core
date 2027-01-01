@@ -127,6 +127,15 @@ typedef enum {
   NATIVE_WINDOW_ORIENTATION_USER_LOCKED = 7,
 } native_window_orientation_t;
 
+typedef struct {
+  bool non_activating;
+  bool frameless;
+  bool visible_in_taskbar;
+  bool light_dismiss;
+  bool has_shadow;
+  native_window_level_t level;
+} native_popup_window_options_t;
+
 /// Opaque Window handle.
 ///
 /// A generational index into the library's handle table, NOT a pointer:
@@ -214,6 +223,10 @@ typedef struct {
 
 typedef void (*native_window_event_callback_t)(const native_window_event_t* event, void* user_data);
 typedef void (*native_window_event_callback_t_async)(const native_window_event_t* event, native_event_delivery_t delivery, void* user_data);
+
+/// Frees everything the struct owns.
+FFI_PLUGIN_EXPORT
+void native_popup_window_options_free(native_popup_window_options_t* value);
 
 /// Creates a Window instance; release it with native_window_free().
 FFI_PLUGIN_EXPORT
@@ -486,6 +499,15 @@ bool native_window_set_light_dismiss(native_window_t window, bool is_light_dismi
 
 FFI_PLUGIN_EXPORT
 bool native_window_is_light_dismiss(native_window_t window);
+
+FFI_PLUGIN_EXPORT
+bool native_window_set_popup_window(native_window_t window, native_window_t parent, native_popup_window_options_t options);
+
+FFI_PLUGIN_EXPORT
+bool native_window_is_popup_window(native_window_t window);
+
+FFI_PLUGIN_EXPORT
+native_popup_window_options_t native_window_get_popup_window_options(native_window_t window);
 
 FFI_PLUGIN_EXPORT
 void native_window_set_position(native_window_t window, native_point_t point);
@@ -832,6 +854,8 @@ inline native_resize_edge_t to_c_resize_edge(nativeapi::ResizeEdge value);
 inline nativeapi::ResizeEdge to_cpp_resize_edge(native_resize_edge_t value);
 inline native_window_orientation_t to_c_window_orientation(nativeapi::WindowOrientation value);
 inline nativeapi::WindowOrientation to_cpp_window_orientation(native_window_orientation_t value);
+inline native_popup_window_options_t to_c_popup_window_options(const nativeapi::PopupWindowOptions& value);
+inline nativeapi::PopupWindowOptions to_cpp_popup_window_options(const native_popup_window_options_t& value);
 
 inline native_brightness_t to_c_brightness(nativeapi::Brightness value) {
   switch (value) {
@@ -1195,6 +1219,34 @@ inline nativeapi::WindowOrientation to_cpp_window_orientation(native_window_orie
     default:
       return static_cast<nativeapi::WindowOrientation>(value);
   }
+}
+
+inline native_popup_window_options_t to_c_popup_window_options(const nativeapi::PopupWindowOptions& value) {
+  native_popup_window_options_t result = {};
+  result.non_activating = value.non_activating;
+  result.frameless = value.frameless;
+  result.visible_in_taskbar = value.visible_in_taskbar;
+  result.light_dismiss = value.light_dismiss;
+  result.has_shadow = value.has_shadow;
+  result.level = to_c_window_level(value.level);
+  return result;
+}
+
+inline bool try_to_cpp_popup_window_options(const native_popup_window_options_t& value, nativeapi::PopupWindowOptions& result) {
+  result = {};
+  result.non_activating = value.non_activating;
+  result.frameless = value.frameless;
+  result.visible_in_taskbar = value.visible_in_taskbar;
+  result.light_dismiss = value.light_dismiss;
+  result.has_shadow = value.has_shadow;
+  result.level = to_cpp_window_level(value.level);
+  return true;
+}
+
+inline nativeapi::PopupWindowOptions to_cpp_popup_window_options(const native_popup_window_options_t& value) {
+  nativeapi::PopupWindowOptions result = {};
+  (void)try_to_cpp_popup_window_options(value, result);
+  return result;
 }
 
 #endif  // __cplusplus

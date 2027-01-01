@@ -79,5 +79,8 @@ void free_c_system_typography_event(native_system_typography_event_t* value) {
   if (!value) {
     return;
   }
+  if (value->type == NATIVE_SYSTEM_TYPOGRAPHY_EVENT_TYPE_CHANGED) {
+    native_system_typography_snapshot_free(&value->data.changed.snapshot);
+  }
 }
 
