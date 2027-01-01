@@ -13,6 +13,8 @@ void native_file_read_text_result_free(native_file_read_text_result_t* value) {
   value->content = nullptr;
 }
 
+void native_disk_space_free(native_disk_space_t* value) { (void)value; }
+
 void native_file_import_result_free(native_file_import_result_t* value) {
   if (!value) return;
   free_c_str(value->local_path);
@@ -25,6 +27,18 @@ void native_file_import_result_free(native_file_import_result_t* value) {
 
 bool native_file_manager_is_supported(void) {
   return nativeapi::capi::Call<bool>("native_file_manager_is_supported", false, [&]() -> bool { return nativeapi::FileManager::GetInstance().IsSupported(); });
+}
+
+bool native_file_manager_is_disk_space_supported(void) {
+  return nativeapi::capi::Call<bool>("native_file_manager_is_disk_space_supported", false, [&]() -> bool { return nativeapi::FileManager::GetInstance().IsDiskSpaceSupported(); });
+}
+
+native_string_list_t native_file_manager_get_disk_mount_points(void) {
+  return nativeapi::capi::Call<native_string_list_t>("native_file_manager_get_disk_mount_points", native_string_list_t{}, [&]() -> native_string_list_t { return to_c_string_list(nativeapi::FileManager::GetInstance().GetDiskMountPoints()); });
+}
+
+native_disk_space_t native_file_manager_get_disk_space_for_path(const char* path) {
+  return nativeapi::capi::Call<native_disk_space_t>("native_file_manager_get_disk_space_for_path", native_disk_space_t{}, [&]() -> native_disk_space_t { return to_c_disk_space(nativeapi::FileManager::GetInstance().GetDiskSpaceForPath(std::string(path ? path : ""))); });
 }
 
 bool native_file_manager_is_directory_watching_supported(void) {

@@ -18,8 +18,16 @@ void native_gradient_stop_free(native_gradient_stop_t* value) {
   native_color_free(&value->color);
 }
 
+void native_stroke_dash_free(native_stroke_dash_t* value) { (void)value; }
+
+void native_canvas_stroke_style_free(native_canvas_stroke_style_t* value) { (void)value; }
+
 native_canvas_view_t native_canvas_view_create(void) {
   return nativeapi::capi::Call<native_canvas_view_t>("native_canvas_view_create", 0, [&]() -> native_canvas_view_t { return nativeapi::capi::Insert(std::make_shared<nativeapi::CanvasView>()); });
+}
+
+bool native_canvas_view_is_antialiasing_control_supported(void) {
+  return nativeapi::capi::Call<bool>("native_canvas_view_is_antialiasing_control_supported", false, [&]() -> bool { return nativeapi::CanvasView::IsAntialiasingControlSupported(); });
 }
 
 void native_canvas_view_set_path(native_canvas_view_t canvas_view, const native_path_command_t* commands, size_t commands_count, bool even_odd) {
@@ -61,6 +69,51 @@ void native_canvas_view_set_stroke(native_canvas_view_t canvas_view, native_colo
     }
     self->SetStroke(color_cpp, width);
   });
+}
+
+void native_canvas_view_set_stroke_style(native_canvas_view_t canvas_view, native_color_t color, native_canvas_stroke_style_t style, const native_stroke_dash_t* dashes, size_t dashes_count) {
+  nativeapi::capi::WithHandleVoid<nativeapi::CanvasView>(canvas_view, "native_canvas_view_set_stroke_style", [&](const auto& self) {
+    nativeapi::Color color_cpp = {};
+    if (!try_to_cpp_color(color, color_cpp)) {
+        return;
+    }
+    nativeapi::CanvasStrokeStyle style_cpp = {};
+    if (!try_to_cpp_canvas_stroke_style(style, style_cpp)) {
+        return;
+    }
+    if (dashes_count > 0 && !dashes) {
+        return;
+    }
+    std::vector<nativeapi::StrokeDash> dashes_cpp;
+    dashes_cpp.reserve(dashes_count);
+    for (size_t i = 0; i < dashes_count; ++i) {
+      dashes_cpp.emplace_back();
+      if (!try_to_cpp_stroke_dash(dashes[i], dashes_cpp.back())) {
+          return;
+      }
+    }
+    self->SetStrokeStyle(color_cpp, style_cpp, dashes_cpp);
+  });
+}
+
+native_canvas_stroke_style_t native_canvas_view_get_stroke_style(native_canvas_view_t canvas_view) {
+  return nativeapi::capi::WithHandle<nativeapi::CanvasView, native_canvas_stroke_style_t>(canvas_view, "native_canvas_view_get_stroke_style", native_canvas_stroke_style_t{}, [&](const auto& self) -> native_canvas_stroke_style_t { return to_c_canvas_stroke_style(self->GetStrokeStyle()); });
+}
+
+native_color_t native_canvas_view_get_stroke_color(native_canvas_view_t canvas_view) {
+  return nativeapi::capi::WithHandle<nativeapi::CanvasView, native_color_t>(canvas_view, "native_canvas_view_get_stroke_color", native_color_t{}, [&](const auto& self) -> native_color_t { return to_c_color(self->GetStrokeColor()); });
+}
+
+bool native_canvas_view_has_stroke(native_canvas_view_t canvas_view) {
+  return nativeapi::capi::WithHandle<nativeapi::CanvasView, bool>(canvas_view, "native_canvas_view_has_stroke", false, [&](const auto& self) -> bool { return self->HasStroke(); });
+}
+
+unsigned long native_canvas_view_get_stroke_dash_count(native_canvas_view_t canvas_view) {
+  return nativeapi::capi::WithHandle<nativeapi::CanvasView, unsigned long>(canvas_view, "native_canvas_view_get_stroke_dash_count", 0, [&](const auto& self) -> unsigned long { return self->GetStrokeDashCount(); });
+}
+
+double native_canvas_view_get_stroke_dash_at(native_canvas_view_t canvas_view, unsigned long index) {
+  return nativeapi::capi::WithHandle<nativeapi::CanvasView, double>(canvas_view, "native_canvas_view_get_stroke_dash_at", 0, [&](const auto& self) -> double { return self->GetStrokeDashAt(index); });
 }
 
 void native_canvas_view_clear_stroke(native_canvas_view_t canvas_view) {
@@ -132,6 +185,14 @@ void native_canvas_view_set_angular_gradient(native_canvas_view_t canvas_view, n
     }
     self->SetAngularGradient(center_cpp, start_angle_degrees, end_angle_degrees, stops_cpp);
   });
+}
+
+bool native_canvas_view_set_antialiased(native_canvas_view_t canvas_view, bool is_antialiased) {
+  return nativeapi::capi::WithHandle<nativeapi::CanvasView, bool>(canvas_view, "native_canvas_view_set_antialiased", false, [&](const auto& self) -> bool { return self->SetAntialiased(is_antialiased); });
+}
+
+bool native_canvas_view_is_antialiased(native_canvas_view_t canvas_view) {
+  return nativeapi::capi::WithHandle<nativeapi::CanvasView, bool>(canvas_view, "native_canvas_view_is_antialiased", false, [&](const auto& self) -> bool { return self->IsAntialiased(); });
 }
 
 void native_canvas_view_clear_drawing(native_canvas_view_t canvas_view) {

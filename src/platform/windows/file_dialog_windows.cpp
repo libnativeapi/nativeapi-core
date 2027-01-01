@@ -8,6 +8,7 @@
 #include "../shared/file_io_common.h"
 #include "file_io_windows.h"
 #include "string_utils_windows.h"
+#include "window_identity_windows.h"
 #ifdef NATIVEAPI_ENABLE_WINUI3
 #include "winui3_runtime_windows.h"
 #include "winrt_wait_windows.h"
@@ -21,6 +22,7 @@ namespace {
 struct FallbackPickerWindow {
   HWND window = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"File picker", WS_POPUP,
       0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+  FallbackPickerWindow() { detail::MarkInternalWindow(window); }
   ~FallbackPickerWindow() { if (window) DestroyWindow(window); }
 };
 struct PickerOwner {
@@ -306,6 +308,7 @@ void FileDialog::Impl::CopySelectedFileToPathAsync(size_t index,
     src_path = paths[index];
   }
 
+  (void)IsMainThread();
   std::thread([src_path, dst = destination_path, cb = std::move(callback)]() mutable {
     const bool ok =
         (win_file_io::StreamCopyWindowsFile(src_path, dst) == FileReadTextStatus::Ok);
@@ -329,6 +332,7 @@ void FileDialog::Impl::WriteSavedFileFromPathAsync(const std::string& source_pat
     dst_path = paths.front();
   }
 
+  (void)IsMainThread();
   std::thread([src = source_path, dst_path, cb = std::move(callback)]() mutable {
     const bool ok =
         (win_file_io::StreamCopyWindowsFile(src, dst_path) == FileReadTextStatus::Ok);

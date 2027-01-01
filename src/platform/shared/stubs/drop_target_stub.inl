@@ -24,4 +24,6 @@ bool DropTarget::Impl::Register() {
 
 void DropTarget::Impl::Unregister() {}
 
+void DropTarget::Impl::ReleaseTemporaryFiles() {}
+
 }  // namespace nativeapi

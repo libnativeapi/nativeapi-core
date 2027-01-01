@@ -415,6 +415,38 @@ bool AccessibilityManager::IsEnabled() {
   return result;
 }
 
+bool AccessibilityManager::OpenPermissionSettings() {
+  if (!gdk_display_get_default() && !g_getenv("DISPLAY") && !g_getenv("WAYLAND_DISPLAY")) {
+    return false;
+  }
+  struct SettingsCmd {
+    const char* program;
+    const char* arg1;
+  };
+  static constexpr SettingsCmd kCandidates[] = {
+      {"gnome-control-center", "universal-access"},
+      {"systemsettings", "kcm_access"},
+      {"xfce4-accessibility-settings", nullptr},
+  };
+  for (const auto& candidate : kCandidates) {
+    gchar* path = g_find_program_in_path(candidate.program);
+    if (!path) {
+      continue;
+    }
+    const gchar* argv[3] = {path, candidate.arg1, nullptr};
+    GError* error = nullptr;
+    const gboolean launched =
+        g_spawn_async(nullptr, const_cast<gchar**>(argv), nullptr, G_SPAWN_DEFAULT, nullptr,
+                      nullptr, nullptr, &error);
+    g_clear_error(&error);
+    g_free(path);
+    if (launched) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool AccessibilityManager::IsDisplayPreferencesSupported() {
   if (GSettings* a11y = TryCreateSettings(kA11yInterfaceSchema)) {
     g_object_unref(a11y);

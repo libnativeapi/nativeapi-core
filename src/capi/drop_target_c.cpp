@@ -48,6 +48,10 @@ bool native_drop_target_is_active(native_drop_target_t drop_target) {
   return nativeapi::capi::WithHandle<nativeapi::DropTarget, bool>(drop_target, "native_drop_target_is_active", false, [&](const auto& self) -> bool { return self->IsActive(); });
 }
 
+void native_drop_target_release_temporary_files(native_drop_target_t drop_target) {
+  nativeapi::capi::WithHandleVoid<nativeapi::DropTarget>(drop_target, "native_drop_target_release_temporary_files", [&](const auto& self) { self->ReleaseTemporaryFiles(); });
+}
+
 void native_drop_target_free(native_drop_target_t drop_target) { nativeapi::capi::Release(drop_target); }
 
 native_listener_id_t native_drop_target_add_listener(native_drop_target_t drop_target, native_drop_target_event_callback_t callback, void* user_data, native_release_user_data_t release_user_data) {

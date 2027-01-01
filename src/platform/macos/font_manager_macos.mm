@@ -2,6 +2,7 @@
 
 #import <Cocoa/Cocoa.h>
 #import <CoreText/CoreText.h>
+#include "font_resolution_macos.h"
 #include "string_utils_macos.h"
 
 namespace nativeapi {
@@ -41,6 +42,68 @@ FontManager::Impl::~Impl() {
 
 bool FontManager::Impl::IsNativeSupported() {
   return true;
+}
+
+bool FontManager::Impl::IsNativeFontMatchingSupported() {
+  return true;
+}
+
+FontMatchResult FontManager::Impl::ResolveNativeFont(const FontMatchOptions& options) {
+  @autoreleasepool {
+    FontMatchResult result;
+    result.backend = "CoreText";
+    result.requested_family = options.font_family;
+    result.requested_weight = options.font_weight;
+    result.requested_italic = options.italic;
+    result.fallback_granularity = FontFallbackGranularity::GlyphRun;
+
+    macos_font::ResolvedMacFont resolved = macos_font::ResolveMacFont(
+        options.font_family, options.font_size, options.font_weight, options.italic);
+    if (!resolved.font) {
+      result.status = FontMatchStatus::Unavailable;
+      result.is_available = false;
+      return result;
+    }
+
+    CTFontRef ct_font = (__bridge CTFontRef)resolved.font;
+    bool is_variable = false;
+    const int resolved_weight = macos_font::ReadResolvedWeight(ct_font, &is_variable);
+    const bool native_italic = (CTFontGetSymbolicTraits(ct_font) & kCTFontTraitItalic) != 0;
+
+    result.status = FontMatchStatus::Resolved;
+    result.is_available = true;
+    result.resolved_family = macos_font::CopyFamilyName(ct_font);
+    result.resolved_face = macos_font::CopyStyleName(ct_font);
+    result.postscript_name = macos_font::CopyPostScriptName(ct_font);
+    result.font_size = std::max(0.0, static_cast<double>(CTFontGetSize(ct_font)));
+    result.resolved_weight = resolved_weight;
+    result.resolved_italic = native_italic || resolved.is_synthetic_italic;
+    result.is_variable_font = is_variable;
+    result.is_synthetic_bold = false;
+    result.is_synthetic_italic = resolved.is_synthetic_italic;
+    result.is_family_fallback = resolved.is_family_fallback;
+    result.is_weight_approximated =
+        (resolved_weight <= 0 || std::abs(resolved_weight - options.font_weight) > 25);
+
+    if (!options.sample_text.empty()) {
+      macos_font::InspectMacGlyphFallback(ct_font, options.sample_text,
+                                          result.glyph_fallback_families);
+      result.is_glyph_fallback = !result.glyph_fallback_families.empty();
+    }
+
+    result.is_fallback = result.is_family_fallback || result.is_weight_approximated ||
+                         result.is_glyph_fallback || result.is_synthetic_bold ||
+                         result.is_synthetic_italic;
+    return result;
+  }
+}
+
+bool FontManager::Impl::QueryNativeFamilyCapabilities(const std::string& family_name,
+                                                      FontFamilyCapabilities& out_caps,
+                                                      std::vector<FontFaceInfo>& out_faces) {
+  @autoreleasepool {
+    return macos_font::QueryMacFamilyCapabilities(family_name, out_caps, out_faces);
+  }
 }
 
 bool FontManager::Impl::EnumerateNativeFontFamilies(std::vector<FontFamilyInfo>& out_families) {

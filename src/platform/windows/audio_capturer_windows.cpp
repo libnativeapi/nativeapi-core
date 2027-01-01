@@ -3,6 +3,7 @@
 #endif
 // clang-format off
 #include <windows.h>
+#include <tlhelp32.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #if __has_include(<audioclientactivationparams.h>)
@@ -12,10 +13,13 @@
 #include <wrl.h>
 // clang-format on
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "../../audio_capturer_impl.h"
@@ -24,6 +28,81 @@
 namespace nativeapi::detail {
 namespace {
 using namespace Microsoft::WRL;
+
+std::string ToLowerAscii(std::string value) {
+  std::transform(value.begin(), value.end(), value.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return value;
+}
+
+std::string ExtractExeNameLower(const std::string& path_or_name) {
+  const size_t sep = path_or_name.find_last_of("\\/");
+  return ToLowerAscii(sep == std::string::npos ? path_or_name : path_or_name.substr(sep + 1));
+}
+
+// Resolves an application identifier (executable name such as "chrome.exe" or
+// "chrome", or full executable path) to the root process ID of that process
+// group so WASAPI PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE captures
+// the entire multi-process tree (e.g. Chromium/Electron browser + helpers).
+uint32_t ResolveApplicationProcessRoot(const std::string& identifier) {
+  const std::string target_lower = ToLowerAscii(identifier);
+  const bool match_full_path = target_lower.find('\\') != std::string::npos ||
+                               target_lower.find('/') != std::string::npos;
+  const std::string target_exe = ExtractExeNameLower(identifier);
+  const std::string target_exe_with_ext =
+      (target_exe.size() > 4 && target_exe.compare(target_exe.size() - 4, 4, ".exe") == 0)
+          ? target_exe
+          : (target_exe + ".exe");
+
+  HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snapshot == INVALID_HANDLE_VALUE)
+    return 0;
+
+  std::unordered_map<DWORD, DWORD> matched_parents;
+  std::vector<DWORD> matched_order;
+  PROCESSENTRY32W entry{};
+  entry.dwSize = sizeof(entry);
+  if (Process32FirstW(snapshot, &entry)) {
+    do {
+      if (entry.th32ProcessID == 0)
+        continue;
+      const std::string exe_lower = ToLowerAscii(WStringToString(entry.szExeFile));
+      bool matched = false;
+      if (match_full_path) {
+        HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
+        if (proc) {
+          wchar_t path[32768];
+          DWORD size = 32768;
+          if (QueryFullProcessImageNameW(proc, 0, path, &size)) {
+            std::string full_lower = ToLowerAscii(WStringToString(std::wstring(path, size)));
+            std::replace(full_lower.begin(), full_lower.end(), '/', '\\');
+            std::string norm_target = target_lower;
+            std::replace(norm_target.begin(), norm_target.end(), '/', '\\');
+            matched = (full_lower == norm_target);
+          }
+          CloseHandle(proc);
+        }
+      } else {
+        matched = (exe_lower == target_exe || exe_lower == target_exe_with_ext);
+      }
+      if (matched) {
+        matched_parents.emplace(entry.th32ProcessID, entry.th32ParentProcessID);
+        matched_order.push_back(entry.th32ProcessID);
+      }
+    } while (Process32NextW(snapshot, &entry));
+  }
+  CloseHandle(snapshot);
+
+  if (matched_order.empty())
+    return 0;
+  // Pick the group root whose parent is not itself part of the same executable group.
+  for (DWORD pid : matched_order) {
+    const DWORD parent = matched_parents[pid];
+    if (matched_parents.find(parent) == matched_parents.end())
+      return static_cast<uint32_t>(pid);
+  }
+  return static_cast<uint32_t>(matched_order.front());
+}
 
 #ifdef NATIVEAPI_PROCESS_LOOPBACK
 auto ActivateProcessAudio() {
@@ -134,7 +213,8 @@ AudioCapabilities AudioBackend() {
   return {true, process, process, GetCurrentProcessId()};
 }
 
-std::string StreamAudio(const std::shared_ptr<AudioSession>& session, uint32_t pid, bool exclude) {
+std::string StreamAudio(const std::shared_ptr<AudioSession>& session,
+                        const AudioStreamConfig& config) {
   if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)))
     return "COM initialization failed";
   struct Cleanup {
@@ -145,13 +225,20 @@ std::string StreamAudio(const std::shared_ptr<AudioSession>& session, uint32_t p
       CoUninitialize();
     }
   } cleanup;
+
+  uint32_t pid = config.pid;
+  if (!config.application_identifier.empty()) {
+    pid = ResolveApplicationProcessRoot(config.application_identifier);
+    if (!pid)
+      return "Application is unavailable";
+  }
   if (pid) {
     cleanup.target = OpenProcess(SYNCHRONIZE, FALSE, pid);
     if (!cleanup.target)
       return "Application is unavailable";
   }
   ComPtr<IAudioClient> client;
-  if (pid || exclude) {
+  if (pid || config.exclude_own_audio) {
 #ifdef NATIVEAPI_PROCESS_LOOPBACK
     client = ProcessClient(pid, session);
 #endif
@@ -167,7 +254,11 @@ std::string StreamAudio(const std::shared_ptr<AudioSession>& session, uint32_t p
                                 reinterpret_cast<void**>(client.GetAddressOf()))))
       return "No default audio output";
   }
-  WAVEFORMATEX format{WAVE_FORMAT_PCM, 2, 48000, 192000, 4, 16, 0};
+  const WORD channels = static_cast<WORD>(config.channel_count);
+  const DWORD sample_rate = static_cast<DWORD>(config.sample_rate);
+  const WORD block_align = static_cast<WORD>(channels * sizeof(int16_t));
+  const DWORD avg_bytes_per_sec = sample_rate * block_align;
+  WAVEFORMATEX format{WAVE_FORMAT_PCM, channels, sample_rate, avg_bytes_per_sec, block_align, 16, 0};
   DWORD flags = AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
                 AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
   ComPtr<IAudioCaptureClient> capture;

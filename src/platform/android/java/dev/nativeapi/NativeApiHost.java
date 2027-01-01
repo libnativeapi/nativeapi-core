@@ -3,12 +3,22 @@ package dev.nativeapi;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Application;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.ComponentCallbacks;
+import android.content.ComponentName;
+import android.content.ComponentCallbacks2;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -18,6 +28,9 @@ import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.view.DisplayCutout;
+import android.view.Window;
+import android.view.WindowInsets;
 
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -44,11 +57,20 @@ public final class NativeApiHost {
   public static final int LIFECYCLE_STOPPED = 4;
   public static final int LIFECYCLE_DESTROYED = 5;
 
+  public static final int DISPLAY_ADDED = 0;
+  public static final int DISPLAY_REMOVED = 1;
+  public static final int DISPLAY_CHANGED = 2;
+
   private static final String PROXY_FRAGMENT_TAG = "dev.nativeapi.NativeApiHost.ProxyFragment";
   private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
   private static final AtomicBoolean CALLBACKS_REGISTERED = new AtomicBoolean(false);
   private static final ConcurrentHashMap<Long, ActiveMessageDialog> ACTIVE_DIALOGS =
       new ConcurrentHashMap<Long, ActiveMessageDialog>();
+  private static final ConcurrentHashMap<Long, BroadcastReceiver> ACTIVE_SHARE_RECEIVERS =
+      new ConcurrentHashMap<Long, BroadcastReceiver>();
+  private static final String SHARE_CHOSEN_ACTION_PREFIX = "dev.nativeapi.SHARE_CHOSEN.";
+  private static final int PENDING_INTENT_FLAG_MUTABLE = 0x02000000;
+  private static final int RECEIVER_NOT_EXPORTED_FLAG = 0x00000004;
 
   private static final class ActiveMessageDialog {
     AlertDialog dialog;
@@ -57,6 +79,11 @@ public final class NativeApiHost {
     ProgressBar progress;
     final AtomicBoolean settled = new AtomicBoolean(false);
   }
+
+  private static final Object NETWORK_CALLBACK_LOCK = new Object();
+  private static ConnectivityManager.NetworkCallback sNetworkCallback = null;
+  private static final Object DISPLAY_LOCK = new Object();
+  private static DisplayManager.DisplayListener sDisplayListener;
 
   private NativeApiHost() {}
 
@@ -91,16 +118,8 @@ public final class NativeApiHost {
             : (context instanceof Application ? (Application) context : null);
     final Activity initialActivity = context instanceof Activity ? (Activity) context : null;
 
-    if (application != null && CALLBACKS_REGISTERED.compareAndSet(false, true)) {
-      registerApplicationCallbacks(application);
-    }
-
     if (Looper.myLooper() == Looper.getMainLooper()) {
-      final boolean ok = nativeInitialize(appContext);
-      if (ok && initialActivity != null) {
-        nativeAttachActivity(initialActivity);
-      }
-      return ok;
+      return initializeOnMainThread(appContext, application, initialActivity);
     }
 
     final boolean[] result = new boolean[] {false};
@@ -111,11 +130,7 @@ public final class NativeApiHost {
               @Override
               public void run() {
                 try {
-                  final boolean ok = nativeInitialize(appContext);
-                  if (ok && initialActivity != null) {
-                    nativeAttachActivity(initialActivity);
-                  }
-                  result[0] = ok;
+                  result[0] = initializeOnMainThread(appContext, application, initialActivity);
                 } finally {
                   latch.countDown();
                 }
@@ -133,10 +148,117 @@ public final class NativeApiHost {
     return result[0];
   }
 
+  private static boolean initializeOnMainThread(
+      Context appContext, Application application, Activity initialActivity) {
+    final boolean ok = nativeInitialize(appContext);
+    if (!ok) {
+      return false;
+    }
+    if (application != null && CALLBACKS_REGISTERED.compareAndSet(false, true)) {
+      registerApplicationCallbacks(application);
+    }
+    if (initialActivity != null) {
+      nativeAttachActivity(initialActivity);
+    }
+    return true;
+  }
+
   public static void attachActivity(Activity activity) {
     if (activity != null) {
       nativeAttachActivity(activity);
+      installWindowInsetsListener(activity);
     }
+  }
+
+  /**
+   * Installs a non-destructive {@link View.OnApplyWindowInsetsListener} on
+   * {@code activity}'s decor view so safe-area and software keyboard inset
+   * changes are forwarded to nativeapi without swallowing insets from the host.
+   */
+  public static void installWindowInsetsListener(final Activity activity) {
+    if (activity == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.KITKAT_WATCH) {
+      return;
+    }
+    runOnMainThreadSync(
+        new MainCallable() {
+          @Override
+          public boolean call() {
+            if (isActivityInvalid(activity)) {
+              return false;
+            }
+            final Window window = activity.getWindow();
+            if (window == null) {
+              return false;
+            }
+            final View decorView = window.getDecorView();
+            if (decorView == null) {
+              return false;
+            }
+            decorView.setOnApplyWindowInsetsListener(
+                new View.OnApplyWindowInsetsListener() {
+                  @Override
+                  public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                    dispatchInsetsToNative(activity, v, insets);
+                    return v.onApplyWindowInsets(insets);
+                  }
+                });
+            decorView.requestApplyInsets();
+            return true;
+          }
+        });
+  }
+
+  private static void dispatchInsetsToNative(Activity activity, View view, WindowInsets insets) {
+    if (activity == null || view == null || insets == null) {
+      return;
+    }
+    float density = 1.0f;
+    if (view.getResources() != null && view.getResources().getDisplayMetrics() != null) {
+      final float d = view.getResources().getDisplayMetrics().density;
+      if (d > 0.0f) {
+        density = d;
+      }
+    }
+    double safeTop = 0.0;
+    double safeRight = 0.0;
+    double safeBottom = 0.0;
+    double safeLeft = 0.0;
+    double kbTop = 0.0;
+    double kbRight = 0.0;
+    double kbBottom = 0.0;
+    double kbLeft = 0.0;
+
+    if (Build.VERSION.SDK_INT >= 30) {
+      final android.graphics.Insets safe =
+          insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+      safeTop = safe.top / density;
+      safeRight = safe.right / density;
+      safeBottom = safe.bottom / density;
+      safeLeft = safe.left / density;
+
+      final android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
+      kbTop = ime.top / density;
+      kbRight = ime.right / density;
+      kbBottom = ime.bottom / density;
+      kbLeft = ime.left / density;
+    } else {
+      safeTop = insets.getSystemWindowInsetTop() / density;
+      safeRight = insets.getSystemWindowInsetRight() / density;
+      safeBottom = insets.getSystemWindowInsetBottom() / density;
+      safeLeft = insets.getSystemWindowInsetLeft() / density;
+      if (Build.VERSION.SDK_INT >= 28) {
+        final DisplayCutout cutout = insets.getDisplayCutout();
+        if (cutout != null) {
+          safeTop = Math.max(safeTop, cutout.getSafeInsetTop() / density);
+          safeRight = Math.max(safeRight, cutout.getSafeInsetRight() / density);
+          safeBottom = Math.max(safeBottom, cutout.getSafeInsetBottom() / density);
+          safeLeft = Math.max(safeLeft, cutout.getSafeInsetLeft() / density);
+        }
+      }
+    }
+
+    nativeDispatchWindowInsets(
+        activity, safeTop, safeRight, safeBottom, safeLeft, kbTop, kbRight, kbBottom, kbLeft);
   }
 
   public static void detachActivity(Activity activity) {
@@ -159,6 +281,62 @@ public final class NativeApiHost {
   public static void onConfigurationChanged(Configuration newConfig) {
     if (newConfig != null) {
       nativeDispatchConfigurationChanged(newConfig);
+    }
+  }
+
+  public static void onTrimMemory(int level) {
+    nativeDispatchTrimMemory(level);
+  }
+
+  public static boolean registerDisplayListener(final Context context) {
+    if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.JELLY_BEAN_MR1) {
+      return false;
+    }
+    synchronized (DISPLAY_LOCK) {
+      if (sDisplayListener != null) {
+        return true;
+      }
+      final Object service = context.getSystemService(Context.DISPLAY_SERVICE);
+      if (!(service instanceof DisplayManager)) {
+        return false;
+      }
+      final DisplayManager dm = (DisplayManager) service;
+      final DisplayManager.DisplayListener listener =
+          new DisplayManager.DisplayListener() {
+            @Override
+            public void onDisplayAdded(int displayId) {
+              nativeDispatchDisplayEvent(DISPLAY_ADDED, displayId);
+            }
+
+            @Override
+            public void onDisplayRemoved(int displayId) {
+              nativeDispatchDisplayEvent(DISPLAY_REMOVED, displayId);
+            }
+
+            @Override
+            public void onDisplayChanged(int displayId) {
+              nativeDispatchDisplayEvent(DISPLAY_CHANGED, displayId);
+            }
+          };
+      dm.registerDisplayListener(listener, MAIN_HANDLER);
+      sDisplayListener = listener;
+      return true;
+    }
+  }
+
+  public static void unregisterDisplayListener(final Context context) {
+    if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.JELLY_BEAN_MR1) {
+      return;
+    }
+    synchronized (DISPLAY_LOCK) {
+      if (sDisplayListener == null) {
+        return;
+      }
+      final Object service = context.getSystemService(Context.DISPLAY_SERVICE);
+      if (service instanceof DisplayManager) {
+        ((DisplayManager) service).unregisterDisplayListener(sDisplayListener);
+      }
+      sDisplayListener = null;
     }
   }
 
@@ -456,6 +634,97 @@ public final class NativeApiHost {
     return true;
   }
 
+  /**
+   * Wraps {@code sendIntent} in an {@link Intent#createChooser} backed by a one-shot
+   * {@link BroadcastReceiver} and {@link PendingIntent#getIntentSender()} (API 22+)
+   * to capture {@link Intent#EXTRA_CHOSEN_COMPONENT} and report it via
+   * {@link #nativeDispatchShareChosen(long, String)}.
+   */
+  public static Intent createShareChooserIntent(
+      Context context, final long token, Intent sendIntent, String chooserTitle) {
+    if (context == null || sendIntent == null) {
+      return null;
+    }
+    final Context appContext =
+        context.getApplicationContext() != null ? context.getApplicationContext() : context;
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP_MR1 || token == 0) {
+      return null;
+    }
+
+    final String action = SHARE_CHOSEN_ACTION_PREFIX + token;
+    final BroadcastReceiver receiver =
+        new BroadcastReceiver() {
+          @Override
+          public void onReceive(Context c, Intent intent) {
+            cancelShareChooserReceiver(appContext, token);
+            String chosenTarget = "";
+            if (intent != null) {
+              try {
+                final ComponentName component =
+                    intent.getParcelableExtra(Intent.EXTRA_CHOSEN_COMPONENT);
+                if (component != null) {
+                  chosenTarget = component.flattenToShortString();
+                }
+              } catch (RuntimeException ignored) {
+              }
+            }
+            nativeDispatchShareChosen(token, chosenTarget);
+          }
+        };
+
+    final IntentFilter filter = new IntentFilter(action);
+    boolean registered = false;
+    try {
+      if (Build.VERSION.SDK_INT >= 33) {
+        final java.lang.reflect.Method registerMethod =
+            Context.class.getMethod(
+                "registerReceiver", BroadcastReceiver.class, IntentFilter.class, int.class);
+        registerMethod.invoke(appContext, receiver, filter, RECEIVER_NOT_EXPORTED_FLAG);
+      } else {
+        appContext.registerReceiver(receiver, filter);
+      }
+      ACTIVE_SHARE_RECEIVERS.put(token, receiver);
+      registered = true;
+    } catch (Exception ignored) {
+      registered = false;
+    }
+
+    if (!registered) {
+      return null;
+    }
+
+    final Intent callbackIntent = new Intent(action);
+    callbackIntent.setPackage(appContext.getPackageName());
+    int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+    if (Build.VERSION.SDK_INT >= 31) {
+      piFlags |= PENDING_INTENT_FLAG_MUTABLE;
+    }
+    final int requestCode = (int) (token & 0x7FFFFFFFL);
+    final PendingIntent pi =
+        PendingIntent.getBroadcast(appContext, requestCode, callbackIntent, piFlags);
+    if (pi == null) {
+      cancelShareChooserReceiver(appContext, token);
+      return null;
+    }
+    return Intent.createChooser(sendIntent, chooserTitle, pi.getIntentSender());
+  }
+
+  /**
+   * Unregisters any pending one-shot share-chooser {@link BroadcastReceiver} for {@code token}.
+   */
+  public static void cancelShareChooserReceiver(Context context, long token) {
+    final BroadcastReceiver receiver = ACTIVE_SHARE_RECEIVERS.remove(token);
+    if (receiver == null || context == null) {
+      return;
+    }
+    final Context appContext =
+        context.getApplicationContext() != null ? context.getApplicationContext() : context;
+    try {
+      appContext.unregisterReceiver(receiver);
+    } catch (IllegalArgumentException ignored) {
+    }
+  }
+
   private static void applyProgress(ProgressBar bar, double progressValue) {
     if (progressValue == -2.0) {
       bar.setVisibility(View.GONE);
@@ -490,6 +759,7 @@ public final class NativeApiHost {
           @Override
           public void onActivityCreated(Activity activity, Bundle savedInstanceState) {
             nativeDispatchActivityLifecycle(activity, LIFECYCLE_CREATED);
+            installWindowInsetsListener(activity);
             if (savedInstanceState == null && activity != null) {
               final Intent launchIntent = activity.getIntent();
               if (launchIntent != null
@@ -529,7 +799,7 @@ public final class NativeApiHost {
         });
 
     application.registerComponentCallbacks(
-        new ComponentCallbacks() {
+        new ComponentCallbacks2() {
           @Override
           public void onConfigurationChanged(Configuration newConfig) {
             if (newConfig != null) {
@@ -538,7 +808,14 @@ public final class NativeApiHost {
           }
 
           @Override
-          public void onLowMemory() {}
+          public void onLowMemory() {
+            nativeDispatchTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE);
+          }
+
+          @Override
+          public void onTrimMemory(int level) {
+            nativeDispatchTrimMemory(level);
+          }
         });
   }
 
@@ -634,6 +911,92 @@ public final class NativeApiHost {
     }
   }
 
+  /**
+   * Registers a default {@link ConnectivityManager.NetworkCallback} that forwards
+   * network state changes to nativeapi's {@code NetworkMonitor}.
+   */
+  public static boolean registerDefaultNetworkCallback(Context context) {
+    if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+      return false;
+    }
+    synchronized (NETWORK_CALLBACK_LOCK) {
+      if (sNetworkCallback != null) {
+        return true;
+      }
+      final Object service = context.getSystemService(Context.CONNECTIVITY_SERVICE);
+      if (!(service instanceof ConnectivityManager)) {
+        return false;
+      }
+      final ConnectivityManager cm = (ConnectivityManager) service;
+      final ConnectivityManager.NetworkCallback callback =
+          new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(Network network) {
+              nativeOnNetworkChanged();
+            }
+
+            @Override
+            public void onLost(Network network) {
+              nativeOnNetworkChanged();
+            }
+
+            @Override
+            public void onCapabilitiesChanged(
+                Network network, NetworkCapabilities networkCapabilities) {
+              nativeOnNetworkChanged();
+            }
+
+            @Override
+            public void onBlockedStatusChanged(Network network, boolean blocked) {
+              nativeOnNetworkChanged();
+            }
+
+            @Override
+            public void onUnavailable() {
+              nativeOnNetworkChanged();
+            }
+          };
+      try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+          cm.registerDefaultNetworkCallback(callback);
+        } else {
+          cm.registerNetworkCallback(new NetworkRequest.Builder().build(), callback);
+        }
+        sNetworkCallback = callback;
+        return true;
+      } catch (SecurityException e) {
+        return false;
+      } catch (RuntimeException e) {
+        return false;
+      }
+    }
+  }
+
+  /**
+   * Unregisters the active {@link ConnectivityManager.NetworkCallback}, if any.
+   */
+  public static void unregisterDefaultNetworkCallback(Context context) {
+    final ConnectivityManager.NetworkCallback callback;
+    synchronized (NETWORK_CALLBACK_LOCK) {
+      callback = sNetworkCallback;
+      sNetworkCallback = null;
+    }
+    if (callback == null
+        || context == null
+        || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+      return;
+    }
+    final Object service = context.getSystemService(Context.CONNECTIVITY_SERVICE);
+    if (!(service instanceof ConnectivityManager)) {
+      return;
+    }
+    try {
+      ((ConnectivityManager) service).unregisterNetworkCallback(callback);
+    } catch (RuntimeException ignored) {
+      // Ignore already-unregistered callback errors during shutdown.
+    }
+  }
+
   private static native boolean nativeInitialize(Context applicationContext);
 
   private static native void nativeAttachActivity(Activity activity);
@@ -646,6 +1009,20 @@ public final class NativeApiHost {
 
   private static native void nativeDispatchConfigurationChanged(Configuration newConfig);
 
+  private static native void nativeDispatchWindowInsets(
+      Activity activity,
+      double safeTop,
+      double safeRight,
+      double safeBottom,
+      double safeLeft,
+      double kbTop,
+      double kbRight,
+      double kbBottom,
+      double kbLeft);
+  private static native void nativeDispatchTrimMemory(int level);
+
+  private static native void nativeDispatchDisplayEvent(int eventType, int displayId);
+
   private static native boolean nativeDispatchActivityResult(
       int requestCode, int resultCode, Intent data);
 
@@ -654,4 +1031,8 @@ public final class NativeApiHost {
 
   private static native void nativeDispatchMessageDialogResult(
       long token, int result, String inputText, boolean checkboxChecked);
+
+  private static native void nativeDispatchShareChosen(long token, String chosenComponent);
+
+  private static native void nativeOnNetworkChanged();
 }

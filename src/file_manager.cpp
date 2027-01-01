@@ -98,6 +98,24 @@ bool FileManager::IsSupported() const {
   return pimpl_->IsSupported();
 }
 
+std::vector<std::string> FileManager::GetDiskMountPoints() const {
+  auto paths = EnumerateDiskMountPoints();
+  std::sort(paths.begin(), paths.end());
+  paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
+  paths.erase(std::remove_if(paths.begin(), paths.end(), [this](const std::string& path) {
+                return !GetDiskSpaceForPath(path).success;
+              }),
+              paths.end());
+  return paths;
+}
+
+DiskSpace FileManager::GetDiskSpaceForPath(const std::string& path) const {
+  if (path.empty() || path.find('\0') != std::string::npos || !IsValidUtf8(path)) {
+    return {};
+  }
+  return QueryDiskSpace(path);
+}
+
 bool FileManager::Reveal(const std::string& path) const {
   if (path.empty()) {
     return false;

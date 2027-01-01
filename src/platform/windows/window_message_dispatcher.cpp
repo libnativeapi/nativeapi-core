@@ -10,6 +10,7 @@
 #include "../../foundation/log.h"
 #include "dpi_utils_windows.h"
 #include "ui_thread_windows.h"
+#include "window_identity_windows.h"
 
 namespace nativeapi {
 
@@ -468,6 +469,8 @@ HWND WindowMessageDispatcher::GetHostWindow() {
                           "CreateWindowExW for host window failed, error=" << GetLastError());
       return nullptr;
     }
+
+    detail::MarkInternalWindow(new_host_window);
 
     // Ensure the window is hidden
     ShowWindow(new_host_window, SW_HIDE);

@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "common_c.h"
+#include "string_utils_c.h"
 
 #if _WIN32
 #define FFI_PLUGIN_EXPORT __declspec(dllexport)
@@ -45,6 +46,13 @@ typedef struct {
   char* content;
 } native_file_read_text_result_t;
 
+typedef struct {
+  bool success;
+  unsigned long long total_bytes;
+  unsigned long long used_bytes;
+  unsigned long long available_bytes;
+} native_disk_space_t;
+
 struct native_file_import_result_t {
   native_file_read_text_status_t status;
   char* local_path;
@@ -77,10 +85,23 @@ void native_file_read_text_result_free(native_file_read_text_result_t* value);
 
 /// Frees everything the struct owns.
 FFI_PLUGIN_EXPORT
+void native_disk_space_free(native_disk_space_t* value);
+
+/// Frees everything the struct owns.
+FFI_PLUGIN_EXPORT
 void native_file_import_result_free(native_file_import_result_t* value);
 
 FFI_PLUGIN_EXPORT
 bool native_file_manager_is_supported(void);
+
+FFI_PLUGIN_EXPORT
+bool native_file_manager_is_disk_space_supported(void);
+
+FFI_PLUGIN_EXPORT
+native_string_list_t native_file_manager_get_disk_mount_points(void);
+
+FFI_PLUGIN_EXPORT
+native_disk_space_t native_file_manager_get_disk_space_for_path(const char* path);
 
 FFI_PLUGIN_EXPORT
 bool native_file_manager_is_directory_watching_supported(void);
@@ -172,6 +193,8 @@ inline native_file_read_text_status_t to_c_file_read_text_status(nativeapi::File
 inline nativeapi::FileReadTextStatus to_cpp_file_read_text_status(native_file_read_text_status_t value);
 inline native_file_read_text_result_t to_c_file_read_text_result(const nativeapi::FileReadTextResult& value);
 inline nativeapi::FileReadTextResult to_cpp_file_read_text_result(const native_file_read_text_result_t& value);
+inline native_disk_space_t to_c_disk_space(const nativeapi::DiskSpace& value);
+inline nativeapi::DiskSpace to_cpp_disk_space(const native_disk_space_t& value);
 inline native_file_import_result_t to_c_file_import_result(const nativeapi::FileImportResult& value);
 inline nativeapi::FileImportResult to_cpp_file_import_result(const native_file_import_result_t& value);
 
@@ -242,6 +265,30 @@ inline bool try_to_cpp_file_read_text_result(const native_file_read_text_result_
 inline nativeapi::FileReadTextResult to_cpp_file_read_text_result(const native_file_read_text_result_t& value) {
   nativeapi::FileReadTextResult result = {};
   (void)try_to_cpp_file_read_text_result(value, result);
+  return result;
+}
+
+inline native_disk_space_t to_c_disk_space(const nativeapi::DiskSpace& value) {
+  native_disk_space_t result = {};
+  result.success = value.success;
+  result.total_bytes = value.total_bytes;
+  result.used_bytes = value.used_bytes;
+  result.available_bytes = value.available_bytes;
+  return result;
+}
+
+inline bool try_to_cpp_disk_space(const native_disk_space_t& value, nativeapi::DiskSpace& result) {
+  result = {};
+  result.success = value.success;
+  result.total_bytes = value.total_bytes;
+  result.used_bytes = value.used_bytes;
+  result.available_bytes = value.available_bytes;
+  return true;
+}
+
+inline nativeapi::DiskSpace to_cpp_disk_space(const native_disk_space_t& value) {
+  nativeapi::DiskSpace result = {};
+  (void)try_to_cpp_disk_space(value, result);
   return result;
 }
 

@@ -66,6 +66,7 @@ uint64_t Fnv1a64File(const std::filesystem::path& path, int64_t& out_size) {
 
 int main() {
   using namespace nativeapi;
+  SetMainThread();
 
   // 1. Unit tests for shared file_io helpers.
   {

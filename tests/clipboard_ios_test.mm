@@ -48,10 +48,14 @@ void Later(double delay, std::function<void()> fn) {
                                          "GP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==");
           Check(data.image && data.image->GetSize().width == 1, "image decode");
           data.file_paths = {"/tmp/nativeapi-a.txt", "/tmp/nativeapi-b.txt"};
-          Check(Clipboard::GetInstance().Write(data), "multi-format write");
+          data.is_concealed = true;
+          data.is_local_only = true;
+          Check(Clipboard::GetInstance().Write(data), "multi-format concealed write");
+          Check(Clipboard::GetInstance().IsConcealed(), "concealed metadata probe");
           Clipboard::GetInstance().Read([](bool ok, auto content) {
-            Check(ok && content.text == "fallback" && content.html == "<b>中文🙂</b>",
-                  "text HTML snapshot");
+            Check(ok && content.text == "fallback" && content.html == "<b>中文🙂</b>" &&
+                      content.is_concealed,
+                  "text HTML concealed snapshot");
             Check(content.image && content.image->GetSize().width == 1, "image snapshot");
             Check(content.file_paths.size() == 2, "file URLs snapshot");
             auto& b = Clipboard::GetInstance();
@@ -59,6 +63,7 @@ void Later(double delay, std::function<void()> fn) {
             Check(!b.IsMonitoring(), "last listener stops");
             int previous = events;
             Check(b.WriteText(""), "empty text write");
+            Check(!b.IsConcealed(), "plain write clears concealed");
             b.ReadText([](bool ok, auto text) {
               Check(ok && text && text->empty(), "empty differs from absent");
             });

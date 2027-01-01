@@ -7,6 +7,7 @@
 #define _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
 #endif
 #include <windows.h>
+#include <dwmapi.h>
 #include <shellapi.h>
 #include <combaseapi.h>
 #include <d3d11.h>
@@ -38,8 +39,14 @@
 #include "../../image.h"
 #include "../../screen_capture_backend.h"
 #include "../../screen_capturer.h"
+#include "../../view.h"
+#include "../../view_impl.h"
 #include "../../window.h"
+#include "dpi_utils_windows.h"
 #include "image_windows.h"
+#include "view_internal_windows.h"
+#include "window_message_dispatcher.h"
+#include "window_snapshot_windows.h"
 
 namespace nativeapi::detail {
 namespace {
@@ -330,10 +337,22 @@ class WindowsTarget : public CaptureTarget {
   std::shared_ptr<std::atomic<bool>> closed = std::make_shared<std::atomic<bool>>(false);
   event_token token{};
   std::shared_ptr<Window> window;
+  HWND raw_hwnd = nullptr;
   std::shared_ptr<Display> display;
   void Observe() { token = item.Closed([alive = closed](auto&&, auto&&) { alive->store(true); }); }
   ~WindowsTarget() override { try { if (item) item.Closed(token); } catch (...) {} }
   CaptureSourceType Type() const override { return closed->load() ? CaptureSourceType::None : kind; }
+  bool MatchesNativeWindow(void* native_window) const override {
+    if (!native_window || closed->load() || kind != CaptureSourceType::Window) {
+      return false;
+    }
+    HWND target_hwnd = raw_hwnd;
+    if (!target_hwnd && window) {
+      target_hwnd = static_cast<HWND>(window->GetNativeObject());
+    }
+    return target_hwnd != nullptr && IsWindow(target_hwnd) &&
+           target_hwnd == static_cast<HWND>(native_window);
+  }
   std::string Name() const override {
     if (closed->load()) return {};
     if (window) return window->GetTitle();
@@ -565,6 +584,7 @@ std::shared_ptr<CaptureTarget> CaptureWindowTarget(std::shared_ptr<Window> windo
   check_hresult(factory->CreateForWindow(hwnd, guid_of<GraphicsCaptureItem>(), put_abi(target->item)));
   target->kind = CaptureSourceType::Window;
   target->window = std::move(window);
+  target->raw_hwnd = hwnd;
   target->Observe();
   return target;
 }
@@ -659,6 +679,549 @@ std::unique_ptr<CaptureEncoder> CreateCaptureEncoder(const std::string& path, in
     NATIVEAPI_LOG_ERROR("ScreenCapturer", "CreateCaptureEncoder failed: " << error);
     return nullptr;
   }
+}
+
+namespace {
+
+struct Win32ResolvedView {
+  HWND view_hwnd = nullptr;
+  HWND owning_hwnd = nullptr;
+  Rectangle local_region = {0.0, 0.0, 0.0, 0.0};
+  Rectangle effective_content_rect = {0.0, 0.0, 0.0, 0.0};
+  Rectangle client_pixel_rect = {0.0, 0.0, 0.0, 0.0};
+  int client_pixel_width = 0;
+  int client_pixel_height = 0;
+  double scale_factor = 1.0;
+};
+
+ViewCaptureStatus ResolveWin32View(const std::shared_ptr<View>& view,
+                                   const ViewCaptureOptions& options,
+                                   bool was_mounted,
+                                   Win32ResolvedView& out,
+                                   std::string& error) {
+  HWND hwnd = view ? static_cast<HWND>(view->GetNativeObject()) : nullptr;
+  HWND root = (hwnd && IsWindow(hwnd)) ? GetAncestor(hwnd, GA_ROOT) : nullptr;
+  HWND hidden_host = WindowMessageDispatcher::GetInstance().GetHostWindow();
+  if (!hwnd || !IsWindow(hwnd) || !root || !IsWindow(root) || root == hidden_host) {
+    error = was_mounted ? "Owning Win32 window was destroyed before capture completed"
+                        : "Target Win32 view is not mounted in a window";
+    return was_mounted ? ViewCaptureStatus::WindowDestroyed : ViewCaptureStatus::NotMounted;
+  }
+  if (!IsWindowVisible(root) || IsIconic(root) || !IsWindowVisible(hwnd)) {
+    error = "Target Win32 view or its owning window is hidden or minimized";
+    return ViewCaptureStatus::Hidden;
+  }
+  for (auto cur = view; cur; cur = cur->GetParent()) {
+    if (!cur->IsVisible()) {
+      error = "Target Win32 view or an ancestor view is hidden";
+      return ViewCaptureStatus::Hidden;
+    }
+  }
+
+  UpdateWindow(root);
+
+  const double scale = ScaleFor(root);
+  RECT root_client{};
+  GetClientRect(root, &root_client);
+  const int client_px_w = root_client.right - root_client.left;
+  const int client_px_h = root_client.bottom - root_client.top;
+  if (client_px_w <= 0 || client_px_h <= 0) {
+    error = "Owning Win32 window has an empty client area";
+    return ViewCaptureStatus::EmptyRegion;
+  }
+
+  double view_x = 0.0;
+  double view_y = 0.0;
+  double view_w = 0.0;
+  double view_h = 0.0;
+  if (hwnd == root) {
+    view_w = static_cast<double>(client_px_w) / scale;
+    view_h = static_cast<double>(client_px_h) / scale;
+  } else {
+    RECT wr{};
+    if (!GetWindowRect(hwnd, &wr)) {
+      error = "Failed to query Win32 view bounds";
+      return ViewCaptureStatus::Failed;
+    }
+    MapWindowPoints(nullptr, root, reinterpret_cast<POINT*>(&wr), 2);
+    view_x = static_cast<double>(wr.left) / scale;
+    view_y = static_cast<double>(wr.top) / scale;
+    view_w = static_cast<double>(wr.right - wr.left) / scale;
+    view_h = static_cast<double>(wr.bottom - wr.top) / scale;
+  }
+
+  const ViewCaptureStatus region_status =
+      ResolveViewLocalRegion(Size{view_w, view_h}, options, out.local_region, error);
+  if (region_status != ViewCaptureStatus::Succeeded) {
+    return region_status;
+  }
+
+  Rectangle effective{
+      view_x + out.local_region.x,
+      view_y + out.local_region.y,
+      out.local_region.width,
+      out.local_region.height,
+  };
+
+  if (hwnd != root) {
+    for (HWND anc = GetAncestor(hwnd, GA_PARENT); anc && IsWindow(anc);
+         anc = GetAncestor(anc, GA_PARENT)) {
+      RECT arc{};
+      GetClientRect(anc, &arc);
+      MapWindowPoints(anc, root, reinterpret_cast<POINT*>(&arc), 2);
+      const Rectangle anc_rect{
+          static_cast<double>(arc.left) / scale,
+          static_cast<double>(arc.top) / scale,
+          static_cast<double>(arc.right - arc.left) / scale,
+          static_cast<double>(arc.bottom - arc.top) / scale,
+      };
+      if (!IntersectLogicalRect(effective, anc_rect, effective)) {
+        error = "Target Win32 view is completely clipped by an ancestor HWND or scroll viewport";
+        return ViewCaptureStatus::EmptyRegion;
+      }
+      if (anc == root) {
+        break;
+      }
+    }
+  }
+  const Rectangle root_logical{
+      0.0,
+      0.0,
+      static_cast<double>(client_px_w) / scale,
+      static_cast<double>(client_px_h) / scale,
+  };
+  if (!IntersectLogicalRect(effective, root_logical, effective)) {
+    error = "Target Win32 view lies outside the owning window client area";
+    return ViewCaptureStatus::EmptyRegion;
+  }
+
+  if (!LogicalRectToPixelRect(effective, scale, client_px_w, client_px_h, out.client_pixel_rect)) {
+    error = "Target Win32 view rounded to an empty pixel region";
+    return ViewCaptureStatus::EmptyRegion;
+  }
+
+  out.view_hwnd = hwnd;
+  out.owning_hwnd = root;
+  out.effective_content_rect = effective;
+  out.client_pixel_width = client_px_w;
+  out.client_pixel_height = client_px_h;
+  out.scale_factor = scale;
+  return ViewCaptureStatus::Succeeded;
+}
+
+void CaptureWin32DirectSnapshot(const std::shared_ptr<View>& view,
+                                const ViewCaptureOptions& options,
+                                bool was_mounted,
+                                const std::shared_ptr<std::atomic<bool>>& cancel,
+                                std::function<void(ViewCaptureResult)> finish) {
+  auto fail = [&](ViewCaptureStatus status, const std::string& message) {
+    ViewCaptureResult r;
+    r.status = status;
+    r.method = ViewCaptureMethod::DirectSnapshot;
+    r.view_backend = ViewBackend::Native;
+    r.error_message = message;
+    finish(std::move(r));
+  };
+  if (cancel->load()) {
+    fail(ViewCaptureStatus::Cancelled, "View capture was cancelled");
+    return;
+  }
+  if (options.preserve_transparency) {
+    fail(ViewCaptureStatus::Unsupported,
+         "Classic Win32 GDI DirectSnapshot flattens transparent backgrounds to opaque; "
+         "use WinUI 3 DirectSnapshot for per-pixel transparency");
+    return;
+  }
+  if (!options.clip_to_ancestors) {
+    fail(ViewCaptureStatus::Unsupported,
+         "Classic Win32 child HWNDs are inherently clipped by ancestor HWNDs and window bounds");
+    return;
+  }
+
+  Win32ResolvedView resolved;
+  std::string error;
+  const ViewCaptureStatus status = ResolveWin32View(view, options, was_mounted, resolved, error);
+  if (status != ViewCaptureStatus::Succeeded) {
+    fail(status, error);
+    return;
+  }
+
+  int full_w = 0;
+  int full_h = 0;
+  std::vector<uint8_t> full_bgra;
+  const bool printed = CaptureWin32ClientAreaBgra(resolved.owning_hwnd, full_w, full_h, full_bgra,
+                                                  /*force_opaque=*/true);
+  if (!IsWindow(resolved.owning_hwnd)) {
+    fail(ViewCaptureStatus::WindowDestroyed, "Owning Win32 window was destroyed during capture");
+    return;
+  }
+
+  std::shared_ptr<Image> image;
+  const int cx = static_cast<int>(resolved.client_pixel_rect.x);
+  const int cy = static_cast<int>(resolved.client_pixel_rect.y);
+  const int cw = static_cast<int>(resolved.client_pixel_rect.width);
+  const int ch = static_cast<int>(resolved.client_pixel_rect.height);
+
+  if (printed && cx >= 0 && cy >= 0 && cw > 0 && ch > 0 && cx + cw <= full_w &&
+      cy + ch <= full_h) {
+    std::vector<uint8_t> cropped(static_cast<size_t>(cw) * static_cast<size_t>(ch) * 4);
+    const size_t src_stride = static_cast<size_t>(full_w) * 4;
+    const size_t dst_stride = static_cast<size_t>(cw) * 4;
+    for (int y = 0; y < ch; ++y) {
+      const uint8_t* srow =
+          full_bgra.data() + static_cast<size_t>(y + cy) * src_stride + static_cast<size_t>(cx) * 4;
+      uint8_t* drow = cropped.data() + static_cast<size_t>(y) * dst_stride;
+      std::memcpy(drow, srow, dst_stride);
+    }
+    image = CreateImageFromBgraPixels(cropped.data(), cw, ch, cw * 4, "PNG");
+  }
+
+  if (!printed || !image) {
+    fail(ViewCaptureStatus::Failed, "Win32 PrintWindow DirectSnapshot failed");
+    return;
+  }
+
+  ViewCaptureResult result;
+  result.status = ViewCaptureStatus::Succeeded;
+  result.method = ViewCaptureMethod::DirectSnapshot;
+  result.view_backend = ViewBackend::Native;
+  result.image = std::move(image);
+  result.pixel_size = Size{static_cast<double>(cw), static_cast<double>(ch)};
+  result.scale_factor = resolved.scale_factor;
+  result.pixel_format = ViewCapturePixelFormat::Bgra8Straight;
+  result.color_space = ViewCaptureColorSpace::Srgb;
+  result.occlusion_behavior = ViewCaptureOcclusionBehavior::Excluded;
+  result.logical_bounds = resolved.effective_content_rect;
+  result.pixel_bounds = resolved.client_pixel_rect;
+  result.preserves_transparency = false;
+  finish(std::move(result));
+}
+
+void StartWindowsWindowCrop(ViewBackend view_backend,
+                            HWND owning_hwnd,
+                            const Rectangle& effective_content_rect,
+                            double scale_factor,
+                            const ViewCaptureOptions& options,
+                            std::shared_ptr<std::atomic<bool>> cancel,
+                            std::function<void(std::function<void()>)> set_cancel_hook,
+                            std::function<void(ViewCaptureResult)> finish) {
+  auto fail = [&](ViewCaptureStatus status, const std::string& message) {
+    ViewCaptureResult r;
+    r.status = status;
+    r.method = ViewCaptureMethod::WindowCrop;
+    r.view_backend = view_backend;
+    r.error_message = message;
+    finish(std::move(r));
+  };
+
+  if (!CaptureBackendSupported()) {
+    fail(ViewCaptureStatus::Unsupported,
+         "WindowCrop requires Windows.Graphics.Capture (Windows 10 2004+ desktop session)");
+    return;
+  }
+  if (options.preserve_transparency) {
+    fail(ViewCaptureStatus::Unsupported,
+         "Windows.Graphics.Capture WindowCrop outputs opaque window frames and cannot preserve "
+         "transparent backgrounds");
+    return;
+  }
+  if (!owning_hwnd || !IsWindow(owning_hwnd)) {
+    fail(ViewCaptureStatus::WindowDestroyed, "Owning window was destroyed before WindowCrop");
+    return;
+  }
+
+  POINT client_origin{0, 0};
+  if (!ClientToScreen(owning_hwnd, &client_origin)) {
+    fail(ViewCaptureStatus::Failed, "Failed to map client origin to screen coordinates");
+    return;
+  }
+  RECT win_rect{};
+  GetWindowRect(owning_hwnd, &win_rect);
+  RECT ext_rect = win_rect;
+  if (FAILED(DwmGetWindowAttribute(owning_hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &ext_rect,
+                                   sizeof(ext_rect)))) {
+    ext_rect = win_rect;
+  }
+  const int ext_w = ext_rect.right - ext_rect.left;
+  const int ext_h = ext_rect.bottom - ext_rect.top;
+  const int ext_dx = client_origin.x - ext_rect.left;
+  const int ext_dy = client_origin.y - ext_rect.top;
+  const int win_w = win_rect.right - win_rect.left;
+  const int win_h = win_rect.bottom - win_rect.top;
+  const int win_dx = client_origin.x - win_rect.left;
+  const int win_dy = client_origin.y - win_rect.top;
+
+  std::shared_ptr<CaptureLease> lease;
+  std::shared_ptr<CaptureTarget> target;
+  if (options.window_source) {
+    lease = std::make_shared<CaptureLease>(options.window_source);
+    if (!lease->target) {
+      fail(ViewCaptureStatus::Failed, "Provided window_source is invalid or busy");
+      return;
+    }
+    if (!lease->target->MatchesNativeWindow(owning_hwnd)) {
+      lease.reset();
+      fail(ViewCaptureStatus::Failed,
+           "Provided window_source does not match the target view's owning window");
+      return;
+    }
+    target = lease->target;
+  } else {
+    try {
+      Apartment apartment;
+      auto win_target = std::make_shared<WindowsTarget>();
+      auto factory = get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
+      check_hresult(factory->CreateForWindow(owning_hwnd, guid_of<GraphicsCaptureItem>(),
+                                             put_abi(win_target->item)));
+      win_target->kind = CaptureSourceType::Window;
+      win_target->raw_hwnd = owning_hwnd;
+      win_target->Observe();
+      target = std::move(win_target);
+    } catch (const hresult_error& e) {
+      const HRESULT hr = e.code().value;
+      fail(hr == E_ACCESSDENIED ? ViewCaptureStatus::PermissionDenied : ViewCaptureStatus::Failed,
+           Failure(e));
+      return;
+    } catch (...) {
+      fail(ViewCaptureStatus::Failed, "Failed to create GraphicsCaptureItem for owning window");
+      return;
+    }
+  }
+
+  set_cancel_hook([cancel]() { cancel->store(true); });
+
+  ScreenCaptureOptions wgc_opts;
+  wgc_opts.include_cursor = options.include_cursor;
+
+  try {
+    std::thread([target = std::move(target), lease = std::move(lease), wgc_opts, view_backend,
+                 owning_hwnd, effective_content_rect, scale_factor, ext_w, ext_h, ext_dx, ext_dy,
+                 win_w, win_h, win_dx, win_dy, cancel, finish = std::move(finish)]() mutable {
+      ViewCaptureResult result;
+      result.method = ViewCaptureMethod::WindowCrop;
+      result.view_backend = view_backend;
+      try {
+        std::string open_error;
+        auto stream = target->Open(wgc_opts, 30.0, *cancel, open_error);
+        if (!stream) {
+          if (!IsWindow(owning_hwnd)) {
+            result.status = ViewCaptureStatus::WindowDestroyed;
+            result.error_message = "Owning window was destroyed during WindowCrop";
+          } else if (cancel->load()) {
+            result.status = ViewCaptureStatus::Cancelled;
+            result.error_message = "View capture was cancelled";
+          } else {
+            result.status = ViewCaptureStatus::Failed;
+            result.error_message =
+                open_error.empty() ? "Failed to open Windows Graphics Capture stream" : open_error;
+          }
+        } else {
+          auto deadline = CaptureClock::now() + std::chrono::seconds(15);
+          std::shared_ptr<CaptureFrame> frame;
+          std::string frame_error;
+          while (CaptureClock::now() < deadline && frame_error.empty() && !cancel->load() &&
+                 IsWindow(owning_hwnd)) {
+            frame = stream->NextFrame(100, frame_error);
+            if (frame) break;
+          }
+          std::string stop_error;
+          stream->Stop(stop_error);
+          stream.reset();
+
+          if (!IsWindow(owning_hwnd)) {
+            result.status = ViewCaptureStatus::WindowDestroyed;
+            result.error_message = "Owning window was destroyed during WindowCrop";
+          } else if (cancel->load()) {
+            result.status = ViewCaptureStatus::Cancelled;
+            result.error_message = "View capture was cancelled";
+          } else if (!frame_error.empty()) {
+            result.status = ViewCaptureStatus::Failed;
+            result.error_message = frame_error;
+          } else if (!frame) {
+            result.status = ViewCaptureStatus::Failed;
+            result.error_message = "Timed out waiting for WGC window frame";
+          } else {
+            int offset_x = ext_dx;
+            int offset_y = ext_dy;
+            if (frame->width == win_w && frame->height == win_h &&
+                !(frame->width == ext_w && frame->height == ext_h)) {
+              offset_x = win_dx;
+              offset_y = win_dy;
+            }
+            Rectangle client_px{0.0, 0.0, 0.0, 0.0};
+            if (!LogicalRectToPixelRect(effective_content_rect, scale_factor, 0, 0, client_px)) {
+              result.status = ViewCaptureStatus::EmptyRegion;
+              result.error_message = "View bounds rounded to an empty pixel region";
+            } else {
+              const double left =
+                  std::clamp(client_px.x + static_cast<double>(offset_x), 0.0,
+                             static_cast<double>(frame->width));
+              const double top =
+                  std::clamp(client_px.y + static_cast<double>(offset_y), 0.0,
+                             static_cast<double>(frame->height));
+              const double right =
+                  std::clamp(client_px.x + client_px.width + static_cast<double>(offset_x), 0.0,
+                             static_cast<double>(frame->width));
+              const double bottom =
+                  std::clamp(client_px.y + client_px.height + static_cast<double>(offset_y), 0.0,
+                             static_cast<double>(frame->height));
+              if (right <= left || bottom <= top) {
+                result.status = ViewCaptureStatus::EmptyRegion;
+                result.error_message = "View bounds fall outside the captured WGC window frame";
+              } else {
+                const Rectangle crop_px{left, top, right - left, bottom - top};
+                ScreenCaptureOptions crop_opts;
+                crop_opts.crop_enabled = true;
+                crop_opts.crop = crop_px;
+                CaptureFrame cropped;
+                if (!CropCaptureFrame(*frame, crop_opts, cropped)) {
+                  result.status = ViewCaptureStatus::Failed;
+                  result.error_message = "Failed to crop WGC window frame to view bounds";
+                } else {
+                  auto image = CaptureFrameImage(cropped);
+                  if (!image) {
+                    result.status = ViewCaptureStatus::Failed;
+                    result.error_message = "Failed to create Image from cropped WGC frame";
+                  } else {
+                    result.status = ViewCaptureStatus::Succeeded;
+                    result.image = std::move(image);
+                    result.pixel_size = Size{static_cast<double>(cropped.width),
+                                             static_cast<double>(cropped.height)};
+                    result.scale_factor = scale_factor;
+                    result.pixel_format = ViewCapturePixelFormat::Bgra8Straight;
+                    result.color_space = ViewCaptureColorSpace::Srgb;
+                    result.occlusion_behavior = ViewCaptureOcclusionBehavior::Excluded;
+                    result.logical_bounds = effective_content_rect;
+                    result.pixel_bounds = crop_px;
+                    result.preserves_transparency = false;
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch (const hresult_error& e) {
+        result.status = e.code().value == E_ACCESSDENIED ? ViewCaptureStatus::PermissionDenied
+                                                         : ViewCaptureStatus::Failed;
+        result.error_message = Failure(e);
+      } catch (const std::exception& e) {
+        result.status = ViewCaptureStatus::Failed;
+        result.error_message = e.what();
+      } catch (...) {
+        result.status = ViewCaptureStatus::Failed;
+        result.error_message = "Unexpected error during Windows WindowCrop";
+      }
+      lease.reset();
+      finish(std::move(result));
+    }).detach();
+  } catch (...) {
+    lease.reset();
+    fail(ViewCaptureStatus::Failed, "Failed to start WindowCrop worker thread");
+  }
+}
+
+}  // namespace
+
+bool CaptureViewBackendSupported(ViewBackend backend, ViewCaptureMethod method) {
+  if (backend != ViewBackend::Native && backend != ViewBackend::WinUI3) {
+    return false;
+  }
+  if (!View::IsBackendSupported(backend)) {
+    return false;
+  }
+  if (method == ViewCaptureMethod::Auto || method == ViewCaptureMethod::DirectSnapshot) {
+    return true;
+  }
+  if (method == ViewCaptureMethod::WindowCrop) {
+    return CaptureBackendSupported();
+  }
+  return false;
+}
+
+bool IsViewMountedNow(const std::shared_ptr<View>& view) {
+  if (!view) {
+    return false;
+  }
+  auto& impl = ViewInternal::Of(*view);
+  if (view->GetBackend() == ViewBackend::WinUI3) {
+    return impl.platform && impl.platform->xaml && impl.platform->xaml->IsMountedForCapture();
+  }
+  HWND hwnd = static_cast<HWND>(view->GetNativeObject());
+  if (!hwnd || !IsWindow(hwnd)) {
+    return false;
+  }
+  HWND root = GetAncestor(hwnd, GA_ROOT);
+  HWND hidden_host = WindowMessageDispatcher::GetInstance().GetHostWindow();
+  return root != nullptr && IsWindow(root) && root != hidden_host;
+}
+
+void StartPlatformViewCapture(
+    std::shared_ptr<View> view,
+    const ViewCaptureOptions& options,
+    ViewCaptureMethod resolved_method,
+    bool was_mounted,
+    std::shared_ptr<std::atomic<bool>> cancel,
+    std::function<void(std::function<void()>)> set_cancel_hook,
+    std::function<void(ViewCaptureResult)> finish) {
+  const ViewBackend backend = view->GetBackend();
+  auto& impl = ViewInternal::Of(*view);
+
+  // Independent WinUI 3 path (ViewBackend::WinUI3).
+  if (backend == ViewBackend::WinUI3) {
+    if (!impl.platform || !impl.platform->xaml) {
+      ViewCaptureResult r;
+      r.status = ViewCaptureStatus::Unsupported;
+      r.method = resolved_method;
+      r.view_backend = ViewBackend::WinUI3;
+      r.error_message = "WinUI 3 XamlView backend is unavailable for this view";
+      finish(std::move(r));
+      return;
+    }
+    if (resolved_method == ViewCaptureMethod::DirectSnapshot) {
+      impl.platform->xaml->CaptureDirectSnapshot(options, was_mounted, std::move(cancel),
+                                                 std::move(set_cancel_hook), std::move(finish));
+      return;
+    }
+    WinUI3ViewCaptureInfo info;
+    std::string error;
+    const ViewCaptureStatus status =
+        impl.platform->xaml->ResolveCaptureInfo(options, was_mounted, info, error);
+    if (status != ViewCaptureStatus::Succeeded) {
+      ViewCaptureResult r;
+      r.status = status;
+      r.method = ViewCaptureMethod::WindowCrop;
+      r.view_backend = ViewBackend::WinUI3;
+      r.error_message = error;
+      finish(std::move(r));
+      return;
+    }
+    StartWindowsWindowCrop(ViewBackend::WinUI3, static_cast<HWND>(info.owning_hwnd),
+                           info.effective_content_rect, info.scale_factor, options,
+                           std::move(cancel), std::move(set_cancel_hook), std::move(finish));
+    return;
+  }
+
+  // Independent Classic Win32/GDI path (ViewBackend::Native).
+  if (resolved_method == ViewCaptureMethod::DirectSnapshot) {
+    CaptureWin32DirectSnapshot(view, options, was_mounted, cancel, std::move(finish));
+    return;
+  }
+
+  Win32ResolvedView resolved;
+  std::string error;
+  const ViewCaptureStatus status = ResolveWin32View(view, options, was_mounted, resolved, error);
+  if (status != ViewCaptureStatus::Succeeded) {
+    ViewCaptureResult r;
+    r.status = status;
+    r.method = ViewCaptureMethod::WindowCrop;
+    r.view_backend = ViewBackend::Native;
+    r.error_message = error;
+    finish(std::move(r));
+    return;
+  }
+  StartWindowsWindowCrop(ViewBackend::Native, resolved.owning_hwnd, resolved.effective_content_rect,
+                         resolved.scale_factor, options, std::move(cancel),
+                         std::move(set_cancel_hook), std::move(finish));
 }
 }  // namespace nativeapi::detail
 

@@ -14,6 +14,7 @@ namespace nativeapi {
 class EventRequest;
 namespace detail { struct WindowEventSubscription; struct WindowPropertyDispatch; }
 
+class Image;
 class View;
 class WindowShape;
 class WindowShadow;
@@ -143,7 +144,21 @@ enum class TitleBarStyle {
    * the window control buttons go back to what the style implies - set
    * SetWindowControlButtonsVisible() afterwards to override that.
    */
-  Hidden
+  Hidden,
+
+  /**
+   * Compact transparent title bar with integrated toolbar styling.
+   *
+   * - macOS: configures a transparent, title-hidden full-size content window
+   *   with `NSWindowToolbarStyleUnifiedCompact`, `NSTitlebarSeparatorStyleNone`,
+   *   a borderless `NSToolbar` (`showsBaselineSeparator = NO`), visible window
+   *   control buttons by default, and full-screen presentation options including
+   *   `NSApplicationPresentationAutoHideToolbar`.
+   * - Windows / Linux / OpenHarmony / WASI: behaves like Hidden (content
+   *   reaches the top edge for custom chrome) while preserving Compact from
+   *   GetTitleBarStyle().
+   */
+  Compact
 };
 
 /**
@@ -336,6 +351,31 @@ enum class ResizeEdge {
 };
 
 /**
+ * @brief Preferred orientation policy for a top-level window or scene.
+ *
+ * Distinct from the read-only DisplayOrientation reported by Display.
+ * @see Window::SetPreferredOrientation() for platform availability.
+ */
+enum class WindowOrientation {
+  /** Follow the system or application default orientation policy. */
+  Unspecified,
+  /** Lock to upright portrait orientation. */
+  Portrait,
+  /** Lock to primary landscape orientation. */
+  Landscape,
+  /** Lock to upside-down portrait orientation. */
+  PortraitInverted,
+  /** Lock to secondary (180-degree rotated) landscape orientation. */
+  LandscapeInverted,
+  /** Allow any orientation driven by the device sensor. */
+  Sensor,
+  /** Allow either landscape orientation driven by the device sensor. */
+  SensorLandscape,
+  /** Lock to the user's current orientation. */
+  UserLocked
+};
+
+/**
  * @class Window
  * @brief Cross-platform window abstraction class.
  *
@@ -494,6 +534,41 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
    */
   std::shared_ptr<View> GetContentView() const;
 
+  /**
+   * @brief Captures a bitmap snapshot of this window's currently rendered content area.
+   *
+   * Renders the window's content area directly into an independent SDR `Image`
+   * without prompting for OS screen-recording permission and without capturing
+   * overlapping external windows.
+   *
+   * Returns `nullptr` when the window is closed or destroyed, its content area
+   * is empty (zero width or height), capture fails, or the platform does not
+   * support direct window content snapshots.
+   *
+   * @return A shared pointer to the captured content Image, or nullptr if
+   *         capture failed, the window/content area is invalid or empty, or
+   *         the platform is unsupported.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Renders `NSWindow.contentView` via AppKit
+   *   `bitmapImageRepForCachingDisplayInRect:` / `cacheDisplayInRect:toBitmapImageRep:`
+   *   (laying out the subtree if needed), falling back to CoreAnimation
+   *   `CALayer renderInContext:` at the window's backing scale factor. Works
+   *   for both on-screen and offscreen windows without Screen Recording permission.
+   * - Windows: ✅ Fully supported - Captures the client area via `PrintWindow`
+   *   (`PW_CLIENTONLY | PW_RENDERFULLCONTENT`, falling back to `PW_CLIENTONLY`)
+   *   into a top-down 32-bit BGRA DIB section at the window's physical client
+   *   dimensions for both classic Win32 and WinUI 3 windows.
+   * - Linux: ✅ Fully supported - On GTK 4 renders the window's content widget
+   *   via `GtkWidgetPaintable` + `GskCairoRenderer` at `gtk_widget_get_scale_factor`;
+   *   on GTK 3 draws the content widget via `gtk_widget_draw` onto a Cairo ARGB32
+   *   surface.
+   * - Android: ❌ Not applicable - Always returns nullptr.
+   * - iOS: ❌ Not applicable - Always returns nullptr.
+   * - OpenHarmony: ❌ Not applicable - Always returns nullptr.
+   */
+  std::shared_ptr<Image> CaptureContentImage() const;
+
   // === Focus Management ===
 
   /**
@@ -546,11 +621,115 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
   void Blur();
 
   /**
-   * @brief Checks if the window currently has keyboard focus.
+   * @brief Checks whether this window currently has keyboard input focus.
    *
-   * @return true if the window has focus, false otherwise
+   * This is a strictly read-only query that never activates the application or
+   * steals focus. Focus is modeled across four distinct concepts:
+   * - Application activation: `Application::IsActive()`
+   * - Window focus: `Window::IsFocused()` / `WindowManager::GetFocused()`
+   * - Native key / main window roles (where natively defined):
+   *   `Window::IsKeyWindow()`, `Window::IsMainWindow()`
+   * - Child control focus inside a window: `View::IsFocused()`
+   *
+   * Once native focus transitions settle, `IsFocused()` agrees with
+   * `WindowFocusedEvent` and `WindowBlurredEvent`.
+   *
+   * @return true if this window currently receives keyboard input focus;
+   *         false if unfocused, closed, or unavailable.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Maps to `NSWindow.isKeyWindow` (false when
+   *   closed). A non-activating panel can be focused/key while
+   *   `Application::IsActive()` is false and another document window remains
+   *   the main window (`IsMainWindow()`).
+   * - Windows: ✅ Fully supported - True when this top-level HWND is the
+   *   foreground window and thread keyboard focus resides on it or one of its
+   *   descendants (for both Classic Win32 and WinUI 3 windows).
+   * - Linux: ✅ Fully supported - Maps to `gtk_window_is_active()` (GTK 3/4).
+   * - Android: ⚠️ Partial - True when the wrapped Activity window currently
+   *   has window focus (`hasWindowFocus()`).
+   * - iOS: ✅ Fully supported - Maps to `UIWindow.isKeyWindow`.
+   * - OpenHarmony: ✅ Supported - True when the attached native window reports
+   *   focused state from the host SDK.
    */
   bool IsFocused() const;
+
+  /**
+   * @brief Checks whether this window is natively the application's key window.
+   *
+   * A key window is the native window receiving keyboard input on platforms
+   * that explicitly define a key-window role (AppKit `NSWindow.isKeyWindow` on
+   * macOS and UIKit `UIWindow.isKeyWindow` on iOS). On platforms without an
+   * independent key-window concept, this method does not fabricate or alias
+   * `IsFocused()`: check `IsKeyWindowSupported()` and use `IsFocused()` /
+   * `WindowManager::GetFocused()` instead.
+   *
+   * This is a strictly read-only query that never activates the application or
+   * steals focus. Once transitions settle on supported platforms, it agrees
+   * with `WindowBecameKeyEvent` and `WindowResignedKeyEvent`.
+   *
+   * @return true if the platform supports key windows and this window is
+   *         currently the native key window; false otherwise (including on all
+   *         platforms where `IsKeyWindowSupported()` is false).
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Reads `NSWindow.isKeyWindow` (false when closed).
+   * - Windows: ❌ Not supported - No independent key-window concept; always returns false.
+   * - Linux: ❌ Not supported - No independent key-window concept; always returns false.
+   * - Android: ❌ Not supported - Always returns false.
+   * - iOS: ✅ Fully supported - Reads `UIWindow.isKeyWindow`.
+   * - OpenHarmony: ❌ Not supported - Always returns false.
+   */
+  bool IsKeyWindow() const;
+
+  /**
+   * @brief Checks whether this platform natively defines a key-window role.
+   *
+   * @return true on macOS and iOS; false on Windows, Linux, Android, and OpenHarmony.
+   * @see IsKeyWindow() for semantics and event pairing.
+   */
+  static bool IsKeyWindowSupported();
+
+  /**
+   * @brief Checks whether this window is natively the application's main window.
+   *
+   * On macOS, AppKit distinguishes the **main window** (`NSWindow.isMainWindow`,
+   * the primary document/content window of the active application that drives
+   * main-menu commands) from the **key window** (`NSWindow.isKeyWindow`, which
+   * may temporarily be an auxiliary panel, inspector, or non-activating popup
+   * while the document window remains main). This is distinct from
+   * `Application::GetPrimaryWindow()` (a static application-configured window
+   * reference) and from `Window::IsFocused()`.
+   *
+   * On platforms without a native main-window role, this method does not
+   * fabricate or alias `IsFocused()` or `Application::GetPrimaryWindow()`:
+   * check `IsMainWindowSupported()` first.
+   *
+   * This is a strictly read-only query that never activates the application or
+   * steals focus. Once transitions settle on macOS, it agrees with
+   * `WindowBecameMainEvent` and `WindowResignedMainEvent`.
+   *
+   * @return true if the platform supports native main windows and this window
+   *         is currently the native main window; false otherwise (including on
+   *         all platforms where `IsMainWindowSupported()` is false).
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Reads `NSWindow.isMainWindow` (false when closed).
+   * - Windows: ❌ Not supported - No independent main-window concept; always returns false.
+   * - Linux: ❌ Not supported - No independent main-window concept; always returns false.
+   * - Android: ❌ Not supported - Always returns false.
+   * - iOS: ❌ Not supported - Always returns false.
+   * - OpenHarmony: ❌ Not supported - Always returns false.
+   */
+  bool IsMainWindow() const;
+
+  /**
+   * @brief Checks whether this platform natively defines a main-window role.
+   *
+   * @return true on macOS; false on Windows, Linux, Android, iOS, and OpenHarmony.
+   * @see IsMainWindow() for semantics and event pairing.
+   */
+  static bool IsMainWindowSupported();
 
   /**
    * @brief Gets the modifier key bitmask for the current input event.
@@ -633,8 +812,9 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
    * @note Platform availability:
    * - macOS: ✅ Fully supported - Resigns first responder via
    *   `makeFirstResponder:nil`.
-   * - Windows: ✅ Fully supported - Clears thread keyboard focus when a child
-   *   of this window is focused.
+   * - Windows: ✅ Fully supported - Moves thread keyboard focus from a focused
+   *   child control back to this top-level window (preserving `Window::IsFocused()`
+   *   when focusable), or clears it if the window is non-focusable.
    * - Linux: ✅ Fully supported - Calls `gtk_window_set_focus(window, nullptr)`.
    * - Android: ❌ Not applicable - Always ignored.
    * - iOS: ❌ Not applicable - Always ignored.
@@ -1087,6 +1267,49 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
    *   windowRect and drawableRect in logical points.
    */
   EdgeInsets GetFrameInsets() const;
+
+  /**
+   * @brief Gets the window's effective backing pixel scale factor.
+   *
+   * Returns the ratio of physical backing pixels to logical points for this
+   * window's current display (for example, `1.0` at 96 DPI / 100%, `1.25` at
+   * 125%, `1.5` at 150%, `1.75` at 175%, and `2.0` at 200% / Retina).
+   *
+   * This value is distinct from accessibility text scaling
+   * (SystemTypographySnapshot::text_scale_factor): `GetScaleFactor()` maps
+   * logical coordinates to physical backing pixels, whereas text scaling
+   * adjusts font sizes in logical points. Subscribe to
+   * WindowScaleFactorChangedEvent to observe cross-display or system DPI
+   * transitions.
+   *
+   * When nativeapi quantizes logical coordinates or rectangles to integer
+   * backing pixels, coordinates use consistent half-up rounding
+   * (`floor(logical * scale + 0.5 + 1e-8)`) across both positive and negative
+   * values, and rectangle boundaries snap each edge (`left = snap(x)`,
+   * `right = snap(x + width)`) so adjacent rectangles share exact physical
+   * boundaries without 1-pixel gaps or overlaps.
+   *
+   * @return A finite positive scale factor, or `1.0` if the native window is
+   *         unavailable or destroyed.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Queries `NSWindow.backingScaleFactor`
+   *   (falling back to the window's `NSScreen.backingScaleFactor`).
+   * - Windows: ✅ Fully supported - Queries Per-Monitor V2 DPI via
+   *   `GetDpiForWindow` / `GetDpiForMonitor` divided by 96.0 (shared by both
+   *   classic Win32 and WinUI 3 windows).
+   * - Linux: ✅ Fully supported - On GTK 4.12+ queries `gdk_surface_get_scale`
+   *   for fractional Wayland/compositor scale factors when realized, falling
+   *   back to `gtk_widget_get_scale_factor`; on GTK 3 queries
+   *   `gtk_widget_get_scale_factor` / `gdk_window_get_scale_factor`.
+   * - Android: ✅ Fully supported - Queries `DisplayMetrics.density` for the
+   *   attached activity window.
+   * - iOS: ✅ Fully supported - Queries `UIWindow.screen.scale` (falling back
+   *   to `UIScreen.mainScreen.scale`).
+   * - OpenHarmony: ✅ Fully supported - Queries the attached window's display
+   *   density scale factor.
+   */
+  double GetScaleFactor() const;
 
   /**
    * @brief Sets the window's size with optional animation.
@@ -1661,6 +1884,28 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
   Point GetPosition() const;
 
   /**
+   * @brief Checks whether top-level windows can be positioned at arbitrary global
+   * screen coordinates via SetPosition() / SetBounds().
+   *
+   * On Linux Wayland sessions, the display protocol does not allow regular
+   * top-level windows to choose their own global screen coordinates; callers can
+   * check this capability to fall back to anchored or in-window UI without
+   * importing platform-specific toolkit headers.
+   *
+   * @return true if programmatic global top-level window positioning is supported
+   *         in the current display session; false otherwise.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Returns true
+   * - Windows: ✅ Fully supported - Returns true
+   * - Linux: ⚠️ Session-dependent - Returns true on X11/XWayland, false on native Wayland
+   * - Android: ❌ Not applicable - Returns false
+   * - iOS: ❌ Not applicable - Returns false
+   * - OpenHarmony: ❌ Not applicable - Returns false
+   */
+  static bool IsPositioningSupported();
+
+  /**
    * @brief Centers the window on the screen.
    *
    * Moves the window to the center of the primary display. The window
@@ -1668,6 +1913,23 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
    * of the screen.
    */
   void Center();
+
+  /**
+   * @brief Centers the window within the work area of the active display.
+   *
+   * Resolves the display containing the current mouse cursor via
+   * DisplayManager::GetDisplayAtCursor() (falling back to the primary display)
+   * and positions this window centered inside that display's work area.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported
+   * - Windows: ✅ Fully supported
+   * - Linux: ✅ Fully supported
+   * - Android: ❌ Not applicable - No-op
+   * - iOS: ❌ Not applicable - No-op
+   * - OpenHarmony: ✅ Supported on desktop displays
+   */
+  void CenterOnActiveDisplay();
 
   /**
    * @brief Sets the text displayed in the window's title bar.
@@ -1769,7 +2031,10 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
    * custom region, per-pixel transparency or a frame it does not draw.
    *
    * @note Platform availability:
-   * - macOS: ❌ Not supported - Always returns false
+   * - macOS: ✅ Supported - Configures the window content view's layer corner radius
+   *   with continuous corner curve (`kCACornerCurveContinuous`) and masks-to-bounds
+   *   (Default resets to system corners, DoNotRound sets 0, RoundSmall sets 6 pt,
+   *   Round sets 10 pt) and invalidates the window shadow.
    * - Windows: ✅ Supported on Windows 11 build 22000 and later - DWM corner preference
    * - Linux: ❌ Not supported - Always returns false
    * - Android: ❌ Not applicable - Always returns false
@@ -1796,11 +2061,112 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
 
   /**
    * @brief Checks if this platform supports window corner preferences.
-   * @return true on supported Windows versions or an initialized OpenHarmony
-   *         Window.SessionManager host; false elsewhere.
+   * @return true on macOS, supported Windows versions, or an initialized
+   *         OpenHarmony Window.SessionManager host; false elsewhere.
    * @see SetCornerPreference() for platform availability.
    */
   static bool IsCornerPreferenceSupported();
+
+  /**
+   * @brief Sets an explicit corner radius for the window in logical points.
+   *
+   * Pass `0.0` to remove explicit corner rounding. Negative or non-finite
+   * values are rejected and return `false`.
+   *
+   * @param radius Corner radius in logical points (>= 0.0).
+   * @return true if the corner radius was applied; false if unsupported, the
+   *         native window no longer exists, or @p radius is negative or
+   *         non-finite.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Applies layer corner radius with continuous
+   *   corner curve and masks-to-bounds on the window's content view and
+   *   invalidates the window shadow.
+   * - Windows: ❌ Not supported - Always returns false; use SetCornerPreference().
+   * - Linux: ❌ Not supported - Always returns false.
+   * - Android: ❌ Not applicable - Always returns false.
+   * - iOS: ❌ Not applicable - Always returns false.
+   * - OpenHarmony: ❌ Not supported - Always returns false; use SetCornerPreference().
+   */
+  bool SetCornerRadius(double radius);
+
+  /**
+   * @brief Gets the explicit corner radius applied to this window in logical points.
+   *
+   * @return Corner radius in logical points, or 0.0 when unset or unsupported.
+   * @see SetCornerRadius() for platform availability.
+   */
+  double GetCornerRadius() const;
+
+  /**
+   * @brief Checks whether this window currently has an attached modal sheet.
+   *
+   * Useful for floating or non-activating panels to avoid auto-hiding on blur
+   * while a file dialog or modal sheet is attached to the window.
+   *
+   * @return true if an attached sheet is currently open on this window;
+   *         false otherwise or on unsupported platforms.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Reads `NSWindow.attachedSheet != nil`.
+   * - Windows: ❌ Not applicable - Always returns false.
+   * - Linux: ❌ Not applicable - Always returns false.
+   * - Android: ❌ Not applicable - Always returns false.
+   * - iOS: ❌ Not applicable - Always returns false.
+   * - OpenHarmony: ❌ Not applicable - Always returns false.
+   */
+  bool HasAttachedSheet() const;
+
+  /**
+   * @brief Sets the accessibility title exposed for this window to assistive
+   *        technologies and UI automation tools.
+   *
+   * @param title The accessibility title string (UTF-8).
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Calls `NSWindow.setAccessibilityTitle:`.
+   * - Windows: ⚠️ Stored only - Recorded for GetAccessibilityTitle(); Win32
+   *   windows expose their window title to UI Automation.
+   * - Linux: ✅ Supported - Updates GTK 4 `GTK_ACCESSIBLE_PROPERTY_LABEL` or
+   *   GTK 3 `atk_object_set_name`.
+   * - Android: ❌ Not applicable - Always ignored.
+   * - iOS: ❌ Not applicable - Always ignored.
+   * - OpenHarmony: ❌ Not applicable - Always ignored.
+   */
+  void SetAccessibilityTitle(const std::string& title);
+
+  /**
+   * @brief Gets the accessibility title of this window.
+   *
+   * @return The accessibility title, or an empty string when unset or unsupported.
+   * @see SetAccessibilityTitle() for platform availability.
+   */
+  std::string GetAccessibilityTitle() const;
+
+  /**
+   * @brief Sets the accessibility identifier of the window's standard close button.
+   *
+   * @param identifier The accessibility identifier string (UTF-8).
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Sets `accessibilityIdentifier` on
+   *   `[NSWindow standardWindowButton:NSWindowCloseButton]`.
+   * - Windows: ❌ Not applicable - Always ignored.
+   * - Linux: ❌ Not applicable - Always ignored.
+   * - Android: ❌ Not applicable - Always ignored.
+   * - iOS: ❌ Not applicable - Always ignored.
+   * - OpenHarmony: ❌ Not applicable - Always ignored.
+   */
+  void SetCloseButtonAccessibilityIdentifier(const std::string& identifier);
+
+  /**
+   * @brief Gets the accessibility identifier of the window's standard close button.
+   *
+   * @return The close button accessibility identifier, or an empty string when
+   *         unset or unsupported.
+   * @see SetCloseButtonAccessibilityIdentifier() for platform availability.
+   */
+  std::string GetCloseButtonAccessibilityIdentifier() const;
 
   /**
    * @brief Lets the content area take in the title bar, which becomes a
@@ -2607,6 +2973,210 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
    */
   void StartResizing(ResizeEdge edge);
 
+  // === Safe Area, Keyboard Insets, and Mobile Window Policies ===
+
+  /**
+   * @brief Gets the window's system safe-area insets in logical points.
+   *
+   * Reports the unobscured margins needed to avoid system bars, display cutouts
+   * (notches and camera holes), and bottom navigation/gesture indicators.
+   * Subscribe to WindowSafeAreaInsetsChangedEvent to observe updates.
+   *
+   * @return Safe-area insets (top, right, bottom, left) in logical points, or
+   *         all zeros when the window is invalid or has no safe-area insets.
+   *
+   * @note Platform availability:
+   * - macOS: ⚠️ Partial - Returns `NSScreen.safeAreaInsets` in full screen
+   *   (e.g. notch top inset) on macOS 12+, otherwise all zeros.
+   * - Windows: ❌ Not applicable - Always returns `{0, 0, 0, 0}`.
+   * - Linux: ❌ Not applicable - Always returns `{0, 0, 0, 0}`.
+   * - Android: ✅ Fully supported - Queries `WindowInsets` (`systemBars | displayCutout`)
+   *   converted to logical dp using display density.
+   * - iOS: ✅ Fully supported - Reads `UIWindow.safeAreaInsets` in logical points.
+   * - OpenHarmony: ✅ Fully supported - Merges `getWindowAvoidArea` (`TYPE_SYSTEM`,
+   *   `TYPE_CUTOUT`, and `TYPE_NAVIGATION_INDICATOR`) converted to logical vp.
+   */
+  EdgeInsets GetSafeAreaInsets() const;
+
+  /**
+   * @brief Gets the window's on-screen software keyboard occlusion insets in logical points.
+   *
+   * Subscribe to WindowSafeAreaInsetsChangedEvent to observe keyboard show,
+   * resize, and hide transitions in real time.
+   *
+   * @return Keyboard occlusion insets (top, right, bottom, left) in logical points,
+   *         or all zeros when the software keyboard is hidden or unsupported.
+   *
+   * @note Platform availability:
+   * - macOS: ❌ Not applicable - Always returns `{0, 0, 0, 0}`.
+   * - Windows: ❌ Not applicable - Always returns `{0, 0, 0, 0}`.
+   * - Linux: ❌ Not applicable - Always returns `{0, 0, 0, 0}`.
+   * - Android: ✅ Fully supported - Queries `WindowInsets` IME insets converted to logical dp.
+   * - iOS: ✅ Fully supported - Computes the bottom intersection of the keyboard frame
+   *   from `UIKeyboardWillChangeFrameNotification` with this window.
+   * - OpenHarmony: ✅ Fully supported - Reads `getWindowAvoidArea(TYPE_KEYBOARD)`
+   *   and `keyboardHeightChange` converted to logical vp.
+   */
+  EdgeInsets GetKeyboardInsets() const;
+
+  /**
+   * @brief Enables or disables immersive edge-to-edge layout behind system bars.
+   *
+   * When enabled, window content extends behind the status bar and bottom
+   * navigation/gesture bar; pair with GetSafeAreaInsets() to pad interactive
+   * controls appropriately.
+   *
+   * @param is_edge_to_edge true to draw edge-to-edge behind system bars, false
+   *        to restore system-managed bar fitting.
+   * @return true if the request was applied or submitted, false if unsupported
+   *         or the native window is unavailable.
+   *
+   * @note Platform availability:
+   * - macOS: ❌ Not applicable - Always returns false.
+   * - Windows: ❌ Not applicable - Always returns false.
+   * - Linux: ❌ Not applicable - Always returns false.
+   * - Android: ✅ Fully supported - Calls `Window.setDecorFitsSystemWindows`
+   *   (API 30+) or legacy layout flags with transparent system bars.
+   * - iOS: ⚠️ Partial - iOS windows are edge-to-edge by default; updates root
+   *   view controller extended layout and status bar appearance.
+   * - OpenHarmony: ✅ Fully supported - Calls `setWindowLayoutFullScreen(is_edge_to_edge)`.
+   */
+  bool SetEdgeToEdge(bool is_edge_to_edge);
+
+  /**
+   * @brief Checks if edge-to-edge layout is currently enabled for this window.
+   * @return true if edge-to-edge layout is active, false otherwise.
+   * @see SetEdgeToEdge() for platform availability.
+   */
+  bool IsEdgeToEdge() const;
+
+  /**
+   * @brief Sets the preferred foreground content brightness of system bars over this window.
+   *
+   * `Brightness::Light` requests light status/navigation bar text and icons
+   * (for dark window backgrounds); `Brightness::Dark` requests dark text and
+   * icons (for light backgrounds); `Brightness::System` follows the system theme.
+   *
+   * @param brightness Desired system bar content brightness.
+   * @return true if applied or submitted, false if unsupported, invalid, or the
+   *         native window is unavailable.
+   *
+   * @note Platform availability:
+   * - macOS: ❌ Not applicable - Always returns false.
+   * - Windows: ❌ Not applicable - Always returns false.
+   * - Linux: ❌ Not applicable - Always returns false.
+   * - Android: ✅ Fully supported - Uses `WindowInsetsController.setSystemBarsAppearance`
+   *   (API 30+) or legacy `SYSTEM_UI_FLAG_LIGHT_STATUS_BAR` / `LIGHT_NAVIGATION_BAR`.
+   * - iOS: ⚠️ Partial - Records preferred `UIStatusBarStyle` and calls
+   *   `setNeedsStatusBarAppearanceUpdate` on the root view controller.
+   * - OpenHarmony: ✅ Fully supported - Calls `setWindowSystemBarProperties`
+   *   with matching `statusBarContentColor` and `navigationBarContentColor`.
+   */
+  bool SetSystemBarContentBrightness(Brightness brightness);
+
+  /**
+   * @brief Gets the preferred system bar content brightness for this window.
+   * @return The active system bar content brightness, or `Brightness::System`
+   *         when unset or unsupported.
+   * @see SetSystemBarContentBrightness() for platform availability.
+   */
+  Brightness GetSystemBarContentBrightness() const;
+
+  /**
+   * @brief Sets whether this window prevents the display from idling to sleep while visible.
+   *
+   * Uses permission-free window-scoped keep-awake mechanisms. Hiding, closing,
+   * or destroying the window automatically releases its keep-awake hold so the
+   * system resumes normal display sleep timing with no leaked wake locks.
+   *
+   * @param is_keep_screen_on true to keep the display awake while this window is
+   *        visible, false to release this window's hold.
+   * @return true if applied or submitted, false if unsupported, unavailable, or
+   *         rejected by the platform.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Reference-counted `IOPMAssertionCreateWithName`
+   *   (`kIOPMAssertionTypePreventUserIdleDisplaySleep`) across visible windows.
+   * - Windows: ✅ Fully supported - Reference-counted `SetThreadExecutionState`
+   *   (`ES_CONTINUOUS | ES_DISPLAY_REQUIRED`) across visible windows.
+   * - Linux: ✅ Fully supported - Uses `gtk_application_inhibit(GTK_APPLICATION_INHIBIT_IDLE)`
+   *   and releases the inhibit cookie on hide or window destruction.
+   * - Android: ✅ Fully supported - Sets or clears `WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON`
+   *   (zero permissions).
+   * - iOS: ✅ Fully supported - Reference-counted `UIApplication.sharedApplication.idleTimerDisabled`
+   *   across visible windows.
+   * - OpenHarmony: ✅ Fully supported - Calls `setWindowKeepScreenOn` (zero permissions).
+   */
+  bool SetKeepScreenOn(bool is_keep_screen_on);
+
+  /**
+   * @brief Checks if this window currently requests keeping the display awake.
+   * @return true if keep-screen-on is enabled for this window, false otherwise.
+   * @see SetKeepScreenOn() for platform availability.
+   */
+  bool IsKeepScreenOn() const;
+
+  /**
+   * @brief Sets the preferred orientation policy for this window.
+   *
+   * @param orientation Desired orientation policy.
+   * @return true if applied or submitted, false if unsupported, invalid, or the
+   *         native window is unavailable.
+   *
+   * @note Platform availability:
+   * - macOS: ❌ Not applicable - Always returns false.
+   * - Windows: ❌ Not applicable - Always returns false.
+   * - Linux: ❌ Not applicable - Always returns false.
+   * - Android: ✅ Fully supported - Maps to `Activity.setRequestedOrientation`
+   *   (`ActivityInfo.SCREEN_ORIENTATION_*`).
+   * - iOS: ✅ Fully supported - Uses `UIWindowScene.requestGeometryUpdateWithPreferences:`
+   *   (iOS 16+) and updates supported interface orientations.
+   * - OpenHarmony: ✅ Fully supported - Calls `setPreferredOrientation`.
+   */
+  bool SetPreferredOrientation(WindowOrientation orientation);
+
+  /**
+   * @brief Gets the preferred orientation policy for this window.
+   * @return The active orientation policy, or `WindowOrientation::Unspecified`
+   *         when unset or unsupported.
+   * @see SetPreferredOrientation() for platform availability.
+   */
+  WindowOrientation GetPreferredOrientation() const;
+
+  /**
+   * @brief Overrides window screen backlight luminance in `[0.0, 1.0]`.
+   *
+   * Values less than `0.0` restore system automatic brightness. Non-finite
+   * values (`NaN` / `Inf`) are rejected and return `false`. Values greater than
+   * `1.0` are clamped to `1.0`.
+   *
+   * @param luminance Desired backlight luminance in `[0.0, 1.0]`, or a negative
+   *        value (such as `-1.0`) to restore system auto-brightness.
+   * @return true if applied or submitted, false if unsupported, non-finite, or
+   *         the native window is unavailable.
+   *
+   * @note Platform availability:
+   * - macOS: ❌ Not applicable - Always returns false.
+   * - Windows: ❌ Not applicable - Always returns false.
+   * - Linux: ❌ Not applicable - Always returns false.
+   * - Android: ✅ Fully supported - Sets `WindowManager.LayoutParams.screenBrightness`
+   *   (`-1.0f` restores system auto-brightness).
+   * - iOS: ✅ Fully supported - Sets `UIScreen.brightness` and restores saved
+   *   system luminance when given a negative value.
+   * - OpenHarmony: ✅ Fully supported - Calls `setWindowBrightness` (`-1` restores
+   *   system brightness).
+   */
+  bool SetScreenLuminance(double luminance);
+
+  /**
+   * @brief Returns active window luminance override in `[0.0, 1.0]`, or current
+   *        system luminance / `-1.0` if unavailable.
+   *
+   * @return Luminance in `[0.0, 1.0]`, or `-1.0` when unavailable or unsupported.
+   * @see SetScreenLuminance() for platform availability.
+   */
+  double GetScreenLuminance() const;
+
  protected:
   using EventEmitter<WindowEvent>::Emit;
   using EventEmitter<WindowEvent>::EmitAsync;
@@ -2651,9 +3221,22 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
 // ---------------------------------------------------------------------------
 
 /**
- * Event class for window focus gained
+ * @brief Event emitted when a window gains keyboard focus.
  *
- * This event is emitted when a window gains focus and becomes the active window.
+ * Subscribe on the Window instance or on WindowManager. Once focus transitions
+ * settle, `Window::IsFocused()` returns true and `WindowManager::GetFocused()`
+ * returns this window. On macOS, a non-activating panel emits this event (along
+ * with `WindowBecameKeyEvent`) without activating the application or changing
+ * the main window.
+ *
+ * @note Platform availability:
+ * - macOS: ✅ Fully supported - Emitted on `NSWindowDidBecomeKeyNotification`.
+ * - Windows: ✅ Fully supported - Emitted when foreground activation moves to
+ *   this top-level window (both Classic Win32 and WinUI 3 windows).
+ * - Linux: ✅ Fully supported - Emitted when `gtk_window_is_active()` becomes true.
+ * - Android: ❌ Not implemented - Never emitted.
+ * - iOS: ✅ Fully supported - Emitted on `UIWindowDidBecomeKeyNotification`.
+ * - OpenHarmony: ✅ Supported - Emitted when the attached native window gains focus.
  */
 class WindowFocusedEvent : public WindowEvent {
  public:
@@ -2670,9 +3253,20 @@ class WindowFocusedEvent : public WindowEvent {
 };
 
 /**
- * Event class for window focus lost
+ * @brief Event emitted when a window loses keyboard focus.
  *
- * This event is emitted when a window loses focus and is no longer the active window.
+ * Subscribe on the Window instance or on WindowManager. Once focus transitions
+ * settle, `Window::IsFocused()` returns false.
+ *
+ * @note Platform availability:
+ * - macOS: ✅ Fully supported - Emitted on `NSWindowDidResignKeyNotification`.
+ * - Windows: ✅ Fully supported - Emitted when foreground activation leaves
+ *   this top-level window or when a focused window is destroyed (both Classic
+ *   Win32 and WinUI 3 windows).
+ * - Linux: ✅ Fully supported - Emitted when `gtk_window_is_active()` becomes false.
+ * - Android: ❌ Not implemented - Never emitted.
+ * - iOS: ✅ Fully supported - Emitted on `UIWindowDidResignKeyNotification`.
+ * - OpenHarmony: ✅ Supported - Emitted when the attached native window loses focus.
  */
 class WindowBlurredEvent : public WindowEvent {
  public:
@@ -3076,11 +3670,16 @@ class WindowUndockedEvent : public WindowEvent {
  *
  * Emitted when the window moves to a display with a different DPI or when the
  * operating system changes the display scale factor of the window's screen.
+ * By the time this event is delivered, Window::GetScaleFactor() reflects the
+ * new backing scale factor. This event tracks backing pixel scale rather than
+ * accessibility text scaling (SystemTypographySnapshot::text_scale_factor).
  *
  * @note Platform availability:
  * - macOS: ✅ Supported - NSWindowDidChangeBackingPropertiesNotification
- * - Windows: ✅ Supported - WM_DPICHANGED and per-window DPI changes
- * - Linux: ✅ Supported - GtkWidget scale-factor notifications
+ * - Windows: ✅ Supported - WM_DPICHANGED and per-window DPI changes (both
+ *   classic Win32 and WinUI 3 windows)
+ * - Linux: ✅ Supported - GTK 4.12+ `GdkSurface::notify::scale` (fractional)
+ *   and `GtkWidget::notify::scale-factor` notifications
  * - Android: ❌ Not applicable - Never emitted
  * - iOS: ❌ Not applicable - Never emitted
  * - OpenHarmony: ✅ Supported - Window density and geometry notifications
@@ -3154,6 +3753,165 @@ class WindowModifiersChangedEvent : public WindowEvent {
 
  private:
   uint32_t modifiers_;
+};
+
+/**
+ * @brief Emitted when a window's system safe-area insets or on-screen software
+ *        keyboard insets change.
+ *
+ * Subscribe on the Window instance via
+ * Window::AddListener<WindowSafeAreaInsetsChangedEvent>() or on WindowManager
+ * to observe safe-area and software keyboard geometry changes.
+ *
+ * @see Window::GetSafeAreaInsets() and Window::GetKeyboardInsets() for platform
+ *      availability and logical pixel units.
+ */
+class WindowSafeAreaInsetsChangedEvent : public WindowEvent {
+ public:
+  WindowSafeAreaInsetsChangedEvent(WindowId window_id,
+                                   EdgeInsets safe_area_insets,
+                                   EdgeInsets keyboard_insets)
+      : WindowEvent(window_id),
+        safe_area_insets_(safe_area_insets),
+        keyboard_insets_(keyboard_insets) {}
+
+  /**
+   * @brief Gets the window's updated system safe-area insets in logical points.
+   * @return Safe-area insets (top, right, bottom, left).
+   */
+  EdgeInsets GetSafeAreaInsets() const { return safe_area_insets_; }
+
+  /**
+   * @brief Gets the window's updated software keyboard occlusion insets in logical points.
+   * @return Keyboard occlusion insets (top, right, bottom, left).
+   */
+  EdgeInsets GetKeyboardInsets() const { return keyboard_insets_; }
+
+  std::string GetTypeName() const override { return "WindowSafeAreaInsetsChangedEvent"; }
+
+ private:
+  EdgeInsets safe_area_insets_;
+  EdgeInsets keyboard_insets_;
+};
+
+/**
+ * @brief Event emitted when a window becomes the platform's native key window.
+ *
+ * Subscribe on the Window instance or on WindowManager. Only emitted on
+ * platforms where `Window::IsKeyWindowSupported()` is true; never synthesized
+ * on platforms without a native key-window role. Once transitions settle,
+ * `Window::IsKeyWindow()` returns true and `WindowManager::GetKeyWindow()`
+ * returns this window.
+ *
+ * @note Platform availability:
+ * - macOS: ✅ Fully supported - Emitted on `NSWindowDidBecomeKeyNotification`.
+ * - Windows: ❌ Not supported - Never emitted.
+ * - Linux: ❌ Not supported - Never emitted.
+ * - Android: ❌ Not supported - Never emitted.
+ * - iOS: ✅ Fully supported - Emitted on `UIWindowDidBecomeKeyNotification`.
+ * - OpenHarmony: ❌ Not supported - Never emitted.
+ */
+class WindowBecameKeyEvent : public WindowEvent {
+ public:
+  explicit WindowBecameKeyEvent(WindowId window_id) : WindowEvent(window_id) {}
+
+  std::string GetTypeName() const override { return "WindowBecameKeyEvent"; }
+};
+
+/**
+ * @brief Event emitted when a window resigns native key-window status.
+ *
+ * Subscribe on the Window instance or on WindowManager. Only emitted on
+ * platforms where `Window::IsKeyWindowSupported()` is true. Once transitions
+ * settle, `Window::IsKeyWindow()` returns false.
+ *
+ * @note Platform availability:
+ * - macOS: ✅ Fully supported - Emitted on `NSWindowDidResignKeyNotification`.
+ * - Windows: ❌ Not supported - Never emitted.
+ * - Linux: ❌ Not supported - Never emitted.
+ * - Android: ❌ Not supported - Never emitted.
+ * - iOS: ✅ Fully supported - Emitted on `UIWindowDidResignKeyNotification`.
+ * - OpenHarmony: ❌ Not supported - Never emitted.
+ */
+class WindowResignedKeyEvent : public WindowEvent {
+ public:
+  explicit WindowResignedKeyEvent(WindowId window_id) : WindowEvent(window_id) {}
+
+  std::string GetTypeName() const override { return "WindowResignedKeyEvent"; }
+};
+
+/**
+ * @brief Event emitted when a window becomes the platform's native main window.
+ *
+ * Subscribe on the Window instance or on WindowManager. Only emitted on
+ * platforms where `Window::IsMainWindowSupported()` is true; never synthesized
+ * on platforms without a native main-window role. Once transitions settle,
+ * `Window::IsMainWindow()` returns true and `WindowManager::GetMainWindow()`
+ * returns this window.
+ *
+ * @note Platform availability:
+ * - macOS: ✅ Fully supported - Emitted on `NSWindowDidBecomeMainNotification`.
+ * - Windows: ❌ Not supported - Never emitted.
+ * - Linux: ❌ Not supported - Never emitted.
+ * - Android: ❌ Not supported - Never emitted.
+ * - iOS: ❌ Not supported - Never emitted.
+ * - OpenHarmony: ❌ Not supported - Never emitted.
+ */
+class WindowBecameMainEvent : public WindowEvent {
+ public:
+  explicit WindowBecameMainEvent(WindowId window_id) : WindowEvent(window_id) {}
+
+  std::string GetTypeName() const override { return "WindowBecameMainEvent"; }
+};
+
+/**
+ * @brief Event emitted when a window resigns native main-window status.
+ *
+ * Subscribe on the Window instance or on WindowManager. Only emitted on
+ * platforms where `Window::IsMainWindowSupported()` is true. Once transitions
+ * settle, `Window::IsMainWindow()` returns false.
+ *
+ * @note Platform availability:
+ * - macOS: ✅ Fully supported - Emitted on `NSWindowDidResignMainNotification`.
+ * - Windows: ❌ Not supported - Never emitted.
+ * - Linux: ❌ Not supported - Never emitted.
+ * - Android: ❌ Not supported - Never emitted.
+ * - iOS: ❌ Not supported - Never emitted.
+ * - OpenHarmony: ❌ Not supported - Never emitted.
+ */
+class WindowResignedMainEvent : public WindowEvent {
+ public:
+  explicit WindowResignedMainEvent(WindowId window_id) : WindowEvent(window_id) {}
+
+  std::string GetTypeName() const override { return "WindowResignedMainEvent"; }
+};
+
+/**
+ * @brief Event emitted when the user invokes the system paste shortcut
+ *        (Cmd+V on macOS, Ctrl+V on Windows and Linux) while this window is
+ *        focused and keyboard focus is not inside an editable text input.
+ *
+ * Allows application layers to handle pasting clipboard images or structured
+ * payloads when no text editor has focus. Subscribe on the Window instance via
+ * Window::AddListener<WindowPasteRequestedEvent>().
+ *
+ * @note Platform availability:
+ * - macOS: ✅ Fully supported - Emitted on Cmd+V key-down when this window is
+ *   key and firstResponder is not an active text input (`NSText` / editable
+ *   `NSTextField`).
+ * - Windows: ✅ Fully supported - Emitted on Ctrl+V `WM_KEYDOWN` when keyboard
+ *   focus is not inside an `EDIT` / `RichEdit` control.
+ * - Linux: ✅ Fully supported - Emitted on Ctrl+V key-press when window focus
+ *   is not inside a `GtkEditable` or `GtkTextView`.
+ * - Android: ❌ Not applicable - Never emitted.
+ * - iOS: ❌ Not applicable - Never emitted.
+ * - OpenHarmony: ❌ Not applicable - Never emitted.
+ */
+class WindowPasteRequestedEvent : public WindowEvent {
+ public:
+  explicit WindowPasteRequestedEvent(WindowId window_id) : WindowEvent(window_id) {}
+
+  std::string GetTypeName() const override { return "WindowPasteRequestedEvent"; }
 };
 
 }  // namespace nativeapi

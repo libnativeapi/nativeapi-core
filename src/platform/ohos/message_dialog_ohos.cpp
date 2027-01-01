@@ -58,7 +58,7 @@ struct DialogModel : std::enable_shared_from_this<DialogModel> {
   std::vector<WindowId> blocked;
   size_t parent_listener = 0, created_listener = 0;
   uintptr_t token = 0;
-  bool closing = false, shutting_down = false;
+  bool closing = false, shutting_down = false, prompt_active = false;
 
   static std::shared_ptr<DialogModel> Find(void* data) {
     const auto found = callbacks.find(reinterpret_cast<uintptr_t>(data));
@@ -155,6 +155,7 @@ struct DialogModel : std::enable_shared_from_this<DialogModel> {
     nodes.clear();
     root = title_node = body = input = check_row = checkbox = check_label = progress = loading =
         nullptr;
+    prompt_active = false;
     state.open = false;
     parent.reset();
     keep_alive.reset();
@@ -208,6 +209,125 @@ struct DialogModel : std::enable_shared_from_this<DialogModel> {
     state.result = MessageDialogResult::None;
     return false;
   }
+  bool OpenPromptAction(DialogModality mode, const std::shared_ptr<Waiter>& completion) {
+    if (state.open || controller || prompt_active)
+      return false;
+    bool opened = false;
+    ohos::WithEnvironment([&](napi_env env) {
+      napi_value module = nullptr, options = nullptr, buttons = nullptr, promise = nullptr;
+      if (!ohos::js::Module(env, "@ohos.promptAction", module) ||
+          napi_create_object(env, &options) != napi_ok) {
+        ohos::js::ClearException(env);
+        return;
+      }
+
+      const std::pair<MessageDialogResult, std::string> labels[] = {
+          {MessageDialogResult::Primary, state.primary},
+          {MessageDialogResult::Secondary, state.secondary},
+          {MessageDialogResult::Close, state.close}};
+      std::vector<std::pair<MessageDialogResult, std::string>> active_buttons;
+      for (const auto& entry : labels) {
+        if (!entry.second.empty())
+          active_buttons.push_back(entry);
+      }
+      if (active_buttons.empty())
+        return;
+
+      if (napi_create_array_with_length(env, active_buttons.size(), &buttons) != napi_ok) {
+        ohos::js::ClearException(env);
+        return;
+      }
+      std::vector<MessageDialogResult> button_results;
+      button_results.reserve(active_buttons.size());
+      for (size_t i = 0; i < active_buttons.size(); ++i) {
+        napi_value item = nullptr;
+        const char* color =
+            (active_buttons[i].first == state.default_button) ? "#0A59F7" : "#182431";
+        napi_value text_val = ohos::js::CreateString(env, active_buttons[i].second);
+        napi_value color_val = ohos::js::CreateString(env, color);
+        if (napi_create_object(env, &item) != napi_ok || !text_val || !color_val ||
+            napi_set_named_property(env, item, "text", text_val) != napi_ok ||
+            napi_set_named_property(env, item, "color", color_val) != napi_ok ||
+            napi_set_element(env, buttons, static_cast<uint32_t>(i), item) != napi_ok) {
+          ohos::js::ClearException(env);
+          return;
+        }
+        button_results.push_back(active_buttons[i].first);
+      }
+
+      napi_value title_val = ohos::js::CreateString(env, title);
+      napi_value message_val = ohos::js::CreateString(env, message);
+      napi_value is_modal_val = nullptr;
+      if (!title_val || !message_val ||
+          napi_get_boolean(env, mode != DialogModality::None, &is_modal_val) != napi_ok ||
+          napi_set_named_property(env, options, "title", title_val) != napi_ok ||
+          napi_set_named_property(env, options, "message", message_val) != napi_ok ||
+          napi_set_named_property(env, options, "buttons", buttons) != napi_ok ||
+          napi_set_named_property(env, options, "isModal", is_modal_val) != napi_ok) {
+        ohos::js::ClearException(env);
+        return;
+      }
+
+      if (!ohos::js::Call(env, module, "showDialog", {options}, promise) ||
+          !ohos::js::IsPromise(env, promise)) {
+        ohos::js::ClearException(env);
+        return;
+      }
+
+      waiter = completion;
+      keep_alive = shared_from_this();
+      closing = shutting_down = false;
+      state.result = MessageDialogResult::None;
+      state.open = true;
+      prompt_active = true;
+
+      auto self = shared_from_this();
+      const bool attached = ohos::AttachPromiseCallbacks(
+          env, promise,
+          [self, button_results](napi_env callback_env, napi_value value) {
+            int32_t index = -1;
+            MessageDialogResult mapped = MessageDialogResult::Close;
+            if (ohos::js::Int32Property(callback_env, value, "index", index) && index >= 0 &&
+                static_cast<size_t>(index) < button_results.size()) {
+              mapped = button_results[static_cast<size_t>(index)];
+            }
+            self->prompt_active = false;
+            self->state.open = false;
+            self->state.result = mapped;
+            auto done_waiter = std::move(self->waiter);
+            self->keep_alive.reset();
+            if (done_waiter)
+              done_waiter->Finish(true);
+          },
+          [self](napi_env, napi_value) {
+            self->prompt_active = false;
+            self->state.open = false;
+            self->state.result = MessageDialogResult::Close;
+            auto done_waiter = std::move(self->waiter);
+            self->keep_alive.reset();
+            if (done_waiter)
+              done_waiter->Finish(true);
+          },
+          [self]() {
+            self->prompt_active = false;
+            self->state.open = false;
+            self->state.result = MessageDialogResult::Close;
+            auto done_waiter = std::move(self->waiter);
+            self->keep_alive.reset();
+            if (done_waiter)
+              done_waiter->Finish(false);
+          });
+      if (!attached) {
+        prompt_active = false;
+        state.open = false;
+        waiter.reset();
+        keep_alive.reset();
+        return;
+      }
+      opened = true;
+    });
+    return opened;
+  }
   bool Open(DialogModality mode,
             const std::shared_ptr<Waiter>& completion,
             std::function<void(bool)> on_async_complete = {}) {
@@ -215,8 +335,19 @@ struct DialogModel : std::enable_shared_from_this<DialogModel> {
       return false;
     parent = state.parent ? state.parent : WindowManager::GetInstance().GetCurrent();
     if (!parent || !parent->GetNativeObject() || !parent->IsVisible() ||
-        blocked_windows.count(parent->GetId()))
+        blocked_windows.count(parent->GetId())) {
+      if (!state.parent && !parent) {
+        if (on_async_complete)
+          return OpenPromptActionFallback(std::move(on_async_complete));
+        return OpenPromptAction(mode, completion);
+      }
       return false;
+    }
+    if (!ohos::NodeApi() || !ohos::DialogApi()) {
+      if (on_async_complete)
+        return OpenPromptActionFallback(std::move(on_async_complete));
+      return OpenPromptAction(mode, completion);
+    }
     bool cleanup_ready = false;
     ohos::WithEnvironment([&](napi_env env) {
       if (!cleanup_environment &&
@@ -524,7 +655,10 @@ bool MessageDialog::Open() {
   ohos::RunSync([&] {
     if (!TextValid(model->title) || !TextValid(model->message))
       return;
-    ohos::WithUiContext(model->state.parent, [&] { opened = model->Open(mode, waiter); });
+    if (!ohos::WithUiContext(model->state.parent, [&] { opened = model->Open(mode, waiter); })) {
+      if (!model->state.parent && !WindowManager::GetInstance().GetCurrent())
+        opened = model->OpenPromptAction(mode, waiter);
+    }
   });
   if (!opened || mode == DialogModality::None)
     return opened;

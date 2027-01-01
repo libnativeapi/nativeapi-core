@@ -43,6 +43,15 @@ void Check(bool ok, const char* label) {
 int main() {
   @autoreleasepool {
     [NSApplication sharedApplication];
+    (void)nativeapi::WindowManager::GetInstance();
+    // A framework window can share the notification name without being an NSWindow.
+    @try {
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowWillCloseNotification
+                                                          object:[NSObject new]];
+      Check(true, "ignore close notifications from non-AppKit windows");
+    } @catch (NSException* exception) {
+      Check(false, [[exception reason] UTF8String]);
+    }
     std::vector<std::function<void()>> jobs;
     auto ui = std::this_thread::get_id();
     std::mutex mutex;
