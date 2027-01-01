@@ -21,7 +21,7 @@ class FileDialog::Impl {
   }
   ~Impl();
   bool Open();
-#if defined(__wasi__)
+#if defined(__wasi__) || defined(__OHOS__)
   void OpenAsync(std::function<void(bool)> callback);
 #endif
   bool Close();
@@ -46,6 +46,14 @@ class FileDialog::Impl {
   std::function<bool()> cancel;
 #if defined(__wasi__)
   uint64_t active_request_id = 0;
+#endif
+#if defined(__OHOS__)
+  struct OhosAsyncAnchor {
+    std::mutex mutex;
+    Impl* impl = nullptr;
+    std::function<void(bool)> pending_callback;
+  };
+  std::shared_ptr<OhosAsyncAnchor> ohos_anchor;
 #endif
 };
 }  // namespace nativeapi

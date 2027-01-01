@@ -143,12 +143,29 @@ AccessibilityManager::~AccessibilityManager() {
 }
 
 void AccessibilityManager::Enable() {
+#if !defined(NATIVEAPI_APP_STORE)
   NSDictionary* options = @{(__bridge NSString*)kAXTrustedCheckOptionPrompt : @YES};
   AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+#endif
 }
 
 bool AccessibilityManager::IsEnabled() {
+#if defined(NATIVEAPI_APP_STORE)
+  return false;
+#else
   return AXIsProcessTrustedWithOptions(nil);
+#endif
+}
+
+bool AccessibilityManager::OpenPermissionSettings() {
+  @autoreleasepool {
+    NSURL* url = [NSURL URLWithString:
+        @"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"];
+    if (!url) {
+      return false;
+    }
+    return [[NSWorkspace sharedWorkspace] openURL:url] == YES;
+  }
 }
 
 bool AccessibilityManager::IsDisplayPreferencesSupported() {

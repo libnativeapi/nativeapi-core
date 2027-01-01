@@ -32,6 +32,10 @@ bool AccessibilityManager::IsEnabled() {
   return enabled;
 }
 
+bool AccessibilityManager::OpenPermissionSettings() {
+  return false;
+}
+
 bool AccessibilityManager::IsDisplayPreferencesSupported() {
   return false;
 }

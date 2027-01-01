@@ -260,6 +260,22 @@ class DropTarget : public EventEmitter<DropTargetEvent> {
    */
   bool IsActive() const;
 
+  /**
+   * @brief Releases temporary directories created for completed image or file-promise drops.
+   *
+   * Call this after copying or consuming delivered temporary files instead of waiting for
+   * DropTarget destruction. Pending in-flight file-promise deliveries are unaffected.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Removes completed temporary drop/file-promise directories created by this target
+   * - Windows: ⚠️ No-op - Temporary drop directories are not created
+   * - Linux: ⚠️ No-op - Temporary drop directories are not created
+   * - Android: ❌ Not applicable - No-op
+   * - iOS: ❌ Not applicable - No-op
+   * - OpenHarmony: ⚠️ No-op - Temporary drop directories are not created
+   */
+  void ReleaseTemporaryFiles();
+
  protected:
   void StartEventListening() override;
   void StopEventListening() override;

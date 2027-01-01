@@ -13,6 +13,10 @@ int main() {
   };
   bool ok = check(wasi_c_smoke_test(), "C ABI smoke test failed");
   ok &= check(IsMainThread(), "Single-threaded WASI must treat caller as main thread");
+  const auto& files = FileManager::GetInstance();
+  ok &= check(!FileManager::IsDiskSpaceSupported() && files.GetDiskMountPoints().empty() &&
+                  !files.GetDiskSpaceForPath(".").success,
+              "WASI must not expose host disk space");
   Window window;
   Window wrapped(reinterpret_cast<void*>(1));
   ok &= check(!window.GetNativeObject() && !wrapped.GetNativeObject() &&
@@ -23,13 +27,54 @@ int main() {
                   DisplayManager::GetInstance().GetAll().empty(),
               "No synthetic windows or displays should be reported");
   ok &= check(!View::IsSupported() && !FileDialog::IsSupported() && !SecureStorage::IsAvailable() &&
+                  !Preferences::IsSupported() && !Preferences().GetOptional("k").has_value() &&
                   !LaunchAtLogin::IsSupported() && !NotificationManager::IsSupported() &&
-                  !TrayManager::GetInstance().IsSupported() &&
+                  !MediaSession::IsSupported() &&
+                  !AudioSession::IsSupported() && !AudioPlayer::IsSupported() &&
+                  !InAppReview::IsSupported() && !TrayManager::GetInstance().IsSupported() &&
                   !BackgroundTaskManager::IsSupported() &&
                   BackgroundTaskManager::GetInstance().BeginTask("wasi", nullptr) == 0 &&
                   !BackgroundTaskManager::GetInstance().EndTask(1) &&
                   BackgroundTaskManager::GetInstance().GetRemainingTimeMs(1) == 0,
               "Desktop services must report unavailable");
+  ok &= check(!AudioSession::GetInstance().Configure(AudioSessionCategory::Playback, false) &&
+                  AudioSession::GetInstance().GetCategory() == AudioSessionCategory::Ambient &&
+                  !AudioSession::GetInstance().SetActive(true) &&
+                  !AudioSession::GetInstance().IsActive() &&
+                  !AudioSession::GetInstance().SetSpeakerphoneOn(true) &&
+                  !AudioSession::GetInstance().IsSpeakerphoneOn() &&
+                  AudioSession::GetInstance().GetCurrentRoute() == AudioRoute::Unknown,
+              "WASI AudioSession must remain unsupported");
+  {
+    AudioPlayer player;
+    ok &= check(!player.SetSourceFile("/test.wav") && !player.SetSourceUrl("https://example.com/a.mp3") &&
+                    !player.Play() && !player.Pause() && !player.Stop() && !player.Seek(0.5) &&
+                    !player.SetPlaybackRate(1.5) && player.GetState() == AudioPlayerState::Idle &&
+                    !player.IsPlaying() && player.GetDuration() == 0.0 && player.GetPosition() == 0.0,
+                "WASI AudioPlayer must remain unsupported");
+  }
+  {
+    CanvasView canvas;
+    ok &= check(!CanvasView::IsAntialiasingControlSupported() && canvas.IsAntialiased() &&
+                    !canvas.SetAntialiased(false) && canvas.IsAntialiased() &&
+                    !canvas.SetAntialiased(true) && canvas.IsAntialiased(),
+                "Unsupported CanvasView must report antialiasing control unavailable and stay true");
+  }
+  {
+    bool review_called = false;
+    bool listing_called = false;
+    InAppReview::GetInstance().RequestReview([&](bool ok_val) { review_called = !ok_val; });
+    InAppReview::GetInstance().OpenStoreListing("123456789",
+                                                [&](bool ok_val) { listing_called = !ok_val; });
+    ok &= check(review_called && listing_called,
+                "Unsupported InAppReview calls must complete with failure");
+  }
+
+  ok &= check(MediaSession::GetInstance().GetPlaybackState() == MediaPlaybackState::None &&
+                  !MediaSession::GetInstance().IsCommandEnabled(MediaRemoteCommand::Play) &&
+                  !MediaSession::GetInstance().SetActive(true) &&
+                  !MediaSession::GetInstance().IsActive(),
+              "WASI MediaSession must remain unsupported");
   {
     FileDialog dialog(FileDialogMode::OpenFile);
     bool picker_called = false;
@@ -54,6 +99,24 @@ int main() {
   bool write_called = false;
   Clipboard::GetInstance().WriteTextAsync("hello", [&](bool success) { write_called = !success; });
   ok &= check(write_called, "Unsupported clipboard async writes must complete with failure");
+  bool url_async_called = false;
+  UrlOpener::GetInstance().OpenAsync("https://example.com", [&](const UrlOpenResult& result) {
+    url_async_called =
+        !result.success && result.error_code == UrlOpenErrorCode::kUnsupportedPlatform;
+  });
+  ok &= check(url_async_called,
+              "Unsupported UrlOpener::OpenAsync must complete with kUnsupportedPlatform");
+  ok &= check(!WebAuthSession::IsSupported() && !WebAuthSession::IsEphemeralSupported(),
+              "WASI WebAuthSession must report unsupported");
+  {
+    WebAuthSession auth("https://example.com/oauth", "myapp");
+    bool auth_called = false;
+    const bool started = auth.Start([&](const WebAuthResult& r) {
+      auth_called = (r.status == WebAuthStatus::BrowserUnavailable);
+    });
+    ok &= check(!started && auth_called && !auth.IsActive(),
+                "Unsupported WebAuthSession::Start must report BrowserUnavailable");
+  }
   ok &= check(!IsMainThreadDispatchSupported() && !RunMainThreadLoopFor(1),
               "No native event loop should be advertised");
   bool dispatched = false;

@@ -1,10 +1,12 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "foundation/event.h"
 #include "foundation/event_emitter.h"
@@ -79,23 +81,84 @@ struct FileReadTextResult {
   std::string content;
 };
 
+/**
+ * @brief A snapshot of filesystem space in bytes.
+ *
+ * Reserved blocks may make available_bytes smaller than total_bytes minus
+ * used_bytes. Volumes can share a storage pool, so do not sum their sizes.
+ */
+struct DiskSpace {
+  /** False if the query failed or is unsupported. All counts are then zero. */
+  bool success = false;
+  /** Capacity reported by the filesystem, subject to user quotas on Windows. */
+  uint64_t total_bytes = 0;
+  /** Allocated bytes, excluding free blocks reserved by the filesystem. */
+  uint64_t used_bytes = 0;
+  /** Free bytes available to the caller. This does not imply write permission. */
+  uint64_t available_bytes = 0;
+};
+
 /** Interacts with the operating system's file manager and default path handlers.
  *
  * @note Platform availability:
  * - macOS: ✅ NSWorkspace Finder reveal/launch and FSEvents directory watching.
  * - Windows: ✅ Shell32 Explorer selection/launch and ReadDirectoryChangesW directory watching.
  * - Linux: ✅ freedesktop FileManager1/GIO launch and inotify directory watching.
- * - Android: ❌ Not implemented in this native layer.
- * - iOS: ❌ Not implemented in this native layer.
- * - OpenHarmony: ❌ Not implemented in this native layer.
+ * - Android: ⚠️ Disk space queries only.
+ * - iOS: ⚠️ Disk space queries only.
+ * - OpenHarmony: ⚠️ Disk space queries only.
  * - WebAssembly: ❌ Not implemented in this native layer.
  */
 class FileManager : public EventEmitter<FileWatchEvent> {
  public:
   static FileManager& GetInstance();
 
-  /** Returns true if file manager operations are supported on this platform. */
+  /** Checks for desktop file manager operations. See IsDiskSpaceSupported() for storage. */
   bool IsSupported() const;
+
+  /**
+   * @brief Checks whether filesystem space queries are implemented.
+   * @return False on WebAssembly. Individual paths may still be inaccessible.
+   */
+  static bool IsDiskSpaceSupported();
+
+  /**
+   * @brief Lists local disk mount paths visible to this process.
+   * @return Unique absolute paths, or an empty list if none are accessible.
+   *
+   * Pass each path to GetDiskSpaceForPath() for current usage. A volume may
+   * have multiple mount paths and can disappear between calls.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Local mounted volumes, including separate APFS data volumes.
+   * - Windows: ✅ Fixed and removable volumes with drive letters or mounted folders.
+   * - Linux: ✅ Local disk mounts in the process mount namespace.
+   * - Android: ⚠️ Visible disk and shared storage mounts, subject to sandbox restrictions.
+   * - iOS: ⚠️ Only local mounts accessible from the sandbox.
+   * - OpenHarmony: ⚠️ Only mounts visible in the process mount table.
+   * - WebAssembly: ❌ Returns an empty list.
+   */
+  std::vector<std::string> GetDiskMountPoints() const;
+
+  /**
+   * @brief Queries the filesystem containing an existing directory, following links.
+   * @param path Absolute or relative UTF-8 directory path.
+   * @return A fresh snapshot, with success false for an invalid or inaccessible
+   *         directory, an unsupported platform or a failed query.
+   *
+   * This synchronous query works independently of mount enumeration. Use the
+   * intended write directory to account for nested mounts and shared storage.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Reports filesystem space including shared APFS capacity.
+   * - Windows: ✅ Reports capacity and available space for the calling user.
+   * - Linux: ✅ Excludes reserved blocks from available space.
+   * - Android: ✅ Accessible directories, including app-specific external storage.
+   * - iOS: ✅ Accessible directories in the app sandbox.
+   * - OpenHarmony: ✅ Accessible directories in the app sandbox.
+   * - WebAssembly: ❌ Returns a failed snapshot.
+   */
+  DiskSpace GetDiskSpaceForPath(const std::string& path) const;
 
   /**
    * @brief Checks whether directory change watching is supported on this platform.
@@ -280,6 +343,9 @@ class FileManager : public EventEmitter<FileWatchEvent> {
  private:
   FileManager();
   ~FileManager() override;
+
+  std::vector<std::string> EnumerateDiskMountPoints() const;
+  DiskSpace QueryDiskSpace(const std::string& path) const;
 
   std::unique_ptr<Impl> pimpl_;
 };
