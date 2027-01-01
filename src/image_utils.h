@@ -61,9 +61,9 @@ inline void ComputeScaledDimensions(int src_w,
     return;
   }
   const double scale =
-      static_cast<double>(max_dim) / static_cast<double>(std::max(src_w, src_h));
-  out_w = std::max(1, static_cast<int>(std::lround(static_cast<double>(src_w) * scale)));
-  out_h = std::max(1, static_cast<int>(std::lround(static_cast<double>(src_h) * scale)));
+      static_cast<double>(max_dim) / static_cast<double>((std::max)(src_w, src_h));
+  out_w = (std::max)(1, static_cast<int>(std::lround(static_cast<double>(src_w) * scale)));
+  out_h = (std::max)(1, static_cast<int>(std::lround(static_cast<double>(src_h) * scale)));
 }
 
 inline uint16_t ReadU16(const uint8_t* p, bool little_endian) {
@@ -156,12 +156,12 @@ inline std::vector<uint8_t> DownsampleRgbaBilinear(const uint8_t* src,
   for (int y = 0; y < dst_h; ++y) {
     const double sy = (static_cast<double>(y) + 0.5) * scale_y - 0.5;
     const int y0 = std::clamp(static_cast<int>(std::floor(sy)), 0, src_h - 1);
-    const int y1 = std::min(y0 + 1, src_h - 1);
+    const int y1 = (std::min)(y0 + 1, src_h - 1);
     const double wy = std::clamp(sy - static_cast<double>(y0), 0.0, 1.0);
     for (int x = 0; x < dst_w; ++x) {
       const double sx = (static_cast<double>(x) + 0.5) * scale_x - 0.5;
       const int x0 = std::clamp(static_cast<int>(std::floor(sx)), 0, src_w - 1);
-      const int x1 = std::min(x0 + 1, src_w - 1);
+      const int x1 = (std::min)(x0 + 1, src_w - 1);
       const double wx = std::clamp(sx - static_cast<double>(x0), 0.0, 1.0);
 
       const uint8_t* p00 = src + (static_cast<size_t>(y0) * src_w + x0) * 4;
