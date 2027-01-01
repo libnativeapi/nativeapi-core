@@ -9,10 +9,9 @@
 #include "../src/app_info.h"
 #include "../src/application.h"
 #include "../src/audio_capturer.h"
-#include "../src/bluetooth_le.h"
 #include "../src/barcode_scanner.h"
 #include "../src/biometric_auth.h"
-
+#include "../src/bluetooth_le.h"
 #include "../src/canvas_view.h"
 #include "../src/capture_source.h"
 #include "../src/clipboard.h"
@@ -74,10 +73,9 @@
 #include "../src/capi/app_info_c.h"
 #include "../src/capi/application_c.h"
 #include "../src/capi/audio_capturer_c.h"
-#include "../src/capi/bluetooth_le_c.h"
 #include "../src/capi/barcode_scanner_c.h"
 #include "../src/capi/biometric_auth_c.h"
-
+#include "../src/capi/bluetooth_le_c.h"
 #include "../src/capi/canvas_view_c.h"
 #include "../src/capi/capture_source_c.h"
 #include "../src/capi/clipboard_c.h"
