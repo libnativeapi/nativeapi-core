@@ -1,5 +1,6 @@
 #include <cstdint>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <vector>
 #include "../src/platform/wasi/application_wasi.h"
@@ -138,6 +139,13 @@ int main() {
     MessageDialog dialog("Title", "Body");
     CHECK(!dialog.Open() && !dialog.IsOpen());
     CHECK(!dialog.Close());
+    bool async_called = false;
+    bool async_ok = true;
+    dialog.OpenAsync([&](bool ok) {
+      async_called = true;
+      async_ok = ok;
+    });
+    CHECK(async_called && !async_ok && !dialog.IsOpen());
   }
 
   CHECK(!wasi::AttachMessageDialogHost(nullptr));
@@ -190,15 +198,87 @@ int main() {
     CHECK(g_dialog_closes.size() == 1 && g_dialog_closes[0] == g_dialog_opens.back().id);
   }
 
-  // 2d. Detach resolves pending dialog cleanly.
+  // 2d. OpenAsync with async host, sync host, and host failure.
   {
-    MessageDialog dialog("Pending", "Will detach");
-    CHECK(dialog.Open());
+    MessageDialog dialog("Async Delete", "Confirm?");
+    CHECK(dialog.SetButtons("Delete", "", "Cancel"));
+    bool callback_called = false;
+    bool callback_ok = false;
+    bool open_in_callback = true;
+    MessageDialogResult result_in_callback = MessageDialogResult::None;
+    dialog.OpenAsync([&](bool ok) {
+      callback_called = true;
+      callback_ok = ok;
+      open_in_callback = dialog.IsOpen();
+      result_in_callback = dialog.GetResult();
+    });
+    CHECK(!callback_called);
     CHECK(dialog.IsOpen());
+
+    // Calling OpenAsync while already open invokes callback(false) without disturbing active dialog.
+    bool second_called = false;
+    bool second_ok = true;
+    dialog.OpenAsync([&](bool ok) {
+      second_called = true;
+      second_ok = ok;
+    });
+    CHECK(second_called && !second_ok && dialog.IsOpen());
+
+    wasi::CompleteMessageDialog(g_dialog_opens.back().id, MessageDialogResult::Primary);
+    CHECK(callback_called && callback_ok && !open_in_callback);
+    CHECK(result_in_callback == MessageDialogResult::Primary);
+    CHECK(!dialog.IsOpen() && dialog.GetResult() == MessageDialogResult::Primary);
+  }
+  {
+    g_dialog_open_ok = false;
+    MessageDialog dialog("Fail", "Host declines");
+    bool callback_called = false;
+    bool callback_ok = true;
+    dialog.OpenAsync([&](bool ok) {
+      callback_called = true;
+      callback_ok = ok;
+    });
+    CHECK(callback_called && !callback_ok && !dialog.IsOpen());
+    g_dialog_open_ok = true;
+  }
+
+  // 2e. Synchronous completion destroying the dialog inside OpenAsync callback.
+  {
+    g_dialog_sync_complete = true;
+    g_dialog_sync_result = MessageDialogResult::Primary;
+    auto dialog = std::make_unique<MessageDialog>("Sync Destroy", "Will self-destruct");
+    bool callback_called = false;
+    bool callback_ok = false;
+    dialog->OpenAsync([&](bool ok) {
+      callback_called = true;
+      callback_ok = ok;
+      dialog.reset();
+    });
+    CHECK(callback_called && callback_ok && dialog == nullptr);
+    g_dialog_sync_complete = false;
+  }
+
+  // 2f. Detach resolves pending dialogs cleanly even when one callback destroys another dialog.
+  {
+    auto first = std::make_unique<MessageDialog>("Pending 1", "Will destroy second");
+    auto second = std::make_unique<MessageDialog>("Pending 2", "Destroyed by first");
+    bool first_called = false;
+    bool first_ok = false;
+    bool second_called = false;
+    first->OpenAsync([&](bool ok) {
+      first_called = true;
+      first_ok = ok;
+      second.reset();
+    });
+    second->OpenAsync([&](bool) { second_called = true; });
+    CHECK(first->IsOpen() && second->IsOpen());
+
     wasi::DetachMessageDialogHost();
     CHECK(!MessageDialog::IsExtendedSupported());
-    CHECK(!dialog.IsOpen());
-    CHECK(dialog.GetResult() == MessageDialogResult::Close);
+    CHECK(first_called && first_ok);
+    CHECK(!first->IsOpen());
+    CHECK(first->GetResult() == MessageDialogResult::Close);
+    CHECK(second == nullptr && !second_called);
   }
 
   // --- 3. UrlOpener ---

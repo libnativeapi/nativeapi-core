@@ -4,8 +4,10 @@
 
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 #include "../../message_dialog.h"
 #include "../message_dialog_state.h"
 
@@ -35,11 +37,13 @@ void CompleteRequest(uint64_t request_id, MessageDialogResult result) {
 }
 
 void CloseAllPending() {
-  auto pending = std::move(State().pending);
-  State().pending.clear();
-  for (auto& entry : pending) {
-    if (entry.second)
-      entry.second(MessageDialogResult::Close);
+  std::vector<uint64_t> ids;
+  ids.reserve(State().pending.size());
+  for (const auto& entry : State().pending) {
+    ids.push_back(entry.first);
+  }
+  for (uint64_t request_id : ids) {
+    CompleteRequest(request_id, MessageDialogResult::Close);
   }
 }
 
@@ -107,6 +111,56 @@ class MessageDialog::Impl {
   }
 
   void RefreshExtended() {}
+
+  bool StartOpen(std::function<void(bool)> callback) {
+    auto& state = State();
+    if (!state.host.open || state_.open ||
+        (state_.primary.empty() && state_.secondary.empty() && state_.close.empty())) {
+      if (callback)
+        callback(false);
+      return false;
+    }
+
+    const uint64_t request_id = ++state.next_request_id;
+    state_.result = MessageDialogResult::None;
+    state_.open = true;
+    active_request_id = request_id;
+
+    Impl* impl = this;
+    auto completion = callback
+                          ? std::make_shared<std::function<void(bool)>>(std::move(callback))
+                          : nullptr;
+    state.pending.emplace(request_id, [impl, completion](MessageDialogResult result) {
+      impl->active_request_id = 0;
+      impl->state_.open = false;
+      impl->state_.result = result;
+      if (completion && *completion) {
+        auto cb = std::move(*completion);
+        cb(true);
+      }
+    });
+
+    const bool started = state.host.open(
+        request_id, title.data(), title.size(), message.data(), message.size(),
+        state_.primary.data(), state_.primary.size(), state_.secondary.data(),
+        state_.secondary.size(), state_.close.data(), state_.close.size(),
+        static_cast<int32_t>(state_.default_button));
+    if (!started) {
+      auto it = state.pending.find(request_id);
+      if (it != state.pending.end()) {
+        state.pending.erase(it);
+        impl->active_request_id = 0;
+        impl->state_.open = false;
+        impl->state_.result = MessageDialogResult::None;
+        if (completion && *completion) {
+          auto cb = std::move(*completion);
+          cb(false);
+        }
+      }
+      return false;
+    }
+    return true;
+  }
 };
 
 MessageDialog::MessageDialog(const std::string& title, const std::string& message)
@@ -142,39 +196,11 @@ void MessageDialog::SetModality(DialogModality modality) {
 }
 
 bool MessageDialog::Open() {
-  auto& state = State();
-  if (!state.host.open || pimpl_->state_.open)
-    return false;
-  if (pimpl_->state_.primary.empty() && pimpl_->state_.secondary.empty() &&
-      pimpl_->state_.close.empty())
-    return false;
+  return pimpl_->StartOpen({});
+}
 
-  const uint64_t request_id = ++state.next_request_id;
-  pimpl_->state_.result = MessageDialogResult::None;
-  pimpl_->state_.open = true;
-  pimpl_->active_request_id = request_id;
-
-  Impl* impl = pimpl_.get();
-  state.pending.emplace(request_id, [impl](MessageDialogResult result) {
-    impl->active_request_id = 0;
-    impl->state_.open = false;
-    impl->state_.result = result;
-  });
-
-  const bool started = state.host.open(
-      request_id, pimpl_->title.data(), pimpl_->title.size(), pimpl_->message.data(),
-      pimpl_->message.size(), pimpl_->state_.primary.data(), pimpl_->state_.primary.size(),
-      pimpl_->state_.secondary.data(), pimpl_->state_.secondary.size(),
-      pimpl_->state_.close.data(), pimpl_->state_.close.size(),
-      static_cast<int32_t>(pimpl_->state_.default_button));
-  if (!started) {
-    state.pending.erase(request_id);
-    pimpl_->active_request_id = 0;
-    pimpl_->state_.open = false;
-    pimpl_->state_.result = MessageDialogResult::None;
-    return false;
-  }
-  return true;
+void MessageDialog::OpenAsync(std::function<void(bool)> callback) {
+  pimpl_->StartOpen(std::move(callback));
 }
 
 bool MessageDialog::Close() {

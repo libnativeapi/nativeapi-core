@@ -99,6 +99,14 @@ int main() {
                     dialog.GetPaths().empty() && dialog.GetSelectedFileCount() == 0,
                 "Unsupported file dialog async open must report Unsupported");
   }
+  {
+    MessageDialog dialog("Title", "Message");
+    bool dialog_called = false;
+    dialog.OpenAsync([&](bool presented) { dialog_called = !presented; });
+    ok &= check(dialog_called && !dialog.IsOpen() &&
+                    dialog.GetResult() == MessageDialogResult::None,
+                "Unsupported message dialog async open must complete with false");
+  }
   Menu menu;
   menu.AddItem(std::make_shared<MenuItem>("Open"));
   ok &= check(!Menu::IsBackendSupported(MenuBackend::Native) &&
