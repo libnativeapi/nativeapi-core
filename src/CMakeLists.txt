@@ -15,9 +15,7 @@ option(NATIVEAPI_APPLE_PERMISSION_CONTACTS "Include Apple Contacts permission su
 option(NATIVEAPI_APPLE_PERMISSION_CALENDAR "Include Apple EventKit calendar permission support" ON)
 option(NATIVEAPI_APPLE_PERMISSION_REMINDERS "Include Apple EventKit reminders permission support" ON)
 option(NATIVEAPI_APPLE_PERMISSION_SENSORS "Include Apple CoreMotion sensors permission support (iOS)" ON)
-=======
 option(NATIVEAPI_APP_STORE "Exclude Mac App Store restricted APIs (Accessibility trust checks)" OFF)
->>>>>>> origin/main
 set(NATIVEAPI_LINUX_BACKEND "GTK4" CACHE STRING "Linux GTK backend (GTK4 or GTK3)")
 set_property(CACHE NATIVEAPI_LINUX_BACKEND PROPERTY STRINGS GTK4 GTK3)
 set(NATIVEAPI_INCLUDE_MODULES "" CACHE STRING "Comma/semicolon-separated module stems to include (with automatic dependency resolution)")
@@ -144,8 +142,6 @@ if(ANDROID)
     # position independent, which the NDK does not default to on x86_64.
     set_target_properties(nativeapi PROPERTIES POSITION_INDEPENDENT_CODE ON)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-<<<<<<< HEAD
-    target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework CoreImage" "-framework Vision" "-framework UserNotifications")
     target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework UserNotifications")
     target_compile_definitions(nativeapi PRIVATE
       NATIVEAPI_APPLE_PERMISSION_CAMERA=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_CAMERA}>
@@ -179,15 +175,11 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     if(NATIVEAPI_APPLE_PERMISSION_SENSORS)
       target_link_libraries(nativeapi PUBLIC "-weak_framework CoreMotion")
     endif()
-=======
     target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework ImageIO" "-framework Security" "-framework LocalAuthentication" "-framework UserNotifications" "-framework StoreKit" "-framework Network" "-framework CoreTelephony" "-framework Contacts" "-framework ContactsUI" "-framework AuthenticationServices")
->>>>>>> origin/main
     target_compile_options(nativeapi PRIVATE "-x" "objective-c++")
 elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(nativeapi PUBLIC PkgConfig::GTK PkgConfig::X11 PkgConfig::XI pthread)
 elseif(APPLE)
-<<<<<<< HEAD
-    target_link_libraries(nativeapi PUBLIC "-framework Cocoa" "-framework CoreServices" "-framework CoreImage" "-framework Vision")
     target_link_libraries(nativeapi PUBLIC "-framework Cocoa" "-framework CoreServices" "-framework ImageIO" "-framework Security" "-framework StoreKit")
     target_link_libraries(nativeapi PUBLIC "-weak_framework ScreenCaptureKit" "-framework AVFoundation"
       "-framework CoreMedia" "-framework CoreVideo" "-framework VideoToolbox")
@@ -196,7 +188,6 @@ elseif(APPLE)
     target_link_libraries(nativeapi PUBLIC "-framework IOKit")
     target_link_libraries(nativeapi PUBLIC "-framework LocalAuthentication" "-framework Contacts" "-framework ContactsUI")
     target_link_libraries(nativeapi PUBLIC "-weak_framework ServiceManagement"
-      "-weak_framework UniformTypeIdentifiers")
       "-weak_framework UniformTypeIdentifiers" "-weak_framework Network" "-weak_framework AuthenticationServices")
     target_compile_definitions(nativeapi PRIVATE
       NATIVEAPI_APPLE_PERMISSION_CAMERA=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_CAMERA}>
