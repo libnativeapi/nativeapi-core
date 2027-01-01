@@ -2038,6 +2038,7 @@ bool Window::SetParentWindow(std::shared_ptr<Window> parent) {
   }
   if (!parent) {
     NativeApiDetachFromParentWindow(window, false);
+    InvalidatePopupBindingIfParentChanged(nullptr);
     return true;
   }
   NSWindow* parent_window = (__bridge NSWindow*)parent->GetNativeObject();
@@ -2054,6 +2055,7 @@ bool Window::SetParentWindow(std::shared_ptr<Window> parent) {
   objc_setAssociatedObject(window, kWindowPendingParentKey, parent_window,
                            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   NativeApiAttachPendingParentWindow(window);
+  InvalidatePopupBindingIfParentChanged(parent);
   return true;
 }
 

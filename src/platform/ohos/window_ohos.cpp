@@ -576,7 +576,11 @@ bool Window::SetParentWindow(std::shared_ptr<Window> parent) try {
       request->Finish(false);
     }
   });
-  return request->Result(submitted) && state->alive && next->alive;
+  const bool ok = request->Result(submitted) && state->alive && next->alive;
+  if (ok) {
+    InvalidatePopupBindingIfParentChanged(parent);
+  }
+  return ok;
 } catch (...) {
   return false;
 }

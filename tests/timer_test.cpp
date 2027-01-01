@@ -1,13 +1,16 @@
 // Timer and FrameClock: scheduling, restart, one-shot behaviour and the
 // frame-rate clamps. The tick itself is delivered through the platform main
 // loop, which the test pumps with RunMainThreadLoopFor().
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <iostream>
 #include <string>
 
 #include "../src/foundation/dispatcher.h"
 #include "../src/timer.h"
+#include "../src/timer_internal.h"
 
 namespace {
 
@@ -115,7 +118,11 @@ int main() {
   FrameClock clock;
   Check(clock.GetId() != IdAllocator::kInvalidId, "FrameClock has a valid id");
   Check(clock.GetFrameRate() == 0.0, "default frame rate follows the display");
-  Check(clock.GetInterval() > 0.0 && clock.GetInterval() <= 1000.0 / 59.0, "display-rate interval is at least ~60 fps");
+  const double display_fps = detail::DisplayRefreshRate();
+  const double expected_fps = display_fps > 0.0 ? display_fps : 60.0;
+  const double expected_interval = std::max(1.0, std::ceil(1000.0 / expected_fps));
+  Check(clock.GetInterval() == expected_interval,
+        "display-rate interval matches DisplayRefreshRate() (or 60 fps fallback) rounded up to whole ms");
   Check(!clock.SetFrameRate(-1), "negative frame rates are rejected");
   Check(!clock.SetFrameRate(0.5), "frame rates below 1 fps are rejected");
   Check(!clock.SetFrameRate(1001), "frame rates above 1000 fps are rejected");

@@ -3140,6 +3140,7 @@ bool Window::SetParentWindow(std::shared_ptr<Window> parent) {
     // The owner only takes effect in the Z order the next time it is computed
     SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
   }
+  InvalidatePopupBindingIfParentChanged(parent);
   return true;
 }
 

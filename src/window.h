@@ -3283,6 +3283,7 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
   // Owned-popup preset and the parent-close cascade (window_popup.cpp).
   struct PopupBinding;
   std::shared_ptr<PopupBinding> popup_binding_;
+  void InvalidatePopupBindingIfParentChanged(const std::shared_ptr<Window>& parent);
   bool DispatchWindowTask(std::function<void()> task);
   void StartModifierObservation();
   void StopModifierObservation();

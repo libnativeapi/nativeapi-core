@@ -2501,14 +2501,17 @@ class Window::Impl {
     modifier_active_handler_id_ = 0;
 #if NATIVEAPI_GTK4
     if (paste_key_controller_) {
-      if (paste_key_handler_id_ &&
-          g_signal_handler_is_connected(paste_key_controller_, paste_key_handler_id_)) {
-        g_signal_handler_disconnect(paste_key_controller_, paste_key_handler_id_);
-      }
-      if (widget_) {
-        gtk_widget_remove_controller(widget_, paste_key_controller_);
-      }
+      GtkEventController* controller = paste_key_controller_;
+      g_object_remove_weak_pointer(G_OBJECT(controller),
+                                   reinterpret_cast<gpointer*>(&paste_key_controller_));
       paste_key_controller_ = nullptr;
+      if (paste_key_handler_id_ &&
+          g_signal_handler_is_connected(controller, paste_key_handler_id_)) {
+        g_signal_handler_disconnect(controller, paste_key_handler_id_);
+      }
+      if (widget_ && !gtk_widget_in_destruction(widget_)) {
+        gtk_widget_remove_controller(widget_, controller);
+      }
     }
     paste_key_handler_id_ = 0;
 #else
@@ -3139,6 +3142,8 @@ void Window::StartModifierObservation() {
 
 #if NATIVEAPI_GTK4
   pimpl_->paste_key_controller_ = gtk_event_controller_key_new();
+  g_object_add_weak_pointer(G_OBJECT(pimpl_->paste_key_controller_),
+                            reinterpret_cast<gpointer*>(&pimpl_->paste_key_controller_));
   gtk_event_controller_set_propagation_phase(pimpl_->paste_key_controller_, GTK_PHASE_CAPTURE);
   pimpl_->paste_key_handler_id_ = g_signal_connect(
       pimpl_->paste_key_controller_, "key-pressed",
@@ -4013,6 +4018,7 @@ bool Window::SetParentWindow(std::shared_ptr<Window> parent) {
   }
   if (!parent) {
     gtk_window_set_transient_for(GTK_WINDOW(pimpl_->widget_), nullptr);
+    InvalidatePopupBindingIfParentChanged(nullptr);
     RefreshLightDismissParent(pimpl_->widget_);
     return true;
   }
@@ -4022,6 +4028,7 @@ bool Window::SetParentWindow(std::shared_ptr<Window> parent) {
     return false;
   }
   gtk_window_set_transient_for(GTK_WINDOW(pimpl_->widget_), GTK_WINDOW(parent_widget));
+  InvalidatePopupBindingIfParentChanged(parent);
   RefreshLightDismissParent(pimpl_->widget_);
   return true;
 }
@@ -5169,6 +5176,7 @@ bool Window::SetParentWindow(std::shared_ptr<Window> parent) {
     parent_window = GTK_WINDOW(parent_widget);
   }
   gtk_window_set_transient_for(GTK_WINDOW(widget), parent_window);
+  InvalidatePopupBindingIfParentChanged(parent);
   if (parent_window && !gtk_widget_get_mapped(GTK_WIDGET(parent_window))) {
     g_signal_connect_object(parent_window, "map-event",
                             G_CALLBACK(OnParentMappedAnnounceChild), widget, G_CONNECT_AFTER);

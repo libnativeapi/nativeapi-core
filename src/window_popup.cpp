@@ -53,13 +53,21 @@ bool Window::SetPopupWindow(std::shared_ptr<Window> parent, const PopupWindowOpt
     // Observe the original instance, including windows created outside the registry.
     const auto weak_popup = weak_from_this();
     const WindowId parent_id = parent->GetId();
+    const std::weak_ptr<PopupBinding> weak_binding = binding;
     binding->parent = parent;
-    auto cascade = [parent_id](Window& target) {
+    auto cascade = [parent_id, weak_binding](Window& target) {
+      auto current_binding = weak_binding.lock();
+      if (!current_binding || target.popup_binding_ != current_binding)
+        return;
       // Detached in the meantime (SetParentWindow(nullptr) or a new owner):
       // the former parent's close must not close it any more.
-      std::shared_ptr<Window> owner = target.GetParentWindow();
-      if (!owner || owner->GetId() != parent_id)
+      // Some platforms clear the native owner before delivering
+      // WindowClosedEvent, so allow a cleared native owner when the logical
+      // binding still matches, while guarding against a different native owner.
+      if (std::shared_ptr<Window> owner = target.GetParentWindow();
+          owner && owner->GetId() != parent_id) {
         return;
+      }
       target.Close();
     };
     if (!weak_popup.expired()) {
@@ -92,6 +100,15 @@ bool Window::IsPopupWindow() const {
 
 PopupWindowOptions Window::GetPopupWindowOptions() const {
   return popup_binding_ ? popup_binding_->options : PopupWindowOptions();
+}
+
+void Window::InvalidatePopupBindingIfParentChanged(const std::shared_ptr<Window>& parent) {
+  if (!popup_binding_)
+    return;
+  auto current_parent = popup_binding_->parent.lock();
+  if (!parent || !current_parent || current_parent->GetId() != parent->GetId()) {
+    popup_binding_.reset();
+  }
 }
 
 }  // namespace nativeapi

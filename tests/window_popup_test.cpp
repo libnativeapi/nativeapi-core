@@ -112,6 +112,32 @@ int main() {
         "the detached frameless popup emits WindowClosedEvent on Close()");
   Check(!popup2->IsVisible(), "the detached popup is hidden after Close()");
 
+  // Direct SetParentWindow(nullptr) detach invalidates the popup binding and
+  // stops the cascade, while reassigning the same parent keeps it intact.
+  auto owner3 = std::make_shared<Window>();
+  auto popup3 = std::make_shared<Window>();
+  Check(popup3->SetPopupWindow(owner3, PopupWindowOptions()), "third popup gets an owner");
+  Check(popup3->SetParentWindow(owner3), "reassigning the same parent succeeds");
+  Check(popup3->IsPopupWindow(), "reassigning the same parent preserves the popup binding");
+  Check(popup3->SetParentWindow(nullptr), "direct SetParentWindow(nullptr) detaches the owner");
+  Check(!popup3->IsPopupWindow(), "direct SetParentWindow(nullptr) clears popup state");
+  Check(popup3->GetParentWindow() == nullptr, "direct SetParentWindow(nullptr) clears parent");
+  Closed popup3_closed;
+  Watch(*popup3, popup3_closed);
+  owner3->SetBounds(Rectangle{60, 60, 360, 240});
+  popup3->SetBounds(Rectangle{80, 80, 200, 120});
+  owner3->ShowInactive();
+  popup3->ShowInactive();
+  Check(owner3->Close(), "Close() on the owner after direct SetParentWindow(nullptr)");
+  RunMainThreadLoopFor(300);
+  Check(popup3_closed.count.load() == 0,
+        "popup detached via SetParentWindow(nullptr) survives its former owner");
+  Check(popup3->IsVisible(), "popup detached via SetParentWindow(nullptr) stays visible");
+  Check(popup3->Close(), "Close() on the directly detached popup");
+  Check(PumpUntil([&] { return popup3_closed.count.load() >= 1; }, 10000),
+        "directly detached popup emits WindowClosedEvent on Close()");
+  Check(!popup3->IsVisible(), "directly detached popup is hidden after Close()");
+
   // An invalid owner (a window's own child) is reported through the return value.
   auto a = std::make_shared<Window>();
   auto b = std::make_shared<Window>();
