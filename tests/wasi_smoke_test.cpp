@@ -31,7 +31,11 @@ int main() {
                   !LaunchAtLogin::IsSupported() && !NotificationManager::IsSupported() &&
                   !MediaSession::IsSupported() &&
                   !AudioSession::IsSupported() && !AudioPlayer::IsSupported() &&
-                  !InAppReview::IsSupported() && !TrayManager::GetInstance().IsSupported(),
+                  !InAppReview::IsSupported() && !TrayManager::GetInstance().IsSupported() &&
+                  !BackgroundTaskManager::IsSupported() &&
+                  BackgroundTaskManager::GetInstance().BeginTask("wasi", nullptr) == 0 &&
+                  !BackgroundTaskManager::GetInstance().EndTask(1) &&
+                  BackgroundTaskManager::GetInstance().GetRemainingTimeMs(1) == 0,
               "Desktop services must report unavailable");
   ok &= check(!AudioSession::GetInstance().Configure(AudioSessionCategory::Playback, false) &&
                   AudioSession::GetInstance().GetCategory() == AudioSessionCategory::Ambient &&
