@@ -610,19 +610,6 @@ bool Application::IsActive() const {
   return GetLifecyclePhase() == ApplicationLifecyclePhase::Active;
 }
 
-  __block bool active = false;
-  auto read_active = ^{
-    UIApplication* app = [UIApplication sharedApplication];
-    active = app != nil && app.applicationState == UIApplicationStateActive;
-  };
-  if ([NSThread isMainThread]) {
-    read_active();
-  } else {
-    dispatch_sync(dispatch_get_main_queue(), read_active);
-  }
-  return active;
-}
-
 namespace {
 struct IosApplicationObservers {
   id became_active = nil;
@@ -682,17 +669,6 @@ void Application::StopEventListening() {
 #endif
     obs.resigned_active = nil;
   }
-}
-
-Brightness Application::GetSystemBrightness() const {
-  if (@available(iOS 13.0, *)) {
-    UIUserInterfaceStyle style = UIScreen.mainScreen.traitCollection.userInterfaceStyle;
-    if (style == UIUserInterfaceStyleDark)
-      return Brightness::Dark;
-    if (style == UIUserInterfaceStyleLight)
-      return Brightness::Light;
-  }
-  return Brightness::System;
 }
 
 ApplicationLifecyclePhase Application::GetLifecyclePhase() const {

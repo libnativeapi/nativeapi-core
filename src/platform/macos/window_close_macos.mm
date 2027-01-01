@@ -233,9 +233,28 @@ std::shared_ptr<WindowCloseState> GetNativeWindowCloseState(void* window, Window
   auto policy = GetPolicy(window, id);
   return policy ? policy->state : nullptr;
 }
-bool RequestNativeWindowClose(void* window, WindowId id) {
-  auto policy = GetPolicy(window, id);
-  return policy && policy->Request([](NSWindow* target) { [target performClose:nil]; });
+bool RequestNativeWindowClose(void* window, WindowId window_id) {
+  auto policy = GetPolicy(window, window_id);
+  return policy && policy->Request([](NSWindow* target) {
+    if (([target styleMask] & NSWindowStyleMaskClosable) != 0) {
+      [target performClose:nil];
+      return;
+    }
+    // AppKit's -performClose: refuses windows without NSWindowStyleMaskClosable
+    // (such as frameless popups or SetClosable(false) windows) with NSBeep()
+    // without consulting the delegate or closing. Programmatic Window::Close()
+    // still respects windowShouldClose: and closes the window when approved.
+    id<NSWindowDelegate> delegate = [target delegate];
+    BOOL should_close = YES;
+    if (delegate && [delegate respondsToSelector:@selector(windowShouldClose:)]) {
+      should_close = [delegate windowShouldClose:target];
+    } else if ([target respondsToSelector:@selector(windowShouldClose:)]) {
+      should_close = [(id<NSWindowDelegate>)target windowShouldClose:target];
+    }
+    if (should_close) {
+      [target close];
+    }
+  });
 }
 bool IsNativeWindowCloseSupported() {
   return true;

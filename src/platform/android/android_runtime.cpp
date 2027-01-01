@@ -714,6 +714,10 @@ void DispatchWindowInsets(JNIEnv* env,
 
 void DispatchTrimMemory(JNIEnv* env, int level) {
   auto handlers = GetTrimMemoryHandlers().Snapshot();
+  for (auto& handler : handlers) {
+    if (!handler)
+      continue;
+    try {
       handler(env, level);
     } catch (...) {
       NATIVEAPI_LOG_ERROR("Android", "TrimMemoryHandler threw an exception");
@@ -1252,6 +1256,7 @@ Java_dev_nativeapi_NativeApiHost_nativeDispatchDisplayEvent(JNIEnv* env,
                                            static_cast<int>(display_id));
 }
 
+extern "C" JNIEXPORT void JNICALL
 Java_dev_nativeapi_NativeApiHost_nativeDispatchWindowInsets(JNIEnv* env,
                                                             jclass,
                                                             jobject activity,

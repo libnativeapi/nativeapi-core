@@ -173,7 +173,7 @@ if(ANDROID)
     # position independent, which the NDK does not default to on x86_64.
     set_target_properties(nativeapi PROPERTIES POSITION_INDEPENDENT_CODE ON)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework UserNotifications")
+    target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework CoreMedia" "-framework UserNotifications" "-framework AVFoundation" "-framework AudioToolbox" "-framework CoreAudio" "-weak_framework CoreHaptics" "-weak_framework CoreNFC")
     target_compile_definitions(nativeapi PRIVATE
       NATIVEAPI_APPLE_PERMISSION_CAMERA=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_CAMERA}>
       NATIVEAPI_APPLE_PERMISSION_MICROPHONE=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_MICROPHONE}>
@@ -206,7 +206,15 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     if(NATIVEAPI_APPLE_PERMISSION_SENSORS)
       target_link_libraries(nativeapi PUBLIC "-weak_framework CoreMotion")
     endif()
-    target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework MediaPlayer" "-framework ImageIO" "-framework Security" "-framework LocalAuthentication" "-framework UserNotifications" "-framework StoreKit" "-framework Network" "-framework CoreTelephony" "-framework Contacts" "-framework ContactsUI" "-framework AuthenticationServices")
+    if(NOT "NATIVEAPI_EXCLUDE_SPEECH_RECOGNIZER=1" IN_LIST NATIVEAPI_MODULE_DEFINES)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework Speech")
+    endif()
+    if(NOT "NATIVEAPI_EXCLUDE_MEDIA_PICKER=1" IN_LIST NATIVEAPI_MODULE_DEFINES)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework PhotosUI")
+    endif()
+    target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework MediaPlayer" "-framework ImageIO" "-framework Security" "-framework LocalAuthentication" "-framework UserNotifications" "-framework StoreKit" "-framework Network" "-framework CoreTelephony" "-framework Contacts" "-framework ContactsUI" "-framework AuthenticationServices"
+      "-weak_framework UniformTypeIdentifiers")
+
     target_compile_options(nativeapi PRIVATE "-x" "objective-c++")
 elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(nativeapi PUBLIC PkgConfig::GTK PkgConfig::X11 PkgConfig::XI pthread ${CMAKE_DL_LIBS})
@@ -218,7 +226,7 @@ elseif(APPLE)
     target_link_libraries(nativeapi PUBLIC "-framework Cocoa" "-framework CoreServices" "-framework ImageIO" "-framework Security" "-framework StoreKit")
     target_link_libraries(nativeapi PUBLIC "-weak_framework ScreenCaptureKit" "-framework AVFoundation"
       "-framework CoreAudio" "-framework CoreMedia" "-framework CoreVideo" "-framework VideoToolbox"
-      "-framework MediaPlayer")
+      "-framework MediaPlayer" "-framework AudioToolbox")
     target_link_libraries(nativeapi PUBLIC "-framework QuartzCore")
     target_link_libraries(nativeapi PUBLIC "-framework Carbon")
     target_link_libraries(nativeapi PUBLIC "-framework IOKit")
@@ -257,8 +265,9 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     # API 14+, and clipboard/ArkTS dispatch use the public NDK/N-API services.
     target_link_libraries(nativeapi PUBLIC hilog_ndk.z deviceinfo_ndk.z
       native_display_manager native_window_manager ohpreferences pasteboard udmf ace_napi.z uv dl
-      image_source image_packer pixelmap image_common asset_ndk.z huks_ndk.z ohfileuri ace_ndk.z ohinput
-      net_connection)
+      image_source image_packer pixelmap image_common asset_ndk.z huks_ndk.z ohfileuri ace_ndk.z ohinput ohaudio
+      net_connection ohvibrator.z ohsensor)
+
     set_target_properties(nativeapi PROPERTIES POSITION_INDEPENDENT_CODE ON)
 elseif(WIN32)
     target_link_libraries(nativeapi PUBLIC user32 shell32 shlwapi ole32 uuid comctl32 dwmapi gdiplus crypt32 advapi32 version ws2_32 winhttp)

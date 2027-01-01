@@ -14,6 +14,7 @@ namespace nativeapi {
 class EventRequest;
 namespace detail { struct WindowEventSubscription; struct WindowPropertyDispatch; }
 
+class Image;
 class View;
 class WindowShape;
 class WindowShadow;
@@ -563,6 +564,41 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
    *         the native window is gone.
    */
   std::shared_ptr<View> GetContentView() const;
+
+  /**
+   * @brief Captures a bitmap snapshot of this window's currently rendered content area.
+   *
+   * Renders the window's content area directly into an independent SDR `Image`
+   * without prompting for OS screen-recording permission and without capturing
+   * overlapping external windows.
+   *
+   * Returns `nullptr` when the window is closed or destroyed, its content area
+   * is empty (zero width or height), capture fails, or the platform does not
+   * support direct window content snapshots.
+   *
+   * @return A shared pointer to the captured content Image, or nullptr if
+   *         capture failed, the window/content area is invalid or empty, or
+   *         the platform is unsupported.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Renders `NSWindow.contentView` via AppKit
+   *   `bitmapImageRepForCachingDisplayInRect:` / `cacheDisplayInRect:toBitmapImageRep:`
+   *   (laying out the subtree if needed), falling back to CoreAnimation
+   *   `CALayer renderInContext:` at the window's backing scale factor. Works
+   *   for both on-screen and offscreen windows without Screen Recording permission.
+   * - Windows: ✅ Fully supported - Captures the client area via `PrintWindow`
+   *   (`PW_CLIENTONLY | PW_RENDERFULLCONTENT`, falling back to `PW_CLIENTONLY`)
+   *   into a top-down 32-bit BGRA DIB section at the window's physical client
+   *   dimensions for both classic Win32 and WinUI 3 windows.
+   * - Linux: ✅ Fully supported - On GTK 4 renders the window's content widget
+   *   via `GtkWidgetPaintable` + `GskCairoRenderer` at `gtk_widget_get_scale_factor`;
+   *   on GTK 3 draws the content widget via `gtk_widget_draw` onto a Cairo ARGB32
+   *   surface.
+   * - Android: ❌ Not applicable - Always returns nullptr.
+   * - iOS: ❌ Not applicable - Always returns nullptr.
+   * - OpenHarmony: ❌ Not applicable - Always returns nullptr.
+   */
+  std::shared_ptr<Image> CaptureContentImage() const;
 
   // === Focus Management ===
 

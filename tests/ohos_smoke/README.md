@@ -20,6 +20,20 @@ On an Apple Silicon Mac:
 ./run.sh /Applications/DevEco-Studio.app/Contents 127.0.0.1:5555 --skip-build
 ```
 
+To check text metrics independently, cold-start the installed test app on
+each disposable phone and PC emulator. Record the device type and OS version.
+
+```bash
+hdc shell aa start -a EntryAbility -b dev.nativeapi.smoke --ps nativeapiSuite text-metrics
+hdc shell hilog -x | grep -E 'nativeapi-text|NATIVEAPI_TEXT_'
+```
+
+The test compares NativeAPI measurements with the mounted ArkUI Text nodes'
+line counts and first and last baselines. Check the four labels visually as
+well. The first should show both lines without clipping. The others should
+show one ellipsis at the head, middle and tail respectively. The log marker
+`NATIVEAPI_TEXT_PASS` covers only the automated checks.
+
 The dialog interaction checks require Python 3 and exactly one running emulator,
 with an isolated name beginning `NativeAPI_`. The runner automatically drives only
 that guest, checking native bundle/window ownership before every click. No host

@@ -32,6 +32,7 @@
 #include "url_tests.h"
 #include "notification_tests.h"
 #include "view_tests.h"
+#include "text_metrics_tests.h"
 #include "tooltip_tests.h"
 #include "menu_tests.h"
 #include "accessibility_tests.h"
@@ -1243,8 +1244,9 @@ napi_value Init(napi_env env, napi_value exports) {
   napi_property_descriptor views[] = {
       {"attachViewContent", nullptr, nativeapi::tests::AttachViews, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"detachViewContent", nullptr, nativeapi::tests::DetachViews, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"runTextMetrics", nullptr, nativeapi::tests::RunTextMetrics, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"runViews", nullptr, nativeapi::tests::RunViews, nullptr, nullptr, nullptr, napi_default, nullptr}};
-  napi_define_properties(env, exports, 3, views);
+  napi_define_properties(env, exports, 4, views);
   napi_property_descriptor menus[] = {
       {"attachMenuHost", nullptr, nativeapi::tests::AttachMenus, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"runMenus", nullptr, nativeapi::tests::RunMenus, nullptr, nullptr, nullptr, napi_default, nullptr}};

@@ -10,7 +10,7 @@
 #include <memory>
 #include <string>
 
-#include "../../../file_lock_internal.h"
+#include "../../file_lock_internal.h"
 
 namespace nativeapi::detail {
 namespace {

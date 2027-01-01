@@ -3,10 +3,10 @@
 // cascade listens for the parent's WindowClosedEvent, so no platform file is
 // involved (platform-seam.md, form 1).
 #include <memory>
+#include <unordered_set>
 #include <utility>
 
 #include "window.h"
-#include "window_registry.h"
 
 namespace nativeapi {
 
@@ -27,6 +27,12 @@ struct Window::PopupBinding {
 };
 
 bool Window::SetPopupWindow(std::shared_ptr<Window> parent, const PopupWindowOptions& options) {
+  // Some platforms delay attaching the child until the windows are shown.
+  // Check logical parents as well as the platform's current native owner.
+  std::unordered_set<WindowId> visited{GetId()};
+  for (auto ancestor = parent; ancestor; ancestor = ancestor->GetParentWindow()) {
+    if (!visited.insert(ancestor->GetId()).second) return false;
+  }
   // Drop the previous cascade first so a re-configured popup never keeps two.
   popup_binding_.reset();
 
@@ -44,25 +50,37 @@ bool Window::SetPopupWindow(std::shared_ptr<Window> parent, const PopupWindowOpt
   auto binding = std::make_shared<PopupBinding>();
   binding->options = options;
   if (parent && parent_established) {
-    // The listener resolves the popup through the registry when the event
-    // arrives: it never keeps the popup alive and never touches a destroyed one.
-    const WindowId popup_id = GetId();
+    // Observe the original instance, including windows created outside the registry.
+    const auto weak_popup = weak_from_this();
     const WindowId parent_id = parent->GetId();
     binding->parent = parent;
-    binding->closed_listener = parent->AddListener<WindowClosedEvent>(
-        [popup_id, parent_id](const WindowClosedEvent& event) {
-          if (event.GetWindowId() != parent_id)
-            return;
-          std::shared_ptr<Window> popup = WindowRegistry::GetInstance().Get(popup_id);
-          if (!popup)
-            return;
-          // Detached in the meantime (SetParentWindow(nullptr) or a new owner):
-          // the former parent's close must not close it any more.
-          std::shared_ptr<Window> owner = popup->GetParentWindow();
-          if (!owner || owner->GetId() != parent_id)
-            return;
-          popup->Close();
-        });
+    auto cascade = [parent_id](Window& target) {
+      // Detached in the meantime (SetParentWindow(nullptr) or a new owner):
+      // the former parent's close must not close it any more.
+      std::shared_ptr<Window> owner = target.GetParentWindow();
+      if (!owner || owner->GetId() != parent_id)
+        return;
+      target.Close();
+    };
+    if (!weak_popup.expired()) {
+      binding->closed_listener = parent->AddListener<WindowClosedEvent>(
+          [weak_popup, parent_id, cascade](const WindowClosedEvent& event) {
+            if (event.GetWindowId() != parent_id)
+              return;
+            if (auto popup = weak_popup.lock())
+              cascade(*popup);
+          });
+    } else {
+      auto guarded = CreateGuardedCallback<>(std::function<void()>([this, cascade] {
+        cascade(*this);
+      }));
+      binding->closed_listener = parent->AddListener<WindowClosedEvent>(
+          [parent_id, guarded = std::move(guarded)](const WindowClosedEvent& event) {
+            if (event.GetWindowId() != parent_id)
+              return;
+            guarded();
+          });
+    }
   }
   popup_binding_ = std::move(binding);
   return parent_established;

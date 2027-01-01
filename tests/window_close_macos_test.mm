@@ -185,6 +185,48 @@ int main() {
     }
     [native close];
     [native release];
+    // Frameless / non-closable windows lack NSWindowStyleMaskClosable, so
+    // AppKit's -performClose: would beep and ignore the close; programmatic
+    // Window::Close() must still run close listeners, consult the host
+    // delegate, and close the window when approved.
+    native = make();
+    host->asked = 0;
+    host->allow = false;
+    {
+      auto frameless = std::make_shared<nativeapi::Window>(native);
+      frameless->SetFrameless(true);
+      Check(!frameless->IsClosable(), "frameless window clears NSWindowStyleMaskClosable");
+      int requests = 0;
+      bool veto = true;
+      auto listener =
+          frameless->AddListener<nativeapi::WindowCloseRequestedEvent>([&](const auto& event) {
+            ++requests;
+            if (veto)
+              event.GetRequest()->Cancel();
+          });
+      Check(frameless->Close() && requests == 1 && host->asked == 0 && native->closed == 0,
+            "frameless Close() runs WindowCloseRequestedEvent veto first");
+      veto = false;
+      Check(frameless->Close() && requests == 2 && host->asked == 1 && native->closed == 0,
+            "frameless Close() respects host delegate refusal");
+      host->allow = true;
+      Check(frameless->Close() && requests == 3 && host->asked == 2 && native->closed == 1,
+            "frameless Close() closes the window once delegate allows");
+      Check(!frameless->Close(), "closed frameless window rejects subsequent Close()");
+      frameless->RemoveListener(listener);
+    }
+    [native release];
+    // Direct std::make_shared<Window>() that was never shown closes cleanly
+    // without emitting WindowClosedEvent.
+    {
+      auto unshown = std::make_shared<nativeapi::Window>();
+      unshown->SetFrameless(true);
+      int closed_events = 0;
+      unshown->AddListener<nativeapi::WindowClosedEvent>([&](const auto&) { ++closed_events; });
+      Check(unshown->Close(), "Close() succeeds on an unshown frameless make_shared<Window>()");
+      Check(!unshown->Close(), "closed unshown make_shared<Window>() cannot close twice");
+      Check(closed_events == 0, "never-shown make_shared<Window>() emits no WindowClosedEvent");
+    }
     [host release];
     nativeapi::SetMainThreadDispatcher(nullptr, nullptr);
     return failures ? 1 : 0;

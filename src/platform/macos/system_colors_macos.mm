@@ -177,6 +177,7 @@ void PopulateMacSnapshot(NSAppearance* appearance,
           ResolveEntry([NSColor unemphasizedSelectedContentBackgroundColor], primary_source);
       out_snapshot.unfocused_selected_text =
           ResolveEntry([NSColor unemphasizedSelectedTextColor], primary_source);
+#if __MAC_OS_X_VERSION_MIN_REQUIRED < 101400
     } else {
       out_snapshot.separator = ResolveEntry([NSColor gridColor],
                                             nativeapi::SystemColorSource::Derived);
@@ -190,6 +191,7 @@ void PopulateMacSnapshot(NSAppearance* appearance,
           ResolveEntry([NSColor secondarySelectedControlColor], primary_source);
       out_snapshot.unfocused_selected_text =
           ResolveEntry([NSColor controlTextColor], nativeapi::SystemColorSource::Derived);
+#endif
     }
 
     out_snapshot.focus_ring = ResolveEntry([NSColor keyboardFocusIndicatorColor], primary_source);
@@ -202,6 +204,7 @@ void PopulateMacSnapshot(NSAppearance* appearance,
       }];
       return;
     }
+#if __MAC_OS_X_VERSION_MIN_REQUIRED < 110000
   } else if (@available(macOS 10.14, *)) {
     if (appearance) {
       NSAppearance* previous = [NSAppearance currentAppearance];
@@ -210,6 +213,7 @@ void PopulateMacSnapshot(NSAppearance* appearance,
       [NSAppearance setCurrentAppearance:previous];
       return;
     }
+#endif
   }
   resolve_all();
 }

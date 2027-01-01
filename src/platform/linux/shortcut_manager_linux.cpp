@@ -15,7 +15,7 @@
 
 #include "../../foundation/log.h"
 #include "../../shortcut_manager.h"
-#include "../shared/shortcut_native_key.h"
+#include "../shared/shortcut_accelerator.h"
 #include "shortcut_portal_linux.h"
 
 namespace nativeapi {
@@ -36,57 +36,14 @@ int HandleGrabError(::Display* display, XErrorEvent* error) {
 }
 
 std::string ToLower(std::string value) {
-  std::transform(value.begin(), value.end(), value.begin(),
-                 [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-  return value;
-}
-
-std::vector<std::string> SplitAccelerator(const std::string& accelerator) {
-  std::vector<std::string> parts;
-  std::string current;
-  for (char ch : accelerator) {
-    if (ch == '+') {
-      if (!current.empty()) {
-        parts.push_back(current);
-        current.clear();
-      }
-    } else if (!std::isspace(static_cast<unsigned char>(ch))) {
-      current.push_back(ch);
-    }
-  }
-  if (!current.empty()) {
-    parts.push_back(current);
-  }
-  return parts;
+  return detail::ShortcutToLowerAscii(std::move(value));
 }
 
 bool ParseAcceleratorTokens(const std::string& accelerator,
                             std::vector<std::string>& modifiers,
                             std::string& key_token) {
-  modifiers.clear();
-  key_token.clear();
-
-  auto parts = SplitAccelerator(accelerator);
-  if (parts.empty()) {
-    return false;
-  }
-
-  for (auto& part : parts) {
-    std::string token = ToLower(part);
-    if (token == "ctrl" || token == "control" || token == "alt" || token == "option" ||
-        token == "shift" || token == "cmd" || token == "command" || token == "super" ||
-        token == "meta" || token == "cmdorctrl" || token == "commandorcontrol" ||
-        token == "capslock") {
-      modifiers.push_back(token);
-    } else {
-      if (!key_token.empty()) {
-        return false;
-      }
-      key_token = token;
-    }
-  }
-
-  return !key_token.empty();
+  return detail::ParseCanonicalShortcutAccelerator(accelerator, modifiers, key_token,
+                                                   /*allow_capslock=*/true, /*allow_fn=*/false);
 }
 
 // Token -> X11 KeySym.

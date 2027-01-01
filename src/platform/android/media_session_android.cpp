@@ -499,7 +499,7 @@ MediaSession::Impl::~Impl() {
   std::lock_guard<std::mutex> lock(platform->mutex);
   platform->active = false;
   if (scope) {
-    platform->ReleaseSessionLocked(scope.get(), android::Context());
+    platform->ReleaseSessionLocked(scope.get(), android::ApplicationContext());
   }
 }
 
@@ -509,7 +509,7 @@ void MediaSession::Impl::SetMetadata(const NowPlayingMetadata& metadata) {
   android::Environment scope;
   if (!scope)
     return;
-  jobject context = android::Context();
+  jobject context = android::ApplicationContext();
   std::lock_guard<std::mutex> lock(platform->mutex);
   platform->metadata = metadata;
   if (platform->active || platform->session) {
@@ -529,7 +529,7 @@ void MediaSession::Impl::SetPlaybackState(MediaPlaybackState state) {
   android::Environment scope;
   if (!scope)
     return;
-  jobject context = android::Context();
+  jobject context = android::ApplicationContext();
   std::lock_guard<std::mutex> lock(platform->mutex);
   platform->playback_state = state;
   g_playback_state.store(static_cast<int>(state), std::memory_order_release);
@@ -553,7 +553,7 @@ void MediaSession::Impl::SetCommandEnabled(MediaRemoteCommand command, bool is_e
   if (!bit)
     return;
   android::Environment scope;
-  jobject context = android::Context();
+  jobject context = android::ApplicationContext();
   std::lock_guard<std::mutex> lock(platform->mutex);
   if (is_enabled) {
     platform->enabled_commands |= bit;
@@ -586,7 +586,7 @@ bool MediaSession::Impl::SetActive(bool is_active) {
   if (!scope)
     return false;
   JNIEnv* env = scope.get();
-  jobject context = android::Context();
+  jobject context = android::ApplicationContext();
   if (!context)
     return false;
 
@@ -637,7 +637,7 @@ bool MediaSession::Impl::IsActive() const {
 
 void MediaSession::Impl::Clear() {
   android::Environment scope;
-  jobject context = android::Context();
+  jobject context = android::ApplicationContext();
   std::lock_guard<std::mutex> lock(platform->mutex);
   platform->metadata = NowPlayingMetadata{};
   platform->playback_state = MediaPlaybackState::None;

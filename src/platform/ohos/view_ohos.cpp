@@ -1,21 +1,43 @@
 #include <arkui/drawable_descriptor.h>
 #include <arkui/native_node_napi.h>
+#include <dlfcn.h>
+#include <native_drawing/drawing_font.h>
+#include <native_drawing/drawing_font_collection.h>
+#include <native_drawing/drawing_text_declaration.h>
+#include <native_drawing/drawing_text_typography.h>
+#if __has_include(<native_drawing/drawing_text_font_descriptor.h>)
+#include <native_drawing/drawing_text_font_descriptor.h>
+#define NATIVEAPI_OHOS_HAS_FONT_DESCRIPTOR 1
+#else
+#define NATIVEAPI_OHOS_HAS_FONT_DESCRIPTOR 0
+#endif
+#include <window_manager/oh_display_manager.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <map>
+#include <mutex>
 #include <set>
+#include <unordered_map>
+#include <vector>
 #include "../../foundation/dispatcher.h"
 #include "../../foundation/dispatcher_common.h"
 #include "../../foundation/log.h"
 #include "../../image.h"
 #include "../../view_impl.h"
 #include "../../window_manager.h"
+#include "display_ohos.h"
 #include "ohos_arkui.h"
 #include "ohos_napi.h"
 #include "ohos_runtime.h"
+#include "ohos_text_metrics.h"
 #include "ohos_views.h"
 
 namespace nativeapi {
+
+namespace detail {
+void InvalidateViewTextMetricsCache();
+}  // namespace detail
 
 // Shared layout batching; this backend schedules painting itself (or is a stub).
 bool View::Impl::RequestNativeUpdate() { return PostUpdate(); }
@@ -447,7 +469,6 @@ Rectangle View::Impl::GetNativeBoundsInRoot(const Impl& root) const {
     return {};
   return AccumulateBoundsInRoot(root);
 }
-
 ViewDiagnostics View::Impl::GetNativeDiagnostics() const {
   ViewDiagnostics diag{};
   FillSharedDiagnosticsBase(diag);
@@ -566,142 +587,1051 @@ ViewDiagnostics View::Impl::GetNativeDiagnostics() const {
   FinalizeDiagnostics(diag);
   return diag;
 }
-Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
-  if (Main() && text.find('\0') == text.npos &&
-      options.font_family.find('\0') == options.font_family.npos) {
-    auto host = WindowManager::GetInstance().GetCurrent();
-    auto state = host ? ohos::FindWindowState(host->GetNativeObject()) : nullptr;
-    Size result{};
-    bool ok = false;
-    ohos::UseWindow(state, [&] {
-      napi_value context, measure, js_options, measured, value;
-      const auto env = state->env;
-      if (!ohos::js::Call(env, ohos::WindowObject(state), "getUIContext", {}, context) ||
-          !ohos::js::Call(env, context, "getMeasureUtils", {}, measure))
-        return;
-      napi_create_object(env, &js_options);
-      napi_set_named_property(env, js_options, "textContent", ohos::String(env, text));
-      napi_set_named_property(env, js_options, "fontSize",
-                              ohos::Number(env, options.font_size > 0 ? options.font_size : 16));
-      napi_set_named_property(env, js_options, "fontWeight",
-                              ohos::Number(env, options.font_weight));
-      if (!options.font_family.empty() && options.font_family != "system-ui") {
-        napi_set_named_property(env, js_options, "fontFamily",
-                                ohos::String(env, options.font_family));
+
+namespace {
+
+struct TextHostMetricsState {
+  std::mutex mutex;
+  bool config_hook_registered = false;
+  uint64_t hooked_env_generation = 0;
+  double observed_font_scale = 1.0;
+  bool has_observed_font_scale = false;
+  bool has_cached_fonts = false;
+  ohos::UiHostLifecycleTracker host_tracker;
+  std::unordered_map<std::string, std::string> installed_families_lower;
+};
+
+TextHostMetricsState& HostMetricsState() {
+  static auto* state = new TextHostMetricsState();
+  return *state;
+}
+
+void RefreshAllNodeTypography();
+
+void EnsureTextHostHooks() {
+  auto& state = HostMetricsState();
+  const uint64_t current_gen = ohos::EnvironmentGeneration();
+  bool need_config_hook = false;
+  bool generation_changed = false;
+  {
+    std::lock_guard<std::mutex> lock(state.mutex);
+    if (!state.config_hook_registered) {
+      state.config_hook_registered = true;
+      need_config_hook = true;
+    }
+    if (state.hooked_env_generation != current_gen) {
+      state.hooked_env_generation = current_gen;
+      generation_changed = true;
+      if (current_gen == 0) {
+        state.observed_font_scale = 1.0;
+        state.has_observed_font_scale = false;
       }
-      if (options.max_width > 0.0) {
-        napi_set_named_property(env, js_options, "constraintWidth",
-                                ohos::Number(env, options.max_width));
+      state.has_cached_fonts = false;
+      state.installed_families_lower.clear();
+    }
+  }
+  if (generation_changed) {
+    detail::InvalidateViewTextMetricsCache();
+  }
+  if (need_config_hook) {
+    ohos::AddConfigurationUpdateHandler([](napi_env env, napi_value new_config) {
+      if (!env || !new_config) return;
+      double font_scale = 0.0;
+      if (ohos::js::DoubleProperty(env, new_config, "fontSizeScale", font_scale) &&
+          std::isfinite(font_scale) && font_scale >= ohos::kMinValidScale &&
+          font_scale <= ohos::kMaxValidScale) {
+        auto& st = HostMetricsState();
+        bool changed = false;
+        {
+          std::lock_guard<std::mutex> lock(st.mutex);
+          changed = !st.has_observed_font_scale ||
+                    std::abs(st.observed_font_scale - font_scale) > 1e-6;
+          st.observed_font_scale = font_scale;
+          st.has_observed_font_scale = true;
+        }
+        if (changed) {
+          detail::InvalidateViewTextMetricsCache();
+          RefreshAllNodeTypography();
+        }
+      } else {
+        detail::InvalidateViewTextMetricsCache();
       }
-      if (options.line_limit > 0) {
-        napi_set_named_property(env, js_options, "maxLines",
-                                ohos::Number(env, options.line_limit));
-      }
-      if (options.tracking != 0.0) {
-        napi_set_named_property(env, js_options, "letterSpacing",
-                                ohos::Number(env, options.tracking));
-      }
-      if (!ohos::js::Call(env, measure, "measureTextSize", {js_options}, measured))
-        return;
-      if (ohos::js::Property(env, measured, "width", value))
-        napi_get_value_double(env, value, &result.width);
-      if (ohos::js::Property(env, measured, "height", value))
-        napi_get_value_double(env, value, &result.height);
-      const auto scale = ohos::WindowScale(state);
-      result.width = std::max(0.0, result.width / scale);
-      result.height = std::max(0.0, result.height / scale);
-      ok = true;
     });
-    if (ok)
-      return result;
+  }
+  if (generation_changed && current_gen != 0) {
+    ohos::AddEnvironmentCleanup(current_gen, [] {
+      auto& st = HostMetricsState();
+      {
+        std::lock_guard<std::mutex> lock(st.mutex);
+        st.hooked_env_generation = 0;
+        st.observed_font_scale = 1.0;
+        st.has_observed_font_scale = false;
+        st.has_cached_fonts = false;
+        st.installed_families_lower.clear();
+        st.host_tracker.Observe(false, 0, false);
+      }
+      detail::InvalidateViewTextMetricsCache();
+    });
+  }
+}
+
+ohos::UiHostState CurrentUiHostState(
+    const std::shared_ptr<ohos::WindowState>& preferred_window = nullptr) {
+  EnsureTextHostHooks();
+  const bool initialized = ohos::IsInitialized();
+  const uint64_t generation = ohos::EnvironmentGeneration();
+  bool has_window = false;
+  if (Main() && initialized && generation > 0) {
+    auto state = preferred_window;
+    if (!state) {
+      auto host = WindowManager::GetInstance().GetCurrent();
+      state = host ? ohos::FindWindowState(host->GetNativeObject()) : nullptr;
+    }
+    has_window = (state && state->alive && !state->destroying);
+  }
+  auto& st = HostMetricsState();
+  std::lock_guard<std::mutex> lock(st.mutex);
+  return st.host_tracker.Observe(initialized, generation, has_window);
+}
+
+double QueryPrimaryDisplayDensity() {
+  NativeDisplayManager_DisplayInfo* primary = nullptr;
+  if (OH_NativeDisplayManager_CreatePrimaryDisplay(&primary) == DISPLAY_MANAGER_OK && primary) {
+    ohos::DisplayInfo info(primary, OH_NativeDisplayManager_DestroyDisplay);
+    return ohos::DisplayScale(*info);
+  }
+  return 1.0;
+}
+
+double QueryContextFontScale() {
+  auto& st = HostMetricsState();
+  {
+    std::lock_guard<std::mutex> lock(st.mutex);
+    if (st.has_observed_font_scale) {
+      return st.observed_font_scale;
+    }
+  }
+  double scale = 1.0;
+  if (Main()) {
+    ohos::WithContext([&](napi_env env, napi_value context) {
+      napi_value config = nullptr;
+      double val = 0.0;
+      if (ohos::js::Property(env, context, "config", config) &&
+          ohos::js::DoubleProperty(env, config, "fontSizeScale", val) &&
+          std::isfinite(val) && val >= ohos::kMinValidScale && val <= ohos::kMaxValidScale) {
+        scale = val;
+        std::lock_guard<std::mutex> lock(st.mutex);
+        st.observed_font_scale = val;
+        st.has_observed_font_scale = true;
+      }
+    });
+  }
+  return scale;
+}
+
+ohos::UnitScale QueryOhosUnitScale(
+    const std::shared_ptr<ohos::WindowState>& preferred_window = nullptr) {
+  const ohos::UiHostState host_state = CurrentUiHostState(preferred_window);
+  const double fallback_density = QueryPrimaryDisplayDensity();
+
+  if (!Main() || host_state == ohos::UiHostState::Destroyed) {
+    return ohos::SanitizeUnitScale(fallback_density, 1.0);
+  }
+
+  const double fallback_font_scale = QueryContextFontScale();
+  if (host_state != ohos::UiHostState::Active) {
+    return ohos::SanitizeUnitScale(fallback_density, fallback_font_scale);
+  }
+
+  auto state = preferred_window;
+  if (!state) {
+    auto host = WindowManager::GetInstance().GetCurrent();
+    state = host ? ohos::FindWindowState(host->GetNativeObject()) : nullptr;
+  }
+  if (!state || !state->alive || state->destroying) {
+    return ohos::SanitizeUnitScale(fallback_density, fallback_font_scale);
+  }
+
+  double vp_in_px = 0.0;
+  double fp_in_px = 0.0;
+  double win_density = fallback_density;
+  ohos::UseWindow(state, [&] {
+    win_density = ohos::WindowScale(state);
+    napi_value ui_context = nullptr;
+    if (!ohos::js::Call(state->env, ohos::WindowObject(state), "getUIContext", {}, ui_context)) {
+      return;
+    }
+    napi_value one = ohos::Number(state->env, 1.0);
+    napi_value vp_val = nullptr;
+    napi_value fp_val = nullptr;
+    if (ohos::js::Call(state->env, ui_context, "vp2px", {one}, vp_val) && vp_val) {
+      napi_get_value_double(state->env, vp_val, &vp_in_px);
+    }
+    if (ohos::js::Call(state->env, ui_context, "fp2px", {one}, fp_val) && fp_val) {
+      napi_get_value_double(state->env, fp_val, &fp_in_px);
+    }
+  });
+
+  const auto resolved =
+      ohos::DeriveUnitScaleFromUiContextRatios(vp_in_px, fp_in_px, win_density, fallback_font_scale);
+  {
+    auto& st = HostMetricsState();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    if (std::isfinite(resolved.font_scale) && resolved.font_scale >= ohos::kMinValidScale &&
+        resolved.font_scale <= ohos::kMaxValidScale) {
+      st.observed_font_scale = resolved.font_scale;
+      st.has_observed_font_scale = true;
+    }
+  }
+  return resolved;
+}
+
+// Resolve OH_Drawing_* dynamically via dlopen/dlsym so libnativeapi links
+// cleanly even when native_drawing is not listed in CMake target_link_libraries,
+// and degrades gracefully on older API levels or headless runtimes.
+template <typename Fn>
+void ResolveOhDrawingSymbol(void* lib, const char* name, Fn& out) {
+  void* sym = dlsym(RTLD_DEFAULT, name);
+  if (!sym && lib) {
+    sym = dlsym(lib, name);
+  }
+  out = reinterpret_cast<Fn>(sym);
+}
+
+struct OhDrawingApi {
+  void* lib = nullptr;
+  decltype(&OH_Drawing_CreateSharedFontCollection) create_shared_font_collection = nullptr;
+  decltype(&OH_Drawing_CreateFontCollection) create_font_collection = nullptr;
+  decltype(&OH_Drawing_CreateTypographyStyle) create_typography_style = nullptr;
+  decltype(&OH_Drawing_DestroyTypographyStyle) destroy_typography_style = nullptr;
+  decltype(&OH_Drawing_CreateTextStyle) create_text_style = nullptr;
+  decltype(&OH_Drawing_DestroyTextStyle) destroy_text_style = nullptr;
+  decltype(&OH_Drawing_SetTypographyTextWordBreakType) set_typo_word_break = nullptr;
+  decltype(&OH_Drawing_SetTypographyTextAlign) set_typo_align = nullptr;
+  decltype(&OH_Drawing_SetTypographyTextMaxLines) set_typo_max_lines = nullptr;
+  decltype(&OH_Drawing_SetTypographyTextEllipsis) set_typo_ellipsis = nullptr;
+  decltype(&OH_Drawing_SetTypographyTextEllipsisModal) set_typo_ellipsis_modal = nullptr;
+  decltype(&OH_Drawing_SetTypographyTextUseLineStyle) set_typo_use_line_style = nullptr;
+  decltype(&OH_Drawing_SetTypographyTextLineStyleFontSize) set_typo_line_style_font_size = nullptr;
+  decltype(&OH_Drawing_SetTypographyTextLineStyleFontHeight) set_typo_line_style_font_height =
+      nullptr;
+  decltype(&OH_Drawing_SetTypographyTextLineStyleOnly) set_typo_line_style_only = nullptr;
+  decltype(&OH_Drawing_SetTypographyTextLineStyleHalfLeading) set_typo_line_style_half_leading =
+      nullptr;
+  decltype(&OH_Drawing_SetTextStyleFontSize) set_text_font_size = nullptr;
+  decltype(&OH_Drawing_SetTextStyleFontWeight) set_text_font_weight = nullptr;
+  decltype(&OH_Drawing_SetTextStyleFontStyle) set_text_font_style = nullptr;
+  decltype(&OH_Drawing_SetTextStyleFontFamilies) set_text_font_families = nullptr;
+  decltype(&OH_Drawing_SetTextStyleLetterSpacing) set_text_letter_spacing = nullptr;
+  decltype(&OH_Drawing_SetTextStyleFontHeight) set_text_font_height = nullptr;
+  decltype(&OH_Drawing_SetTextStyleHalfLeading) set_text_half_leading = nullptr;
+  decltype(&OH_Drawing_CreateTypographyHandler) create_handler = nullptr;
+  decltype(&OH_Drawing_DestroyTypographyHandler) destroy_handler = nullptr;
+  decltype(&OH_Drawing_TypographyHandlerPushTextStyle) push_text_style = nullptr;
+  decltype(&OH_Drawing_TypographyHandlerPopTextStyle) pop_text_style = nullptr;
+  decltype(&OH_Drawing_TypographyHandlerAddText) add_text = nullptr;
+  decltype(&OH_Drawing_CreateTypography) create_typography = nullptr;
+  decltype(&OH_Drawing_DestroyTypography) destroy_typography = nullptr;
+  decltype(&OH_Drawing_TypographyLayout) layout = nullptr;
+  decltype(&OH_Drawing_TypographyGetLineCount) get_line_count = nullptr;
+  decltype(&OH_Drawing_TypographyGetLongestLine) get_longest_line = nullptr;
+  decltype(&OH_Drawing_TypographyGetHeight) get_height = nullptr;
+  decltype(&OH_Drawing_TypographyDidExceedMaxLines) did_exceed_max_lines = nullptr;
+  decltype(&OH_Drawing_TypographyGetAlphabeticBaseline) get_alphabetic_baseline = nullptr;
+  decltype(&OH_Drawing_TypographyGetLineMetricsAt) get_line_metrics_at = nullptr;
+
+  bool CoreReady() const {
+    return (create_shared_font_collection || create_font_collection) && create_typography_style &&
+           destroy_typography_style && create_text_style && destroy_text_style &&
+           set_text_font_size && set_text_font_weight && set_text_font_style &&
+           set_text_font_families && create_handler && destroy_handler && push_text_style &&
+           add_text && create_typography && destroy_typography && layout && get_longest_line &&
+           get_height;
+  }
+};
+
+const OhDrawingApi& OhDrawing() {
+  static const OhDrawingApi api = []() {
+    OhDrawingApi a{};
+    a.lib = dlopen("libnative_drawing.so", RTLD_LAZY | RTLD_LOCAL);
+    if (!a.lib) {
+      a.lib = dlopen("lib2d_graphics.z.so", RTLD_LAZY | RTLD_LOCAL);
+    }
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_CreateSharedFontCollection",
+                           a.create_shared_font_collection);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_CreateFontCollection", a.create_font_collection);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_CreateTypographyStyle", a.create_typography_style);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_DestroyTypographyStyle", a.destroy_typography_style);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_CreateTextStyle", a.create_text_style);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_DestroyTextStyle", a.destroy_text_style);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_SetTypographyTextWordBreakType",
+                           a.set_typo_word_break);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_SetTypographyTextAlign", a.set_typo_align);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_SetTypographyTextMaxLines", a.set_typo_max_lines);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_SetTypographyTextEllipsis", a.set_typo_ellipsis);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_SetTypographyTextEllipsisModal",
+                           a.set_typo_ellipsis_modal);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_SetTypographyTextUseLineStyle",
+                           a.set_typo_use_line_style);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_SetTypographyTextLineStyleFontSize",
+                           a.set_typo_line_style_font_size);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_SetTypographyTextLineStyleFontHeight",
+                           a.set_typo_line_style_font_height);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_SetTypographyTextLineStyleOnly",
+                           a.set_typo_line_style_only);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_SetTypographyTextLineStyleHalfLeading",
+                           a.set_typo_line_style_half_leading);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_SetTextStyleFontSize", a.set_text_font_size);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_SetTextStyleFontWeight", a.set_text_font_weight);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_SetTextStyleFontStyle", a.set_text_font_style);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_SetTextStyleFontFamilies", a.set_text_font_families);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_SetTextStyleLetterSpacing", a.set_text_letter_spacing);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_SetTextStyleFontHeight", a.set_text_font_height);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_SetTextStyleHalfLeading", a.set_text_half_leading);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_CreateTypographyHandler", a.create_handler);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_DestroyTypographyHandler", a.destroy_handler);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_TypographyHandlerPushTextStyle", a.push_text_style);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_TypographyHandlerPopTextStyle", a.pop_text_style);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_TypographyHandlerAddText", a.add_text);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_CreateTypography", a.create_typography);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_DestroyTypography", a.destroy_typography);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_TypographyLayout", a.layout);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_TypographyGetLineCount", a.get_line_count);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_TypographyGetLongestLine", a.get_longest_line);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_TypographyGetHeight", a.get_height);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_TypographyDidExceedMaxLines", a.did_exceed_max_lines);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_TypographyGetAlphabeticBaseline",
+                           a.get_alphabetic_baseline);
+    ResolveOhDrawingSymbol(a.lib, "OH_Drawing_TypographyGetLineMetricsAt", a.get_line_metrics_at);
+    if (!a.CoreReady()) {
+      NATIVEAPI_LOG_WARN("View",
+                         "OH_Drawing typography symbols unavailable; native text measurement "
+                         "will fall back to ArkUI MeasureUtils or deterministic fallback");
+    }
+    return a;
+  }();
+  return api;
+}
+
+OH_Drawing_FontCollection* SharedOhDrawingFontCollection() {
+  static OH_Drawing_FontCollection* collection = []() -> OH_Drawing_FontCollection* {
+    const auto& api = OhDrawing();
+    if (!api.CoreReady()) {
+      return nullptr;
+    }
+    if (api.create_shared_font_collection) {
+      if (OH_Drawing_FontCollection* shared = api.create_shared_font_collection()) {
+        return shared;
+      }
+    }
+    if (api.create_font_collection) {
+      return api.create_font_collection();
+    }
+    return nullptr;
+  }();
+  return collection;
+}
+
+int ToOhDrawingFontWeight(int weight) {
+  if (weight <= 150) return FONT_WEIGHT_100;
+  if (weight <= 250) return FONT_WEIGHT_200;
+  if (weight <= 350) return FONT_WEIGHT_300;
+  if (weight <= 450) return FONT_WEIGHT_400;
+  if (weight <= 550) return FONT_WEIGHT_500;
+  if (weight <= 650) return FONT_WEIGHT_600;
+  if (weight <= 750) return FONT_WEIGHT_700;
+  if (weight <= 850) return FONT_WEIGHT_800;
+  return FONT_WEIGHT_900;
+}
+
+int ToOhDrawingEllipsisModal(TextTruncationMode mode) {
+  switch (NormalizeTextTruncationMode(mode)) {
+    case TextTruncationMode::Head:
+      return ELLIPSIS_MODAL_HEAD;
+    case TextTruncationMode::Middle:
+      return ELLIPSIS_MODAL_MIDDLE;
+    case TextTruncationMode::Tail:
+    case TextTruncationMode::None:
+    default:
+      return ELLIPSIS_MODAL_TAIL;
+  }
+}
+
+void PopulateInstalledSystemFonts(std::unordered_map<std::string, std::string>& out_lower) {
+#if NATIVEAPI_OHOS_HAS_FONT_DESCRIPTOR
+  using GetNamesFn = OH_Drawing_Array* (*)(OH_Drawing_SystemFontType);
+  using GetSizeFn = size_t (*)(OH_Drawing_Array*);
+  using GetNameAtFn = const OH_Drawing_String* (*)(OH_Drawing_Array*, size_t);
+  using GetDescFn =
+      OH_Drawing_FontDescriptor* (*)(const OH_Drawing_String*, OH_Drawing_SystemFontType);
+  using DestroyDescFn = void (*)(OH_Drawing_FontDescriptor*);
+  using DestroyNamesFn = void (*)(OH_Drawing_Array*);
+
+  static GetNamesFn get_names = nullptr;
+  static GetSizeFn get_size = nullptr;
+  static GetNameAtFn get_name_at = nullptr;
+  static GetDescFn get_desc = nullptr;
+  static DestroyDescFn destroy_desc = nullptr;
+  static DestroyNamesFn destroy_names = nullptr;
+  static const bool resolved = []() {
+    void* lib = OhDrawing().lib;
+    ResolveOhDrawingSymbol(lib, "OH_Drawing_GetSystemFontFullNamesByType", get_names);
+    ResolveOhDrawingSymbol(lib, "OH_Drawing_GetDrawingArraySize", get_size);
+    ResolveOhDrawingSymbol(lib, "OH_Drawing_GetSystemFontFullNameByIndex", get_name_at);
+    ResolveOhDrawingSymbol(lib, "OH_Drawing_GetFontDescriptorByFullName", get_desc);
+    ResolveOhDrawingSymbol(lib, "OH_Drawing_DestroyFontDescriptor", destroy_desc);
+    ResolveOhDrawingSymbol(lib, "OH_Drawing_DestroySystemFontFullNames", destroy_names);
+    return true;
+  }();
+  (void)resolved;
+
+  if (get_names && get_size && get_name_at && get_desc && destroy_desc && destroy_names) {
+    const auto all_fonts = static_cast<OH_Drawing_SystemFontType>(1);
+    if (OH_Drawing_Array* names = get_names(all_fonts)) {
+      const size_t count = get_size(names);
+      for (size_t i = 0; i < count; ++i) {
+        const OH_Drawing_String* full = get_name_at(names, i);
+        if (!full) continue;
+        if (OH_Drawing_FontDescriptor* desc = get_desc(full, all_fonts)) {
+          if (desc->fontFamily && desc->fontFamily[0] != '\0') {
+            std::string fam(desc->fontFamily);
+            out_lower.emplace(ohos::AsciiLower(fam), fam);
+          }
+          if (desc->fullName && desc->fullName[0] != '\0') {
+            std::string fn(desc->fullName);
+            std::string canonical = (desc->fontFamily && desc->fontFamily[0] != '\0')
+                                        ? std::string(desc->fontFamily)
+                                        : fn;
+            out_lower.emplace(ohos::AsciiLower(fn), canonical);
+          }
+          destroy_desc(desc);
+        }
+      }
+      destroy_names(names);
+    }
+  }
+#endif
+
+  if (out_lower.empty() && Main()) {
+    ohos::WithEnvironment([&](napi_env env) {
+      napi_value font_mod = nullptr;
+      napi_value list = nullptr;
+      bool is_array = false;
+      uint32_t len = 0;
+      if (!ohos::js::Module(env, "@ohos.font", font_mod) ||
+          !ohos::js::Call(env, font_mod, "getSystemFontList", {}, list) ||
+          napi_is_array(env, list, &is_array) != napi_ok || !is_array ||
+          napi_get_array_length(env, list, &len) != napi_ok) {
+        return;
+      }
+      for (uint32_t i = 0; i < len; ++i) {
+        napi_value item = nullptr;
+        if (napi_get_element(env, list, i, &item) == napi_ok && item) {
+          std::string name = ohos::js::String(env, item);
+          if (!name.empty()) {
+            out_lower.emplace(ohos::AsciiLower(name), name);
+          }
+        }
+      }
+    });
+  }
+}
+
+void ResolveOhosFontFamily(const std::string& requested_family,
+                           bool& out_is_fallback,
+                           std::string& out_resolved_family) {
+  const auto kind = ohos::ClassifyFontFamily(requested_family);
+  if (kind != ohos::GenericFontFamilyKind::Explicit) {
+    out_is_fallback = false;
+    out_resolved_family = ohos::DefaultResolvedFamilyName(kind);
+    return;
+  }
+
+  auto& st = HostMetricsState();
+  std::unordered_map<std::string, std::string> families;
+  {
+    std::lock_guard<std::mutex> lock(st.mutex);
+    if (st.has_cached_fonts) {
+      families = st.installed_families_lower;
+    }
+  }
+  if (families.empty()) {
+    PopulateInstalledSystemFonts(families);
+    if (!families.empty()) {
+      std::lock_guard<std::mutex> lock(st.mutex);
+      st.installed_families_lower = families;
+      st.has_cached_fonts = true;
+    }
+  }
+
+  const std::string key = ohos::AsciiLower(requested_family);
+  if (!families.empty()) {
+    auto it = families.find(key);
+    if (it != families.end()) {
+      out_is_fallback = false;
+      out_resolved_family = it->second;
+      return;
+    }
+    out_is_fallback = true;
+    out_resolved_family = ohos::DefaultResolvedFamilyName(ohos::GenericFontFamilyKind::SystemSans);
+    return;
+  }
+
+  // If system font enumeration is unavailable on an older headless runtime,
+  // treat HarmonyOS built-in names as native and unknown names as fallback.
+  if (key.rfind("harmonyos", 0) == 0) {
+    out_is_fallback = false;
+    out_resolved_family = requested_family;
+  } else {
+    out_is_fallback = true;
+    out_resolved_family = ohos::DefaultResolvedFamilyName(ohos::GenericFontFamilyKind::SystemSans);
+  }
+}
+
+bool MeasureTextRunsWithOhDrawing(const std::vector<TextRun>& runs,
+                                  const ohos::TextLayoutRequest& req,
+                                  const ohos::UnitScale& host_scale,
+                                  ohos::TextLayoutResult& out_result) {
+  const auto& api = OhDrawing();
+  OH_Drawing_FontCollection* collection = SharedOhDrawingFontCollection();
+  if (!api.CoreReady() || !collection) {
+    return false;
+  }
+
+  const ohos::UnitScale scale = ohos::ResolveEffectiveUnitScale(req.scale_factor, host_scale);
+
+  bool any_text = false;
+  size_t visible_clusters = 0;
+  for (const auto& run : runs) {
+    if (!run.text.empty()) {
+      any_text = true;
+      visible_clusters += ohos::CountVisibleClusters(run.text);
+    }
+  }
+  if (!any_text) {
+    out_result = ohos::TextLayoutResult{};
+    out_result.source = ohos::TextMeasureSource::Native;
+    out_result.scale_factor = scale.density;
+    return true;
+  }
+
+  std::unique_ptr<OH_Drawing_TypographyStyle, decltype(api.destroy_typography_style)> typo_style(
+      api.create_typography_style(), api.destroy_typography_style);
+  if (!typo_style) {
+    return false;
+  }
+
+  const double base_font_size_vp = ohos::ResolveLogicalFontSizeVp(req.font_size, scale);
+  const double base_font_size_px = ohos::VpToPx(base_font_size_vp, scale);
+  const TextTruncationMode trunc_mode = NormalizeTextTruncationMode(req.truncation_mode);
+
+  if (api.set_typo_word_break) {
+    api.set_typo_word_break(typo_style.get(), WORD_BREAK_TYPE_BREAK_WORD);
+  }
+  if (api.set_typo_align) {
+    int align = TEXT_ALIGN_START;
+    if (req.text_alignment == TextAlignment::Center) {
+      align = TEXT_ALIGN_CENTER;
+    } else if (req.text_alignment == TextAlignment::End) {
+      align = TEXT_ALIGN_END;
+    }
+    api.set_typo_align(typo_style.get(), align);
+  }
+  if (req.line_limit > 0 && api.set_typo_max_lines) {
+    api.set_typo_max_lines(typo_style.get(), req.line_limit);
+    if (trunc_mode != TextTruncationMode::None) {
+      if (api.set_typo_ellipsis) {
+        api.set_typo_ellipsis(typo_style.get(), "\xE2\x80\xA6");
+      }
+      if (api.set_typo_ellipsis_modal) {
+        api.set_typo_ellipsis_modal(typo_style.get(), ToOhDrawingEllipsisModal(trunc_mode));
+      }
+    }
+  }
+  if (req.line_height > 0.0 && base_font_size_vp > 0.0) {
+    const double height_mult = req.line_height / base_font_size_vp;
+    if (api.set_typo_use_line_style) api.set_typo_use_line_style(typo_style.get(), true);
+    if (api.set_typo_line_style_font_size) {
+      api.set_typo_line_style_font_size(typo_style.get(), base_font_size_px);
+    }
+    if (api.set_typo_line_style_font_height) {
+      api.set_typo_line_style_font_height(typo_style.get(), height_mult);
+    }
+    if (api.set_typo_line_style_only) api.set_typo_line_style_only(typo_style.get(), true);
+    if (api.set_typo_line_style_half_leading) {
+      api.set_typo_line_style_half_leading(typo_style.get(), true);
+    }
+  }
+
+  std::unique_ptr<OH_Drawing_TypographyCreate, decltype(api.destroy_handler)> handler(
+      api.create_handler(typo_style.get(), collection), api.destroy_handler);
+  if (!handler) {
+    return false;
+  }
+
+  double single_tracking = req.tracking;
+  size_t non_empty_runs = 0;
+  for (const auto& run : runs) {
+    if (run.text.empty()) continue;
+    ++non_empty_runs;
+
+    std::unique_ptr<OH_Drawing_TextStyle, decltype(api.destroy_text_style)> text_style(
+        api.create_text_style(), api.destroy_text_style);
+    if (!text_style) {
+      return false;
+    }
+
+    const std::string& run_family = run.font_family.empty() ? req.font_family : run.font_family;
+    const double run_font_size_vp =
+        ohos::ResolveLogicalFontSizeVp(run.font_size > 0.0 ? run.font_size : req.font_size, scale);
+    const double run_font_size_px = ohos::VpToPx(run_font_size_vp, scale);
+    const int run_weight = run.font_weight > 0 ? run.font_weight : req.font_weight;
+    const bool run_italic = run.italic || req.italic;
+    const double run_tracking = run.tracking != 0.0 ? run.tracking : req.tracking;
+    if (non_empty_runs == 1) {
+      single_tracking = run_tracking;
+    }
+
+    api.set_text_font_size(text_style.get(), run_font_size_px);
+    api.set_text_font_weight(text_style.get(), ToOhDrawingFontWeight(run_weight));
+    api.set_text_font_style(text_style.get(), run_italic ? FONT_STYLE_ITALIC : FONT_STYLE_NORMAL);
+
+    const std::vector<std::string> family_storage = ohos::BuildFontFamilyList(run_family);
+    if (!family_storage.empty()) {
+      std::vector<const char*> family_ptrs;
+      family_ptrs.reserve(family_storage.size());
+      for (const auto& fam : family_storage) {
+        family_ptrs.push_back(fam.c_str());
+      }
+      api.set_text_font_families(text_style.get(), static_cast<int>(family_ptrs.size()),
+                                 family_ptrs.data());
+    }
+    if (run_tracking != 0.0 && api.set_text_letter_spacing) {
+      api.set_text_letter_spacing(text_style.get(), ohos::VpToPx(run_tracking, scale));
+    }
+    if (req.line_height > 0.0 && run_font_size_vp > 0.0) {
+      const double run_height_mult = req.line_height / run_font_size_vp;
+      if (api.set_text_font_height) api.set_text_font_height(text_style.get(), run_height_mult);
+      if (api.set_text_half_leading) api.set_text_half_leading(text_style.get(), true);
+    }
+
+    api.push_text_style(handler.get(), text_style.get());
+    api.add_text(handler.get(), run.text.c_str());
+    if (api.pop_text_style) {
+      api.pop_text_style(handler.get());
+    }
+  }
+
+  std::unique_ptr<OH_Drawing_Typography, decltype(api.destroy_typography)> typography(
+      api.create_typography(handler.get()), api.destroy_typography);
+  if (!typography) {
+    return false;
+  }
+
+  constexpr double kUnconstrainedWidthPx = 1000000.0;
+  const double layout_width_px =
+      req.max_width > 0.0 ? ohos::VpToPx(req.max_width, scale) : kUnconstrainedWidthPx;
+  api.layout(typography.get(), layout_width_px);
+
+  const int line_count =
+      api.get_line_count ? static_cast<int>(api.get_line_count(typography.get())) : 1;
+  const double longest_line_px = api.get_longest_line(typography.get());
+  const double height_px = api.get_height(typography.get());
+  bool truncated = api.did_exceed_max_lines ? api.did_exceed_max_lines(typography.get()) : false;
+  if (req.max_width > 0.0 && req.line_limit > 0 && longest_line_px > layout_width_px + 0.5) {
+    truncated = true;
+  }
+
+  double first_baseline_px = 0.0;
+  double last_baseline_px = 0.0;
+  if (line_count > 0) {
+    OH_Drawing_LineMetrics first_lm{};
+    if (api.get_line_metrics_at && api.get_line_metrics_at(typography.get(), 0, &first_lm)) {
+      first_baseline_px = first_lm.y + first_lm.ascender;
+    } else if (api.get_alphabetic_baseline) {
+      first_baseline_px = api.get_alphabetic_baseline(typography.get());
+    }
+    if (line_count > 1) {
+      OH_Drawing_LineMetrics last_lm{};
+      if (api.get_line_metrics_at &&
+          api.get_line_metrics_at(typography.get(), line_count - 1, &last_lm)) {
+        last_baseline_px = last_lm.y + last_lm.ascender;
+      } else {
+        last_baseline_px = first_baseline_px;
+      }
+    } else {
+      last_baseline_px = first_baseline_px;
+    }
+  }
+
+  const double raw_width_vp = std::max(0.0, ohos::PxToVp(longest_line_px, scale));
+  const double effective_tracking = non_empty_runs == 1 ? single_tracking : req.tracking;
+  const double normalized_width_vp = ohos::NormalizeOhDrawingLineWidthVp(
+      raw_width_vp, effective_tracking, visible_clusters, /*match_arkui_trailing_advance=*/true);
+
+  out_result.source = ohos::TextMeasureSource::Native;
+  out_result.size.width = normalized_width_vp;
+  out_result.size.height = std::max(0.0, ohos::PxToVp(height_px, scale));
+  out_result.line_count = line_count;
+  out_result.first_baseline = std::max(0.0, ohos::PxToVp(first_baseline_px, scale));
+  out_result.last_baseline =
+      std::max(out_result.first_baseline, ohos::PxToVp(last_baseline_px, scale));
+  out_result.is_truncated = truncated;
+  out_result.scale_factor = scale.density;
+
+  ohos::ApplyInterLineSpacing(out_result, req.line_spacing);
+  return true;
+}
+
+bool MeasureTextWithMeasureUtils(const std::string& text,
+                                 const ohos::TextLayoutRequest& req,
+                                 const ohos::UnitScale& host_scale,
+                                 ohos::TextLayoutResult& out_result) {
+  if (CurrentUiHostState() != ohos::UiHostState::Active || !Main()) {
+    return false;
+  }
+  auto host = WindowManager::GetInstance().GetCurrent();
+  auto state = host ? ohos::FindWindowState(host->GetNativeObject()) : nullptr;
+  if (!state || !state->alive || state->destroying) {
+    return false;
+  }
+  const ohos::UnitScale scale = ohos::ResolveEffectiveUnitScale(req.scale_factor, host_scale);
+  bool ok = false;
+  ohos::UseWindow(state, [&] {
+    napi_value context = nullptr, measure = nullptr, js_options = nullptr;
+    napi_value measured = nullptr, value = nullptr;
+    const auto env = state->env;
+    if (!ohos::js::Call(env, ohos::WindowObject(state), "getUIContext", {}, context) ||
+        !ohos::js::Call(env, context, "getMeasureUtils", {}, measure)) {
+      return;
+    }
+    const double font_size_vp = ohos::ResolveLogicalFontSizeVp(req.font_size, scale);
+    napi_create_object(env, &js_options);
+    napi_set_named_property(env, js_options, "textContent", ohos::String(env, text));
+    // Pass explicit "vp" length strings so ArkUI does not re-apply fp scaling
+    // to already-resolved logical point dimensions.
+    napi_set_named_property(env, js_options, "fontSize",
+                            ohos::String(env, ohos::FormatArkUiLengthVp(font_size_vp)));
+    napi_set_named_property(env, js_options, "fontWeight", ohos::Number(env, req.font_weight));
+    if (req.italic) {
+      napi_set_named_property(env, js_options, "fontStyle", ohos::Number(env, 1));
+    }
+    const auto families = ohos::BuildFontFamilyList(req.font_family);
+    if (!families.empty()) {
+      napi_set_named_property(env, js_options, "fontFamily", ohos::String(env, families.front()));
+    }
+    if (req.max_width > 0.0) {
+      napi_set_named_property(env, js_options, "constraintWidth",
+                              ohos::String(env, ohos::FormatArkUiLengthVp(req.max_width)));
+    }
+    if (req.line_limit > 0) {
+      napi_set_named_property(env, js_options, "maxLines", ohos::Number(env, req.line_limit));
+      napi_set_named_property(
+          env, js_options, "overflow",
+          ohos::Number(env, NormalizeTextTruncationMode(req.truncation_mode) ==
+                                    TextTruncationMode::None
+                                ? ARKUI_TEXT_OVERFLOW_CLIP
+                                : ARKUI_TEXT_OVERFLOW_ELLIPSIS));
+    }
+    if (req.tracking != 0.0) {
+      napi_set_named_property(env, js_options, "letterSpacing",
+                              ohos::String(env, ohos::FormatArkUiLengthVp(req.tracking)));
+    }
+    if (req.line_height > 0.0) {
+      napi_set_named_property(env, js_options, "lineHeight",
+                              ohos::String(env, ohos::FormatArkUiLengthVp(req.line_height)));
+    }
+    if (!ohos::js::Call(env, measure, "measureTextSize", {js_options}, measured)) {
+      return;
+    }
+    double width_px = 0.0;
+    double height_px = 0.0;
+    if (ohos::js::Property(env, measured, "width", value)) {
+      napi_get_value_double(env, value, &width_px);
+    }
+    if (ohos::js::Property(env, measured, "height", value)) {
+      napi_get_value_double(env, value, &height_px);
+    }
+    out_result = ohos::TextLayoutResult{};
+    out_result.source = ohos::TextMeasureSource::Native;
+    out_result.size.width = std::max(0.0, ohos::PxToVp(width_px, scale));
+    out_result.size.height = std::max(0.0, ohos::PxToVp(height_px, scale));
+    out_result.scale_factor = scale.density;
+    ok = true;
+  });
+  return ok;
+}
+
+ohos::TextLayoutResult MeasureOhosText(const std::string& text,
+                                       const ohos::TextLayoutRequest& req,
+                                       bool allow_measure_utils,
+                                       bool allow_fallback) {
+  const bool input_valid = !ohos::HasEmbeddedNul(text) && !ohos::HasEmbeddedNul(req.font_family);
+  const ohos::UiHostState host_state = CurrentUiHostState();
+  if (!input_valid) {
+    return ohos::TextLayoutResult{};
+  }
+  const ohos::UnitScale host_scale = QueryOhosUnitScale();
+  const ohos::UnitScale eff_scale = ohos::ResolveEffectiveUnitScale(req.scale_factor, host_scale);
+
+  if (text.empty()) {
+    const bool oh_drawing_ready =
+        OhDrawing().CoreReady() && SharedOhDrawingFontCollection() != nullptr;
+    const bool mu_ready = allow_measure_utils && host_state == ohos::UiHostState::Active;
+    ohos::TextLayoutResult empty{};
+    empty.source = ohos::ClassifyTextMeasureSource(true, oh_drawing_ready, host_state, mu_ready,
+                                                   allow_fallback);
+    empty.scale_factor = eff_scale.density;
+    return empty;
+  }
+
+  TextRun single{};
+  single.text = text;
+  single.font_family = req.font_family;
+  single.font_size = req.font_size;
+  single.font_weight = req.font_weight;
+  single.italic = req.italic;
+  single.tracking = req.tracking;
+
+  ohos::TextLayoutResult result{};
+  const bool oh_ok = MeasureTextRunsWithOhDrawing({single}, req, host_scale, result);
+  if (oh_ok) {
+    result.source =
+        ohos::ClassifyTextMeasureSource(true, true, host_state, false, allow_fallback);
+    return result;
+  }
+
+  const bool mu_ok =
+      allow_measure_utils && MeasureTextWithMeasureUtils(text, req, host_scale, result);
+  result.source =
+      ohos::ClassifyTextMeasureSource(true, false, host_state, mu_ok, allow_fallback);
+  if (result.source != ohos::TextMeasureSource::Native) {
+    result = ohos::TextLayoutResult{};
+    result.source =
+        ohos::ClassifyTextMeasureSource(true, false, host_state, false, allow_fallback);
+    result.scale_factor = eff_scale.density;
+  }
+  return result;
+}
+
+void RefreshAllNodeTypography() {
+  if (!Main()) return;
+  for (auto& entry : callbacks) {
+    auto* impl = entry.second;
+    if (!impl || !impl->native || !impl->platform) continue;
+    const auto type = impl->platform->type;
+    if (type == ARKUI_NODE_TEXT || type == ARKUI_NODE_BUTTON || type == ARKUI_NODE_TEXT_INPUT ||
+        type == ARKUI_NODE_TEXT_AREA) {
+      impl->ApplyNativeFont();
+      impl->InvalidateIntrinsicSize();
+    }
+  }
+}
+
+}  // namespace
+
+Size View::Impl::MeasureNativeText(const std::string& text, const TextMeasureOptions& options) {
+  if (ohos::HasEmbeddedNul(text) || ohos::HasEmbeddedNul(options.font_family) || text.empty()) {
+    return Size{0.0, 0.0};
+  }
+  const ohos::TextLayoutRequest req = ohos::MakeTextLayoutRequest(options);
+  const ohos::TextLayoutResult result =
+      MeasureOhosText(text, req, /*allow_measure_utils=*/true, /*allow_fallback=*/true);
+  if (result.source == ohos::TextMeasureSource::Native) {
+    return ohos::ToTextMetrics(result, req.max_width).measured_size;
   }
   return MeasureTextFallback(text, options);
 }
 
 TextMetrics View::Impl::MeasureNativeTextMetrics(const std::string& text,
                                                  const TextMeasureOptions& options) {
-  TextMetrics metrics{};
-  metrics.backend = ViewBackend::Native;
-  metrics.ink_source = TextInkMetricsSource::Unavailable;
-  if (!Main() || text.find('\0') != text.npos ||
-      options.font_family.find('\0') != options.font_family.npos) {
-    return metrics;
+  if (ohos::HasEmbeddedNul(text) || ohos::HasEmbeddedNul(options.font_family)) {
+    TextMetrics invalid{};
+    invalid.backend = ViewBackend::Native;
+    invalid.ink_source = TextInkMetricsSource::Unavailable;
+    return invalid;
   }
-  if (text.empty()) {
-    metrics.valid = true;
+  const ohos::TextLayoutRequest req = ohos::MakeTextLayoutRequest(options);
+  const ohos::TextLayoutResult result =
+      MeasureOhosText(text, req, /*allow_measure_utils=*/true, /*allow_fallback=*/false);
+  TextMetrics metrics = ohos::ToTextMetrics(result, req.max_width);
+  if (metrics.valid) {
+    // Public ArkUI / OH_Drawing path does not expose tight glyph ink extents.
     FinalizeTextMetrics(metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
-    return metrics;
   }
-  auto host = WindowManager::GetInstance().GetCurrent();
-  auto state = host ? ohos::FindWindowState(host->GetNativeObject()) : nullptr;
-  Size result{};
-  bool ok = false;
-  ohos::UseWindow(state, [&] {
-    napi_value context, measure, js_options, measured, value;
-    const auto env = state->env;
-    if (!ohos::js::Call(env, ohos::WindowObject(state), "getUIContext", {}, context) ||
-        !ohos::js::Call(env, context, "getMeasureUtils", {}, measure))
-      return;
-    napi_create_object(env, &js_options);
-    napi_set_named_property(env, js_options, "textContent", ohos::String(env, text));
-    napi_set_named_property(env, js_options, "fontSize",
-                            ohos::Number(env, options.font_size > 0 ? options.font_size : 16));
-    napi_set_named_property(env, js_options, "fontWeight",
-                            ohos::Number(env, options.font_weight));
-    if (!options.font_family.empty() && options.font_family != "system-ui") {
-      napi_set_named_property(env, js_options, "fontFamily",
-                              ohos::String(env, options.font_family));
-    }
-    if (options.max_width > 0.0) {
-      napi_set_named_property(env, js_options, "constraintWidth",
-                              ohos::Number(env, options.max_width));
-    }
-    if (options.line_limit > 0) {
-      napi_set_named_property(env, js_options, "maxLines",
-                              ohos::Number(env, options.line_limit));
-    }
-    if (options.tracking != 0.0) {
-      napi_set_named_property(env, js_options, "letterSpacing",
-                              ohos::Number(env, options.tracking));
-    }
-    if (!ohos::js::Call(env, measure, "measureTextSize", {js_options}, measured))
-      return;
-    if (ohos::js::Property(env, measured, "width", value))
-      napi_get_value_double(env, value, &result.width);
-    if (ohos::js::Property(env, measured, "height", value))
-      napi_get_value_double(env, value, &result.height);
-    const auto scale = ohos::WindowScale(state);
-    result.width = std::max(0.0, result.width / scale);
-    result.height = std::max(0.0, result.height / scale);
-    ok = true;
-  });
-  if (!ok) {
-    return metrics;
-  }
-  metrics.valid = true;
-  metrics.layout_bounds = Rectangle{0.0, 0.0, result.width, result.height};
-  metrics.measured_size = result;
-  // ArkUI measureUtils.measureTextSize does not expose glyph ink extents.
-  FinalizeTextMetrics(metrics, EdgeInsets{0.0, 0.0, 0.0, 0.0});
   return metrics;
 }
 
-FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions&) {
-  return FontMetrics{};
+FontMetrics View::Impl::MeasureNativeFontMetrics(const FontMetricsOptions& options) {
+  FontMetrics result{};
+  if (ohos::HasEmbeddedNul(options.font_family)) {
+    return result;
+  }
+  const auto& api = OhDrawing();
+  OH_Drawing_FontCollection* collection = SharedOhDrawingFontCollection();
+  if (!api.CoreReady() || !api.get_line_metrics_at || !collection) {
+    return result;
+  }
+
+  const ohos::UnitScale scale = QueryOhosUnitScale();
+  const double font_size_vp = ohos::ResolveLogicalFontSizeVp(options.font_size, scale);
+  const double font_size_px = ohos::VpToPx(font_size_vp, scale);
+
+  bool is_fallback = false;
+  std::string resolved_family;
+  ResolveOhosFontFamily(options.font_family, is_fallback, resolved_family);
+
+  std::unique_ptr<OH_Drawing_TypographyStyle, decltype(api.destroy_typography_style)> typo_style(
+      api.create_typography_style(), api.destroy_typography_style);
+  std::unique_ptr<OH_Drawing_TextStyle, decltype(api.destroy_text_style)> text_style(
+      api.create_text_style(), api.destroy_text_style);
+  if (!typo_style || !text_style) {
+    return result;
+  }
+
+  api.set_text_font_size(text_style.get(), font_size_px);
+  api.set_text_font_weight(text_style.get(), ToOhDrawingFontWeight(options.font_weight));
+  api.set_text_font_style(text_style.get(),
+                          options.italic ? FONT_STYLE_ITALIC : FONT_STYLE_NORMAL);
+  const std::vector<std::string> family_storage =
+      ohos::BuildFontFamilyList(options.font_family, is_fallback);
+  if (!family_storage.empty()) {
+    std::vector<const char*> family_ptrs;
+    family_ptrs.reserve(family_storage.size());
+    for (const auto& fam : family_storage) {
+      family_ptrs.push_back(fam.c_str());
+    }
+    api.set_text_font_families(text_style.get(), static_cast<int>(family_ptrs.size()),
+                               family_ptrs.data());
+  }
+
+  std::unique_ptr<OH_Drawing_TypographyCreate, decltype(api.destroy_handler)> handler(
+      api.create_handler(typo_style.get(), collection), api.destroy_handler);
+  if (!handler) {
+    return result;
+  }
+  api.push_text_style(handler.get(), text_style.get());
+  api.add_text(handler.get(), "Hgx");
+
+  std::unique_ptr<OH_Drawing_Typography, decltype(api.destroy_typography)> typography(
+      api.create_typography(handler.get()), api.destroy_typography);
+  if (!typography) {
+    return result;
+  }
+
+  api.layout(typography.get(), 1000000.0);
+  OH_Drawing_LineMetrics lm{};
+  if (!api.get_line_metrics_at(typography.get(), 0, &lm)) {
+    return result;
+  }
+  const OH_Drawing_Font_Metrics& fm = lm.firstCharMetrics;
+  const double raw_ascent_px = fm.ascent != 0.0f ? static_cast<double>(fm.ascent) : lm.ascender;
+  const double raw_descent_px = fm.descent > 0.0f ? static_cast<double>(fm.descent) : lm.descender;
+  const double raw_leading_px = fm.leading > 0.0f ? static_cast<double>(fm.leading) : 0.0;
+  const double raw_cap_px = fm.capHeight > 0.0f ? static_cast<double>(fm.capHeight) : lm.capHeight;
+  const double raw_x_px = fm.xHeight > 0.0f ? static_cast<double>(fm.xHeight) : lm.xHeight;
+
+  return ohos::BuildFontMetricsFromRawPx(font_size_vp, raw_ascent_px, raw_descent_px,
+                                         raw_leading_px, raw_cap_px, raw_x_px, scale, is_fallback,
+                                         resolved_family);
 }
 
-TextLayoutMetrics View::Impl::MeasureNativeTextLayout(const std::string&,
-                                                      const TextLayoutOptions&) {
-  return TextLayoutMetrics{};
+TextLayoutMetrics View::Impl::MeasureNativeTextLayout(const std::string& text,
+                                                      const TextLayoutOptions& options) {
+  if (ohos::HasEmbeddedNul(text) || ohos::HasEmbeddedNul(options.font_family)) {
+    return TextLayoutMetrics{};
+  }
+  const ohos::TextLayoutRequest req =
+      ohos::MakeTextLayoutRequest(options, TextTruncationMode::Tail);
+  const ohos::TextLayoutResult result =
+      MeasureOhosText(text, req, /*allow_measure_utils=*/false, /*allow_fallback=*/false);
+  return ohos::ToTextLayoutMetrics(result, Rectangle{0.0, 0.0, req.max_width, 0.0},
+                                   req.text_alignment, TextVerticalAlignment::Top);
 }
 
-TextLayoutMetrics View::Impl::MeasureNativeTextRunsLayout(const std::vector<TextRun>&,
-                                                          const TextLayoutOptions&) {
-  return TextLayoutMetrics{};
+TextLayoutMetrics View::Impl::MeasureNativeTextRunsLayout(const std::vector<TextRun>& runs,
+                                                          const TextLayoutOptions& options) {
+  if (ohos::HasEmbeddedNul(options.font_family)) {
+    return TextLayoutMetrics{};
+  }
+  for (const auto& run : runs) {
+    if (ohos::HasEmbeddedNul(run.text) || ohos::HasEmbeddedNul(run.font_family)) {
+      return TextLayoutMetrics{};
+    }
+  }
+  const ohos::TextLayoutRequest req =
+      ohos::MakeTextLayoutRequest(options, TextTruncationMode::Tail);
+  const ohos::UnitScale host_scale = QueryOhosUnitScale();
+  ohos::TextLayoutResult result{};
+  if (!MeasureTextRunsWithOhDrawing(runs, req, host_scale, result)) {
+    return TextLayoutMetrics{};
+  }
+  return ohos::ToTextLayoutMetrics(result, Rectangle{0.0, 0.0, req.max_width, 0.0},
+                                   req.text_alignment, TextVerticalAlignment::Top);
 }
 
 TextLayoutMetrics View::Impl::GetNativeLabelTextLayoutMetrics() const {
-  return TextLayoutMetrics{};
+  if (!Main() || !native || !platform || platform->type != ARKUI_NODE_TEXT) {
+    return TextLayoutMetrics{};
+  }
+
+  const bool visible_border = border_width > 0.0 && border_color.a != 0;
+  const EdgeInsets insets = EdgeInsets::All(visible_border ? border_width : 0.0);
+  const Rectangle current_frame = has_frame ? frame : GetNativeFrame();
+  const double content_w = std::max(0.0, current_frame.width - insets.left - insets.right);
+  const double content_h = std::max(0.0, current_frame.height - insets.top - insets.bottom);
+
+  ohos::TextLayoutRequest req{};
+  req.font_family = font_family.value_or("");
+  req.font_size = font_size;
+  req.font_weight = font_weight > 0 ? font_weight : 400;
+  req.italic = false;
+  req.max_width = current_frame.width > 0.0 ? content_w : 0.0;
+  req.line_limit = line_limit;
+  req.line_height = line_height;
+  req.line_spacing = line_spacing;
+  req.tracking = tracking;
+  req.text_alignment = text_alignment;
+  req.truncation_mode = NormalizeTextTruncationMode(truncation_mode);
+
+  std::vector<TextRun> runs_input;
+  if (!text_runs.empty()) {
+    runs_input = text_runs;
+  } else {
+    const std::string text = NodeTextValue(Node(*this), NODE_TEXT_CONTENT);
+    if (!text.empty()) {
+      TextRun single{};
+      single.text = text;
+      single.font_family = req.font_family;
+      single.font_size = req.font_size;
+      single.font_weight = req.font_weight;
+      single.tracking = req.tracking;
+      runs_input.push_back(std::move(single));
+    }
+  }
+
+  auto host = owner ? owner->GetWindow() : nullptr;
+  auto state = host ? ohos::FindWindowState(host->GetNativeObject()) : nullptr;
+  const ohos::UnitScale host_scale = QueryOhosUnitScale(state);
+
+  ohos::TextLayoutResult result{};
+  if (!MeasureTextRunsWithOhDrawing(runs_input, req, host_scale, result)) {
+    return TextLayoutMetrics{};
+  }
+
+  TextLayoutMetrics metrics = ohos::ToTextLayoutMetrics(
+      result, Rectangle{0.0, 0.0, content_w, content_h}, text_alignment, text_vertical_alignment);
+  if (!metrics.valid) {
+    return TextLayoutMetrics{};
+  }
+  metrics.content_insets = insets;
+  metrics.logical_bounds.x += insets.left;
+  metrics.logical_bounds.y += insets.top;
+  if (metrics.line_count > 0) {
+    metrics.first_baseline += insets.top;
+    metrics.last_baseline += insets.top;
+  }
+  return metrics;
 }
 
 ControlMeasureResult View::Impl::MeasureNativeControl(const ControlMeasureOptions&,
@@ -719,37 +1649,35 @@ Size View::Impl::GetNativeIntrinsicSize() const {
     return image ? image->GetSize() : Size{};
   if (platform->type == ARKUI_NODE_STACK)
     return {};
+
+  const std::string content =
+      NodeTextValue(Node(*this), platform->type == ARKUI_NODE_BUTTON ? NODE_BUTTON_LABEL
+                                 : platform->type == ARKUI_NODE_TEXT
+                                     ? NODE_TEXT_CONTENT
+                                     : Platform::TextAttribute(multiline));
+  ohos::TextLayoutRequest req{};
+  req.font_size = font_size;
+  req.font_weight = font_weight > 0 ? font_weight : 400;
+  if (font_family) {
+    req.font_family = *font_family;
+  }
+  if (platform->type == ARKUI_NODE_TEXT) {
+    req.line_limit = line_limit;
+    req.line_height = line_height;
+    req.line_spacing = line_spacing;
+    req.tracking = tracking;
+    req.truncation_mode = NormalizeTextTruncationMode(truncation_mode);
+  }
   Size result{};
-  auto host = owner->GetWindow();
-  if (!host)
-    host = WindowManager::GetInstance().GetCurrent();
-  auto state = host ? ohos::FindWindowState(host->GetNativeObject()) : nullptr;
-  ohos::UseWindow(state, [&] {
-    napi_value context, measure, options, measured, value;
-    const auto env = state->env;
-    if (!ohos::js::Call(env, ohos::WindowObject(state), "getUIContext", {}, context) ||
-        !ohos::js::Call(env, context, "getMeasureUtils", {}, measure))
-      return;
-    napi_create_object(env, &options);
-    napi_set_named_property(
-        env, options, "textContent",
-        ohos::String(
-            env, NodeTextValue(Node(*this), platform->type == ARKUI_NODE_BUTTON ? NODE_BUTTON_LABEL
-                                            : platform->type == ARKUI_NODE_TEXT
-                                                ? NODE_TEXT_CONTENT
-                                                : Platform::TextAttribute(multiline))));
-    napi_set_named_property(env, options, "fontSize",
-                            ohos::Number(env, font_size > 0 ? font_size : 16));
-    if (!ohos::js::Call(env, measure, "measureTextSize", {options}, measured))
-      return;
-    if (ohos::js::Property(env, measured, "width", value))
-      napi_get_value_double(env, value, &result.width);
-    if (ohos::js::Property(env, measured, "height", value))
-      napi_get_value_double(env, value, &result.height);
-    const auto scale = ohos::WindowScale(state);
-    result.width /= scale;
-    result.height /= scale;
-  });
+  if (!content.empty()) {
+    const ohos::TextLayoutResult measured =
+        MeasureOhosText(content, req, /*allow_measure_utils=*/true, /*allow_fallback=*/true);
+    if (measured.source == ohos::TextMeasureSource::Native) {
+      result = measured.size;
+    } else {
+      result = MeasureTextFallback(content, ohos::ToTextMeasureOptions(req));
+    }
+  }
   if (platform->type == ARKUI_NODE_BUTTON) {
     result.width += 32;
     result.height = std::max(40., result.height + 16);
@@ -954,7 +1882,7 @@ ViewFeatureSupport View::Impl::QueryNativeBackendFeatureSupport(ViewBackend back
   }
   switch (feature) {
     case ViewFeature::FixedLineHeight:
-      return ViewFeatureSupport::StoredOnly;
+      return ViewFeatureSupport::Native;
     case ViewFeature::TextTruncation:
       return ViewFeatureSupport::Approximate;
     case ViewFeature::FontWeightResolution:
@@ -1000,7 +1928,12 @@ std::shared_ptr<View> Window::GetContentView() const {
   return Main() && state && state->alive ? state->content_view : nullptr;
 }
 namespace ohos {
+void NotifyViewMetricsContextChanged() {
+  EnsureTextHostHooks();
+  detail::InvalidateViewTextMetricsCache();
+}
 void DetachViewContent(const std::shared_ptr<WindowState>& state) {
+  NotifyViewMetricsContextChanged();
   if (!state || !state->content_view)
     return;
   auto& impl = ViewInternal::Of(*state->content_view);
@@ -1062,6 +1995,7 @@ bool AttachViewContent(napi_env env, napi_value window, napi_value content, napi
   NodeFloat(Node(impl), NODE_HEIGHT_PERCENT, 1);
   Impl::InitializeRoot(root, wrapped);
   state->content_view = root;
+  NotifyViewMetricsContextChanged();
   return true;
 }
 }  // namespace ohos
@@ -1083,52 +2017,137 @@ void View::Impl::ApplyNativeTextColor() {
 }
 void View::Impl::ApplyNativeFont() {
   if (!Main() || !native) return;
-  if (font_size > 0) NodeFloat(Node(*this), NODE_FONT_SIZE, font_size);
-  else NodeApi()->resetAttribute(Node(*this), NODE_FONT_SIZE);
-  if (font_family && !font_family->empty() && *font_family != "system-ui")
-    NodeText(Node(*this), NODE_FONT_FAMILY, *font_family);
-  else
-    NodeApi()->resetAttribute(Node(*this), NODE_FONT_FAMILY);
-  if (font_weight > 0) NodeInt(Node(*this), NODE_FONT_WEIGHT, ToArkUiFontWeight(font_weight));
-  else NodeApi()->resetAttribute(Node(*this), NODE_FONT_WEIGHT);
+  auto host = owner->GetWindow();
+  auto state = host ? ohos::FindWindowState(host->GetNativeObject()) : nullptr;
+  const ohos::UnitScale scale = QueryOhosUnitScale(state);
+  auto node = Node(*this);
+  if (platform->type == ARKUI_NODE_TEXT) {
+    NodeInt(node, NODE_TEXT_WORD_BREAK, ARKUI_WORD_BREAK_BREAK_WORD);
+  }
+  // ArkUI Text uses fp and has no per-node min/max font scale attributes.
+  // Convert logical vp once to compensate for the host's current font scale.
+  if (font_size > 0.0) {
+    NodeFloat(node, NODE_FONT_SIZE, static_cast<float>(ohos::VpToFp(font_size, scale)));
+  } else {
+    NodeApi()->resetAttribute(node, NODE_FONT_SIZE);
+  }
+  if (font_family && !font_family->empty()) {
+    const auto families = ohos::BuildFontFamilyList(*font_family);
+    if (!families.empty()) {
+      NodeText(node, NODE_FONT_FAMILY, families.front());
+    } else {
+      NodeApi()->resetAttribute(node, NODE_FONT_FAMILY);
+    }
+  } else {
+    NodeApi()->resetAttribute(node, NODE_FONT_FAMILY);
+  }
+  if (font_weight > 0) NodeInt(node, NODE_FONT_WEIGHT, ToArkUiFontWeight(font_weight));
+  else NodeApi()->resetAttribute(node, NODE_FONT_WEIGHT);
+  if (platform->type == ARKUI_NODE_TEXT) {
+    ApplyNativeLabelTypography(line_spacing);
+  }
 }
 void View::Impl::ApplyNativeTextAlignment() {
   if (Main() && native) NodeInt(Node(*this), NODE_TEXT_ALIGN, static_cast<int>(text_alignment));
 }
-void View::Impl::ApplyNativeTextVerticalAlignment() {}
+void View::Impl::ApplyNativeTextVerticalAlignment() {
+  if (!Main() || !native || platform->type != ARKUI_NODE_TEXT) return;
+  // ArkUI centers the paragraph by default. Keep the native content offset
+  // consistent with GetNativeLabelTextLayoutMetrics, including the initial Top.
+  const auto alignment = text_vertical_alignment == TextVerticalAlignment::Bottom
+                             ? ARKUI_ALIGNMENT_BOTTOM
+                         : text_vertical_alignment == TextVerticalAlignment::Center
+                             ? ARKUI_ALIGNMENT_CENTER
+                             : ARKUI_ALIGNMENT_TOP;
+  NodeInt(Node(*this), NODE_ALIGNMENT, alignment);
+}
 void View::Impl::ApplyNativeLabelTypography(double) {
-  if (!Main() || !native) return;
+  if (!Main() || !native || platform->type != ARKUI_NODE_TEXT) return;
+  auto node = Node(*this);
+  auto host = owner->GetWindow();
+  auto state = host ? ohos::FindWindowState(host->GetNativeObject()) : nullptr;
+  const ohos::UnitScale scale = QueryOhosUnitScale(state);
+
+  NodeInt(node, NODE_TEXT_WORD_BREAK, ARKUI_WORD_BREAK_BREAK_WORD);
+  const TextTruncationMode mode = NormalizeTextTruncationMode(truncation_mode);
   if (line_limit > 0) {
-    NodeInt(Node(*this), NODE_TEXT_MAX_LINES, line_limit);
-    const TextTruncationMode mode = NormalizeTextTruncationMode(truncation_mode);
-    if (mode == TextTruncationMode::None) {
-      NodeInt(Node(*this), NODE_TEXT_OVERFLOW, ARKUI_TEXT_OVERFLOW_CLIP);
-      NodeApi()->resetAttribute(Node(*this), NODE_TEXT_ELLIPSIS_MODE);
-    } else {
-      NodeInt(Node(*this), NODE_TEXT_OVERFLOW, ARKUI_TEXT_OVERFLOW_ELLIPSIS);
-      int32_t ellipsis_mode = ARKUI_ELLIPSIS_MODE_END;
-      if (mode == TextTruncationMode::Head) {
-        ellipsis_mode = ARKUI_ELLIPSIS_MODE_START;
-      } else if (mode == TextTruncationMode::Middle) {
-        ellipsis_mode = ARKUI_ELLIPSIS_MODE_CENTER;
-      }
-      NodeInt(Node(*this), NODE_TEXT_ELLIPSIS_MODE, ellipsis_mode);
+    NodeInt(node, NODE_TEXT_MAX_LINES, line_limit);
+    switch (mode) {
+      case TextTruncationMode::None:
+        NodeInt(node, NODE_TEXT_OVERFLOW, ARKUI_TEXT_OVERFLOW_CLIP);
+        NodeApi()->resetAttribute(node, NODE_TEXT_ELLIPSIS_MODE);
+        break;
+      case TextTruncationMode::Head:
+        NodeInt(node, NODE_TEXT_OVERFLOW, ARKUI_TEXT_OVERFLOW_ELLIPSIS);
+        NodeInt(node, NODE_TEXT_ELLIPSIS_MODE, ARKUI_ELLIPSIS_MODE_START);
+        break;
+      case TextTruncationMode::Middle:
+        NodeInt(node, NODE_TEXT_OVERFLOW, ARKUI_TEXT_OVERFLOW_ELLIPSIS);
+        NodeInt(node, NODE_TEXT_ELLIPSIS_MODE, ARKUI_ELLIPSIS_MODE_CENTER);
+        break;
+      case TextTruncationMode::Tail:
+      default:
+        NodeInt(node, NODE_TEXT_OVERFLOW, ARKUI_TEXT_OVERFLOW_ELLIPSIS);
+        NodeInt(node, NODE_TEXT_ELLIPSIS_MODE, ARKUI_ELLIPSIS_MODE_END);
+        break;
     }
   } else {
-    NodeApi()->resetAttribute(Node(*this), NODE_TEXT_MAX_LINES);
-    NodeApi()->resetAttribute(Node(*this), NODE_TEXT_OVERFLOW);
-    NodeApi()->resetAttribute(Node(*this), NODE_TEXT_ELLIPSIS_MODE);
+    NodeApi()->resetAttribute(node, NODE_TEXT_MAX_LINES);
+    NodeApi()->resetAttribute(node, NODE_TEXT_OVERFLOW);
+    NodeApi()->resetAttribute(node, NODE_TEXT_ELLIPSIS_MODE);
   }
-  if (tracking != 0.0)
-    NodeFloat(Node(*this), NODE_TEXT_LETTER_SPACING, static_cast<float>(tracking));
-  else
-    NodeApi()->resetAttribute(Node(*this), NODE_TEXT_LETTER_SPACING);
+
+  if (tracking != 0.0) {
+    const double tracking_fp = ohos::VpToFp(tracking, scale);
+    NodeFloat(node, NODE_TEXT_LETTER_SPACING, static_cast<float>(tracking_fp));
+  } else {
+    NodeApi()->resetAttribute(node, NODE_TEXT_LETTER_SPACING);
+  }
+
+  double natural_line_height = 0.0;
+  if (line_height <= 0.0 && line_spacing < 0.0) {
+    FontMetricsOptions fm_opts{};
+    fm_opts.font_size = font_size;
+    fm_opts.font_weight = font_weight > 0 ? font_weight : 400;
+    if (font_family) fm_opts.font_family = *font_family;
+    const FontMetrics fm = MeasureNativeFontMetrics(fm_opts);
+    if (fm.valid && fm.line_height > 0.0) {
+      natural_line_height = fm.line_height;
+    }
+  }
+  const double effective_line_height =
+      ohos::ResolveNegativeSpacingLineHeightVp(line_height, line_spacing, natural_line_height);
+  if (effective_line_height > 0.0) {
+    const double lh_fp = ohos::VpToFp(effective_line_height, scale);
+    NodeFloat(node, NODE_TEXT_LINE_HEIGHT, static_cast<float>(lh_fp));
+    NodeInt(node, NODE_TEXT_HALF_LEADING, 1);
+  } else {
+    NodeApi()->resetAttribute(node, NODE_TEXT_LINE_HEIGHT);
+    NodeApi()->resetAttribute(node, NODE_TEXT_HALF_LEADING);
+  }
+
+  if (line_spacing > 0.0) {
+    ArkUI_NumberValue vals[2]{};
+    vals[0].f32 = static_cast<float>(line_spacing);
+    vals[1].i32 = 1;  // onlyBetweenLines (API 20+; falls back to 1-value form below).
+    ArkUI_AttributeItem item2{vals, 2, nullptr, nullptr};
+    if (NodeApi()->setAttribute(node, NODE_TEXT_LINE_SPACING, &item2) != 0) {
+      NodeFloat(node, NODE_TEXT_LINE_SPACING, static_cast<float>(line_spacing));
+    }
+  } else {
+    NodeApi()->resetAttribute(node, NODE_TEXT_LINE_SPACING);
+  }
 }
 Label::Label(const std::string& text) : View(NativeControl{Create(ARKUI_NODE_TEXT)}) {
   Control(*pimpl_, ARKUI_NODE_TEXT);
+  if (Main() && pimpl_->native) {
+    pimpl_->ApplyNativeTextVerticalAlignment();
+    NodeInt(Node(*pimpl_), NODE_TEXT_WORD_BREAK, ARKUI_WORD_BREAK_BREAK_WORD);
+  }
   SetText(text);
 }
 void Label::SetText(const std::string& text) {
+  pimpl_->text_runs.clear();
   if (Main() && text.find('\0') == text.npos && NodeText(Node(*pimpl_), NODE_TEXT_CONTENT, text))
     pimpl_->InvalidateIntrinsicSize();
 }
@@ -1137,10 +2156,19 @@ std::string Label::GetText() const {
 }
 void Label::SetTextRuns(const std::vector<TextRun>& runs) {
   std::string combined;
-  for (const auto& run : runs) combined += run.text;
-  SetText(combined);
+  for (const auto& run : runs) {
+    if (ohos::HasEmbeddedNul(run.text) || ohos::HasEmbeddedNul(run.font_family)) {
+      return;
+    }
+    combined += run.text;
+  }
+  pimpl_->text_runs = runs;
+  if (Main() && NodeText(Node(*pimpl_), NODE_TEXT_CONTENT, combined))
+    pimpl_->InvalidateIntrinsicSize();
 }
-void Label::ClearTextRuns() {}
+void Label::ClearTextRuns() {
+  pimpl_->text_runs.clear();
+}
 Button::Button(const std::string& text) : View(NativeControl{Create(ARKUI_NODE_BUTTON)}) {
   Control(*pimpl_, ARKUI_NODE_BUTTON);
   SetText(text);

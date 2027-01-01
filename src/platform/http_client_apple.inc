@@ -9,7 +9,7 @@
 #include <cstdint>
 #include <string>
 
-#include "../../http_client_internal.h"
+#include "../http_client_internal.h"
 
 namespace nativeapi::detail {
 
@@ -129,7 +129,7 @@ HttpResponse PerformHttp(const HttpRequestSpec& spec,
       } else if (IsDeadlinePassed(deadline)) {
         timed_out = true;
         [task cancel];
-      } else if (spec.max_response_bytes > 0 &&
+      } else if (spec.method == HttpMethod::Get && spec.max_response_bytes > 0 &&
                  (static_cast<int64_t>(task.countOfBytesReceived) > spec.max_response_bytes ||
                   static_cast<int64_t>(task.countOfBytesExpectedToReceive) > spec.max_response_bytes)) {
         too_large = true;
@@ -165,9 +165,17 @@ HttpResponse PerformHttp(const HttpRequestSpec& spec,
           response.content_length = total;
       }
     }
-    if (body) {
-      response.body.assign(static_cast<const char*>(body.bytes), body.length);
+    // A fast transfer may complete between polls. Check the final byte count
+    // before copying the data and emit any progress missed by the poller.
+    if (body.length > 0 && spec.method == HttpMethod::Get) {
       response.bytes_received = static_cast<int64_t>(body.length);
+      if (spec.max_response_bytes > 0 && response.bytes_received > spec.max_response_bytes)
+        too_large = true;
+      if (!too_large) {
+        response.body.assign(static_cast<const char*>(body.bytes), body.length);
+        if (on_progress && reported != response.bytes_received)
+          on_progress(response.bytes_received, response.content_length);
+      }
     }
 
     if (user_cancelled) {

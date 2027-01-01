@@ -111,7 +111,14 @@ class WebAuthSession;
 class PickedContact;
 class ContactPickSession;
 class BlePeripheral;
+class SpeechSynthesizer;
+class SpeechVoice;
+class SpeechRecognizer;
 class AudioPlayer;
+class AudioRecorder;
+class NfcTag;
+class MediaAsset;
+class MediaPickSession;
 class Timer;
 class FrameClock;
 class HttpClient;
@@ -322,7 +329,14 @@ template <>
 struct IdTypeTag<PermissionBatchResult> {
   static constexpr uint32_t value = 45;
 };
-// Slots 46-47 and 51-52 are reserved for other Wave 3 modules.
+template <>
+struct IdTypeTag<MediaAsset> {
+  static constexpr uint32_t value = 46;
+};
+template <>
+struct IdTypeTag<MediaPickSession> {
+  static constexpr uint32_t value = 47;
+};
 template <>
 struct IdTypeTag<WebAuthSession> {
   static constexpr uint32_t value = 48;
@@ -334,6 +348,10 @@ struct IdTypeTag<Barcode> {
 template <>
 struct IdTypeTag<BarcodeScanSession> {
   static constexpr uint32_t value = 50;
+};
+template <>
+struct IdTypeTag<AudioRecorder> {
+  static constexpr uint32_t value = 51;
 };
 template <>
 struct IdTypeTag<AudioPlayer> {
@@ -356,10 +374,26 @@ struct IdTypeTag<ContactPickSession> {
   static constexpr uint32_t value = 56;
 };
 template <>
+struct IdTypeTag<NfcTag> {
+  static constexpr uint32_t value = 57;
+};
+template <>
 struct IdTypeTag<BlePeripheral> {
   static constexpr uint32_t value = 58;
 };
-// 59-62 are reserved by the parallel module groups in flight (#250); do not renumber.
+template <>
+struct IdTypeTag<SpeechSynthesizer> {
+  static constexpr uint32_t value = 59;
+};
+template <>
+struct IdTypeTag<SpeechVoice> {
+  static constexpr uint32_t value = 60;
+};
+template <>
+struct IdTypeTag<SpeechRecognizer> {
+  static constexpr uint32_t value = 61;
+};
+// Keep tag 62 reserved for the parallel module work in #250.
 template <>
 struct IdTypeTag<Timer> {
   static constexpr uint32_t value = 63;

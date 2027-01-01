@@ -13,6 +13,7 @@
 #include "../../window_mobile_helpers.h"
 #include "../../window_registry.h"
 #include "coordinate_utils_macos.h"
+#include "window_snapshot_macos.h"
 #ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
 #include "../../system_colors_impl.h"
 #endif
@@ -29,6 +30,7 @@ const void* kWindowIdKey = &kWindowIdKey;
 // Shared with window_drag_session_macos.mm so active pointer drags bypass AppKit frame clamping.
 const void* kWindowDragUnconstrainedKey = &kWindowDragUnconstrainedKey;
 bool NativeApiWindowIsClosed(NSWindow* window);
+void NativeApiNotifyWindowShown(NSWindow* window);
 
 // Window::SetFocusable() and Window::SetNonActivating() state lives on the NSWindow itself
 // (associated objects) rather than in Window::Impl: the registry may hand out a fresh
@@ -1243,9 +1245,13 @@ Window::Window(void* native_window) {
   WindowId id;
 
   if (native_window == nullptr) {
+    // Ensure NSApp exists even when a caller constructs Window directly without
+    // initializing Application::GetInstance() first.
+    [NSApplication sharedApplication];
     // Create new platform object
     id = IdAllocator::Allocate<Window>();
     NativeApiPanel* panel = [[NativeApiPanel alloc] init];
+    panel.releasedWhenClosed = NO;
     panel.styleMask = NSWindowStyleMaskResizable | NSWindowStyleMaskTitled |
                       NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable;
     panel.hidesOnDeactivate = NO;
@@ -1261,7 +1267,7 @@ Window::Window(void* native_window) {
     NSNumber* existingId = objc_getAssociatedObject(ns_window, kWindowIdKey);
     if (existingId) {
       // Use existing ID
-      id = [existingId unsignedLongLongValue];
+      id = [existingId unsignedIntValue];
     } else {
       // Allocate new ID and store it
       id = IdAllocator::Allocate<Window>();
@@ -1542,6 +1548,7 @@ void Window::Show() {
   NativeApiAttachPendingParentWindow(window);
   NativeApiRefreshLightDismiss(window);
   MacKeepScreenOnRegistry().SetVisible(MacWindowKeepScreenOnKey(window), true);
+  NativeApiNotifyWindowShown(window);
 }
 
 void Window::ShowInactive() {
@@ -1558,6 +1565,7 @@ void Window::ShowInactive() {
   NativeApiAttachPendingParentWindow(window);
   NativeApiRefreshLightDismiss(window);
   MacKeepScreenOnRegistry().SetVisible(MacWindowKeepScreenOnKey(window), true);
+  NativeApiNotifyWindowShown(window);
 }
 
 void Window::Hide() {
@@ -1719,6 +1727,13 @@ Size Window::GetContentSize() const {
   NSRect frame = [pimpl_->ns_window_ contentRectForFrameRect:[pimpl_->ns_window_ frame]];
   Size size = {static_cast<double>(frame.size.width), static_cast<double>(frame.size.height)};
   return size;
+}
+
+std::shared_ptr<Image> Window::CaptureContentImage() const {
+  if (!pimpl_->ns_window_ || pimpl_->closed_) {
+    return nullptr;
+  }
+  return detail::CaptureMacNSViewSnapshot(pimpl_->ns_window_.contentView);
 }
 
 void Window::SetContentBounds(Rectangle bounds) {
@@ -2050,6 +2065,11 @@ std::shared_ptr<Window> Window::GetParentWindow() const {
   }
   if (!parent_window) {
     return nullptr;
+  }
+  if (NSNumber* existing_id = objc_getAssociatedObject(parent_window, kWindowIdKey)) {
+    if (auto registered = WindowManager::GetInstance().Get([existing_id unsignedIntValue])) {
+      return registered;
+    }
   }
   // The wrapper takes the ID the native window already carries, which is how
   // the registered Window for it, if there is one, is found.

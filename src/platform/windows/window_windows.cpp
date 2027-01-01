@@ -28,12 +28,14 @@
 #include "../../window_registry.h"
 #include "application_theme_windows.h"
 #include "dpi_utils_windows.h"
+#include "image_windows.h"
 #include "string_utils_windows.h"
 #include "ui_thread_windows.h"
 #include "window_identity_windows.h"
 #include "window_message_dispatcher.h"
 #include "../../window_property_dispatch.h"
 #include "window_shape_shadow_windows.h"
+#include "window_snapshot_windows.h"
 #ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
 #include "../../system_colors_impl.h"
 #endif
@@ -369,9 +371,12 @@ static UINT ShowMaximizedMessage() {
 // The app-drawn maximize button (MaximizeButtonArea), owned by the HWND.
 static const wchar_t* kMaximizeButtonProperty = L"NativeAPIMaximizeButton";
 struct MaximizeButtonArea {
-  Rectangle bounds;            // Content-area logical coordinates.
-  bool tracking_leave = false;  // TME_NONCLIENT | TME_LEAVE is armed.
-  HWND hovered = nullptr;       // Content window that was sent the last move.
+  Rectangle bounds;               // Content-area logical coordinates.
+  bool tracking_leave = false;    // TME_NONCLIENT | TME_LEAVE is armed.
+  HWND hovered = nullptr;         // Content window that was sent the last move.
+  bool forwarding_move = false;   // True while ForwardToContent sends WM_MOUSEMOVE.
+  bool forwarding_leave = false;  // True while WM_NCMOUSELEAVE sends WM_MOUSELEAVE.
+  bool suppressed_leave = false;  // True if a spurious WM_MOUSELEAVE was swallowed.
 };
 // The translucent background color of the window, as 0x1AARRGGBB (the leading 1 tells
 // a transparent black from "no property"). Set while the window is see-through.
@@ -744,6 +749,42 @@ static HWND ContentWindowAt(HWND root, POINT client, POINT* local) {
   return target;
 }
 
+static bool IsPointInMaximizeButtonHitTest(HWND root, POINT screen_pt) {
+  const LPARAM lp = MAKELPARAM(screen_pt.x, screen_pt.y);
+  if (!IsOverMaximizeButton(root, lp)) return false;
+  if (GetPropW(root, kTitleBarHiddenProperty) && HiddenFrameResizeHit(root, lp) != 0) return false;
+  HWND under = WindowFromPoint(screen_pt);
+  return under && GetAncestor(under, GA_ROOT) == root;
+}
+
+// Suppress spurious WM_MOUSELEAVE on |content| while the maximize button owns
+// hover. Because |content| returns HTTRANSPARENT over the maximize button,
+// Win32 posts WM_MOUSELEAVE both when the pointer moves from client area onto
+// the button and immediately whenever |content| (such as Flutter's FLUTTERVIEW)
+// calls TrackMouseEvent(TME_LEAVE) during a forwarded WM_MOUSEMOVE.
+static bool ShouldSuppressContentMouseLeave(HWND root, HWND content, MaximizeButtonArea* area) {
+  if (!area || area->forwarding_leave) return false;
+  if (area->hovered == content) return true;
+  POINT cursor = {};
+  return GetCursorPos(&cursor) && IsPointInMaximizeButtonHitTest(root, cursor);
+}
+
+// Called when |content| receives a genuine client WM_MOUSEMOVE (not forwarded
+// from HTMAXBUTTON). Clears stale maximize-button hover so a delayed
+// WM_NCMOUSELEAVE cannot drop hover on the new client target, and re-arms
+// TME_LEAVE if a prior spurious WM_MOUSELEAVE was swallowed.
+static void OnContentClientMouseMove(HWND content, MaximizeButtonArea* area) {
+  if (!area || area->forwarding_move) return;
+  if (area->hovered == content) {
+    area->hovered = nullptr;
+  }
+  if (area->suppressed_leave) {
+    area->suppressed_leave = false;
+    TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, content, 0};
+    TrackMouseEvent(&track);
+  }
+}
+
 // Passes a non-client mouse message over the maximize button on to the content
 // as the client message it would have been, so the app's button sees it.
 static void ForwardToContent(HWND root, MaximizeButtonArea* area, UINT message, LPARAM point) {
@@ -760,7 +801,15 @@ static void ForwardToContent(HWND root, MaximizeButtonArea* area, UINT message, 
   if (message == WM_LBUTTONDOWN) keys |= MK_LBUTTON;
   if (message == WM_LBUTTONUP) keys &= ~static_cast<WPARAM>(MK_LBUTTON);
   area->hovered = target;
+  const bool is_move = (message == WM_MOUSEMOVE);
+  if (is_move) area->forwarding_move = true;
   SendMessageW(target, message, keys, MAKELPARAM(local.x, local.y));
+  if (is_move) {
+    if (auto* current = static_cast<MaximizeButtonArea*>(
+            GetPropW(root, kMaximizeButtonProperty))) {
+      current->forwarding_move = false;
+    }
+  }
 }
 
 // The maximize button's share of the window procedure: answer the hit test,
@@ -778,6 +827,24 @@ static std::optional<LRESULT> HandleMaximizeButtonArea(HWND hwnd, UINT message, 
       if (GetPropW(hwnd, kTitleBarHiddenProperty) && HiddenFrameResizeHit(hwnd, lp) != 0)
         return std::nullopt;
       return HTMAXBUTTON;
+    case WM_SETCURSOR: {
+      if (LOWORD(lp) != HTMAXBUTTON) break;
+      HWND target = area->hovered;
+      if (!target || !IsWindow(target)) {
+        POINT cursor = {};
+        if (GetCursorPos(&cursor) && ScreenToClient(hwnd, &cursor)) {
+          POINT local = {};
+          target = ContentWindowAt(hwnd, cursor, &local);
+        }
+      }
+      if (target && target != hwnd && IsWindow(target)) {
+        if (SendMessageW(target, WM_SETCURSOR, reinterpret_cast<WPARAM>(target),
+                         MAKELPARAM(HTCLIENT, HIWORD(lp)))) {
+          return TRUE;
+        }
+      }
+      break;
+    }
     case WM_NCMOUSEMOVE:
       if (wp != HTMAXBUTTON) break;
       if (!area->tracking_leave) {
@@ -786,16 +853,34 @@ static std::optional<LRESULT> HandleMaximizeButtonArea(HWND hwnd, UINT message, 
       }
       ForwardToContent(hwnd, area, WM_MOUSEMOVE, lp);
       return 0;
-    case WM_NCMOUSELEAVE:
+    case WM_NCMOUSELEAVE: {
       area->tracking_leave = false;
+      HWND target = area->hovered;
+      area->hovered = nullptr;
+      area->suppressed_leave = false;
       // A forwarded press lets the content capture the mouse. Leaving this
       // non-client button then does not mean leaving the content: it still
       // owns the drag and receives client move/up messages. A synthetic leave
       // here would remove Flutter's pressed pointer before its release.
-      if (area->hovered && IsWindow(area->hovered) && GetCapture() != area->hovered)
-        SendMessageW(area->hovered, WM_MOUSELEAVE, 0, 0);
-      area->hovered = nullptr;
+      if (target && IsWindow(target) && GetCapture() != target) {
+        area->forwarding_leave = true;
+        SendMessageW(target, WM_MOUSELEAVE, 0, 0);
+        if (auto* current = static_cast<MaximizeButtonArea*>(
+                GetPropW(hwnd, kMaximizeButtonProperty))) {
+          current->forwarding_leave = false;
+        }
+      }
       break;  // DefWindowProc has its own bookkeeping for it.
+    }
+    case WM_MOUSELEAVE:
+      if (ShouldSuppressContentMouseLeave(hwnd, hwnd, area)) {
+        area->suppressed_leave = true;
+        return 0;
+      }
+      break;
+    case WM_MOUSEMOVE:
+      OnContentClientMouseMove(hwnd, area);
+      break;
     case WM_NCLBUTTONDOWN:
     case WM_NCLBUTTONDBLCLK:
       if (wp != HTMAXBUTTON) break;
@@ -822,6 +907,19 @@ static LRESULT CALLBACK TopEdgeChildProc(HWND child, UINT message, WPARAM wp, LP
     if (root && (HiddenFrameResizeHit(root, lp) != 0 || IsOverMaximizeButton(root, lp)) &&
         GetWindowThreadProcessId(root, nullptr) == GetCurrentThreadId())
       return HTTRANSPARENT;
+  } else if (message == WM_MOUSELEAVE) {
+    HWND root = GetAncestor(child, GA_ROOT);
+    auto* area = root ? static_cast<MaximizeButtonArea*>(GetPropW(root, kMaximizeButtonProperty))
+                      : nullptr;
+    if (ShouldSuppressContentMouseLeave(root, child, area)) {
+      area->suppressed_leave = true;
+      return 0;
+    }
+  } else if (message == WM_MOUSEMOVE) {
+    HWND root = GetAncestor(child, GA_ROOT);
+    auto* area = root ? static_cast<MaximizeButtonArea*>(GetPropW(root, kMaximizeButtonProperty))
+                      : nullptr;
+    OnContentClientMouseMove(child, area);
   } else if (message == WM_NCDESTROY) {
     RemoveWindowSubclass(child, TopEdgeChildProc, subclass_id);
   }
@@ -2376,6 +2474,19 @@ Size Window::GetContentSize() const {
   return {static_cast<double>(rect.right) / scale, static_cast<double>(rect.bottom) / scale};
 }
 
+std::shared_ptr<Image> Window::CaptureContentImage() const {
+  if (!pimpl_->hwnd_ || !::IsWindow(pimpl_->hwnd_)) {
+    return nullptr;
+  }
+  int width = 0;
+  int height = 0;
+  std::vector<uint8_t> bgra;
+  if (!detail::CaptureWin32ClientAreaBgra(pimpl_->hwnd_, width, height, bgra)) {
+    return nullptr;
+  }
+  return detail::CreateImageFromBgraPixels(bgra.data(), width, height, width * 4, "PNG");
+}
+
 void Window::SetContentBounds(Rectangle bounds) {
   HWND hwnd = pimpl_->hwnd_;
   if (!hwnd) return;
@@ -3701,6 +3812,10 @@ bool Window::SetMaximizeButtonBounds(Rectangle bounds) {
     return false;
   auto* area = static_cast<MaximizeButtonArea*>(GetPropW(hwnd, kMaximizeButtonProperty));
   if (bounds.width <= 0 || bounds.height <= 0) {
+    if (area && area->suppressed_leave && area->hovered && IsWindow(area->hovered)) {
+      TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, area->hovered, 0};
+      TrackMouseEvent(&track);
+    }
     delete static_cast<MaximizeButtonArea*>(RemovePropW(hwnd, kMaximizeButtonProperty));
     return true;
   }

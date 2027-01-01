@@ -6,7 +6,7 @@
 #include <cmath>
 #include <functional>
 
-#include "../../timer_internal.h"
+#include "../timer_internal.h"
 
 namespace nativeapi::detail {
 namespace {

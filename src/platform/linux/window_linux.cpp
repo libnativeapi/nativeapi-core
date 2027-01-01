@@ -28,6 +28,7 @@
 
 // Native shadow rendering is independent of Flutter and other content renderers.
 #include "window_shadow_linux.h"
+#include "window_snapshot_linux.h"
 #ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
 #include "../../system_colors_impl.h"
 #endif
@@ -3817,6 +3818,18 @@ Size Window::GetContentSize() const {
   return GetSize();
 }
 
+std::shared_ptr<Image> Window::CaptureContentImage() const {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_) ||
+      gtk_widget_in_destruction(pimpl_->widget_)) {
+    return nullptr;
+  }
+  GtkWidget* content = gtk_window_get_child(GTK_WINDOW(pimpl_->widget_));
+  if (!content) {
+    content = pimpl_->widget_;
+  }
+  return detail::CaptureLinuxWidgetSnapshot(content);
+}
+
 void Window::SetContentBounds(Rectangle bounds) { SetBounds(bounds); }
 
 Rectangle Window::GetContentBounds() const { return GetBounds(); }
@@ -4898,6 +4911,18 @@ Size Window::GetContentSize() const {
   const Layout layout = GetLayout(pimpl_->widget_, pimpl_->gdk_window_);
   return {static_cast<double>(layout.content.width),
           static_cast<double>(layout.content.height)};
+}
+
+std::shared_ptr<Image> Window::CaptureContentImage() const {
+  if (!pimpl_->widget_ || !GTK_IS_WINDOW(pimpl_->widget_) ||
+      gtk_widget_in_destruction(pimpl_->widget_)) {
+    return nullptr;
+  }
+  GtkWidget* content = gtk_bin_get_child(GTK_BIN(pimpl_->widget_));
+  if (!content) {
+    content = pimpl_->widget_;
+  }
+  return detail::CaptureLinuxWidgetSnapshot(content);
 }
 
 void Window::SetContentBounds(Rectangle bounds) {

@@ -14,6 +14,7 @@
 #include "../../view.h"
 #include "../../window.h"
 #include "image_linux.h"
+#include "window_snapshot_linux.h"
 
 #if NATIVEAPI_GTK4
 #include <chrono>
@@ -22,55 +23,6 @@
 #endif
 
 namespace nativeapi::detail {
-
-namespace {
-
-std::shared_ptr<Image> CreateLinuxImageFromPremulBgra(const uint8_t* bgra,
-                                                      int width,
-                                                      int height,
-                                                      size_t src_stride) {
-  if (!bgra || width <= 0 || height <= 0 || src_stride < static_cast<size_t>(width) * 4) {
-    return nullptr;
-  }
-  GdkPixbuf* pixbuf = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, width, height);
-  if (!pixbuf) {
-    return nullptr;
-  }
-  guchar* dst_pixels = gdk_pixbuf_get_pixels(pixbuf);
-  const int dst_stride = gdk_pixbuf_get_rowstride(pixbuf);
-
-  // Convert top-down premultiplied BGRA (gdk_texture_download / Cairo ARGB32 on LE)
-  // to straight RGBA (GdkPixbuf).
-  for (int y = 0; y < height; ++y) {
-    const uint8_t* src = bgra + static_cast<size_t>(y) * src_stride;
-    guchar* dst = dst_pixels + static_cast<size_t>(y) * static_cast<size_t>(dst_stride);
-    for (int x = 0; x < width; ++x) {
-      const uint8_t b = src[x * 4 + 0];
-      const uint8_t g = src[x * 4 + 1];
-      const uint8_t r = src[x * 4 + 2];
-      const uint8_t a = src[x * 4 + 3];
-      if (a == 0) {
-        dst[x * 4 + 0] = 0;
-        dst[x * 4 + 1] = 0;
-        dst[x * 4 + 2] = 0;
-        dst[x * 4 + 3] = 0;
-      } else if (a == 255) {
-        dst[x * 4 + 0] = r;
-        dst[x * 4 + 1] = g;
-        dst[x * 4 + 2] = b;
-        dst[x * 4 + 3] = 255;
-      } else {
-        dst[x * 4 + 0] = static_cast<guchar>(std::min<unsigned>(255, (r * 255u + a / 2u) / a));
-        dst[x * 4 + 1] = static_cast<guchar>(std::min<unsigned>(255, (g * 255u + a / 2u) / a));
-        dst[x * 4 + 2] = static_cast<guchar>(std::min<unsigned>(255, (b * 255u + a / 2u) / a));
-        dst[x * 4 + 3] = a;
-      }
-    }
-  }
-  return CreateImageFromGdkPixbuf(pixbuf, /*adopt_ref=*/true, "PNG");
-}
-
-}  // namespace
 
 #if NATIVEAPI_GTK4
 

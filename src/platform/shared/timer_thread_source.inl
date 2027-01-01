@@ -10,8 +10,8 @@
 #include <mutex>
 #include <thread>
 
-#include "../../../foundation/dispatcher.h"
-#include "../../../timer_internal.h"
+#include "../../foundation/dispatcher.h"
+#include "../../timer_internal.h"
 
 namespace nativeapi::detail {
 namespace {

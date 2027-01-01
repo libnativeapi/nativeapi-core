@@ -12,7 +12,15 @@ struct Views {
         console.error('NATIVEAPI_VIEW_ATTACH_FAILED');
         return;
       }
-      setTimeout(() => { nativeTests.runViews(); }, 500);
+      if (AppStorage.get<boolean>('nativeapiTextMetrics')) {
+        const mounted = nativeTests.runTextMetrics(false);
+        setTimeout(() => {
+          console.info(mounted && nativeTests.runTextMetrics(true)
+            ? 'NATIVEAPI_TEXT_PASS' : 'NATIVEAPI_TEXT_FAIL');
+        }, 1000);
+      } else {
+        setTimeout(() => { nativeTests.runViews(); }, 500);
+      }
     }).catch(() => { console.error('NATIVEAPI_VIEW_WINDOW_FAILED'); });
   }
   aboutToDisappear(): void { nativeTests.detachViewContent(); }

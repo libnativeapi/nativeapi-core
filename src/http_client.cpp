@@ -91,21 +91,21 @@ bool HttpClient::Start(const std::string& url, const HttpRequestOptions& options
 
   // Built on the main thread while `this` is alive; the guard drops both
   // callbacks once the emitter has been shut down.
-  auto progress = CreateGuardedCallback<int64_t, int64_t>(
+  auto progress = CreateGuardedCallback(std::function<void(int64_t, int64_t)>(
       [this](int64_t bytes_received, int64_t content_length) {
         EmitAsync<HttpClientProgressEvent>(pimpl_->id, bytes_received, content_length);
-      });
+      }));
   // Runs on the worker thread: it only flips the state under the mutex and
   // queues the event, so listeners always run on the main thread after any
   // progress events queued before it.
-  auto complete = CreateGuardedCallback<HttpResponse>([this](HttpResponse response) {
+  auto complete = CreateGuardedCallback(std::function<void(HttpResponse)>([this](HttpResponse response) {
     {
       std::lock_guard<std::mutex> lock(pimpl_->mutex);
       pimpl_->active = false;
       pimpl_->request.reset();
     }
     EmitAsync<HttpClientResponseEvent>(pimpl_->id, response);
-  });
+  }));
 
   // A previous worker has already reported and is about to exit; recycle it.
   if (impl.worker.joinable())

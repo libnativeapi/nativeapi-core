@@ -107,8 +107,10 @@ int main() {
   RunMainThreadLoopFor(300);
   Check(popup2_closed.count.load() == 0, "the detached popup survives its former owner");
   Check(popup2->IsVisible(), "the detached popup is still visible");
-  popup2->Close();
-  RunMainThreadLoopFor(100);
+  Check(popup2->Close(), "Close() on the detached frameless popup");
+  Check(PumpUntil([&] { return popup2_closed.count.load() >= 1; }, 10000),
+        "the detached frameless popup emits WindowClosedEvent on Close()");
+  Check(!popup2->IsVisible(), "the detached popup is hidden after Close()");
 
   // An invalid owner (a window's own child) is reported through the return value.
   auto a = std::make_shared<Window>();
