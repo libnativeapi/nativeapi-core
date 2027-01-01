@@ -1440,7 +1440,6 @@ add_executable(timer_test timer_test.cpp)
 target_link_libraries(timer_test PRIVATE nativeapi)
 add_test(NAME timer_test COMMAND timer_test)
 set_tests_properties(timer_test PROPERTIES TIMEOUT 90)
->>>>>>> 0c32e2c (feat(timer): add cross-platform Timer and FrameClock)
 
 add_executable(http_client_test http_client_test.cpp)
 target_link_libraries(http_client_test PRIVATE nativeapi Threads::Threads)

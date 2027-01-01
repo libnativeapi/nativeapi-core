@@ -214,7 +214,6 @@ elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
       target_compile_definitions(nativeapi PRIVATE NATIVEAPI_LINUX_HAVE_CURL=1)
       target_link_libraries(nativeapi PUBLIC PkgConfig::CURL)
     endif()
->>>>>>> 8189e0b (feat(http): add HttpClient module)
 elseif(APPLE)
     target_link_libraries(nativeapi PUBLIC "-framework Cocoa" "-framework CoreServices" "-framework ImageIO" "-framework Security" "-framework StoreKit")
     target_link_libraries(nativeapi PUBLIC "-weak_framework ScreenCaptureKit" "-framework AVFoundation"
