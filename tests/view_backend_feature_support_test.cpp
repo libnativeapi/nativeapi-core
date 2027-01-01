@@ -521,6 +521,7 @@ static int RunTests(int argc, char** argv) {
     auto winui_box = std::make_shared<View>();
     auto winui_editor = std::make_shared<TextView>("WinUI3 editor");
     auto winui_canvas = std::make_shared<CanvasView>();
+    auto winui_image = std::make_shared<nativeapi::ImageView>();
 
     c.ExpectSupport(first_label->GetFeatureSupport(ViewFeature::FixedLineHeight),
                     ViewFeatureSupport::Approximate, "WinUI3 Label", ViewFeature::FixedLineHeight);
@@ -533,7 +534,19 @@ static int RunTests(int argc, char** argv) {
                     ViewFeatureSupport::Native, "WinUI3 Label",
                     ViewFeature::FontWeightResolution);
     c.ExpectSupport(winui_box->GetFeatureSupport(ViewFeature::RoundedCornerClipping),
-                    ViewFeatureSupport::Approximate, "WinUI3 Container",
+                    ViewFeatureSupport::Native, "WinUI3 Container",
+                    ViewFeature::RoundedCornerClipping);
+    c.ExpectSupport(winui_canvas->GetFeatureSupport(ViewFeature::RoundedCornerClipping),
+                    ViewFeatureSupport::Native, "WinUI3 CanvasView",
+                    ViewFeature::RoundedCornerClipping);
+    c.ExpectSupport(first_label->GetFeatureSupport(ViewFeature::RoundedCornerClipping),
+                    ViewFeatureSupport::Native, "WinUI3 Label",
+                    ViewFeature::RoundedCornerClipping);
+    c.ExpectSupport(winui_image->GetFeatureSupport(ViewFeature::RoundedCornerClipping),
+                    ViewFeatureSupport::Native, "WinUI3 ImageView",
+                    ViewFeature::RoundedCornerClipping);
+    c.ExpectSupport(winui_editor->GetFeatureSupport(ViewFeature::RoundedCornerClipping),
+                    ViewFeatureSupport::Approximate, "WinUI3 TextView",
                     ViewFeature::RoundedCornerClipping);
     c.ExpectSupport(winui_canvas->GetFeatureSupport(ViewFeature::Antialiasing),
                     ViewFeatureSupport::Native, "WinUI3 CanvasView", ViewFeature::Antialiasing);
@@ -553,6 +566,9 @@ static int RunTests(int argc, char** argv) {
       c.Expect(root != nullptr && root->GetBackend() == ViewBackend::WinUI3,
                "WinUI3 Window root view uses WinUI3 backend");
       if (root) {
+        c.ExpectSupport(root->GetFeatureSupport(ViewFeature::RoundedCornerClipping),
+                        ViewFeatureSupport::Approximate, "WinUI3 root View",
+                        ViewFeature::RoundedCornerClipping);
         c.ExpectSupport(root->GetFeatureSupport(ViewFeature::FrameNotification),
                         ViewFeatureSupport::Approximate, "WinUI3 root View",
                         ViewFeature::FrameNotification);

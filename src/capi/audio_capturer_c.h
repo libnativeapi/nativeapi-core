@@ -7,9 +7,9 @@
 #include <stdint.h>
 
 #include "common_c.h"
-typedef uint64_t native_image_t;
+typedef uint64_t native_running_application_t;
 
-#include "image_c.h"
+#include "application_c.h"
 
 #if _WIN32
 #define FFI_PLUGIN_EXPORT __declspec(dllexport)
@@ -23,22 +23,17 @@ typedef uint64_t native_image_t;
 extern "C" {
 #endif
 
-/// Opaque RunningApplication handle.
-///
-/// A generational index into the library's handle table, NOT a pointer:
-/// never dereference it, and compare it against NATIVE_INVALID_RUNNING_APPLICATION rather than NULL.
-/// Releasing a handle invalidates it; later calls fail safely instead of
-/// touching freed memory.
-typedef uint64_t native_running_application_t;
+/// Arguments are borrowed until event_delivery_complete(delivery, ...), which is required exactly once.
+typedef void (*native_audio_capturer_set_pcm_callback_t)(native_bytes_view_t arg0, native_event_delivery_t delivery, void* user_data);
 
-/// Never refers to a live RunningApplication.
-#define NATIVE_INVALID_RUNNING_APPLICATION ((native_running_application_t)0)
-
-/// Owning list of RunningApplication handles.
 typedef struct {
-  native_running_application_t* running_applications;
-  long count;
-} native_running_application_list_t;
+  unsigned long process_id;
+  char* application_identifier;
+  bool exclude_own_audio;
+  int sample_rate;
+  int channel_count;
+  bool deliver_on_audio_thread;
+} native_audio_capture_options_t;
 
 /// Opaque AudioCapturer handle.
 ///
@@ -76,36 +71,9 @@ typedef struct {
 typedef void (*native_audio_capture_event_callback_t)(const native_audio_capture_event_t* event, void* user_data);
 typedef void (*native_audio_capture_event_callback_t_async)(const native_audio_capture_event_t* event, native_event_delivery_t delivery, void* user_data);
 
+/// Frees everything the struct owns.
 FFI_PLUGIN_EXPORT
-unsigned long native_running_application_get_process_id(native_running_application_t running_application);
-
-/// Caller owns the returned string; free it with free_c_str().
-FFI_PLUGIN_EXPORT
-char* native_running_application_get_identifier(native_running_application_t running_application);
-
-/// Caller owns the returned string; free it with free_c_str().
-FFI_PLUGIN_EXPORT
-char* native_running_application_get_name(native_running_application_t running_application);
-
-/// Caller owns the returned handle; release it with native_image_free().
-FFI_PLUGIN_EXPORT
-native_image_t native_running_application_get_icon(native_running_application_t running_application);
-
-FFI_PLUGIN_EXPORT
-bool native_running_application_is_frontmost(native_running_application_t running_application);
-
-/// Releases the caller's reference. Safe to call with an invalid or
-/// already-released handle.
-FFI_PLUGIN_EXPORT
-void native_running_application_free(native_running_application_t running_application);
-
-/// Frees the array and releases every handle it contains.
-FFI_PLUGIN_EXPORT
-void native_running_application_list_free(native_running_application_list_t* list);
-
-/// Frees only the array; the caller takes over the handles.
-FFI_PLUGIN_EXPORT
-void native_running_application_list_release(native_running_application_list_t* list);
+void native_audio_capture_options_free(native_audio_capture_options_t* value);
 
 /// Creates a AudioCapturer instance; release it with native_audio_capturer_free().
 FFI_PLUGIN_EXPORT
@@ -124,7 +92,16 @@ FFI_PLUGIN_EXPORT
 native_running_application_list_t native_audio_capturer_get_running_applications(void);
 
 FFI_PLUGIN_EXPORT
+bool native_audio_capturer_set_pcm_callback(native_audio_capturer_t audio_capturer, native_audio_capturer_set_pcm_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data);
+
+FFI_PLUGIN_EXPORT
+bool native_audio_capturer_clear_pcm_callback(native_audio_capturer_t audio_capturer);
+
+FFI_PLUGIN_EXPORT
 bool native_audio_capturer_start(native_audio_capturer_t audio_capturer, unsigned long process_id, bool exclude_own_audio);
+
+FFI_PLUGIN_EXPORT
+bool native_audio_capturer_start_with_options(native_audio_capturer_t audio_capturer, native_audio_capture_options_t options);
 
 FFI_PLUGIN_EXPORT
 bool native_audio_capturer_pause(native_audio_capturer_t audio_capturer);
@@ -140,6 +117,12 @@ bool native_audio_capturer_is_active(native_audio_capturer_t audio_capturer);
 
 FFI_PLUGIN_EXPORT
 bool native_audio_capturer_is_paused(native_audio_capturer_t audio_capturer);
+
+FFI_PLUGIN_EXPORT
+int native_audio_capturer_get_sample_rate(native_audio_capturer_t audio_capturer);
+
+FFI_PLUGIN_EXPORT
+int native_audio_capturer_get_channel_count(native_audio_capturer_t audio_capturer);
 
 /// Releases the caller's reference. Safe to call with an invalid or
 /// already-released handle.
@@ -177,3 +160,43 @@ bool to_c_audio_capture_event(const nativeapi::AudioCaptureEvent& event, native_
 void free_c_audio_capture_event(native_audio_capture_event_t* value);
 
 #endif
+
+#ifdef __cplusplus
+#include "../audio_capturer.h"
+#include "string_utils_c.h"
+#include "user_data.h"
+
+// Conversion helpers between these C types and their C++ originals.
+
+inline native_audio_capture_options_t to_c_audio_capture_options(const nativeapi::AudioCaptureOptions& value);
+inline nativeapi::AudioCaptureOptions to_cpp_audio_capture_options(const native_audio_capture_options_t& value);
+
+inline native_audio_capture_options_t to_c_audio_capture_options(const nativeapi::AudioCaptureOptions& value) {
+  native_audio_capture_options_t result = {};
+  result.process_id = value.process_id;
+  result.application_identifier = to_c_str(value.application_identifier);
+  result.exclude_own_audio = value.exclude_own_audio;
+  result.sample_rate = value.sample_rate;
+  result.channel_count = value.channel_count;
+  result.deliver_on_audio_thread = value.deliver_on_audio_thread;
+  return result;
+}
+
+inline bool try_to_cpp_audio_capture_options(const native_audio_capture_options_t& value, nativeapi::AudioCaptureOptions& result) {
+  result = {};
+  result.process_id = value.process_id;
+  result.application_identifier = value.application_identifier ? value.application_identifier : "";
+  result.exclude_own_audio = value.exclude_own_audio;
+  result.sample_rate = value.sample_rate;
+  result.channel_count = value.channel_count;
+  result.deliver_on_audio_thread = value.deliver_on_audio_thread;
+  return true;
+}
+
+inline nativeapi::AudioCaptureOptions to_cpp_audio_capture_options(const native_audio_capture_options_t& value) {
+  nativeapi::AudioCaptureOptions result = {};
+  (void)try_to_cpp_audio_capture_options(value, result);
+  return result;
+}
+
+#endif  // __cplusplus

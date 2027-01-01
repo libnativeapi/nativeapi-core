@@ -1,5 +1,6 @@
 #import <Cocoa/Cocoa.h>
 #import <Foundation/Foundation.h>
+#include <atomic>
 #include <fcntl.h>
 #import <objc/runtime.h>
 #include <sys/stat.h>
@@ -11,10 +12,14 @@
 #include "../../application_quit_dispatch.h"
 #include "../../foundation/dispatcher.h"
 #include "../../foundation/log.h"
+#include "../../image.h"
 #include "../../menu.h"
+#include "../../running_application_internal.h"
 #include "../../window_manager.h"
+#include "../shared/application_mobile_utils.h"
 #include "../single_instance_posix.h"
 #include "application_quit_macos.h"
+#include "image_macos.h"
 #ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
 #include "../../system_colors_impl.h"
 #endif
@@ -70,15 +75,37 @@
 - (void)applicationDidBecomeActive:(NSNotification*)notification {
   // Emit application activated event
   nativeapi::ApplicationActivatedEvent event;
-  if (!self.usesNotifications)
+  if (!self.usesNotifications && self.app) {
     self.app->Emit(event);
+    self.app->Emit(nativeapi::ApplicationLifecyclePhaseChangedEvent(
+        nativeapi::ApplicationLifecyclePhase::Active));
+  }
 }
 
 - (void)applicationDidResignActive:(NSNotification*)notification {
   // Emit application deactivated event
   nativeapi::ApplicationDeactivatedEvent event;
-  if (!self.usesNotifications)
+  if (!self.usesNotifications && self.app) {
     self.app->Emit(event);
+    self.app->Emit(nativeapi::ApplicationLifecyclePhaseChangedEvent(
+        nativeapi::ApplicationLifecyclePhase::Inactive));
+  }
+}
+
+- (void)applicationDidHide:(NSNotification*)notification {
+  if (!self.usesNotifications && self.app) {
+    self.app->Emit(nativeapi::ApplicationLifecyclePhaseChangedEvent(
+        nativeapi::ApplicationLifecyclePhase::Background));
+  }
+}
+
+- (void)applicationDidUnhide:(NSNotification*)notification {
+  if (!self.usesNotifications && self.app) {
+    const auto phase =
+        [NSApp isActive] ? nativeapi::ApplicationLifecyclePhase::Active
+                         : nativeapi::ApplicationLifecyclePhase::Inactive;
+    self.app->Emit(nativeapi::ApplicationLifecyclePhaseChangedEvent(phase));
+  }
 }
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender {
@@ -337,6 +364,14 @@ class Application::Impl {
     delegate_.quitRequested = NO;
   }
 
+  void RefreshDockTileIcon() {
+    NSDockTile* dock_tile = [NSApp dockTile];
+    if (dock_icon_view_) {
+      dock_icon_view_.image = [NSApp applicationIconImage];
+    }
+    [dock_tile display];
+  }
+
   bool SetIcon(const std::string& icon_path) {
     if (icon_path.empty()) {
       return false;
@@ -351,6 +386,29 @@ class Application::Impl {
     }
 
     [NSApp setApplicationIconImage:icon];
+#if !__has_feature(objc_arc)
+    [icon release];
+#endif
+    RefreshDockTileIcon();
+    return true;
+  }
+
+  bool SetIconImage(std::shared_ptr<Image> image) {
+    if (!image) {
+      return ResetIcon();
+    }
+    NSImage* icon = (__bridge NSImage*)image->GetNativeObject();
+    if (!icon) {
+      return false;
+    }
+    [NSApp setApplicationIconImage:icon];
+    RefreshDockTileIcon();
+    return true;
+  }
+
+  bool ResetIcon() {
+    [NSApp setApplicationIconImage:nil];
+    RefreshDockTileIcon();
     return true;
   }
 
@@ -367,19 +425,36 @@ class Application::Impl {
     auto policy = visible ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory;
     if (policy == previous) return true;
     if (![NSApp setActivationPolicy:policy]) return false;
-    if (visible) {
-      if (@available(macOS 14.0, *)) {
-        [NSApp activate];
+
+    auto gen_counter = dock_visibility_generation_;
+    const uint64_t generation = gen_counter->fetch_add(1, std::memory_order_acq_rel) + 1;
+
+    auto apply_activation = ^{
+      if (visible) {
+        if (@available(macOS 14.0, *)) {
+          [NSApp activate];
+        } else {
+          [NSApp activateIgnoringOtherApps:YES];
+        }
       } else {
-        [NSApp activateIgnoringOtherApps:YES];
+        for (NSWindow* window in NSApp.windows) {
+          if (window.visible && !window.miniaturized && window.canBecomeKeyWindow &&
+              !(window.styleMask & NSWindowStyleMaskNonactivatingPanel)) return;
+        }
+        [NSApp deactivate];
       }
-    } else {
-      for (NSWindow* window in NSApp.windows) {
-        if (window.visible && !window.miniaturized && window.canBecomeKeyWindow &&
-            !(window.styleMask & NSWindowStyleMaskNonactivatingPanel)) return true;
-      }
-      [NSApp deactivate];
-    }
+    };
+
+    apply_activation();
+
+    // AppKit often ignores activation/deactivation requested in the same
+    // run-loop turn as setActivationPolicy:; re-apply on the next main-queue
+    // turn unless superseded by a newer SetDockIconVisible call.
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (gen_counter->load(std::memory_order_acquire) != generation) return;
+      if (NSApp.activationPolicy != policy) return;
+      apply_activation();
+    });
     return true;
   }
 
@@ -425,7 +500,45 @@ class Application::Impl {
   bool SetBadgeLabel(const std::string& label) {
     NSDockTile* dock_tile = [NSApp dockTile];
     dock_tile.badgeLabel = label.empty() ? nil : [NSString stringWithUTF8String:label.c_str()];
+    badge_label_ = label;
     return true;
+  }
+
+  std::string GetBadgeLabel() const {
+    if ([NSThread isMainThread] && NSApp) {
+      @autoreleasepool {
+        NSString* current = [[NSApp dockTile] badgeLabel];
+        if (!current) {
+          return "";
+        }
+        const char* utf8 = [current UTF8String];
+        return utf8 ? utf8 : "";
+      }
+    }
+    return badge_label_;
+  }
+
+  std::string GetSystemLocale() const {
+    @autoreleasepool {
+      NSArray<NSString*>* preferred = [NSLocale preferredLanguages];
+      if (preferred.count > 0) {
+        const char* utf8 = [preferred[0] UTF8String];
+        if (utf8) {
+          std::string normalized = detail::NormalizeBcp47Locale(utf8);
+          if (!normalized.empty()) {
+            return normalized;
+          }
+        }
+      }
+      NSString* identifier = [[NSLocale autoupdatingCurrentLocale] localeIdentifier];
+      if (identifier) {
+        const char* utf8 = [identifier UTF8String];
+        if (utf8) {
+          return detail::NormalizeBcp47Locale(utf8);
+        }
+      }
+    }
+    return "";
   }
 
   bool SetBrightness(Brightness brightness) {
@@ -557,6 +670,61 @@ class Application::Impl {
                         SystemSessionChangeReason::ConsoleDisconnect, GetCurrentMacSessionId());
                   }];
       [workspace_observers_ addObject:session_resign];
+
+      auto snapshot_from_note = [](NSNotification* note) -> std::shared_ptr<RunningApplication> {
+        NSRunningApplication* running = note.userInfo[NSWorkspaceApplicationKey];
+        if (!running || running.processIdentifier <= 0) {
+          return nullptr;
+        }
+        detail::RunningApplicationData data;
+        data.pid = static_cast<uint32_t>(running.processIdentifier);
+        if (NSString* bid = running.bundleIdentifier; bid.length > 0) {
+          data.identifier = bid.UTF8String;
+        } else if (NSString* exe = running.executableURL.lastPathComponent; exe.length > 0) {
+          data.identifier = exe.UTF8String;
+        }
+        if (NSString* name = running.localizedName; name.length > 0) {
+          data.name = name.UTF8String;
+        } else {
+          data.name = data.identifier;
+        }
+        if (NSImage* icon_img = running.icon) {
+          NSRect bounds = NSMakeRect(0, 0, 64, 64);
+          CGImageRef cg = [icon_img CGImageForProposedRect:&bounds context:nil hints:nil];
+          if (cg) {
+            data.icon = CreateImageFromCGImage(cg, "PNG");
+          }
+        }
+        NSRunningApplication* front = NSWorkspace.sharedWorkspace.frontmostApplication;
+        data.frontmost = front && front.processIdentifier == running.processIdentifier;
+        return Application::MakeRunningApplication(std::move(data));
+      };
+
+      id app_launched = [ws_center
+          addObserverForName:NSWorkspaceDidLaunchApplicationNotification
+                      object:nil
+                       queue:nil
+                  usingBlock:^(NSNotification* note) {
+                    @autoreleasepool {
+                      if (auto snapshot = snapshot_from_note(note)) {
+                        app->Emit<RunningApplicationLaunchedEvent>(std::move(snapshot));
+                      }
+                    }
+                  }];
+      [workspace_observers_ addObject:app_launched];
+
+      id app_terminated = [ws_center
+          addObserverForName:NSWorkspaceDidTerminateApplicationNotification
+                      object:nil
+                       queue:nil
+                  usingBlock:^(NSNotification* note) {
+                    @autoreleasepool {
+                      if (auto snapshot = snapshot_from_note(note)) {
+                        app->Emit<RunningApplicationTerminatedEvent>(std::move(snapshot));
+                      }
+                    }
+                  }];
+      [workspace_observers_ addObject:app_terminated];
     }
 
     if (!distributed_session_observers_) {
@@ -583,6 +751,24 @@ class Application::Impl {
                   }];
       [distributed_session_observers_ addObject:screen_unlocked];
     }
+
+    if (!locale_observer_) {
+      last_system_locale_ = GetSystemLocale();
+      locale_observer_ = [[NSNotificationCenter defaultCenter]
+          addObserverForName:NSCurrentLocaleDidChangeNotification
+                      object:nil
+                       queue:NSOperationQueue.mainQueue
+                  usingBlock:^(NSNotification*) {
+                    std::string current = GetSystemLocale();
+                    if (!current.empty() && current != last_system_locale_) {
+                      last_system_locale_ = current;
+                      app->Emit<ApplicationLocaleChangedEvent>(std::move(current));
+                    }
+                  }];
+#if !__has_feature(objc_arc)
+      [locale_observer_ retain];
+#endif
+    }
   }
 
   void MonitorCurrentHost() {
@@ -602,20 +788,32 @@ class Application::Impl {
     NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
     for (NSNotificationName name in @[
            NSApplicationDidFinishLaunchingNotification, NSApplicationDidBecomeActiveNotification,
-           NSApplicationDidResignActiveNotification, NSApplicationWillTerminateNotification
+           NSApplicationDidResignActiveNotification, NSApplicationDidHideNotification,
+           NSApplicationDidUnhideNotification, NSApplicationWillTerminateNotification
          ]) {
       id token = [center
           addObserverForName:name
                       object:NSApp
                        queue:nil
                   usingBlock:^(NSNotification* note) {
-                    if ([note.name isEqualToString:NSApplicationDidFinishLaunchingNotification])
+                    if ([note.name isEqualToString:NSApplicationDidFinishLaunchingNotification]) {
                       app->Emit<ApplicationStartedEvent>();
-                    else if ([note.name isEqualToString:NSApplicationDidBecomeActiveNotification])
+                    } else if ([note.name isEqualToString:NSApplicationDidBecomeActiveNotification]) {
                       app->Emit<ApplicationActivatedEvent>();
-                    else if ([note.name isEqualToString:NSApplicationDidResignActiveNotification])
+                      app->Emit<ApplicationLifecyclePhaseChangedEvent>(
+                          ApplicationLifecyclePhase::Active);
+                    } else if ([note.name isEqualToString:NSApplicationDidResignActiveNotification]) {
                       app->Emit<ApplicationDeactivatedEvent>();
-                    else {
+                      app->Emit<ApplicationLifecyclePhaseChangedEvent>(
+                          ApplicationLifecyclePhase::Inactive);
+                    } else if ([note.name isEqualToString:NSApplicationDidHideNotification]) {
+                      app->Emit<ApplicationLifecyclePhaseChangedEvent>(
+                          ApplicationLifecyclePhase::Background);
+                    } else if ([note.name isEqualToString:NSApplicationDidUnhideNotification]) {
+                      const auto phase = [NSApp isActive] ? ApplicationLifecyclePhase::Active
+                                                          : ApplicationLifecyclePhase::Inactive;
+                      app->Emit<ApplicationLifecyclePhaseChangedEvent>(phase);
+                    } else {
                       try {
                         delegate_->quitPolicy->Exiting();
                         app->Emit<ApplicationExitingEvent>(app->exit_code_);
@@ -632,6 +830,13 @@ class Application::Impl {
 
   void StopEventMonitoring() {
     event_monitoring_ = false;
+    if (locale_observer_) {
+      [[NSNotificationCenter defaultCenter] removeObserver:locale_observer_];
+#if !__has_feature(objc_arc)
+      [locale_observer_ release];
+#endif
+      locale_observer_ = nil;
+    }
     if (theme_observer_) {
       [[NSDistributedNotificationCenter defaultCenter] removeObserver:theme_observer_];
 #if !__has_feature(objc_arc)
@@ -714,12 +919,17 @@ class Application::Impl {
   NSMutableArray* workspace_observers_ = nil;
   NSMutableArray* distributed_session_observers_ = nil;
   id theme_observer_ = nil;
+  id locale_observer_ = nil;
   Brightness last_system_brightness_ = Brightness::System;
+  std::string last_system_locale_;
+  std::string badge_label_;
   NSHashTable* delegate_hosts_ = nil;
   detail::SingleInstancePosix single_instance_;
   std::shared_ptr<Menu> main_menu_;
   NSImageView* dock_icon_view_ = nil;
   NSProgressIndicator* dock_progress_ = nil;
+  std::shared_ptr<std::atomic<uint64_t>> dock_visibility_generation_ =
+      std::make_shared<std::atomic<uint64_t>>(0);
 };
 
 Application::Application()
@@ -855,6 +1065,14 @@ bool Application::SetIcon(const std::string& icon_path) {
   return pimpl_->SetIcon(icon_path);
 }
 
+bool Application::SetIconImage(std::shared_ptr<Image> image) {
+  return pimpl_->SetIconImage(std::move(image));
+}
+
+bool Application::ResetIcon() {
+  return pimpl_->ResetIcon();
+}
+
 bool Application::SetTerminateAfterLastWindowClosed(bool is_enabled) {
   return pimpl_->SetTerminateAfterLastWindowClosed(is_enabled);
 }
@@ -868,6 +1086,17 @@ bool Application::ShouldTerminateAfterLastWindowClosed() const {
 
 bool Application::IsActive() const {
   return [NSThread isMainThread] && NSApp.active;
+}
+
+ApplicationLifecyclePhase Application::GetLifecyclePhase() const {
+  if (![NSThread isMainThread] || !NSApp) {
+    return ApplicationLifecyclePhase::Inactive;
+  }
+  if ([NSApp isHidden]) {
+    return ApplicationLifecyclePhase::Background;
+  }
+  return [NSApp isActive] ? ApplicationLifecyclePhase::Active
+                          : ApplicationLifecyclePhase::Inactive;
 }
 
 bool Application::Deactivate() {
@@ -888,12 +1117,20 @@ bool Application::SetBadgeLabel(const std::string& label) {
   return pimpl_->SetBadgeLabel(label);
 }
 
+std::string Application::GetBadgeLabel() const {
+  return pimpl_->GetBadgeLabel();
+}
+
 bool Application::SetBrightness(Brightness brightness) {
   return pimpl_->SetBrightness(brightness);
 }
 
 Brightness Application::GetSystemBrightness() const {
   return pimpl_->GetSystemBrightness();
+}
+
+std::string Application::GetSystemLocale() const {
+  return pimpl_->GetSystemLocale();
 }
 
 bool Application::SetMenuBar(std::shared_ptr<Menu> menu) {
@@ -938,6 +1175,128 @@ FrontmostApplication Application::GetFrontmostApplication() const {
     }
   }
   return info;
+}
+
+std::vector<std::shared_ptr<RunningApplication>> Application::GetRunningApplications() const {
+  std::vector<std::shared_ptr<RunningApplication>> result;
+  @autoreleasepool {
+    NSWorkspace* workspace = NSWorkspace.sharedWorkspace;
+    const pid_t front = workspace.frontmostApplication.processIdentifier;
+    for (NSRunningApplication* app in workspace.runningApplications) {
+      if (app.activationPolicy != NSApplicationActivationPolicyRegular || app.terminated ||
+          app.processIdentifier <= 0) {
+        continue;
+      }
+      @autoreleasepool {
+        detail::RunningApplicationData data;
+        data.pid = static_cast<uint32_t>(app.processIdentifier);
+        if (NSString* bid = app.bundleIdentifier; bid.length > 0) {
+          data.identifier = bid.UTF8String;
+        } else if (NSString* exe = app.executableURL.lastPathComponent; exe.length > 0) {
+          data.identifier = exe.UTF8String;
+        }
+        if (NSString* name = app.localizedName; name.length > 0) {
+          data.name = name.UTF8String;
+        } else {
+          data.name = data.identifier;
+        }
+        if (NSImage* icon_img = app.icon) {
+          NSRect bounds = NSMakeRect(0, 0, 64, 64);
+          CGImageRef cg = [icon_img CGImageForProposedRect:&bounds context:nil hints:nil];
+          if (cg) {
+            data.icon = CreateImageFromCGImage(cg, "PNG");
+          }
+        }
+        data.frontmost = (app.processIdentifier == front);
+        result.push_back(MakeRunningApplication(std::move(data)));
+      }
+    }
+  }
+  return result;
+}
+
+ApplicationMetadata Application::ResolveAppMetadata(const std::string& identifier_or_path) const {
+  ApplicationMetadata meta;
+  if (identifier_or_path.empty()) {
+    return meta;
+  }
+  @autoreleasepool {
+    NSString* input = [NSString stringWithUTF8String:identifier_or_path.c_str()];
+    if (!input.length) {
+      return meta;
+    }
+    NSFileManager* fm = [NSFileManager defaultManager];
+    NSWorkspace* ws = [NSWorkspace sharedWorkspace];
+    NSURL* app_url = nil;
+
+    NSString* expanded = [input stringByExpandingTildeInPath];
+    if ([expanded hasPrefix:@"/"] && [fm fileExistsAtPath:expanded]) {
+      app_url = [NSURL fileURLWithPath:expanded];
+    } else {
+      app_url = [ws URLForApplicationWithBundleIdentifier:input];
+    }
+
+    if (app_url) {
+      NSBundle* bundle = [NSBundle bundleWithURL:app_url];
+      if (bundle.bundleIdentifier.length > 0) {
+        meta.identifier = bundle.bundleIdentifier.UTF8String;
+      } else {
+        meta.identifier = identifier_or_path;
+      }
+
+      NSString* display_name = [bundle objectForInfoDictionaryKey:@"CFBundleDisplayName"];
+      if (![display_name isKindOfClass:[NSString class]] || display_name.length == 0) {
+        display_name = [bundle objectForInfoDictionaryKey:@"CFBundleName"];
+      }
+      if (![display_name isKindOfClass:[NSString class]] || display_name.length == 0) {
+        display_name = [fm displayNameAtPath:app_url.path];
+        if ([display_name hasSuffix:@".app"]) {
+          display_name = [display_name stringByDeletingPathExtension];
+        }
+      }
+      if (display_name.length > 0) {
+        meta.name = display_name.UTF8String;
+      } else {
+        meta.name = meta.identifier;
+      }
+
+      NSImage* icon_img = [ws iconForFile:app_url.path];
+      if (icon_img) {
+        NSRect bounds = NSMakeRect(0, 0, 64, 64);
+        CGImageRef cg = [icon_img CGImageForProposedRect:&bounds context:nil hints:nil];
+        if (cg) {
+          meta.icon = CreateImageFromCGImage(cg, "PNG");
+        }
+      }
+      return meta;
+    }
+
+    // Fallback: match against currently running applications by bundle ID or name.
+    for (NSRunningApplication* app in ws.runningApplications) {
+      if ((app.bundleIdentifier && [app.bundleIdentifier isEqualToString:input]) ||
+          (app.localizedName && [app.localizedName isEqualToString:input])) {
+        if (app.bundleIdentifier.length > 0) {
+          meta.identifier = app.bundleIdentifier.UTF8String;
+        } else if (app.executableURL.lastPathComponent.length > 0) {
+          meta.identifier = app.executableURL.lastPathComponent.UTF8String;
+        }
+        if (app.localizedName.length > 0) {
+          meta.name = app.localizedName.UTF8String;
+        } else {
+          meta.name = meta.identifier;
+        }
+        if (NSImage* icon_img = app.icon) {
+          NSRect bounds = NSMakeRect(0, 0, 64, 64);
+          CGImageRef cg = [icon_img CGImageForProposedRect:&bounds context:nil hints:nil];
+          if (cg) {
+            meta.icon = CreateImageFromCGImage(cg, "PNG");
+          }
+        }
+        return meta;
+      }
+    }
+  }
+  return meta;
 }
 
 }  // namespace nativeapi

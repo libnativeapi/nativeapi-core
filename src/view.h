@@ -1539,6 +1539,34 @@ class ViewFrameNotificationEvent : public ViewEvent {
   ViewFrameNotificationStatus status_;
 };
 
+/**
+ * @brief Emitted when the pointer enters a view's bounds.
+ *
+ * When View::SetInactiveHoverEnabled(true) is enabled on this view, macOS
+ * configures an `NSTrackingActiveAlways` tracking area so this event is
+ * reliably delivered even while the owning application or window is inactive
+ * (such as floating bars or HUD overlays).
+ */
+class ViewMouseEnteredEvent : public ViewEvent {
+ public:
+  explicit ViewMouseEnteredEvent(ViewId view_id) : ViewEvent(view_id) {}
+
+  std::string GetTypeName() const override { return "ViewMouseEnteredEvent"; }
+};
+
+/**
+ * @brief Emitted when the pointer exits a view's bounds.
+ *
+ * Paired with ViewMouseEnteredEvent, including inactive-window tracking when
+ * View::SetInactiveHoverEnabled(true) is enabled.
+ */
+class ViewMouseExitedEvent : public ViewEvent {
+ public:
+  explicit ViewMouseExitedEvent(ViewId view_id) : ViewEvent(view_id) {}
+
+  std::string GetTypeName() const override { return "ViewMouseExitedEvent"; }
+};
+
 // ---------------------------------------------------------------------------
 // View: the container and the base of every control
 // ---------------------------------------------------------------------------

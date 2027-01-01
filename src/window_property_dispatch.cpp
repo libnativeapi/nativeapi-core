@@ -1,9 +1,13 @@
 #include "window_property_dispatch.h"
 
+#include <cmath>
 #include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
+#ifndef NATIVEAPI_EXCLUDE_DISPLAY_MANAGER
+#include "display_manager.h"
+#endif
 #include "window_manager.h"
 
 namespace nativeapi::detail {
@@ -202,3 +206,34 @@ WindowPropertyScope::~WindowPropertyScope() {
 }
 
 }  // namespace nativeapi::detail
+
+namespace nativeapi {
+
+void Window::CenterOnActiveDisplay() {
+#ifndef NATIVEAPI_EXCLUDE_DISPLAY_MANAGER
+  auto display = DisplayManager::GetInstance().GetDisplayAtCursor();
+  if (!display) {
+    display = DisplayManager::GetInstance().GetPrimary();
+  }
+  if (display) {
+    Rectangle area = display->GetWorkArea();
+    if (area.width <= 0 || area.height <= 0) {
+      const Point pos = display->GetPosition();
+      const Size size = display->GetSize();
+      area = Rectangle{pos.x, pos.y, size.width, size.height};
+    }
+    if (area.width > 0 && area.height > 0) {
+      const Size win_size = GetSize();
+      const Point target{
+          std::round(area.x + (area.width - win_size.width) / 2.0),
+          std::round(area.y + (area.height - win_size.height) / 2.0),
+      };
+      SetPosition(target);
+      return;
+    }
+  }
+#endif
+  Center();
+}
+
+}  // namespace nativeapi

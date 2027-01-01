@@ -49,6 +49,8 @@ bool Application::IsVisible() const {
 
 #ifndef NATIVEAPI_APPLICATION_CUSTOM_ICON
 bool Application::SetIcon(const std::string&) { return false; }
+bool Application::SetIconImage(std::shared_ptr<Image>) { return false; }
+bool Application::ResetIcon() { return false; }
 #endif
 
 bool Application::SetTerminateAfterLastWindowClosed(bool) { return false; }
@@ -56,12 +58,18 @@ bool Application::ShouldTerminateAfterLastWindowClosed() const { return false; }
 #ifndef NATIVEAPI_APPLICATION_CUSTOM_ACTIVE
 bool Application::IsActive() const { return false; }
 #endif
+#ifndef NATIVEAPI_APPLICATION_CUSTOM_LIFECYCLE_PHASE
+ApplicationLifecyclePhase Application::GetLifecyclePhase() const {
+  return IsActive() ? ApplicationLifecyclePhase::Active : ApplicationLifecyclePhase::Inactive;
+}
+#endif
 bool Application::Deactivate() { return false; }
 bool Application::SetDockIconVisible(bool) { return false; }
 bool Application::SetProgressBar(double) { return false; }
 
 #ifndef NATIVEAPI_APPLICATION_CUSTOM_BADGE
 bool Application::SetBadgeLabel(const std::string&) { return false; }
+std::string Application::GetBadgeLabel() const { return ""; }
 #endif
 
 #ifndef NATIVEAPI_APPLICATION_CUSTOM_BRIGHTNESS
@@ -70,6 +78,10 @@ bool Application::SetBrightness(Brightness) { return false; }
 
 #ifndef NATIVEAPI_APPLICATION_CUSTOM_SYSTEM_BRIGHTNESS
 Brightness Application::GetSystemBrightness() const { return Brightness::System; }
+#endif
+
+#ifndef NATIVEAPI_APPLICATION_CUSTOM_LOCALE
+std::string Application::GetSystemLocale() const { return ""; }
 #endif
 
 bool Application::SetMenuBar(std::shared_ptr<Menu>) { return false; }
@@ -86,6 +98,10 @@ std::vector<std::shared_ptr<Window>> Application::GetAllWindows() const {
 #endif
 
 FrontmostApplication Application::GetFrontmostApplication() const { return {}; }
+std::vector<std::shared_ptr<RunningApplication>> Application::GetRunningApplications() const {
+  return {};
+}
+ApplicationMetadata Application::ResolveAppMetadata(const std::string&) const { return {}; }
 
 #ifndef NATIVEAPI_APPLICATION_CUSTOM_EVENTS
 void Application::StartEventListening() {}

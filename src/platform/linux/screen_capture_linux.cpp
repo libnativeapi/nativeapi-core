@@ -14,6 +14,7 @@
 #include "../../view.h"
 #include "../../window.h"
 #include "image_linux.h"
+#include "window_snapshot_linux.h"
 
 #if NATIVEAPI_GTK4
 #include <chrono>
@@ -22,55 +23,6 @@
 #endif
 
 namespace nativeapi::detail {
-
-namespace {
-
-std::shared_ptr<Image> CreateLinuxImageFromPremulBgra(const uint8_t* bgra,
-                                                      int width,
-                                                      int height,
-                                                      size_t src_stride) {
-  if (!bgra || width <= 0 || height <= 0 || src_stride < static_cast<size_t>(width) * 4) {
-    return nullptr;
-  }
-  GdkPixbuf* pixbuf = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, width, height);
-  if (!pixbuf) {
-    return nullptr;
-  }
-  guchar* dst_pixels = gdk_pixbuf_get_pixels(pixbuf);
-  const int dst_stride = gdk_pixbuf_get_rowstride(pixbuf);
-
-  // Convert top-down premultiplied BGRA (gdk_texture_download / Cairo ARGB32 on LE)
-  // to straight RGBA (GdkPixbuf).
-  for (int y = 0; y < height; ++y) {
-    const uint8_t* src = bgra + static_cast<size_t>(y) * src_stride;
-    guchar* dst = dst_pixels + static_cast<size_t>(y) * static_cast<size_t>(dst_stride);
-    for (int x = 0; x < width; ++x) {
-      const uint8_t b = src[x * 4 + 0];
-      const uint8_t g = src[x * 4 + 1];
-      const uint8_t r = src[x * 4 + 2];
-      const uint8_t a = src[x * 4 + 3];
-      if (a == 0) {
-        dst[x * 4 + 0] = 0;
-        dst[x * 4 + 1] = 0;
-        dst[x * 4 + 2] = 0;
-        dst[x * 4 + 3] = 0;
-      } else if (a == 255) {
-        dst[x * 4 + 0] = r;
-        dst[x * 4 + 1] = g;
-        dst[x * 4 + 2] = b;
-        dst[x * 4 + 3] = 255;
-      } else {
-        dst[x * 4 + 0] = static_cast<guchar>(std::min<unsigned>(255, (r * 255u + a / 2u) / a));
-        dst[x * 4 + 1] = static_cast<guchar>(std::min<unsigned>(255, (g * 255u + a / 2u) / a));
-        dst[x * 4 + 2] = static_cast<guchar>(std::min<unsigned>(255, (b * 255u + a / 2u) / a));
-        dst[x * 4 + 3] = a;
-      }
-    }
-  }
-  return CreateImageFromGdkPixbuf(pixbuf, /*adopt_ref=*/true, "PNG");
-}
-
-}  // namespace
 
 #if NATIVEAPI_GTK4
 
@@ -502,8 +454,18 @@ void StartPlatformViewCapture(
                          GTK_IS_SCROLLED_WINDOW(anc) ||
                          gtk_widget_get_overflow(anc) == GTK_OVERFLOW_HIDDEN;
       if (clips) {
-        const Rectangle anc_local{0.0, 0.0, static_cast<double>(gtk_widget_get_width(anc)),
-                                  static_cast<double>(gtk_widget_get_height(anc))};
+        int width = gtk_widget_get_width(anc);
+        int height = gtk_widget_get_height(anc);
+        if (GTK_IS_FIXED(anc) && gtk_widget_get_overflow(anc) == GTK_OVERFLOW_HIDDEN) {
+          // Match nativeapi_fixed_snapshot: overflow can inflate a GtkFixed
+          // allocation beyond the application's requested clip rectangle.
+          int req_w = -1, req_h = -1;
+          gtk_widget_get_size_request(anc, &req_w, &req_h);
+          if (req_w >= 0) width = std::min(width, req_w);
+          if (req_h >= 0) height = std::min(height, req_h);
+        }
+        const Rectangle anc_local{0.0, 0.0, static_cast<double>(width),
+                                  static_cast<double>(height)};
         Rectangle anc_rect{0, 0, 0, 0};
         if (!Gtk4RectBoundsInTarget(anc, content_root, anc_local, anc_rect) ||
             !IntersectLogicalRect(effective, anc_rect, effective)) {
@@ -632,11 +594,27 @@ void StartPlatformViewCapture(
   const int px_w = static_cast<int>(pixel_rect.width);
   const int px_h = static_cast<int>(pixel_rect.height);
 
-  Point o{}, ux{}, uy{};
-  if (!Gtk4PointInTarget(widget, content_root, 0.0, 0.0, o) ||
-      !Gtk4PointInTarget(widget, content_root, 1.0, 0.0, ux) ||
-      !Gtk4PointInTarget(widget, content_root, 0.0, 1.0, uy)) {
-    fail(ViewCaptureStatus::Failed, "Failed to compute GTK widget transform to root");
+  double a = 1.0, b = 0.0, c = 0.0, d = 1.0, tx = 0.0, ty = 0.0;
+  if (widget != content_root) {
+    Point o{}, px{}, py{};
+    if (!Gtk4PointInTarget(widget, content_root, 0.0, 0.0, o) ||
+        !Gtk4PointInTarget(widget, content_root, static_cast<double>(w), 0.0, px) ||
+        !Gtk4PointInTarget(widget, content_root, 0.0, static_cast<double>(h), py)) {
+      fail(ViewCaptureStatus::Failed, "Failed to compute GTK widget transform to root");
+      return;
+    }
+    a = (px.x - o.x) / static_cast<double>(w);
+    b = (px.y - o.y) / static_cast<double>(w);
+    c = (py.x - o.x) / static_cast<double>(h);
+    d = (py.y - o.y) / static_cast<double>(h);
+    tx = o.x;
+    ty = o.y;
+  }
+
+  DecomposedAffine2D xform{};
+  if (!DecomposeAffine2D(a, b, c, d, tx, ty, xform)) {
+    fail(ViewCaptureStatus::EmptyRegion,
+         "Target GTK widget has a degenerate or non-finite 2D transform");
     return;
   }
 
@@ -646,22 +624,33 @@ void StartPlatformViewCapture(
     return;
   }
 
+  // Use only 2D GSK snapshot operations (translate/rotate/scale) and omit identity
+  // transforms. gsk_transform_matrix creates a GSK_TRANSFORM_CATEGORY_ANY transform
+  // even for an identity matrix, which gsk_cairo_renderer paints as solid hot pink.
   GtkSnapshot* snapshot = gtk_snapshot_new();
-  graphene_point_t shift = GRAPHENE_POINT_INIT(static_cast<float>(-pixel_rect.x),
-                                               static_cast<float>(-pixel_rect.y));
-  gtk_snapshot_translate(snapshot, &shift);
-  gtk_snapshot_scale(snapshot, static_cast<float>(scale), static_cast<float>(scale));
-  graphene_matrix_t mat;
-  const float m[16] = {
-      static_cast<float>(ux.x - o.x), static_cast<float>(ux.y - o.y), 0.0f, 0.0f,
-      static_cast<float>(uy.x - o.x), static_cast<float>(uy.y - o.y), 0.0f, 0.0f,
-      0.0f,                           0.0f,                           1.0f, 0.0f,
-      static_cast<float>(o.x),        static_cast<float>(o.y),        0.0f, 1.0f,
-  };
-  graphene_matrix_init_from_float(&mat, m);
-  GskTransform* xform = gsk_transform_matrix(nullptr, &mat);
-  gtk_snapshot_transform(snapshot, xform);
-  gsk_transform_unref(xform);
+  if (pixel_rect.x != 0.0 || pixel_rect.y != 0.0) {
+    graphene_point_t shift = GRAPHENE_POINT_INIT(static_cast<float>(-pixel_rect.x),
+                                                 static_cast<float>(-pixel_rect.y));
+    gtk_snapshot_translate(snapshot, &shift);
+  }
+  if (scale != 1.0) {
+    gtk_snapshot_scale(snapshot, static_cast<float>(scale), static_cast<float>(scale));
+  }
+  if (xform.has_translate) {
+    graphene_point_t offset =
+        GRAPHENE_POINT_INIT(static_cast<float>(xform.tx), static_cast<float>(xform.ty));
+    gtk_snapshot_translate(snapshot, &offset);
+  }
+  if (xform.has_pre_rotate) {
+    gtk_snapshot_rotate(snapshot, static_cast<float>(xform.pre_rotate_deg));
+  }
+  if (xform.has_scale) {
+    gtk_snapshot_scale(snapshot, static_cast<float>(xform.scale_x),
+                       static_cast<float>(xform.scale_y));
+  }
+  if (xform.has_post_rotate) {
+    gtk_snapshot_rotate(snapshot, static_cast<float>(xform.post_rotate_deg));
+  }
 
   gdk_paintable_snapshot(paintable, snapshot, static_cast<double>(w), static_cast<double>(h));
   GskRenderNode* node = gtk_snapshot_free_to_node(snapshot);
@@ -692,6 +681,11 @@ void StartPlatformViewCapture(
     }
     const int tw = gdk_texture_get_width(texture);
     const int th = gdk_texture_get_height(texture);
+    if (tw <= 0 || th <= 0) {
+      g_object_unref(texture);
+      fail(ViewCaptureStatus::Failed, "Rendered GTK texture has empty dimensions");
+      return;
+    }
     if (tw != px_w || th != px_h) {
       pixels.assign(static_cast<size_t>(tw) * static_cast<size_t>(th) * 4, 0);
     }

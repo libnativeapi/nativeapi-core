@@ -139,6 +139,11 @@ struct View::Impl::Platform {
   bool last_unbordered_field = false;
   bool last_has_border = false;
   int64_t last_border_width_cpx = 0;
+#if NATIVEAPI_GTK4
+  /// Integer CSS border inset currently subtracted from child GtkFixed
+  /// coordinates so child frames stay in this container's border-box space.
+  int applied_fixed_border_inset = 0;
+#endif
   bool css_dirty = false;
   bool css_needs_resize = false;
   std::string label_text;

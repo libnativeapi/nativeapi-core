@@ -65,6 +65,35 @@ class IosDeviceInfoImpl final : public DeviceInfo::Impl {
     }
   }
 
+  int GetOsApiLevel() const override {
+    @autoreleasepool {
+      NSOperatingSystemVersion version = [[NSProcessInfo processInfo] operatingSystemVersion];
+      return static_cast<int>(version.majorVersion);
+    }
+  }
+
+  DeviceFormFactor GetFormFactor() const override {
+    @autoreleasepool {
+      UIUserInterfaceIdiom idiom = [[UIDevice currentDevice] userInterfaceIdiom];
+      switch (idiom) {
+        case UIUserInterfaceIdiomPhone:
+          return DeviceFormFactor::Phone;
+        case UIUserInterfaceIdiomPad:
+          return DeviceFormFactor::Tablet;
+        case UIUserInterfaceIdiomTV:
+          return DeviceFormFactor::Tv;
+        default:
+          break;
+      }
+      if (@available(iOS 14.0, *)) {
+        if (idiom == UIUserInterfaceIdiomMac) {
+          return DeviceFormFactor::Desktop;
+        }
+      }
+      return DeviceFormFactor::Unknown;
+    }
+  }
+
   std::string GetKernelVersion() const override {
     utsname info{};
     if (uname(&info) != 0) {

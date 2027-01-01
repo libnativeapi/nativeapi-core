@@ -15,10 +15,61 @@
 namespace nativeapi {
 
 class EventRequest;
+class Image;
 namespace detail {
 class ApplicationQuitDispatch;
 struct ApplicationQuitState;
+struct RunningApplicationData;
 }  // namespace detail
+
+/**
+ * @brief Immutable process snapshot of a running desktop application.
+ *
+ * Returned by Application::GetRunningApplications() and
+ * AudioCapturer::GetRunningApplications(). Identifiers can repeat across
+ * processes and process IDs can be reused after exit.
+ */
+class RunningApplication {
+ public:
+  ~RunningApplication();
+  RunningApplication(const RunningApplication&) = delete;
+  RunningApplication& operator=(const RunningApplication&) = delete;
+  RunningApplication(RunningApplication&&) = delete;
+  RunningApplication& operator=(RunningApplication&&) = delete;
+
+  /** @brief Returns the operating system process ID. */
+  size_t GetProcessId() const;
+  /** @brief Returns the bundle ID or platform application identifier, empty if unknown. */
+  std::string GetIdentifier() const;
+  /** @brief Returns the localized display name when available. */
+  std::string GetName() const;
+  /** @brief Returns the application icon, or nullptr if unavailable. */
+  std::shared_ptr<Image> GetIcon() const;
+  /** @brief Returns false when this was not the foreground app or focus is unknown. */
+  bool IsFrontmost() const;
+
+ private:
+  friend class Application;
+  friend class AudioCapturer;
+  explicit RunningApplication(detail::RunningApplicationData application);
+  class Impl;
+  std::unique_ptr<Impl> pimpl_;
+};
+
+/**
+ * @brief Resolved metadata and icon for an installed or running application.
+ *
+ * Returned by Application::ResolveAppMetadata(). When the target application
+ * cannot be resolved, `identifier` and `name` are empty and `icon` is nullptr.
+ */
+struct ApplicationMetadata {
+  /** Canonical platform identifier (bundle ID, executable filename, or desktop ID). */
+  std::string identifier;
+  /** Human-readable application display name, or empty string when unavailable. */
+  std::string name;
+  /** Resolved application icon, or nullptr when unavailable. */
+  std::shared_ptr<Image> icon;
+};
 
 // ---------------------------------------------------------------------------
 // Events
@@ -337,6 +388,165 @@ class ApplicationSystemSessionChangedEvent : public ApplicationEvent {
  private:
   SystemSessionChangeReason session_change_reason_;
   int session_id_;
+};
+
+/**
+ * @brief Event emitted when another desktop application finishes launching.
+ *
+ * @note Platform availability:
+ * - macOS: ✅ Fully supported - Emitted on `NSWorkspaceDidLaunchApplicationNotification`
+ * - Windows: ⚠️ Not monitored - Never emitted
+ * - Linux: ⚠️ Not monitored - Never emitted
+ * - Android: ❌ Not applicable - Never emitted
+ * - iOS: ❌ Not applicable - Never emitted
+ * - OpenHarmony: ❌ Not applicable - Never emitted
+ */
+class RunningApplicationLaunchedEvent : public ApplicationEvent {
+ public:
+  explicit RunningApplicationLaunchedEvent(std::shared_ptr<RunningApplication> application)
+      : application_(std::move(application)) {}
+
+  /** @brief Gets the snapshot of the launched application. */
+  std::shared_ptr<RunningApplication> GetApplication() const { return application_; }
+  std::string GetTypeName() const override { return "RunningApplicationLaunchedEvent"; }
+
+ private:
+  std::shared_ptr<RunningApplication> application_;
+};
+
+/**
+ * @brief Event emitted when another desktop application terminates.
+ *
+ * @note Platform availability:
+ * - macOS: ✅ Fully supported - Emitted on `NSWorkspaceDidTerminateApplicationNotification`
+ * - Windows: ⚠️ Not monitored - Never emitted
+ * - Linux: ⚠️ Not monitored - Never emitted
+ * - Android: ❌ Not applicable - Never emitted
+ * - iOS: ❌ Not applicable - Never emitted
+ * - OpenHarmony: ❌ Not applicable - Never emitted
+ */
+class RunningApplicationTerminatedEvent : public ApplicationEvent {
+ public:
+  explicit RunningApplicationTerminatedEvent(std::shared_ptr<RunningApplication> application)
+      : application_(std::move(application)) {}
+
+  /** @brief Gets the snapshot of the terminated application. */
+  std::shared_ptr<RunningApplication> GetApplication() const { return application_; }
+  std::string GetTypeName() const override { return "RunningApplicationTerminatedEvent"; }
+
+ private:
+  std::shared_ptr<RunningApplication> application_;
+
+};
+
+/**
+ * @brief Coarse three-state lifecycle phase of the application.
+ *
+ * Mirrors mobile scene lifecycle transitions (`Active` -> `Inactive` ->
+ * `Background` -> `Active`) while remaining meaningful on desktop platforms.
+ */
+enum class ApplicationLifecyclePhase {
+  /** Application is in the foreground and actively receiving input. */
+  Active,
+  /** Application is in the foreground or transitioning, not actively receiving input. */
+  Inactive,
+  /** Application is in the background or hidden from the screen. */
+  Background
+};
+
+/**
+ * @brief Severity level of an operating system memory pressure warning.
+ */
+enum class MemoryPressureLevel {
+  /** Moderate memory pressure; release expendable caches. */
+  Moderate,
+  /** Low available memory; release non-essential resources aggressively. */
+  Low,
+  /** Critical memory pressure; imminent termination unless memory is freed. */
+  Critical
+};
+
+/**
+ * @brief Event emitted when the application transitions between lifecycle phases.
+ *
+ * On mobile platforms (Android, iOS, OpenHarmony), moving the application to
+ * the background and returning to the foreground dispatches transitions in
+ * `Active -> Inactive -> Background -> Active` order on the main thread.
+ *
+ * @note Platform availability:
+ * - macOS: ✅ Supported - Tracks NSApplication activation and hide/unhide notifications
+ * - Windows: ⚠️ Partial - Tracks foreground activation (`Active` / `Inactive`)
+ * - Linux: ⚠️ Partial - Tracks GTK activation (`Active` / `Inactive`)
+ * - Android: ✅ Fully supported - Driven by Activity lifecycle callbacks via NativeApiHost
+ * - iOS: ✅ Fully supported - Driven by UIApplication lifecycle notifications
+ * - OpenHarmony: ✅ Fully supported - Driven by UIAbility lifecycle callbacks
+ */
+class ApplicationLifecyclePhaseChangedEvent : public ApplicationEvent {
+ public:
+  explicit ApplicationLifecyclePhaseChangedEvent(ApplicationLifecyclePhase phase)
+      : phase_(phase) {}
+
+  /**
+   * @brief Gets the new application lifecycle phase.
+   * @return The current ApplicationLifecyclePhase.
+   */
+  ApplicationLifecyclePhase GetPhase() const { return phase_; }
+  std::string GetTypeName() const override { return "ApplicationLifecyclePhaseChangedEvent"; }
+
+ private:
+  ApplicationLifecyclePhase phase_;
+};
+
+/**
+ * @brief Event emitted when the operating system warns of low available memory.
+ *
+ * @note Platform availability:
+ * - macOS: ❌ Not implemented - Never emitted
+ * - Windows: ❌ Not implemented - Never emitted
+ * - Linux: ❌ Not implemented - Never emitted
+ * - Android: ✅ Fully supported - Driven by ComponentCallbacks2.onTrimMemory / onLowMemory
+ * - iOS: ✅ Fully supported - Emits Critical on UIApplicationDidReceiveMemoryWarningNotification
+ * - OpenHarmony: ✅ Fully supported - Driven by UIAbility.onMemoryLevel
+ */
+class ApplicationMemoryWarningEvent : public ApplicationEvent {
+ public:
+  explicit ApplicationMemoryWarningEvent(MemoryPressureLevel level) : level_(level) {}
+
+  /**
+   * @brief Gets the reported memory pressure severity.
+   * @return MemoryPressureLevel::Moderate, Low, or Critical.
+   */
+  MemoryPressureLevel GetLevel() const { return level_; }
+  std::string GetTypeName() const override { return "ApplicationMemoryWarningEvent"; }
+
+ private:
+  MemoryPressureLevel level_;
+};
+
+/**
+ * @brief Event emitted when the operating system's active locale changes.
+ *
+ * @note Platform availability:
+ * - macOS: ✅ Fully supported - Observed via NSCurrentLocaleDidChangeNotification
+ * - Windows: ✅ Fully supported - Observed via WM_SETTINGCHANGE ("intl")
+ * - Linux: ❌ Not implemented - Never emitted
+ * - Android: ✅ Fully supported - Observed via Configuration changes
+ * - iOS: ✅ Fully supported - Observed via NSCurrentLocaleDidChangeNotification
+ * - OpenHarmony: ✅ Fully supported - Observed via UIAbility.onConfigurationUpdate
+ */
+class ApplicationLocaleChangedEvent : public ApplicationEvent {
+ public:
+  explicit ApplicationLocaleChangedEvent(std::string locale) : locale_(std::move(locale)) {}
+
+  /**
+   * @brief Gets the updated normalized BCP-47 system locale tag (e.g. "zh-Hans-CN", "en-US").
+   * @return Normalized BCP-47 locale tag string.
+   */
+  std::string GetLocale() const { return locale_; }
+  std::string GetTypeName() const override { return "ApplicationLocaleChangedEvent"; }
+
+ private:
+  std::string locale_;
 };
 
 /**
@@ -683,6 +893,40 @@ class Application : public EventEmitter<ApplicationEvent> {
   bool SetIcon(const std::string& icon_path);
 
   /**
+   * @brief Set the application icon from an in-memory Image.
+   *
+   * Passing nullptr resets the application icon back to its platform default
+   * (equivalent to ResetIcon()).
+   *
+   * @param image Image to display as the application icon, or nullptr to reset
+   * @return true if the icon was updated, false otherwise
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Sets `NSApp.applicationIconImage` and refreshes `[NSApp.dockTile display]`
+   * - Windows: ✅ Fully supported - Converts the Image to big/small `HICON` handles and applies via `WM_SETICON` on current top-level windows
+   * - Linux: ✅ Supported - Applies the `GdkPixbuf` via `gtk_window_set_default_icon` on GTK 3 (no-op returning true on GTK 4)
+   * - Android: ❌ Not supported - Always returns false
+   * - iOS: ❌ Not supported - Always returns false
+   * - OpenHarmony: ⚠️ Desktop `setMissionWindowIcon` for square PixelMaps up to 128 MB RGBA
+   */
+  bool SetIconImage(std::shared_ptr<Image> image);
+
+  /**
+   * @brief Reset the application icon back to its default bundle or executable icon.
+   *
+   * @return true if the icon was reset successfully, false otherwise
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Sets `NSApp.applicationIconImage = nil` and refreshes `[NSApp.dockTile display]`
+   * - Windows: ✅ Fully supported - Clears custom `WM_SETICON` overrides on current top-level windows and frees owned `HICON`s
+   * - Linux: ✅ Supported - Clears GTK's default window icon
+   * - Android: ❌ Not supported - Always returns false
+   * - iOS: ❌ Not supported - Always returns false
+   * - OpenHarmony: ❌ Not supported - Always returns false
+   */
+  bool ResetIcon();
+
+  /**
    * @brief Sets whether closing the last window ends the application. Call on the UI thread.
    * @param is_enabled Set false to stay resident until explicit quit.
    * @return false if the policy could not be applied.
@@ -722,18 +966,29 @@ class Application : public EventEmitter<ApplicationEvent> {
    *         false when inactive or unsupported.
    *
    * @note Platform availability:
-   * - macOS: ✅ Fully supported - Reads `[NSApplication sharedApplication].active`.
-   * - Windows: ✅ Fully supported - True when `GetForegroundWindow()` belongs
-   *   to this process (shared across both Win32 and WinUI 3 windows).
-   * - Linux: ✅ Fully supported - True when at least one top-level `GtkWindow`
-   *   reports `gtk_window_is_active()`.
-   * - Android: ❌ Not supported - Always returns false.
-   * - iOS: ✅ Fully supported - True when
-   *   `[UIApplication sharedApplication].applicationState == UIApplicationStateActive`.
-   * - OpenHarmony: ✅ Supported - True when the attached owning UIAbility is in
-   *   the visible foreground state.
+   * - macOS: ✅ AppKit activation state.
+   * - Windows: ✅ Foreground window belongs to this process.
+   * - Linux: ✅ At least one active GTK top-level window.
+   * - Android: ✅ Active when the top Activity is resumed.
+   * - iOS: ✅ Active when UIApplicationState is UIApplicationStateActive.
+   * - OpenHarmony: ✅ Active when the owning UIAbility is visible in the foreground.
    */
   bool IsActive() const;
+
+  /**
+   * @brief Gets the application's current three-state lifecycle phase.
+   *
+   * @return Current ApplicationLifecyclePhase (`Active`, `Inactive`, or `Background`).
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Active, Inactive, or Background (when hidden)
+   * - Windows: ⚠️ Partial - Active when foreground, Inactive otherwise
+   * - Linux: ⚠️ Partial - Active when a GTK window is active, Inactive otherwise
+   * - Android: ✅ Fully supported - Tracked via Activity lifecycle callbacks
+   * - iOS: ✅ Fully supported - Mirrors UIApplication.applicationState
+   * - OpenHarmony: ✅ Fully supported - Tracked via owning UIAbility lifecycle
+   */
+  ApplicationLifecyclePhase GetLifecyclePhase() const;
 
   /**
    * @brief Relinquishes application activation without hiding windows on the UI thread.
@@ -801,7 +1056,9 @@ class Application : public EventEmitter<ApplicationEvent> {
    *   an integer; other text returns false. See SetProgressBar() for which
    *   desktops honor it.
    * - Android: ❌ Not applicable - Always returns false
-   * - iOS: ❌ Not applicable - Always returns false
+   * - iOS: ⚠️ Numeric count - Uses UNUserNotificationCenter.setBadgeCount on iOS 16+
+   *   (or applicationIconBadgeNumber on older iOS). Accepts empty string or
+   *   nonnegative integer text; other text returns false.
    * - OpenHarmony: ⚠️ Public notificationManager.setBadgeNumber updates this
    *   application's numeric launcher badge. Accepts nonnegative ASCII decimal
    *   counts through INT32_MAX and the label "99+" (count 100). Empty or "0"
@@ -811,6 +1068,15 @@ class Application : public EventEmitter<ApplicationEvent> {
    *   notification authorization is not requested automatically.
    */
   bool SetBadgeLabel(const std::string& label);
+
+  /**
+   * @brief Gets the current application badge label text.
+   *
+   * @return The current badge text, or an empty string when no badge is set
+   *         or the platform does not support badges.
+   * @see SetBadgeLabel() for platform availability.
+   */
+  std::string GetBadgeLabel() const;
 
   /**
    * @brief Force the light or dark appearance for the whole application.
@@ -828,8 +1094,9 @@ class Application : public EventEmitter<ApplicationEvent> {
    * - Linux: ✅ Fully supported - Sets the GTK prefer-dark-theme setting; when
    *   switching to light while a "-dark" theme variant is active, the light
    *   variant of that theme is selected. Brightness::System restores both.
-   * - Android: ❌ Not applicable - Always returns false
-   * - iOS: ❌ Not applicable - Always returns false
+   * - Android: ✅ Supported - Uses UiModeManager.setApplicationNightMode (API 31+)
+   *   or AppCompatDelegate.setDefaultNightMode when available.
+   * - iOS: ✅ Supported - Sets overrideUserInterfaceStyle on connected UIWindows (iOS 13+).
    * - OpenHarmony: ✅ ApplicationContext.setColorMode() updates application
    *   resources. System restores the system mode. Requires the owning Ability's
    *   window/content to be loaded; a UIAbility-specific override takes precedence.
@@ -854,11 +1121,31 @@ class Application : public EventEmitter<ApplicationEvent> {
    *   WM_SETTINGCHANGE (ImmersiveColorSet).
    * - Linux: ✅ Supported - Reads XDG Desktop Portal org.freedesktop.appearance
    *   color-scheme with GtkSettings fallback, and observes portal changes.
-   * - Android: ❌ Not implemented - Always returns Brightness::System.
-   * - iOS: ⚠️ Query only - Reads UIScreen.mainScreen.traitCollection on iOS 13+.
-   * - OpenHarmony: ⚠️ Query only - Reads owning Ability context.config.colorMode.
+   * - Android: ✅ Fully supported - Reads Configuration.uiMode / UiModeManager and
+   *   observes Configuration changes.
+   * - iOS: ✅ Fully supported - Reads UIScreen.mainScreen.traitCollection and observes
+   *   root-window trait collection changes on iOS 13+.
+   * - OpenHarmony: ✅ Fully supported - Reads owning Ability context.config.colorMode
+   *   and observes onConfigurationUpdate.
    */
   Brightness GetSystemBrightness() const;
+
+  /**
+   * @brief Returns normalized BCP-47 system locale tag (e.g. "zh-Hans-CN", "en-US").
+   *
+   * Subscribe to ApplicationLocaleChangedEvent to observe runtime changes.
+   *
+   * @return Normalized BCP-47 locale tag, or an empty string if unavailable.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Reads NSLocale preferred languages / current locale
+   * - Windows: ✅ Fully supported - Reads GetUserDefaultLocaleName
+   * - Linux: ✅ Supported - Reads GLib language names / POSIX locale environment variables
+   * - Android: ✅ Fully supported - Reads Configuration locales / Locale.getDefault()
+   * - iOS: ✅ Fully supported - Reads NSLocale preferred languages / current locale
+   * - OpenHarmony: ✅ Fully supported - Reads context.config.language / @ohos.i18n
+   */
+  std::string GetSystemLocale() const;
 
   /**
    * @brief Set the application menu bar
@@ -927,6 +1214,43 @@ class Application : public EventEmitter<ApplicationEvent> {
   FrontmostApplication GetFrontmostApplication() const;
 
   /**
+   * @brief Lists currently running user-facing desktop applications.
+   *
+   * Does not request screen-recording or accessibility permissions.
+   *
+   * @return Vector of running application snapshots, or empty when unavailable
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Regular non-terminated `NSWorkspace.runningApplications` with icons
+   * - Windows: ✅ Fully supported - Visible unowned top-level windows deduplicated by PID with shell icons
+   * - Linux: ⚠️ X11 only - Queries `_NET_CLIENT_LIST` windows with `WM_CLASS`, `_NET_WM_PID`, and `.desktop` metadata
+   * - Android: ❌ Not applicable - Always returns empty
+   * - iOS: ❌ Not applicable - Always returns empty
+   * - OpenHarmony: ❌ Not applicable - Always returns empty
+   */
+  std::vector<std::shared_ptr<RunningApplication>> GetRunningApplications() const;
+
+  /**
+   * @brief Resolves display name, canonical identifier, and icon for an application.
+   *
+   * Accepts a platform application identifier (such as a macOS bundle ID,
+   * Windows executable filename, or Linux `.desktop` ID / `WM_CLASS`) or an
+   * absolute path to an application bundle, executable, or `.desktop` file.
+   *
+   * @param identifier_or_path Application identifier or filesystem path (UTF-8)
+   * @return Resolved ApplicationMetadata (empty fields / null icon if not found)
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Resolves via `NSWorkspace`, `NSBundle`, and `iconForFile:`
+   * - Windows: ✅ Fully supported - Resolves via executable path, version info, and `SHGetFileInfoW`
+   * - Linux: ✅ Supported - Resolves via XDG `.desktop` entries and system icon paths
+   * - Android: ❌ Not applicable - Returns empty metadata
+   * - iOS: ❌ Not applicable - Returns empty metadata
+   * - OpenHarmony: ❌ Not applicable - Returns empty metadata
+   */
+  ApplicationMetadata ResolveAppMetadata(const std::string& identifier_or_path) const;
+
+  /**
    * @brief Sets the minimum severity written by NativeAPI's internal logger.
    *
    * Logging is disabled (`LogLevel::Off`) by default unless enabled via the
@@ -989,6 +1313,8 @@ class Application : public EventEmitter<ApplicationEvent> {
   void InvalidateQuitRequest();
   void NotifySecondInstance(std::vector<std::string> arguments,
                             std::string working_directory);
+  static std::shared_ptr<RunningApplication> MakeRunningApplication(
+      detail::RunningApplicationData data);
   std::shared_ptr<detail::ApplicationQuitState> quit_state_;
 
   // Prevent copy construction and assignment to maintain singleton property

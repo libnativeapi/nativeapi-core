@@ -13,6 +13,7 @@
 #include "../../foundation/geometry.h"
 #include "../../foundation/log.h"
 #include "../../image.h"
+#include "../../image_utils.h"
 #include "image_windows.h"
 #include "string_utils_windows.h"
 
@@ -100,6 +101,57 @@ static Gdiplus::Bitmap* CloneBitmap(Gdiplus::Bitmap* bitmap) {
   return bitmap ? bitmap->Clone(0, 0, bitmap->GetWidth(), bitmap->GetHeight(),
                                 bitmap->GetPixelFormat())
                 : nullptr;
+}
+
+static std::unique_ptr<Gdiplus::Bitmap> CreateOrientedBitmap(Gdiplus::Bitmap* src) {
+  if (!src) return nullptr;
+  std::unique_ptr<Gdiplus::Bitmap> bmp(CloneBitmap(src));
+  if (!bmp || bmp->GetLastStatus() != Gdiplus::Ok) {
+    return nullptr;
+  }
+  constexpr PROPID kPropertyTagOrientation = 0x0112;
+  const UINT prop_size = bmp->GetPropertyItemSize(kPropertyTagOrientation);
+  if (prop_size >= sizeof(Gdiplus::PropertyItem)) {
+    std::vector<uint8_t> buf(prop_size);
+    auto* item = reinterpret_cast<Gdiplus::PropertyItem*>(buf.data());
+    if (bmp->GetPropertyItem(kPropertyTagOrientation, prop_size, item) == Gdiplus::Ok &&
+        item->value && item->length >= sizeof(uint16_t)) {
+      uint16_t orientation = 1;
+      std::memcpy(&orientation, item->value, sizeof(uint16_t));
+      Gdiplus::RotateFlipType rf = Gdiplus::RotateNoneFlipNone;
+      switch (orientation) {
+        case 2: rf = Gdiplus::RotateNoneFlipX; break;
+        case 3: rf = Gdiplus::Rotate180FlipNone; break;
+        case 4: rf = Gdiplus::Rotate180FlipX; break;
+        case 5: rf = Gdiplus::Rotate90FlipX; break;
+        case 6: rf = Gdiplus::Rotate90FlipNone; break;
+        case 7: rf = Gdiplus::Rotate270FlipX; break;
+        case 8: rf = Gdiplus::Rotate270FlipNone; break;
+        default: break;
+      }
+      if (rf != Gdiplus::RotateNoneFlipNone) {
+        bmp->RotateFlip(rf);
+      }
+      bmp->RemovePropertyItem(kPropertyTagOrientation);
+    }
+  }
+  return bmp;
+}
+
+static std::unique_ptr<Gdiplus::Bitmap> ScaleBitmap(Gdiplus::Bitmap* src, int dst_w, int dst_h) {
+  if (!src || dst_w <= 0 || dst_h <= 0) return nullptr;
+  auto dst = std::make_unique<Gdiplus::Bitmap>(dst_w, dst_h, PixelFormat32bppARGB);
+  if (dst->GetLastStatus() != Gdiplus::Ok) {
+    return nullptr;
+  }
+  Gdiplus::Graphics graphics(dst.get());
+  graphics.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
+  graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+  graphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+  if (graphics.DrawImage(src, 0, 0, dst_w, dst_h) != Gdiplus::Ok) {
+    return nullptr;
+  }
+  return dst;
 }
 
 // Windows-specific implementation of Image class using GDI+
@@ -361,6 +413,15 @@ std::shared_ptr<Image> Image::FromBase64(const std::string& base64_data) {
   return Impl::CreateFromEncodedBytes(imageData.data(), imageData.size(), "PNG", base64_data);
 }
 
+std::shared_ptr<Image> Image::FromBytes(const std::vector<uint8_t>& data) {
+  if (data.empty()) {
+    return nullptr;
+  }
+  EnsureGdiplusInitialized();
+  const std::string format = detail::DetectImageFormatFromBytes(data.data(), data.size());
+  return Impl::CreateFromEncodedBytes(data.data(), data.size(), format, {});
+}
+
 Size Image::GetSize() const {
   return pimpl_->size_;
 }
@@ -402,6 +463,94 @@ std::string Image::ToBase64() const {
   // Convert to base64
   std::string base64String = EncodeBase64(buffer.data(), buffer.size());
   return "data:image/png;base64," + base64String;
+}
+
+std::vector<uint8_t> Image::ToPngData() const {
+  std::vector<uint8_t> buffer;
+  if (!detail::EncodeImageToPngBytes(*this, buffer)) {
+    return {};
+  }
+  return buffer;
+}
+
+std::shared_ptr<Image> Image::MakeThumbnail(int max_pixel_size) const {
+  if (max_pixel_size <= 0 || !pimpl_->bitmap_) {
+    return nullptr;
+  }
+  EnsureGdiplusInitialized();
+  auto oriented = CreateOrientedBitmap(pimpl_->bitmap_);
+  if (!oriented) {
+    return nullptr;
+  }
+  const int src_w = static_cast<int>(oriented->GetWidth());
+  const int src_h = static_cast<int>(oriented->GetHeight());
+  int dst_w = 0;
+  int dst_h = 0;
+  detail::ComputeScaledDimensions(src_w, src_h, max_pixel_size, dst_w, dst_h);
+  if (dst_w <= 0 || dst_h <= 0) {
+    return nullptr;
+  }
+  if (dst_w == src_w && dst_h == src_h) {
+    return Impl::WrapBitmap(oriented.release(), pimpl_->format_, {});
+  }
+  auto scaled = ScaleBitmap(oriented.get(), dst_w, dst_h);
+  if (!scaled) {
+    return nullptr;
+  }
+  return Impl::WrapBitmap(scaled.release(), pimpl_->format_, {});
+}
+
+ImageRGBABuffer Image::DecodeOrientedRGBA(int max_dimension) const {
+  ImageRGBABuffer result;
+  if (max_dimension < 0 || !pimpl_->bitmap_) {
+    return result;
+  }
+  EnsureGdiplusInitialized();
+  auto oriented = CreateOrientedBitmap(pimpl_->bitmap_);
+  if (!oriented) {
+    return result;
+  }
+  const int src_w = static_cast<int>(oriented->GetWidth());
+  const int src_h = static_cast<int>(oriented->GetHeight());
+  int dst_w = 0;
+  int dst_h = 0;
+  detail::ComputeScaledDimensions(src_w, src_h, max_dimension, dst_w, dst_h);
+  if (dst_w <= 0 || dst_h <= 0) {
+    return result;
+  }
+  Gdiplus::Bitmap* target = oriented.get();
+  std::unique_ptr<Gdiplus::Bitmap> scaled;
+  if (dst_w != src_w || dst_h != src_h) {
+    scaled = ScaleBitmap(oriented.get(), dst_w, dst_h);
+    if (!scaled) {
+      return result;
+    }
+    target = scaled.get();
+  }
+  Gdiplus::Rect rect(0, 0, dst_w, dst_h);
+  Gdiplus::BitmapData lock{};
+  if (target->LockBits(&rect, Gdiplus::ImageLockModeRead, PixelFormat32bppARGB, &lock) !=
+      Gdiplus::Ok) {
+    return result;
+  }
+  std::vector<uint8_t> pixels(static_cast<size_t>(dst_w) * static_cast<size_t>(dst_h) * 4);
+  const auto* base = static_cast<const uint8_t*>(lock.Scan0);
+  for (int y = 0; y < dst_h; ++y) {
+    const uint8_t* row = base + static_cast<ptrdiff_t>(y) * lock.Stride;
+    uint8_t* out = pixels.data() + static_cast<size_t>(y) * static_cast<size_t>(dst_w) * 4;
+    for (int x = 0; x < dst_w; ++x) {
+      // PixelFormat32bppARGB in little-endian memory is B, G, R, A.
+      out[x * 4 + 0] = row[x * 4 + 2];
+      out[x * 4 + 1] = row[x * 4 + 1];
+      out[x * 4 + 2] = row[x * 4 + 0];
+      out[x * 4 + 3] = row[x * 4 + 3];
+    }
+  }
+  target->UnlockBits(&lock);
+  result.width = dst_w;
+  result.height = dst_h;
+  result.pixels = std::move(pixels);
+  return result;
 }
 
 bool Image::SaveToFile(const std::string& file_path) const {

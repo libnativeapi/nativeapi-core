@@ -121,6 +121,50 @@ bool LogicalRectToPixelRect(const Rectangle& logical_rect,
 void UnpremultiplyBgraToStraight(uint8_t* pixels, size_t pixel_count);
 void ScalePremultipliedBgraAlpha(uint8_t* pixels, size_t pixel_count, double alpha);
 
+// Exact 2D affine decomposition M = T(tx, ty) * R(pre_rotate_deg) * S(scale_x, scale_y) *
+// R(post_rotate_deg) into pure 2D translate/rotate/scale steps (avoids 4x4 matrix transforms
+// such as GTK 4's gsk_transform_matrix which gsk_cairo_renderer renders as solid hot pink).
+struct DecomposedAffine2D {
+  double tx = 0.0;
+  double ty = 0.0;
+  double pre_rotate_deg = 0.0;
+  double scale_x = 1.0;
+  double scale_y = 1.0;
+  double post_rotate_deg = 0.0;
+  bool has_translate = false;
+  bool has_pre_rotate = false;
+  bool has_scale = false;
+  bool has_post_rotate = false;
+};
+
+// Decomposes the 2D column-basis affine transform:
+//   x' = a * x + c * y + tx
+//   y' = b * x + d * y + ty
+// Returns false if any entry is non-finite or the linear part is degenerate.
+bool DecomposeAffine2D(double a,
+                       double b,
+                       double c,
+                       double d,
+                       double tx,
+                       double ty,
+                       DecomposedAffine2D& out);
+
+// Validates a tightly packed 4-byte-per-pixel snapshot buffer against reported dimensions.
+bool ValidateSnapshotPixelBuffer(int pixel_width,
+                                 int pixel_height,
+                                 const void* pixel_data,
+                                 size_t byte_length,
+                                 size_t& out_expected_bytes,
+                                 std::string& out_error);
+
+// Resolves the effective capture scale factor from actual rendered pixel dimensions vs logical
+// element size and expected DPI scale, preserving expected_scale within ±1 px rounding tolerance.
+double ResolveEffectiveSnapshotScale(int actual_pixel_width,
+                                     int actual_pixel_height,
+                                     double logical_width,
+                                     double logical_height,
+                                     double expected_scale);
+
 // Exclusively owns a temporary file; publication never overwrites an existing entry.
 class CaptureOutputFile {
  public:

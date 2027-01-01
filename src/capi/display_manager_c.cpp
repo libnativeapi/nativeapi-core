@@ -23,6 +23,20 @@ native_point_t native_display_manager_get_cursor_position(void) {
   return nativeapi::capi::Call<native_point_t>("native_display_manager_get_cursor_position", native_point_t{}, [&]() -> native_point_t { return to_c_point(nativeapi::DisplayManager::GetInstance().GetCursorPosition()); });
 }
 
+native_display_t native_display_manager_get_display_containing(native_point_t point) {
+  return nativeapi::capi::Call<native_display_t>("native_display_manager_get_display_containing", 0, [&]() -> native_display_t {
+    nativeapi::Point point_cpp = {};
+    if (!try_to_cpp_point(point, point_cpp)) {
+        return 0;
+    }
+    return nativeapi::capi::Insert(nativeapi::DisplayManager::GetInstance().GetDisplayContaining(point_cpp));
+  });
+}
+
+native_display_t native_display_manager_get_display_at_cursor(void) {
+  return nativeapi::capi::Call<native_display_t>("native_display_manager_get_display_at_cursor", 0, [&]() -> native_display_t { return nativeapi::capi::Insert(nativeapi::DisplayManager::GetInstance().GetDisplayAtCursor()); });
+}
+
 native_listener_id_t native_display_manager_add_listener(native_display_event_callback_t callback, void* user_data, native_release_user_data_t release_user_data) {
   auto holder = nativeapi::capi::UserData::Make(user_data, release_user_data);
   return nativeapi::capi::AddSyncListener<nativeapi::DisplayEvent, native_display_event_t, to_c_display_event, free_c_display_event>(nativeapi::DisplayManager::GetInstance(), callback, std::move(holder));

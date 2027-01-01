@@ -62,6 +62,7 @@
 #include "window_message_dispatcher.h"
 #include "winui3_perf_windows.h"
 #include "winui3_runtime_windows.h"
+#include "winui3_textfield_theme_helper.h"
 
 namespace nativeapi {
 
@@ -212,7 +213,7 @@ int64_t InvalidateSubtree(X::DependencyObject const& root, int depth = 0) {
 X::Shapes::Path FindChildShapePath(X::DependencyObject const& root,
                                    bool require_fill = false,
                                    int depth = 0) {
-  if (!root || depth > 4) return nullptr;
+  if (!root || depth > 6) return nullptr;
   if (auto path = root.try_as<X::Shapes::Path>()) {
     if (!require_fill || path.Fill() != nullptr) {
       return path;
@@ -294,6 +295,175 @@ M::SolidColorBrush Brush(Color color) {
   M::SolidColorBrush brush(winrt::Windows::UI::Color{color.a, color.r, color.g, color.b});
   cache.entries.emplace(key, brush);
   return brush;
+}
+
+bool IsWinUI3HighContrastActive() {
+  HIGHCONTRASTW hc{};
+  hc.cbSize = sizeof(hc);
+  if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) != FALSE) {
+    return (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+  }
+  return false;
+}
+
+bool ExtractWinUI3ResourceColor(IInspectable const& obj, Color& out_color) {
+  if (!obj) {
+    return false;
+  }
+  if (auto brush = obj.try_as<M::SolidColorBrush>()) {
+    const auto c = brush.Color();
+    const double clamped = (std::clamp)(brush.Opacity(), 0.0, 1.0);
+    const long alpha = std::lround(static_cast<double>(c.A) * clamped);
+    out_color = Color::FromRGBA(
+        c.R, c.G, c.B, static_cast<unsigned char>((std::clamp)(alpha, 0L, 255L)));
+    return true;
+  }
+  if (auto raw = obj.try_as<winrt::Windows::UI::Color>()) {
+    out_color = Color::FromRGBA(raw->R, raw->G, raw->B, raw->A);
+    return true;
+  }
+  return false;
+}
+
+bool LookupWinUI3ThemeResourceColor(X::ResourceDictionary const& dict,
+                                    winrt::hstring const& theme_key,
+                                    winrt::hstring const& resource_key,
+                                    Color& out_color,
+                                    int depth = 0) {
+  if (!dict || depth > 8) {
+    return false;
+  }
+  if (auto themes = dict.ThemeDictionaries()) {
+    if (auto theme_obj = themes.TryLookup(winrt::box_value(theme_key))) {
+      if (auto theme_dict = theme_obj.try_as<X::ResourceDictionary>()) {
+        if (auto found = theme_dict.TryLookup(winrt::box_value(resource_key))) {
+          if (ExtractWinUI3ResourceColor(found, out_color)) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  if (auto merged = dict.MergedDictionaries()) {
+    const uint32_t count = merged.Size();
+    for (uint32_t i = count; i > 0; --i) {
+      if (LookupWinUI3ThemeResourceColor(merged.GetAt(i - 1), theme_key, resource_key, out_color,
+                                         depth + 1)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+std::optional<Color> LookupAppPlaceholderColor(X::ResourceDictionary const& app_resources,
+                                               bool is_dark,
+                                               const wchar_t* const* keys,
+                                               size_t key_count) {
+  if (!app_resources) {
+    return std::nullopt;
+  }
+  const winrt::hstring primary_theme(is_dark ? L"Dark" : L"Light");
+  const winrt::hstring secondary_theme(is_dark ? L"Default" : L"");
+  for (size_t i = 0; i < key_count; ++i) {
+    const winrt::hstring key(keys[i]);
+    Color resolved{};
+    if (LookupWinUI3ThemeResourceColor(app_resources, primary_theme, key, resolved)) {
+      return resolved;
+    }
+    if (!secondary_theme.empty() &&
+        LookupWinUI3ThemeResourceColor(app_resources, secondary_theme, key, resolved)) {
+      return resolved;
+    }
+  }
+  return std::nullopt;
+}
+
+winui3_textfield_theme::PlaceholderPalette ResolveWinUI3PlaceholderPalette(bool is_dark) {
+  X::ResourceDictionary app_resources{nullptr};
+  if (auto app = X::Application::Current()) {
+    app_resources = app.Resources();
+  }
+  static const wchar_t* const kNormalKeys[] = {
+      L"TextControlPlaceholderForeground",
+      L"TextFillColorSecondaryBrush",
+      L"TextFillColorSecondary",
+  };
+  static const wchar_t* const kPointerOverKeys[] = {
+      L"TextControlPlaceholderForegroundPointerOver",
+      L"TextControlPlaceholderForeground",
+      L"TextFillColorSecondaryBrush",
+      L"TextFillColorSecondary",
+  };
+  static const wchar_t* const kFocusedKeys[] = {
+      L"TextControlPlaceholderForegroundFocused",
+      L"TextFillColorTertiaryBrush",
+      L"TextFillColorTertiary",
+  };
+  static const wchar_t* const kDisabledKeys[] = {
+      L"TextControlPlaceholderForegroundDisabled",
+      L"TextFillColorDisabledBrush",
+      L"TextFillColorDisabled",
+  };
+  return winui3_textfield_theme::ResolvePlaceholderPalette(
+      is_dark,
+      LookupAppPlaceholderColor(app_resources, is_dark, kNormalKeys, std::size(kNormalKeys)),
+      LookupAppPlaceholderColor(app_resources, is_dark, kPointerOverKeys,
+                                std::size(kPointerOverKeys)),
+      LookupAppPlaceholderColor(app_resources, is_dark, kFocusedKeys, std::size(kFocusedKeys)),
+      LookupAppPlaceholderColor(app_resources, is_dark, kDisabledKeys, std::size(kDisabledKeys)));
+}
+
+void InstallControlPlaceholderThemeDictionaries(C::Control const& control) {
+  if (!control) {
+    return;
+  }
+  auto res = control.Resources();
+  if (!res) {
+    return;
+  }
+  auto themes = res.ThemeDictionaries();
+  if (!themes) {
+    return;
+  }
+  const auto dark_palette = ResolveWinUI3PlaceholderPalette(/*is_dark=*/true);
+  const auto light_palette = ResolveWinUI3PlaceholderPalette(/*is_dark=*/false);
+  auto make_dict = [](const winui3_textfield_theme::PlaceholderPalette& p) {
+    X::ResourceDictionary dict;
+    dict.Insert(winrt::box_value(winrt::hstring(L"TextControlPlaceholderForeground")),
+                Brush(p.normal));
+    dict.Insert(winrt::box_value(winrt::hstring(L"TextControlPlaceholderForegroundPointerOver")),
+                Brush(p.pointer_over));
+    dict.Insert(winrt::box_value(winrt::hstring(L"TextControlPlaceholderForegroundFocused")),
+                Brush(p.focused));
+    dict.Insert(winrt::box_value(winrt::hstring(L"TextControlPlaceholderForegroundDisabled")),
+                Brush(p.disabled));
+    return dict;
+  };
+  // Populate only "Dark" and "Light" (never "Default") so Windows High Contrast
+  // mode continues to fall through cleanly to Application.Resources "HighContrast".
+  themes.Insert(winrt::box_value(winrt::hstring(L"Dark")), make_dict(dark_palette));
+  themes.Insert(winrt::box_value(winrt::hstring(L"Light")), make_dict(light_palette));
+}
+
+void RemoveControlPlaceholderThemeDictionaries(C::Control const& control) {
+  if (!control) {
+    return;
+  }
+  auto res = control.Resources();
+  if (!res) {
+    return;
+  }
+  auto themes = res.ThemeDictionaries();
+  if (!themes) {
+    return;
+  }
+  for (const wchar_t* key : {L"Dark", L"Light"}) {
+    auto boxed = winrt::box_value(winrt::hstring(key));
+    if (themes.HasKey(boxed)) {
+      themes.Remove(boxed);
+    }
+  }
 }
 
 struct CachedImageBitmap {
@@ -911,10 +1081,12 @@ struct XamlView::State {
   bool owned = true;
 
   X::FrameworkElement element{nullptr};
-  C::Grid container_host{nullptr};      // owned container root: [shadow_host?, container_border]
+  C::Grid container_host{nullptr};      // owned container root: [shadow_host?, container_border, clip_border]
   C::Canvas shadow_host{nullptr};       // lazily created behind container_border; hosts DropShadow
-  C::Border container_border{nullptr};  // owned container wrapper for border/cornerRadius
+  C::Border container_border{nullptr};  // owned container background/border chrome (no child)
+  C::Border clip_border{nullptr};       // XAML Border.CornerRadius child-clipper (Container & CanvasView)
   C::Border canvas_border{nullptr};     // lazily created top border overlay for ViewKind::Canvas
+  C::Panel canvas_content{nullptr};     // inner drawing host for ViewKind::Canvas inside clip_border
   C::UserControl accessible_container{nullptr};
   C::Canvas canvas{nullptr};            // container and root
 
@@ -924,6 +1096,7 @@ struct XamlView::State {
   C::Grid field_host{nullptr};
   C::TextBox text_box{nullptr};
   C::PasswordBox password_box{nullptr};
+  C::Border image_border{nullptr};
   C::Image image{nullptr};
   C::ProgressBar progress_bar{nullptr};
   C::ProgressRing progress_ring{nullptr};
@@ -944,6 +1117,9 @@ struct XamlView::State {
   X::FrameworkElement::Loaded_revoker shadow_when_loaded;
   X::FrameworkElement::Loaded_revoker text_box_loaded;
   X::FrameworkElement::Loaded_revoker password_box_loaded;
+  X::FrameworkElement::ActualThemeChanged_revoker text_box_theme_changed;
+  X::FrameworkElement::ActualThemeChanged_revoker password_box_theme_changed;
+  bool placeholder_theme_dicts_installed = false;
 
   // Independent WinUI 3 frame notification fence state (never driven by Win32 WM_PAINT).
   uint64_t frame_fence_token = 0;
@@ -987,12 +1163,11 @@ struct XamlView::State {
   bool has_fg_cache = false;
   uint32_t cached_fg_rgba = 0;
   double applied_corner_radius = 0.0;
+  double applied_image_border_radius = 0.0;
   double scale_x = 1.0;
   double scale_y = 1.0;
   double rotation_degrees = 0.0;
   M::RectangleGeometry clip_geometry{nullptr};
-  winrt::Microsoft::UI::Composition::CompositionRoundedRectangleGeometry clip_comp_geometry{nullptr};
-  winrt::Microsoft::UI::Composition::CompositionGeometricClip clip_comp{nullptr};
   X::UIElement clip_target_element{nullptr};
   M::CompositeTransform render_transform{nullptr};
   ViewCursor cached_cursor = ViewCursor::Inherit;
@@ -1157,13 +1332,28 @@ struct XamlView::State {
       wrapper.VerticalContentAlignment(X::VerticalAlignment::Stretch);
       wrapper.IsEnabled(false);
       auto children = container_host.Children();
-      uint32_t index = 0;
-      if (!children.IndexOf(container_border, index)) return;
-      children.SetAt(index, wrapper);
+      uint32_t border_index = 0;
+      if (!children.IndexOf(container_border, border_index)) return;
+      uint32_t clip_index = 0;
+      const bool has_clip_child = clip_border && children.IndexOf(clip_border, clip_index);
+      if (has_clip_child) {
+        children.RemoveAt(clip_index);
+        if (clip_index < border_index) --border_index;
+      }
+      C::Grid inner;
+      children.SetAt(border_index, wrapper);
       try {
-        wrapper.Content(container_border);
+        inner.Children().Append(container_border);
+        if (has_clip_child) {
+          inner.Children().Append(clip_border);
+        }
+        wrapper.Content(inner);
       } catch (...) {
-        children.SetAt(index, container_border);
+        inner.Children().Clear();
+        children.SetAt(border_index, container_border);
+        if (has_clip_child) {
+          children.InsertAt(border_index + 1, clip_border);
+        }
         throw;
       }
       accessible_container = wrapper;
@@ -1244,6 +1434,7 @@ struct XamlView::State {
     }
     if (root_grid) root_grid.RequestedTheme(theme);
     if (canvas) canvas.RequestedTheme(theme);
+    SyncTextFieldPlaceholdersInSubtree();
   }
 
   void ApplyRootTransparency(bool transparent) {
@@ -1359,10 +1550,187 @@ struct XamlView::State {
     }
   }
 
+  bool ResolveTextFieldIsDark(C::Control const& control) const {
+    using winui3_textfield_theme::ThemeHint;
+    auto to_hint = [](X::ElementTheme t) {
+      if (t == X::ElementTheme::Dark) return ThemeHint::Dark;
+      if (t == X::ElementTheme::Light) return ThemeHint::Light;
+      return ThemeHint::Default;
+    };
+    ThemeHint root_hint = ThemeHint::Default;
+    HWND ref_hwnd = nullptr;
+    // During construction the logical View is not attached to its Impl yet.
+    // Match only mounted XAML roots, never walk a partially constructed View.
+    State* root = nullptr;
+    if (auto xr = control.XamlRoot()) {
+      for (auto* candidate : g_root_views) {
+        if (candidate && candidate->root_grid && candidate->root_grid.XamlRoot() == xr) {
+          root = candidate;
+          break;
+        }
+      }
+    }
+    if (root) {
+      ref_hwnd = root->window;
+      if (root->root_grid) {
+        root_hint = to_hint(root->root_grid.RequestedTheme());
+      } else if (root->canvas) {
+        root_hint = to_hint(root->canvas.RequestedTheme());
+      }
+    }
+    std::optional<ThemeHint> actual_hint;
+    if (control && control.IsLoaded()) {
+      actual_hint = to_hint(control.ActualTheme());
+    }
+    Brightness eff = ref_hwnd ? GetWindowBrightnessOverride(ref_hwnd) : Brightness::System;
+    if (eff == Brightness::System) {
+      eff = application_brightness.load();
+    }
+    const bool fallback_dark =
+        (eff == Brightness::Dark) ||
+        (eff == Brightness::System && SystemPrefersDarkWindows());
+    return winui3_textfield_theme::ResolveTextFieldIsDark(root_hint, actual_hint, fallback_dark);
+  }
+
+  void EnsureTextFieldPlaceholderThemeDictionaries() {
+    if (kind != ViewKind::TextField) {
+      return;
+    }
+    if (IsWinUI3HighContrastActive()) {
+      if (placeholder_theme_dicts_installed) {
+        RemoveControlPlaceholderThemeDictionaries(text_box);
+        RemoveControlPlaceholderThemeDictionaries(password_box);
+        placeholder_theme_dicts_installed = false;
+      }
+      return;
+    }
+    if (placeholder_theme_dicts_installed) {
+      return;
+    }
+    InstallControlPlaceholderThemeDictionaries(text_box);
+    InstallControlPlaceholderThemeDictionaries(password_box);
+    placeholder_theme_dicts_installed = true;
+  }
+
+  void ApplyControlPlaceholderAppearance(C::Control const& control, bool is_text_box) {
+    if (!control) {
+      return;
+    }
+    // TextView (InstallEditor) manages its own explicit placeholder_color.
+    if (is_text_box && impl && impl->editor) {
+      return;
+    }
+    EnsureTextFieldPlaceholderThemeDictionaries();
+    if (IsWinUI3HighContrastActive()) {
+      if (is_text_box) {
+        if (auto tb = control.try_as<C::TextBox>()) {
+          tb.ClearValue(C::TextBox::PlaceholderForegroundProperty());
+        }
+      } else if (auto placeholder =
+                     FindDescendantByName(control, L"PlaceholderTextContentPresenter")) {
+        if (auto ptb = placeholder.try_as<C::TextBlock>()) {
+          ptb.ClearValue(C::TextBlock::ForegroundProperty());
+        } else if (auto pcp = placeholder.try_as<C::ContentPresenter>()) {
+          pcp.ClearValue(C::ContentPresenter::ForegroundProperty());
+        }
+      }
+      return;
+    }
+
+    const bool is_dark = ResolveTextFieldIsDark(control);
+    const auto palette = ResolveWinUI3PlaceholderPalette(is_dark);
+    const bool ctrl_enabled = control.IsEnabled();
+    const auto active_brush = Brush(ctrl_enabled ? palette.normal : palette.disabled);
+
+    if (is_text_box) {
+      // WinUI 3's default TextBox template binds PlaceholderTextContentPresenter
+      // to PlaceholderForeground with TargetNullValue={ThemeResource
+      // TextControlPlaceholderForeground}, which does not re-evaluate on
+      // RequestedTheme changes (keeping Light #9E000000 over Dark surfaces).
+      // Setting PlaceholderForeground explicitly bypasses TargetNullValue while
+      // leaving TextControlForeground (non-empty text) untouched.
+      if (auto tb = control.try_as<C::TextBox>()) {
+        tb.PlaceholderForeground(active_brush);
+      }
+    } else {
+      // PasswordBox has no PlaceholderForeground property; update its template
+      // PlaceholderTextContentPresenter directly alongside ThemeDictionaries.
+      if (auto placeholder = FindDescendantByName(control, L"PlaceholderTextContentPresenter")) {
+        if (auto ptb = placeholder.try_as<C::TextBlock>()) {
+          ptb.Foreground(active_brush);
+        } else if (auto pcp = placeholder.try_as<C::ContentPresenter>()) {
+          pcp.Foreground(active_brush);
+        }
+      }
+    }
+
+    // Re-trigger Disabled VisualState when already disabled (e.g., disabled while
+    // detached before entering a Dark root, or after a live Light <-> Dark switch)
+    // so its Storyboard resolves TextControlPlaceholderForegroundDisabled against
+    // the active ThemeDictionary.
+    if (!ctrl_enabled && control.IsLoaded()) {
+      X::VisualStateManager::GoToState(control, L"Normal", false);
+      X::VisualStateManager::GoToState(control, L"Disabled", false);
+    }
+  }
+
+  void SyncTextFieldPlaceholderAppearance() {
+    if (kind != ViewKind::TextField) {
+      return;
+    }
+    ApplyControlPlaceholderAppearance(text_box, /*is_text_box=*/true);
+    ApplyControlPlaceholderAppearance(password_box, /*is_text_box=*/false);
+  }
+
+  void SyncTextFieldPlaceholdersInSubtree() {
+    if (kind == ViewKind::TextField) {
+      SyncTextFieldPlaceholderAppearance();
+      MarkVisualDirty();
+    }
+    if (!impl) {
+      return;
+    }
+    for (const auto& sub : impl->subviews) {
+      if (!sub) continue;
+      auto& sub_impl = ViewInternal::Of(*sub);
+      if (sub_impl.platform && sub_impl.platform->xaml) {
+        sub_impl.platform->xaml->state_->SyncTextFieldPlaceholdersInSubtree();
+      }
+    }
+  }
+
+  void HookTextFieldThemeChanged() {
+    text_box_theme_changed.revoke();
+    password_box_theme_changed.revoke();
+    State* state = this;
+    if (text_box) {
+      text_box_theme_changed = text_box.ActualThemeChanged(
+          winrt::auto_revoke, [state](auto&&, auto&&) {
+            if (!state || !state->impl || state->impl->destroying) return;
+            Guard("TextBox.ActualThemeChanged", [state] {
+              state->ApplyControlPlaceholderAppearance(state->text_box, /*is_text_box=*/true);
+              state->MarkVisualDirty();
+            });
+          });
+    }
+    if (password_box) {
+      password_box_theme_changed = password_box.ActualThemeChanged(
+          winrt::auto_revoke, [state](auto&&, auto&&) {
+            if (!state || !state->impl || state->impl->destroying) return;
+            Guard("PasswordBox.ActualThemeChanged", [state] {
+              state->ApplyControlPlaceholderAppearance(state->password_box, /*is_text_box=*/false);
+              state->MarkVisualDirty();
+            });
+          });
+    }
+  }
+
   void ApplyControlTemplateParts(C::Control const& control,
                                  const wchar_t* action_button_name,
-                                 bool is_single_line) {
+                                 bool is_single_line,
+                                 bool is_text_box) {
     if (!control) return;
+    EnsureTextFieldPlaceholderThemeDictionaries();
     control.ApplyTemplate();
     if (action_button_name) {
       if (auto action = FindDescendantByName(control, action_button_name)) {
@@ -1415,11 +1783,13 @@ struct XamlView::State {
       placeholder.VerticalAlignment(is_single_line ? X::VerticalAlignment::Center
                                                    : X::VerticalAlignment::Top);
     }
+    ApplyControlPlaceholderAppearance(control, is_text_box);
   }
 
   void ApplyTextFieldTemplateParts() {
-    ApplyControlTemplateParts(text_box, L"DeleteButton", !multiline);
-    ApplyControlTemplateParts(password_box, L"RevealButton", /*is_single_line=*/true);
+    ApplyControlTemplateParts(text_box, L"DeleteButton", !multiline, /*is_text_box=*/true);
+    ApplyControlTemplateParts(password_box, L"RevealButton", /*is_single_line=*/true,
+                              /*is_text_box=*/false);
   }
 
   void EnsureTextFieldTemplatePartsOnLoad() {
@@ -1599,64 +1969,89 @@ struct XamlView::State {
     return has_frame ? 0.0 : corner_radius;
   }
 
-  void ClearCompositionClip() {
+  void SyncImageBorderCornerRadius() {
+    if (!image_border) return;
+    const Size sz = CurrentLogicalSize();
+    const double effective = EffectiveCornerRadius(sz.width, sz.height);
+    const bool apply_radius =
+        clip_to_bounds || (has_bg_cache && cached_bg_rgba != 0) ||
+        (has_border_cache && cached_border_width > 0.0);
+    const double image_r = apply_radius ? effective : 0.0;
+    if (image_r != applied_image_border_radius) {
+      applied_image_border_radius = image_r;
+      image_border.CornerRadius(X::CornerRadius{image_r, image_r, image_r, image_r});
+    }
+  }
+
+  void ClearClip() {
     if (clip_target_element) {
-      if (auto visual = H::ElementCompositionPreview::GetElementVisual(clip_target_element)) {
-        visual.Clip(nullptr);
-      }
       clip_target_element.Clip(nullptr);
       clip_target_element = nullptr;
     }
-    if (clip_comp) {
-      clip_comp.Geometry(nullptr);
-      clip_comp.Close();
-      clip_comp = nullptr;
+    if (clip_border) {
+      clip_border.CornerRadius(X::CornerRadius{0.0, 0.0, 0.0, 0.0});
     }
-    if (clip_comp_geometry) {
-      clip_comp_geometry.Close();
-      clip_comp_geometry = nullptr;
-    }
+    SyncImageBorderCornerRadius();
     clip_geometry = nullptr;
   }
 
   void UpdateClip() {
     if (!element || !clip_to_bounds) {
-      ClearCompositionClip();
+      ClearClip();
       return;
     }
     const Size sz = CurrentLogicalSize();
     const double eff_r = EffectiveCornerRadius(sz.width, sz.height);
 
-    // For containers and labels wrapped in a Border, clip the inner Canvas
-    // (inset by BorderThickness) so the outer Border stroke stays visible and
-    // is never obscured by overflowing children, while container_host's
-    // RenderTransform still runs after clipping.
+    // Clip using supported XAML mechanisms only. Attaching a Composition
+    // GeometricClip to ElementCompositionPreview::GetElementVisual(target)
+    // alongside target.Clip(RectangleGeometry) causes failfast 0xc000027b on
+    // Windows App SDK 1.6.
+    // - Container: clip_border (Border.CornerRadius, inset by BorderThickness)
+    //   clips inner canvas to the rounded inner rect while container_border
+    //   keeps the outer stroke visible and unclipped containers stay unclipped.
+    // - CanvasView: clip_border wraps canvas_content inside xaml_root so
+    //   shadow_host (before) and canvas_border (after) stay unclipped.
+    // - Label / ImageView: outer Border.CornerRadius clips its child element.
+    // - All clipped views keep a XAML RectangleGeometry on the clipped child
+    //   (or element) for rectangular bounds clipping, hit testing, and
+    //   GetDiagnostics()/ResolveCaptureInfo() ancestor clip bounds.
     X::UIElement target{nullptr};
     double clip_w = sz.width;
     double clip_h = sz.height;
     double clip_r = eff_r;
-    if (container_border && canvas) {
+    if (container_border && clip_border && canvas) {
       target = canvas;
       const double bw = cached_border_width;
       clip_w = (std::max)(0.0, sz.width - 2.0 * bw);
       clip_h = (std::max)(0.0, sz.height - 2.0 * bw);
       clip_r = (std::min)((std::max)(0.0, eff_r - bw), (std::min)(clip_w, clip_h) * 0.5);
+      clip_border.CornerRadius(X::CornerRadius{clip_r, clip_r, clip_r, clip_r});
+    } else if (kind == ViewKind::Canvas && clip_border && canvas_content) {
+      target = canvas_content;
+      clip_r = (std::min)(eff_r, (std::min)(clip_w, clip_h) * 0.5);
+      clip_border.CornerRadius(X::CornerRadius{clip_r, clip_r, clip_r, clip_r});
     } else if (label_border && label_border.Child()) {
       target = label_border.Child();
       const double bw = cached_border_width;
       clip_w = (std::max)(0.0, sz.width - 2.0 * bw);
       clip_h = (std::max)(0.0, sz.height - 2.0 * bw);
-      clip_r = (std::min)((std::max)(0.0, eff_r - bw), (std::min)(clip_w, clip_h) * 0.5);
+      label_border.CornerRadius(X::CornerRadius{eff_r, eff_r, eff_r, eff_r});
+    } else if (image_border && image) {
+      target = image;
+      const double bw = cached_border_width;
+      clip_w = (std::max)(0.0, sz.width - 2.0 * bw);
+      clip_h = (std::max)(0.0, sz.height - 2.0 * bw);
+      SyncImageBorderCornerRadius();
     } else {
       target = element;
-      clip_r = (std::min)(eff_r, (std::min)(clip_w, clip_h) * 0.5);
     }
     if (!target) {
-      ClearCompositionClip();
+      ClearClip();
       return;
     }
     if (clip_target_element && !Same(clip_target_element, target)) {
-      ClearCompositionClip();
+      clip_target_element.Clip(nullptr);
     }
     if (!clip_geometry) {
       clip_geometry = M::RectangleGeometry();
@@ -1665,53 +2060,13 @@ struct XamlView::State {
         0.0f, 0.0f, static_cast<float>(clip_w), static_cast<float>(clip_h)});
     target.Clip(clip_geometry);
     clip_target_element = target;
-
-    auto visual = H::ElementCompositionPreview::GetElementVisual(target);
-    if (clip_r > 0.0 && visual) {
-      auto compositor = visual.Compositor();
-      if ((clip_comp && clip_comp.Compositor() != compositor) ||
-          (clip_comp_geometry && clip_comp_geometry.Compositor() != compositor)) {
-        visual.Clip(nullptr);
-        if (clip_comp) {
-          clip_comp.Geometry(nullptr);
-          clip_comp.Close();
-          clip_comp = nullptr;
-        }
-        if (clip_comp_geometry) {
-          clip_comp_geometry.Close();
-          clip_comp_geometry = nullptr;
-        }
-      }
-      if (!clip_comp_geometry) {
-        clip_comp_geometry = compositor.CreateRoundedRectangleGeometry();
-      }
-      clip_comp_geometry.Offset({0.0f, 0.0f});
-      clip_comp_geometry.Size({static_cast<float>(clip_w), static_cast<float>(clip_h)});
-      clip_comp_geometry.CornerRadius({static_cast<float>(clip_r), static_cast<float>(clip_r)});
-      if (!clip_comp) {
-        clip_comp = compositor.CreateGeometricClip(clip_comp_geometry);
-      }
-      visual.Clip(clip_comp);
-    } else {
-      if (visual) {
-        visual.Clip(nullptr);
-      }
-      if (clip_comp) {
-        clip_comp.Geometry(nullptr);
-        clip_comp.Close();
-        clip_comp = nullptr;
-      }
-      if (clip_comp_geometry) {
-        clip_comp_geometry.Close();
-        clip_comp_geometry = nullptr;
-      }
-    }
   }
 
   void ApplyCornerRadius() {
     const Size sz = CurrentLogicalSize();
     const double effective = EffectiveCornerRadius(sz.width, sz.height);
     if (effective == applied_corner_radius) {
+      SyncImageBorderCornerRadius();
       return;
     }
     applied_corner_radius = effective;
@@ -1722,6 +2077,7 @@ struct XamlView::State {
     if (label_border) {
       label_border.CornerRadius(cr);
     }
+    SyncImageBorderCornerRadius();
     if (kind == ViewKind::Canvas) {
       if (auto grid = element.try_as<C::Grid>()) {
         grid.CornerRadius(cr);
@@ -2059,6 +2415,12 @@ struct XamlView::State {
     element.InvalidateArrange();
     if (container_border) {
       container_border.InvalidateArrange();
+    }
+    if (clip_border) {
+      clip_border.InvalidateArrange();
+    }
+    if (image_border) {
+      image_border.InvalidateArrange();
     }
     if (label_text) {
       if (affects_measure) {
@@ -2547,6 +2909,19 @@ ViewFeatureSupport XamlView::QueryFeatureSupport(ViewFeature feature) const {
   if (feature == ViewFeature::FixedLineHeight && s.impl && s.impl->editor != nullptr) {
     // WinUI 3 TextBox editor stores line_height without applying it to layout.
     return ViewFeatureSupport::StoredOnly;
+  }
+  if (feature == ViewFeature::RoundedCornerClipping) {
+    // True native XAML Border.CornerRadius child clipping is provided on
+    // Border-backed views (Container, CanvasView, Label, ImageView).
+    // Root views, ScrollView, and standard controls only apply rectangular
+    // UIElement.Clip (plus Control.CornerRadius chrome where applicable).
+    if (s.owned && ((s.container_border && s.clip_border && s.canvas) ||
+                    (s.kind == ViewKind::Canvas && s.clip_border && s.canvas_content) ||
+                    (s.label_border && s.label_border.Child()) ||
+                    (s.image_border && s.image))) {
+      return ViewFeatureSupport::Native;
+    }
+    return ViewFeatureSupport::Approximate;
   }
   if (feature == ViewFeature::FrameNotification) {
     // RequestNativeUpdate() only schedules root views on WinUI 3 (via HWND).
@@ -3471,8 +3846,12 @@ void* XamlView::CreateControl(ViewKind kind, const std::string& text) {
       case ViewKind::ImageView: {
         C::Image image;
         image.Stretch(M::Stretch::Uniform);
-        image.Tag(winrt::box_value(kImageViewTag));
-        element = image;
+        C::Border border;
+        border.Padding(X::Thickness{0, 0, 0, 0});
+        border.Background(nullptr);
+        border.Child(image);
+        border.Tag(winrt::box_value(kImageViewTag));
+        element = border;
         break;
       }
       case ViewKind::Container:
@@ -3575,10 +3954,16 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
       s.canvas = C::Canvas();
       s.container_border = C::Border();
       s.container_border.Background(Brush(Color{0, 0, 0, 0}));  // hit-testable, invisible
-      s.container_border.Child(s.canvas);
+      s.clip_border = C::Border();
+      s.clip_border.Padding(X::Thickness{0, 0, 0, 0});
+      s.clip_border.Background(nullptr);
+      s.clip_border.HorizontalAlignment(X::HorizontalAlignment::Stretch);
+      s.clip_border.VerticalAlignment(X::VerticalAlignment::Stretch);
+      s.clip_border.Child(s.canvas);
       s.container_host = C::Grid();
       s.container_host.Tag(winrt::box_value(kContainerTag));
       s.container_host.Children().Append(s.container_border);
+      s.container_host.Children().Append(s.clip_border);
       s.element = s.container_host;
     }
     s.kind = KindOf(s.element);
@@ -3611,10 +3996,30 @@ XamlView::XamlView(ViewInternal::Impl& impl, void* native, bool owned)
         s.text_box.VerticalContentAlignment(X::VerticalAlignment::Center);
         s.password_box.VerticalContentAlignment(X::VerticalAlignment::Center);
         s.InstallTextFieldContextMenus();
+        s.EnsureTextFieldPlaceholderThemeDictionaries();
+        s.HookTextFieldThemeChanged();
         s.EnsureTextFieldTemplatePartsOnLoad();
         break;
       case ViewKind::ImageView:
-        s.image = s.element.as<C::Image>();
+        if (auto border = s.element.try_as<C::Border>()) {
+          s.image_border = border;
+          s.image = border.Child().try_as<C::Image>();
+        } else {
+          s.image = s.element.try_as<C::Image>();
+        }
+        break;
+      case ViewKind::Canvas:
+        if (auto grid = s.element.try_as<C::Grid>()) {
+          for (auto const& child : grid.Children()) {
+            if (auto border = child.try_as<C::Border>()) {
+              if (auto content = border.Child().try_as<C::Panel>()) {
+                s.clip_border = border;
+                s.canvas_content = content;
+                break;
+              }
+            }
+          }
+        }
         break;
       case ViewKind::Toggle:
       case ViewKind::Checkbox:
@@ -3661,12 +4066,17 @@ XamlView::~XamlView() {
     s.text_context_requested.revoke();
     s.password_context_requested.revoke();
     s.focus_when_loaded.revoke();
+    s.text_box_theme_changed.revoke();
+    s.password_box_theme_changed.revoke();
     s.shadow_when_loaded.revoke();
     s.text_box_loaded.revoke();
     s.password_box_loaded.revoke();
-    s.ClearCompositionClip();
+    s.ClearClip();
     s.ClearCompositionShadow();
+    s.clip_border = nullptr;
+    s.canvas_content = nullptr;
     s.canvas_border = nullptr;
+    s.image_border = nullptr;
     // Leave the parent's children, so nothing refers to a dead element.
     if (s.owned && s.element) {
       if (auto parent = M::VisualTreeHelper::GetParent(s.element).try_as<C::Panel>()) {
@@ -4685,6 +5095,7 @@ void XamlView::AddSubview(XamlView* child, size_t index) {
     const auto count = children.Size();
     children.InsertAt(static_cast<uint32_t>((std::min)(index, static_cast<size_t>(count))),
                       child->state_->element);
+    child->state_->SyncTextFieldPlaceholdersInSubtree();
     const bool loaded = s.canvas.IsLoaded();
     if (loaded && child->state_->element) {
       child->state_->element.InvalidateMeasure();
@@ -4738,6 +5149,7 @@ void XamlView::SetEnabled(bool is_enabled) {
   }
   Guard("SetEnabled", [&] {
     for (auto& control : s.Controls()) control.IsEnabled(is_enabled);
+    if (s.kind == ViewKind::TextField) s.SyncTextFieldPlaceholderAppearance();
     if (s.container_host) s.SyncContainerAccessibility(s.impl->accessibility_label);
     if (s.label_text) s.label_text.Opacity(is_enabled ? 1.0 : 0.5);
     s.MarkVisualDirty();
@@ -4771,6 +5183,7 @@ void XamlView::SetBackgroundColor(Color color) {
         const auto theme = is_dark ? X::ElementTheme::Dark : X::ElementTheme::Light;
         if (s.root_grid) s.root_grid.RequestedTheme(theme);
         s.canvas.RequestedTheme(theme);
+        s.SyncTextFieldPlaceholdersInSubtree();
         const BOOL dark_mode = is_dark ? TRUE : FALSE;
         constexpr DWORD kDwmUseImmersiveDarkMode = 20;
         constexpr DWORD kDwmUseImmersiveDarkModeLegacy = 19;
@@ -4797,6 +5210,13 @@ void XamlView::SetBackgroundColor(Color color) {
       // Keep Label Border hit-testable when transparent (matching container_border)
       // so .onTapGesture on labels / checkbox text rows reliably reaches hostView.
       s.label_border.Background(Brush(none ? Color{0, 0, 0, 0} : color));
+    } else if (s.image_border) {
+      if (none) {
+        s.image_border.Background(nullptr);
+      } else {
+        s.image_border.Background(Brush(color));
+      }
+      s.SyncImageBorderCornerRadius();
     } else if (s.kind == ViewKind::Canvas) {
       if (auto grid = s.element.try_as<C::Grid>()) {
         if (none) {
@@ -4870,7 +5290,14 @@ void XamlView::SetBorder(Color color, double width) {
       }
     };
     apply_border(s.container_border);
+    if (s.container_border && s.clip_border) {
+      s.clip_border.Margin(X::Thickness{norm_w, norm_w, norm_w, norm_w});
+    }
     apply_border(s.label_border);
+    apply_border(s.image_border);
+    if (s.image_border) {
+      s.SyncImageBorderCornerRadius();
+    }
     if (s.label_text) {
       if (s.line_limit > 0) s.SyncLabelDisplay();
       s.SyncLabelTextLayout();
@@ -5386,6 +5813,11 @@ void XamlView::StartListening() {
           const auto pos = root_point(args).Position();
           state->Emit(ViewPointerEvent(state->impl->id, kind, pos.X, pos.Y,
                                        xaml_modifiers(args.KeyModifiers())));
+          if (kind == ViewPointerEventKind::Enter) {
+            state->Emit(ViewMouseEnteredEvent(state->impl->id));
+          } else if (kind == ViewPointerEventKind::Leave) {
+            state->Emit(ViewMouseExitedEvent(state->impl->id));
+          }
         };
       };
       auto on_pressed = [state, root_point, xaml_modifiers](
@@ -6338,6 +6770,8 @@ void XamlView::SetPlaceholder(const std::optional<std::string>& placeholder) {
     const auto value = placeholder ? ToHString(*placeholder) : winrt::hstring();
     s.text_box.PlaceholderText(value);
     s.password_box.PlaceholderText(value);
+    s.SyncTextFieldPlaceholderAppearance();
+    s.MarkVisualDirty();
   });
 }
 
@@ -6349,6 +6783,8 @@ void XamlView::SetEditable(bool is_editable) {
     // PasswordBox has no read-only mode: a read-only secure field refuses input
     // by being disabled.
     s.password_box.IsEnabled(is_editable && s.enabled);
+    s.SyncTextFieldPlaceholderAppearance();
+    s.MarkVisualDirty();
   });
 }
 
@@ -6970,11 +7406,9 @@ void XamlView::CaptureDirectSnapshot(
 
   try {
     M::Imaging::RenderTargetBitmap rtb;
-    const int32_t target_px_w = (std::max)(
-        1, static_cast<int32_t>(std::ceil(info.element_width * info.scale_factor - 1e-9)));
-    const int32_t target_px_h = (std::max)(
-        1, static_cast<int32_t>(std::ceil(info.element_height * info.scale_factor - 1e-9)));
-    auto render_op = rtb.RenderAsync(render_target, target_px_w, target_px_h);
+    // XAML already applies XamlRoot.RasterizationScale to the render target.
+    // Passing physical pixels as a logical size scales twice on high-DPI displays.
+    auto render_op = rtb.RenderAsync(render_target);
     {
       std::lock_guard<std::mutex> lock(holder->mutex);
       holder->active = render_op;
@@ -7024,7 +7458,7 @@ void XamlView::CaptureDirectSnapshot(
           std::lock_guard<std::mutex> lock(holder->mutex);
           holder->active = pixels_op;
         }
-        pixels_op.Completed([rtb_w, rtb_h, info, options, out_pixel_rect, hwnd, cancel, holder,
+        pixels_op.Completed([rtb, rtb_w, rtb_h, info, options, out_pixel_rect, hwnd, cancel, holder,
                              finish = std::move(finish)](
                                 auto const& px_op,
                                 winrt::Windows::Foundation::AsyncStatus px_status) mutable {
@@ -7056,17 +7490,19 @@ void XamlView::CaptureDirectSnapshot(
           }
           try {
             auto buffer = px_op.GetResults();
-            const size_t expected_bytes =
-                static_cast<size_t>(rtb_w) * static_cast<size_t>(rtb_h) * 4;
-            if (!buffer || buffer.Length() < expected_bytes) {
-              fail_px(ViewCaptureStatus::Failed, "RenderTargetBitmap returned truncated pixels");
+            // The bitmap must stay alive through GetPixelsAsync, even on cancellation.
+            (void)rtb;
+            const uint8_t* raw = buffer ? buffer.data() : nullptr;
+            size_t expected_bytes = 0;
+            std::string error;
+            if (!detail::ValidateSnapshotPixelBuffer(rtb_w, rtb_h, raw,
+                                                     buffer ? buffer.Length() : 0,
+                                                     expected_bytes, error)) {
+              fail_px(ViewCaptureStatus::Failed, error);
               return;
             }
-            const uint8_t* raw = buffer.data();
-            const double actual_scale =
-                info.element_width > 0.0
-                    ? static_cast<double>(rtb_w) / info.element_width
-                    : info.scale_factor;
+            const double actual_scale = detail::ResolveEffectiveSnapshotScale(
+                rtb_w, rtb_h, info.element_width, info.element_height, info.scale_factor);
 
             int final_w = 0;
             int final_h = 0;

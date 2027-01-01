@@ -5,6 +5,10 @@
 
 WindowNumber Window::GetNativeNumber() const { return 0; }
 
+#ifndef NATIVEAPI_WINDOW_CUSTOM_CAPTURE_CONTENT_IMAGE
+std::shared_ptr<Image> Window::CaptureContentImage() const { return nullptr; }
+#endif
+
 uint32_t Window::GetCurrentModifiers() const { return 0; }
 bool Window::IsCapsLockOn() const { return false; }
 void Window::StartModifierObservation() {}
@@ -25,6 +29,10 @@ bool Window::IsMainWindowSupported() { return false; }
 #ifndef NATIVEAPI_WINDOW_CUSTOM_OCCLUSION
 WindowOcclusionState Window::GetOcclusionState() const { return WindowOcclusionState::Unknown; }
 bool Window::IsOcclusionStateSupported() { return false; }
+#endif
+
+#ifndef NATIVEAPI_WINDOW_CUSTOM_POSITIONING
+bool Window::IsPositioningSupported() { return false; }
 #endif
 
 #ifndef NATIVEAPI_WINDOW_CUSTOM_MAXIMIZE
@@ -136,6 +144,22 @@ WindowCornerPreference Window::GetCornerPreference() const {
   return WindowCornerPreference::Default;
 }
 bool Window::IsCornerPreferenceSupported() { return false; }
+#endif
+
+#ifndef NATIVEAPI_WINDOW_CUSTOM_CORNER_RADIUS
+bool Window::SetCornerRadius(double) { return false; }
+double Window::GetCornerRadius() const { return 0.0; }
+#endif
+
+#ifndef NATIVEAPI_WINDOW_CUSTOM_ATTACHED_SHEET
+bool Window::HasAttachedSheet() const { return false; }
+#endif
+
+#ifndef NATIVEAPI_WINDOW_CUSTOM_ACCESSIBILITY
+void Window::SetAccessibilityTitle(const std::string&) {}
+std::string Window::GetAccessibilityTitle() const { return {}; }
+void Window::SetCloseButtonAccessibilityIdentifier(const std::string&) {}
+std::string Window::GetCloseButtonAccessibilityIdentifier() const { return {}; }
 #endif
 
 #ifndef NATIVEAPI_WINDOW_CUSTOM_SHADOW

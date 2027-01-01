@@ -11,6 +11,8 @@
 #include "color_c.h"
 #include "../foundation/event_request.h"
 #include "event_request_c.h"
+#include "../image.h"
+#include "image_c.h"
 #include "../window_shape.h"
 #include "window_shape_c.h"
 #include "../window_shadow.h"
@@ -47,6 +49,10 @@ native_window_number_t native_window_get_native_number(native_window_t window) {
 
 native_view_t native_window_get_content_view(native_window_t window) {
   return nativeapi::capi::WithHandle<nativeapi::Window, native_view_t>(window, "native_window_get_content_view", 0, [&](const auto& self) -> native_view_t { return nativeapi::capi::Insert(self->GetContentView()); });
+}
+
+native_image_t native_window_capture_content_image(native_window_t window) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_image_t>(window, "native_window_capture_content_image", 0, [&](const auto& self) -> native_image_t { return nativeapi::capi::Insert(self->CaptureContentImage()); });
 }
 
 void native_window_focus(native_window_t window) {
@@ -444,8 +450,16 @@ native_point_t native_window_get_position(native_window_t window) {
   return nativeapi::capi::WithHandle<nativeapi::Window, native_point_t>(window, "native_window_get_position", native_point_t{}, [&](const auto& self) -> native_point_t { return to_c_point(self->GetPosition()); });
 }
 
+bool native_window_is_positioning_supported(void) {
+  return nativeapi::capi::Call<bool>("native_window_is_positioning_supported", false, [&]() -> bool { return nativeapi::Window::IsPositioningSupported(); });
+}
+
 void native_window_center(native_window_t window) {
   nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_center", [&](const auto& self) { self->Center(); });
+}
+
+void native_window_center_on_active_display(native_window_t window) {
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_center_on_active_display", [&](const auto& self) { self->CenterOnActiveDisplay(); });
 }
 
 void native_window_set_title(native_window_t window, const char* title) {
@@ -500,6 +514,34 @@ native_window_corner_preference_t native_window_get_corner_preference(native_win
 
 bool native_window_is_corner_preference_supported(void) {
   return nativeapi::capi::Call<bool>("native_window_is_corner_preference_supported", false, [&]() -> bool { return nativeapi::Window::IsCornerPreferenceSupported(); });
+}
+
+bool native_window_set_corner_radius(native_window_t window, double radius) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_set_corner_radius", false, [&](const auto& self) -> bool { return self->SetCornerRadius(radius); });
+}
+
+double native_window_get_corner_radius(native_window_t window) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, double>(window, "native_window_get_corner_radius", 0, [&](const auto& self) -> double { return self->GetCornerRadius(); });
+}
+
+bool native_window_has_attached_sheet(native_window_t window) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, bool>(window, "native_window_has_attached_sheet", false, [&](const auto& self) -> bool { return self->HasAttachedSheet(); });
+}
+
+void native_window_set_accessibility_title(native_window_t window, const char* title) {
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_accessibility_title", [&](const auto& self) { self->SetAccessibilityTitle(std::string(title ? title : "")); });
+}
+
+char* native_window_get_accessibility_title(native_window_t window) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, char*>(window, "native_window_get_accessibility_title", nullptr, [&](const auto& self) -> char* { return to_c_str(self->GetAccessibilityTitle()); });
+}
+
+void native_window_set_close_button_accessibility_identifier(native_window_t window, const char* identifier) {
+  nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_set_close_button_accessibility_identifier", [&](const auto& self) { self->SetCloseButtonAccessibilityIdentifier(std::string(identifier ? identifier : "")); });
+}
+
+char* native_window_get_close_button_accessibility_identifier(native_window_t window) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, char*>(window, "native_window_get_close_button_accessibility_identifier", nullptr, [&](const auto& self) -> char* { return to_c_str(self->GetCloseButtonAccessibilityIdentifier()); });
 }
 
 bool native_window_set_content_under_title_bar(native_window_t window, bool is_content_under_title_bar) {
@@ -939,6 +981,11 @@ bool to_c_window_event(const nativeapi::WindowEvent& event, native_window_event_
   }
   if (const auto* typed = dynamic_cast<const nativeapi::WindowResignedMainEvent*>(&event)) {
     out->type = NATIVE_WINDOW_EVENT_TYPE_RESIGNED_MAIN;
+    (void)typed;
+    return true;
+  }
+  if (const auto* typed = dynamic_cast<const nativeapi::WindowPasteRequestedEvent*>(&event)) {
+    out->type = NATIVE_WINDOW_EVENT_TYPE_PASTE_REQUESTED;
     (void)typed;
     return true;
   }

@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "../../font_manager.h"
 #include "../../foundation/font_runtime_state.h"
 #include "../../foundation/dispatcher.h"
 #include "../../foundation/id_allocator.h"
@@ -1509,6 +1510,41 @@ void GetFixedPosition(GtkWidget* child, int* x, int* y) {
 }
 
 #if NATIVEAPI_GTK4
+/// Returns the integer CSS border inset that GTK 4 reserves between a GtkFixed
+/// container's border box and its child content box. NativeAPI frames are in
+/// the parent's border-box coordinates, whereas GtkFixed places children
+/// relative to its CSS content box; subtracting this inset keeps child bounds
+/// aligned with macOS/Windows and prevents focused borders from shifting or
+/// inflating bordered controls.
+int DesiredGtkFixedBorderInset(const ViewInternal::Impl& parent_impl) {
+  GtkWidget* parent_widget = parent_impl.platform ? parent_impl.platform->widget : nullptr;
+  if (!parent_widget || !GTK_IS_FIXED(parent_widget)) {
+    return 0;
+  }
+  if (parent_impl.border_width <= 0.0 || parent_impl.border_color.a == 0) {
+    return 0;
+  }
+  const double clamped = std::clamp(parent_impl.border_width, 0.0, 100000.0);
+  return static_cast<int>(std::lround(clamped));
+}
+
+int ParentGtkFixedBorderInset(const ViewInternal::Impl& child) {
+  auto parent_view = child.parent.lock();
+  if (!parent_view) {
+    return 0;
+  }
+  const auto& parent_impl = ViewInternal::Of(*parent_view);
+  GtkWidget* widget = child.platform ? child.platform->widget : nullptr;
+  GtkWidget* parent_widget = parent_impl.platform ? parent_impl.platform->widget : nullptr;
+  if (!widget || !parent_widget || !GTK_IS_FIXED(parent_widget) ||
+      gtk_widget_get_parent(widget) != parent_widget) {
+    return 0;
+  }
+  return parent_impl.platform->applied_fixed_border_inset;
+}
+#endif
+
+#if NATIVEAPI_GTK4
 // GTK 4 leaves GTK_STATE_FLAG_INSENSITIVE cached on a widget detached from an
 // insensitive parent even after reparenting into a sensitive one, and a direct
 // gtk_widget_set_sensitive(w, TRUE) short-circuits because get_sensitive() is
@@ -1639,7 +1675,11 @@ void OnBufferChanged(GtkTextBuffer*, gpointer data) {
 }
 
 void OnPlaceholderBufferChanged(GtkTextBuffer*, gpointer data) {
-  static_cast<Impl::Platform*>(data)->SyncPlaceholderVisibility();
+  auto* platform = static_cast<Impl::Platform*>(data);
+  platform->SyncPlaceholderVisibility();
+  if (platform->impl) {
+    platform->impl->InvalidateIntrinsicSize();
+  }
 }
 
 int FromGdkModifiers(guint state) {
@@ -1737,6 +1777,11 @@ void EmitGtk4Pointer(Impl* impl,
   const int mods = FromGdkModifiers(gtk_event_controller_get_current_event_state(controller));
   auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
   impl->Emit(ViewPointerEvent(impl->id, kind, rx, ry, mods, clicks));
+  if (kind == ViewPointerEventKind::Enter) {
+    impl->Emit(ViewMouseEnteredEvent(impl->id));
+  } else if (kind == ViewPointerEventKind::Leave) {
+    impl->Emit(ViewMouseExitedEvent(impl->id));
+  }
 }
 
 void OnClickPressed(GtkGestureClick* gesture, gint n_press, gdouble x, gdouble y, gpointer data) {
@@ -1848,6 +1893,11 @@ gboolean EmitGtk3Pointer(Impl* impl,
   ToRootCoordinates(impl, x, y, &rx, &ry);
   auto keep_alive = impl->owner ? impl->owner->weak_from_this().lock() : nullptr;
   impl->Emit(ViewPointerEvent(impl->id, kind, rx, ry, FromGdkModifiers(state), clicks));
+  if (kind == ViewPointerEventKind::Enter) {
+    impl->Emit(ViewMouseEnteredEvent(impl->id));
+  } else if (kind == ViewPointerEventKind::Leave) {
+    impl->Emit(ViewMouseExitedEvent(impl->id));
+  }
   return FALSE;
 }
 
@@ -2917,6 +2967,32 @@ void View::Impl::Platform::ApplyCssNow() {
   std::string declarations;
   declarations.reserve(font_declarations.size() + 128);
   declarations += font_declarations;
+#if defined(NATIVEAPI_LINUX_GTK4)
+  // Pango maps both extra-bold and black to the same bold face in a
+  // two-weight family. Reinforce antialiased edges with extra passes at
+  // the same origin, without widening advances or moving the baseline.
+  if (GTK_IS_LABEL(target) && impl->font_weight >= 800 && impl->font_family &&
+      impl->text_runs.empty()) {
+    const auto& family = *impl->font_family;
+    const auto caps = FontManager::GetInstance().GetFamilyCapabilities(family);
+    if (caps.is_available && caps.resolved_family == family && caps.max_weight == 700 &&
+        caps.weight_matching_mode == FontWeightMatchingMode::DiscreteFaces) {
+      // Light foregrounds need more edge coverage on dark surfaces. Only
+      // adapt to an explicit color. Reading the widget's computed color here
+      // would pick up a stale override when the label is reused.
+      const auto& color = impl->text_color;
+      const bool light = color.a != 0 && 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b >= 192;
+      declarations += "text-shadow: ";
+      if (light) declarations += "0 0 currentColor, ";
+      if (impl->font_weight >= 900) {
+        declarations += "0 0 currentColor; ";
+      } else {
+        declarations += light ? "0 0 alpha(currentColor, 0.9); "
+                              : "0 0 alpha(currentColor, 0.97); ";
+      }
+    }
+  }
+#endif
   if (impl->text_color.a != 0) append_color(declarations, "color: ", impl->text_color);
   const bool unbordered_field =
       !impl->bordered && ((widget && GTK_IS_ENTRY(widget)) || text_view != nullptr);
@@ -3389,11 +3465,19 @@ void View::Impl::SetNativeFrame(Rectangle frame) {
   }
   GtkWidget* parent = gtk_widget_get_parent(widget);
   if (parent && GTK_IS_FIXED(parent)) {
+#if NATIVEAPI_GTK4
+    const int border_inset = ParentGtkFixedBorderInset(*this);
+    const int fixed_x = x - border_inset;
+    const int fixed_y = y - border_inset;
+#else
+    const int fixed_x = x;
+    const int fixed_y = y;
+#endif
     int cur_x = 0;
     int cur_y = 0;
     GetFixedPosition(widget, &cur_x, &cur_y);
-    if (cur_x != x || cur_y != y) {
-      gtk_fixed_move(GTK_FIXED(parent), widget, x, y);
+    if (cur_x != fixed_x || cur_y != fixed_y) {
+      gtk_fixed_move(GTK_FIXED(parent), widget, fixed_x, fixed_y);
     }
   }
   // GtkFixed allocates each child its minimum size, and the size request is
@@ -3456,6 +3540,11 @@ Rectangle View::Impl::GetNativeFrame() const {
   int x = 0;
   int y = 0;
   GetFixedPosition(widget, &x, &y);
+#if NATIVEAPI_GTK4
+  const int border_inset = ParentGtkFixedBorderInset(*this);
+  x += border_inset;
+  y += border_inset;
+#endif
   int width = -1;
   int height = -1;
   gtk_widget_get_size_request(widget, &width, &height);
@@ -3878,9 +3967,21 @@ ViewDiagnostics View::Impl::GetNativeDiagnostics() const {
     int fy = 0;
     GetFixedPosition(widget, &fx, &fy);
 #if NATIVEAPI_GTK4
+    const int parent_border_inset = ParentGtkFixedBorderInset(*this);
+    fx += parent_border_inset;
+    fy += parent_border_inset;
+    int aw = gtk_widget_get_width(widget);
+    int ah = gtk_widget_get_height(widget);
+    if (GTK_IS_FIXED(widget)) {
+      GtkBorder css_border{};
+      G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+      gtk_style_context_get_border(gtk_widget_get_style_context(widget), &css_border);
+      G_GNUC_END_IGNORE_DEPRECATIONS
+      aw += css_border.left + css_border.right;
+      ah += css_border.top + css_border.bottom;
+    }
     diag.actual_frame = Rectangle{static_cast<double>(fx), static_cast<double>(fy),
-                                  static_cast<double>(gtk_widget_get_width(widget)),
-                                  static_cast<double>(gtk_widget_get_height(widget))};
+                                  static_cast<double>(aw), static_cast<double>(ah)};
 #else
     GtkAllocation alloc{};
     gtk_widget_get_allocation(widget, &alloc);
@@ -4236,6 +4337,94 @@ ViewDiagnostics View::Impl::GetNativeDiagnostics() const {
   return diag;
 }
 
+namespace {
+
+struct LinuxControlMeasureState {
+  GtkWidget* probe_window = nullptr;
+  GtkWidget* probe_fixed = nullptr;
+  GtkCssProvider* css_provider = nullptr;
+
+  std::string settings_font;
+  std::string settings_theme;
+
+  bool EnsureWindow() {
+    // A hidden GTK root need not receive another style frame. Rebuild its
+    // inherited CSS immediately when GtkSettings changes between measurements.
+    if (GtkSettings* settings = gtk_settings_get_default()) {
+      gchar* font = nullptr;
+      gchar* theme = nullptr;
+      g_object_get(settings, "gtk-font-name", &font, "gtk-theme-name", &theme, nullptr);
+      const std::string new_font = font ? font : "";
+      const std::string new_theme = theme ? theme : "";
+      g_free(font);
+      g_free(theme);
+      if (settings_font != new_font || settings_theme != new_theme) {
+        Release();
+        settings_font = new_font;
+        settings_theme = new_theme;
+      }
+    }
+    if (probe_window && probe_fixed && GTK_IS_WIDGET(probe_window) &&
+        GTK_IS_FIXED(probe_fixed)) {
+      return true;
+    }
+    Release();
+#if NATIVEAPI_GTK4
+    probe_window = gtk_window_new();
+    probe_fixed = gtk_fixed_new();
+    if (!probe_window || !probe_fixed) {
+      Release();
+      return false;
+    }
+    gtk_window_set_child(GTK_WINDOW(probe_window), probe_fixed);
+#else
+    probe_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    probe_fixed = gtk_fixed_new();
+    if (!probe_window || !probe_fixed) {
+      Release();
+      return false;
+    }
+    gtk_container_add(GTK_CONTAINER(probe_window), probe_fixed);
+    gtk_widget_show(probe_fixed);
+#endif
+    return true;
+  }
+
+  void Release() {
+    if (css_provider) {
+      g_object_unref(css_provider);
+      css_provider = nullptr;
+    }
+    probe_fixed = nullptr;
+    if (probe_window) {
+      if (GTK_IS_WIDGET(probe_window)) {
+#if NATIVEAPI_GTK4
+        gtk_window_destroy(GTK_WINDOW(probe_window));
+#else
+        gtk_widget_destroy(probe_window);
+#endif
+      }
+      probe_window = nullptr;
+    }
+  }
+};
+
+LinuxControlMeasureState& GetLinuxControlMeasureState() {
+  // Intentionally immortal so GLib/GTK objects are never touched after
+  // process-exit teardown; callers can release explicitly at any time via
+  // View::ReleaseControlMeasureResources().
+  static auto* state = new LinuxControlMeasureState();
+  return *state;
+}
+
+LinuxControlMeasureState& GetLinuxIntrinsicMeasureState() {
+  // Intrinsic queries must not inherit a prior window-specific brightness override.
+  static auto* state = new LinuxControlMeasureState();
+  return *state;
+}
+
+}  // namespace
+
 Size View::Impl::GetNativeIntrinsicSize() const {
   GtkWidget* widget = platform->widget;
   if (!widget || GTK_IS_FIXED(widget)) {
@@ -4307,21 +4496,9 @@ Size View::Impl::GetNativeIntrinsicSize() const {
   // GTK 4 and GTK 3 resolve true themed size.
   GtkWidget* temp_probe_fixed = nullptr;
   if (!gtk_widget_get_parent(widget) && !GTK_IS_WINDOW(widget)) {
-    static GtkWidget* probe_window = nullptr;
-    static GtkWidget* probe_fixed = nullptr;
-    if (!probe_window) {
-#if NATIVEAPI_GTK4
-      probe_window = gtk_window_new();
-      probe_fixed = gtk_fixed_new();
-      gtk_window_set_child(GTK_WINDOW(probe_window), probe_fixed);
-#else
-      probe_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-      probe_fixed = gtk_fixed_new();
-      gtk_container_add(GTK_CONTAINER(probe_window), probe_fixed);
-      gtk_widget_show(probe_fixed);
-#endif
-    }
-    if (probe_fixed && GTK_IS_FIXED(probe_fixed)) {
+    auto& host = GetLinuxIntrinsicMeasureState();
+    if (host.EnsureWindow()) {
+      GtkWidget* probe_fixed = host.probe_fixed;
       gtk_fixed_put(GTK_FIXED(probe_fixed), widget, 0, 0);
 #if !NATIVEAPI_GTK4
       gtk_widget_show_all(widget);
@@ -4342,6 +4519,45 @@ Size View::Impl::GetNativeIntrinsicSize() const {
     pango_layout_set_spacing(gtk_label_get_layout(GTK_LABEL(widget)), label_spacing_units);
   }
   gtk_widget_get_preferred_size(widget, &minimum, &natural);
+  double multiline_height = -1.0;
+  if (platform->text_view != nullptr) {
+    // Multiline fields wrap GtkTextView in a non-propagating GtkScrolledWindow
+    // whose scrollbar vertical min-height is zeroed so compact vertical fields
+    // are not forced to ~54px. Derive intrinsic height from the Pango layout of
+    // the text (or placeholder / single-line sample when empty) plus any frame
+    // chrome and text-view margins, with width 0 matching macOS and Windows.
+    const double chrome_h = static_cast<double>(std::max({0, minimum.height, natural.height}));
+    const double margins_h = static_cast<double>(
+        gtk_text_view_get_top_margin(platform->text_view) +
+        gtk_text_view_get_bottom_margin(platform->text_view));
+    double text_h = 0.0;
+    PangoContext* ctx = gtk_widget_get_pango_context(GTK_WIDGET(platform->text_view));
+    if (PangoLayout* layout = ctx ? pango_layout_new(ctx) : nullptr) {
+      PangoFontDescription* desc = BuildWidgetFontDesc(ctx, *this);
+      pango_layout_set_font_description(layout, desc);
+      pango_font_description_free(desc);
+#if PANGO_VERSION_CHECK(1, 50, 0)
+      if (editor && editor->line_height > 0.0) {
+        PangoAttrList* attrs = pango_attr_list_new();
+        const int lh_units =
+            std::max(1, static_cast<int>(std::lround(editor->line_height * PANGO_SCALE)));
+        pango_attr_list_insert(attrs, pango_attr_line_height_new_absolute(lh_units));
+        pango_layout_set_attributes(layout, attrs);
+        pango_attr_list_unref(attrs);
+      }
+#endif
+      std::string sample = ReadWidgetText(nullptr, platform->text_view);
+      if (sample.empty()) {
+        sample = (placeholder && !placeholder->empty()) ? *placeholder : "A";
+      }
+      pango_layout_set_text(layout, sample.c_str(), static_cast<int>(sample.size()));
+      PangoRectangle logical_rect{};
+      pango_layout_get_extents(layout, nullptr, &logical_rect);
+      text_h = std::ceil(static_cast<double>(logical_rect.height) / PANGO_SCALE);
+      g_object_unref(layout);
+    }
+    multiline_height = std::max(0.0, text_h + margins_h + chrome_h);
+  }
   if (temp_probe_fixed) {
 #if NATIVEAPI_GTK4
     gtk_fixed_remove(GTK_FIXED(temp_probe_fixed), widget);
@@ -4356,70 +4572,14 @@ Size View::Impl::GetNativeIntrinsicSize() const {
     gtk_widget_set_size_request(widget, request_width, request_height);
   }
   if (probe_button) g_object_unref(probe_button);
+  if (multiline_height >= 0.0) {
+    return Size{0.0, multiline_height};
+  }
   return Size{static_cast<double>(std::max({0, minimum.width, natural.width})),
               static_cast<double>(std::max({0, minimum.height, natural.height}))};
 }
 
 namespace {
-
-struct LinuxControlMeasureState {
-  GtkWidget* probe_window = nullptr;
-  GtkWidget* probe_fixed = nullptr;
-  GtkCssProvider* css_provider = nullptr;
-
-  bool EnsureWindow() {
-    if (probe_window && probe_fixed && GTK_IS_WIDGET(probe_window) &&
-        GTK_IS_FIXED(probe_fixed)) {
-      return true;
-    }
-    Release();
-#if NATIVEAPI_GTK4
-    probe_window = gtk_window_new();
-    probe_fixed = gtk_fixed_new();
-    if (!probe_window || !probe_fixed) {
-      Release();
-      return false;
-    }
-    gtk_window_set_child(GTK_WINDOW(probe_window), probe_fixed);
-#else
-    probe_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    probe_fixed = gtk_fixed_new();
-    if (!probe_window || !probe_fixed) {
-      Release();
-      return false;
-    }
-    gtk_container_add(GTK_CONTAINER(probe_window), probe_fixed);
-    gtk_widget_show(probe_fixed);
-#endif
-    return true;
-  }
-
-  void Release() {
-    if (css_provider) {
-      g_object_unref(css_provider);
-      css_provider = nullptr;
-    }
-    probe_fixed = nullptr;
-    if (probe_window) {
-      if (GTK_IS_WIDGET(probe_window)) {
-#if NATIVEAPI_GTK4
-        gtk_window_destroy(GTK_WINDOW(probe_window));
-#else
-        gtk_widget_destroy(probe_window);
-#endif
-      }
-      probe_window = nullptr;
-    }
-  }
-};
-
-LinuxControlMeasureState& GetLinuxControlMeasureState() {
-  // Intentionally immortal so GLib/GTK objects are never touched after
-  // process-exit teardown; callers can release explicitly at any time via
-  // View::ReleaseControlMeasureResources().
-  static auto* state = new LinuxControlMeasureState();
-  return *state;
-}
 
 void AttachCssProviderSubtree(GtkWidget* widget, GtkCssProvider* provider, int depth = 0) {
   if (!widget || !provider || !GTK_IS_WIDGET(widget) || depth > 4) {
@@ -4774,6 +4934,7 @@ ControlMeasureResult View::Impl::MeasureNativeControl(const ControlMeasureOption
 
 void View::Impl::ReleaseNativeControlMeasureResources() {
   GetLinuxControlMeasureState().Release();
+  GetLinuxIntrinsicMeasureState().Release();
 }
 
 void View::Impl::AddNativeSubview(Impl& child, size_t index) {
@@ -4790,9 +4951,12 @@ void View::Impl::AddNativeSubview(Impl& child, size_t index) {
   }
   if (gtk_widget_get_parent(child_widget) != widget) {
     // Position and size follow in the relayout the shared half runs next.
-    gtk_fixed_put(GTK_FIXED(widget), child_widget, 0, 0);
 #if NATIVEAPI_GTK4
+    const int initial_offset = -platform->applied_fixed_border_inset;
+    gtk_fixed_put(GTK_FIXED(widget), child_widget, initial_offset, initial_offset);
     SyncNativeSensitivityAfterReparent(child_widget);
+#else
+    gtk_fixed_put(GTK_FIXED(widget), child_widget, 0, 0);
 #endif
   }
 #if NATIVEAPI_GTK4
@@ -4871,6 +5035,30 @@ void View::Impl::SetNativeBorder(Color color, double width) {
   const int64_t width_cpx = has_border ? static_cast<int64_t>(std::llround(width * 100.0)) : 0;
   const bool affects_layout =
       has_border != platform->last_has_border || width_cpx != platform->last_border_width_cpx;
+#if NATIVEAPI_GTK4
+  const int next_inset = DesiredGtkFixedBorderInset(*this);
+  const int prev_inset = platform->applied_fixed_border_inset;
+  if (next_inset != prev_inset) {
+    platform->applied_fixed_border_inset = next_inset;
+    if (GTK_IS_FIXED(platform->widget)) {
+      const int delta = next_inset - prev_inset;
+      for (const auto& subview : subviews) {
+        if (!subview || !subview->pimpl_ || !subview->pimpl_->platform ||
+            !subview->pimpl_->platform->widget) {
+          continue;
+        }
+        GtkWidget* child_widget = subview->pimpl_->platform->widget;
+        if (gtk_widget_get_parent(child_widget) != platform->widget) {
+          continue;
+        }
+        int cur_x = 0;
+        int cur_y = 0;
+        GetFixedPosition(child_widget, &cur_x, &cur_y);
+        gtk_fixed_move(GTK_FIXED(platform->widget), child_widget, cur_x - delta, cur_y - delta);
+      }
+    }
+  }
+#endif
   platform->ApplyCss(affects_layout);
   if (GTK_IS_DRAWING_AREA(platform->widget)) {
     gtk_widget_queue_draw(platform->widget);

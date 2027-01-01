@@ -39,6 +39,10 @@ bool DropTarget::IsActive() const {
   return pimpl_->registered;
 }
 
+void DropTarget::ReleaseTemporaryFiles() {
+  pimpl_->ReleaseTemporaryFiles();
+}
+
 void DropTarget::StartEventListening() {
   if (pimpl_->registered || !pimpl_->window || !pimpl_->window->GetNativeObject()) {
     return;

@@ -8,6 +8,7 @@
 
 #include "common_c.h"
 typedef uint64_t native_event_request_t;
+typedef uint64_t native_image_t;
 typedef uint64_t native_view_t;
 typedef uint64_t native_window_shadow_t;
 typedef uint64_t native_window_shape_t;
@@ -16,6 +17,7 @@ typedef uint64_t native_window_taskbar_t;
 #include "color_c.h"
 #include "event_request_c.h"
 #include "geometry_c.h"
+#include "image_c.h"
 #include "view_c.h"
 #include "window_shadow_c.h"
 #include "window_shape_c.h"
@@ -48,6 +50,7 @@ typedef enum {
 typedef enum {
   NATIVE_TITLE_BAR_STYLE_NORMAL = 0,
   NATIVE_TITLE_BAR_STYLE_HIDDEN = 1,
+  NATIVE_TITLE_BAR_STYLE_COMPACT = 2,
 } native_title_bar_style_t;
 
 typedef enum {
@@ -167,6 +170,7 @@ typedef enum {
   NATIVE_WINDOW_EVENT_TYPE_RESIGNED_KEY = 21,
   NATIVE_WINDOW_EVENT_TYPE_BECAME_MAIN = 22,
   NATIVE_WINDOW_EVENT_TYPE_RESIGNED_MAIN = 23,
+  NATIVE_WINDOW_EVENT_TYPE_PASTE_REQUESTED = 24,
 } native_window_event_type_t;
 
 /// One WindowEvent, tagged by its concrete type.
@@ -234,6 +238,10 @@ native_window_number_t native_window_get_native_number(native_window_t window);
 /// Caller owns the returned handle; release it with native_view_free().
 FFI_PLUGIN_EXPORT
 native_view_t native_window_get_content_view(native_window_t window);
+
+/// Caller owns the returned handle; release it with native_image_free().
+FFI_PLUGIN_EXPORT
+native_image_t native_window_capture_content_image(native_window_t window);
 
 FFI_PLUGIN_EXPORT
 void native_window_focus(native_window_t window);
@@ -486,7 +494,13 @@ FFI_PLUGIN_EXPORT
 native_point_t native_window_get_position(native_window_t window);
 
 FFI_PLUGIN_EXPORT
+bool native_window_is_positioning_supported(void);
+
+FFI_PLUGIN_EXPORT
 void native_window_center(native_window_t window);
+
+FFI_PLUGIN_EXPORT
+void native_window_center_on_active_display(native_window_t window);
 
 FFI_PLUGIN_EXPORT
 void native_window_set_title(native_window_t window, const char* title);
@@ -521,6 +535,29 @@ native_window_corner_preference_t native_window_get_corner_preference(native_win
 
 FFI_PLUGIN_EXPORT
 bool native_window_is_corner_preference_supported(void);
+
+FFI_PLUGIN_EXPORT
+bool native_window_set_corner_radius(native_window_t window, double radius);
+
+FFI_PLUGIN_EXPORT
+double native_window_get_corner_radius(native_window_t window);
+
+FFI_PLUGIN_EXPORT
+bool native_window_has_attached_sheet(native_window_t window);
+
+FFI_PLUGIN_EXPORT
+void native_window_set_accessibility_title(native_window_t window, const char* title);
+
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_window_get_accessibility_title(native_window_t window);
+
+FFI_PLUGIN_EXPORT
+void native_window_set_close_button_accessibility_identifier(native_window_t window, const char* identifier);
+
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_window_get_close_button_accessibility_identifier(native_window_t window);
 
 FFI_PLUGIN_EXPORT
 bool native_window_set_content_under_title_bar(native_window_t window, bool is_content_under_title_bar);
@@ -828,6 +865,8 @@ inline native_title_bar_style_t to_c_title_bar_style(nativeapi::TitleBarStyle va
       return NATIVE_TITLE_BAR_STYLE_NORMAL;
     case nativeapi::TitleBarStyle::Hidden:
       return NATIVE_TITLE_BAR_STYLE_HIDDEN;
+    case nativeapi::TitleBarStyle::Compact:
+      return NATIVE_TITLE_BAR_STYLE_COMPACT;
     default:
       return NATIVE_TITLE_BAR_STYLE_NORMAL;
   }
@@ -839,6 +878,8 @@ inline nativeapi::TitleBarStyle to_cpp_title_bar_style(native_title_bar_style_t 
       return nativeapi::TitleBarStyle::Normal;
     case NATIVE_TITLE_BAR_STYLE_HIDDEN:
       return nativeapi::TitleBarStyle::Hidden;
+    case NATIVE_TITLE_BAR_STYLE_COMPACT:
+      return nativeapi::TitleBarStyle::Compact;
     default:
       return static_cast<nativeapi::TitleBarStyle>(value);
   }

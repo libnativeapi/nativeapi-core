@@ -7,11 +7,22 @@
 #include "capi_helpers.h"
 #include "../foundation/event_request.h"
 #include "event_request_c.h"
+#include "../image.h"
+#include "image_c.h"
 #include "../window.h"
 #include "window_c.h"
 #include "../menu.h"
 #include "menu_c.h"
 #include "../application.h"
+
+void native_application_metadata_free(native_application_metadata_t* value) {
+  if (!value) return;
+  free_c_str(value->identifier);
+  value->identifier = nullptr;
+  free_c_str(value->name);
+  value->name = nullptr;
+  nativeapi::HandleTable::GetInstance().Release(value->icon); value->icon = 0;
+}
 
 void native_frontmost_application_free(native_frontmost_application_t* value) {
   if (!value) return;
@@ -20,6 +31,30 @@ void native_frontmost_application_free(native_frontmost_application_t* value) {
   free_c_str(value->name);
   value->name = nullptr;
 }
+
+unsigned long native_running_application_get_process_id(native_running_application_t running_application) {
+  return nativeapi::capi::WithHandle<nativeapi::RunningApplication, unsigned long>(running_application, "native_running_application_get_process_id", 0, [&](const auto& self) -> unsigned long { return self->GetProcessId(); });
+}
+
+char* native_running_application_get_identifier(native_running_application_t running_application) {
+  return nativeapi::capi::WithHandle<nativeapi::RunningApplication, char*>(running_application, "native_running_application_get_identifier", nullptr, [&](const auto& self) -> char* { return to_c_str(self->GetIdentifier()); });
+}
+
+char* native_running_application_get_name(native_running_application_t running_application) {
+  return nativeapi::capi::WithHandle<nativeapi::RunningApplication, char*>(running_application, "native_running_application_get_name", nullptr, [&](const auto& self) -> char* { return to_c_str(self->GetName()); });
+}
+
+native_image_t native_running_application_get_icon(native_running_application_t running_application) {
+  return nativeapi::capi::WithHandle<nativeapi::RunningApplication, native_image_t>(running_application, "native_running_application_get_icon", 0, [&](const auto& self) -> native_image_t { return nativeapi::capi::Insert(self->GetIcon()); });
+}
+
+bool native_running_application_is_frontmost(native_running_application_t running_application) {
+  return nativeapi::capi::WithHandle<nativeapi::RunningApplication, bool>(running_application, "native_running_application_is_frontmost", false, [&](const auto& self) -> bool { return self->IsFrontmost(); });
+}
+
+void native_running_application_free(native_running_application_t running_application) { nativeapi::capi::Release(running_application); }
+void native_running_application_list_free(native_running_application_list_t* list) { nativeapi::capi::FreeHandleList<native_running_application_list_t, native_running_application_t, &native_running_application_list_t::running_applications>(list); }
+void native_running_application_list_release(native_running_application_list_t* list) { nativeapi::capi::ReleaseHandleList<native_running_application_list_t, native_running_application_t, &native_running_application_list_t::running_applications>(list); }
 
 int native_application_run(void) {
   return nativeapi::capi::Call<int>("native_application_run", 0, [&]() -> int { return nativeapi::Application::GetInstance().Run(); });
@@ -78,6 +113,17 @@ bool native_application_set_icon(const char* icon_path) {
   return nativeapi::capi::Call<bool>("native_application_set_icon", false, [&]() -> bool { return nativeapi::Application::GetInstance().SetIcon(std::string(icon_path ? icon_path : "")); });
 }
 
+bool native_application_set_icon_image(native_image_t image) {
+  return nativeapi::capi::Call<bool>("native_application_set_icon_image", false, [&]() -> bool {
+    auto image_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Image>(image);
+    return nativeapi::Application::GetInstance().SetIconImage(image_cpp);
+  });
+}
+
+bool native_application_reset_icon(void) {
+  return nativeapi::capi::Call<bool>("native_application_reset_icon", false, [&]() -> bool { return nativeapi::Application::GetInstance().ResetIcon(); });
+}
+
 bool native_application_set_terminate_after_last_window_closed(bool is_enabled) {
   return nativeapi::capi::Call<bool>("native_application_set_terminate_after_last_window_closed", false, [&]() -> bool { return nativeapi::Application::GetInstance().SetTerminateAfterLastWindowClosed(is_enabled); });
 }
@@ -88,6 +134,10 @@ bool native_application_should_terminate_after_last_window_closed(void) {
 
 bool native_application_is_active(void) {
   return nativeapi::capi::Call<bool>("native_application_is_active", false, [&]() -> bool { return nativeapi::Application::GetInstance().IsActive(); });
+}
+
+native_application_lifecycle_phase_t native_application_get_lifecycle_phase(void) {
+  return nativeapi::capi::Call<native_application_lifecycle_phase_t>("native_application_get_lifecycle_phase", static_cast<native_application_lifecycle_phase_t>(NATIVE_APPLICATION_LIFECYCLE_PHASE_ACTIVE), [&]() -> native_application_lifecycle_phase_t { return to_c_application_lifecycle_phase(nativeapi::Application::GetInstance().GetLifecyclePhase()); });
 }
 
 bool native_application_deactivate(void) {
@@ -106,12 +156,20 @@ bool native_application_set_badge_label(const char* label) {
   return nativeapi::capi::Call<bool>("native_application_set_badge_label", false, [&]() -> bool { return nativeapi::Application::GetInstance().SetBadgeLabel(std::string(label ? label : "")); });
 }
 
+char* native_application_get_badge_label(void) {
+  return nativeapi::capi::Call<char*>("native_application_get_badge_label", nullptr, [&]() -> char* { return to_c_str(nativeapi::Application::GetInstance().GetBadgeLabel()); });
+}
+
 bool native_application_set_brightness(native_brightness_t brightness) {
   return nativeapi::capi::Call<bool>("native_application_set_brightness", false, [&]() -> bool { return nativeapi::Application::GetInstance().SetBrightness(to_cpp_brightness(brightness)); });
 }
 
 native_brightness_t native_application_get_system_brightness(void) {
   return nativeapi::capi::Call<native_brightness_t>("native_application_get_system_brightness", static_cast<native_brightness_t>(0), [&]() -> native_brightness_t { return to_c_brightness(nativeapi::Application::GetInstance().GetSystemBrightness()); });
+}
+
+char* native_application_get_system_locale(void) {
+  return nativeapi::capi::Call<char*>("native_application_get_system_locale", nullptr, [&]() -> char* { return to_c_str(nativeapi::Application::GetInstance().GetSystemLocale()); });
 }
 
 bool native_application_set_menu_bar(native_menu_t menu) {
@@ -138,6 +196,14 @@ native_window_list_t native_application_get_all_windows(void) {
 
 native_frontmost_application_t native_application_get_frontmost_application(void) {
   return nativeapi::capi::Call<native_frontmost_application_t>("native_application_get_frontmost_application", native_frontmost_application_t{}, [&]() -> native_frontmost_application_t { return to_c_frontmost_application(nativeapi::Application::GetInstance().GetFrontmostApplication()); });
+}
+
+native_running_application_list_t native_application_get_running_applications(void) {
+  return nativeapi::capi::Call<native_running_application_list_t>("native_application_get_running_applications", native_running_application_list_t{}, [&]() -> native_running_application_list_t { return nativeapi::capi::MakeSharedHandleList<native_running_application_list_t, native_running_application_t, &native_running_application_list_t::running_applications>(nativeapi::Application::GetInstance().GetRunningApplications()); });
+}
+
+native_application_metadata_t native_application_resolve_app_metadata(const char* identifier_or_path) {
+  return nativeapi::capi::Call<native_application_metadata_t>("native_application_resolve_app_metadata", native_application_metadata_t{}, [&]() -> native_application_metadata_t { return to_c_application_metadata(nativeapi::Application::GetInstance().ResolveAppMetadata(std::string(identifier_or_path ? identifier_or_path : ""))); });
 }
 
 void native_application_set_log_level(native_log_level_t level) {
@@ -231,6 +297,31 @@ bool to_c_application_event(const nativeapi::ApplicationEvent& event, native_app
     out->data.system_session_changed.session_id = typed->GetSessionId();
     return true;
   }
+  if (const auto* typed = dynamic_cast<const nativeapi::RunningApplicationLaunchedEvent*>(&event)) {
+    out->type = NATIVE_APPLICATION_EVENT_TYPE_RUNNING_APPLICATION_LAUNCHED;
+    out->data.running_application_launched.application = nativeapi::HandleTable::GetInstance().Insert(typed->GetApplication());
+    return true;
+  }
+  if (const auto* typed = dynamic_cast<const nativeapi::RunningApplicationTerminatedEvent*>(&event)) {
+    out->type = NATIVE_APPLICATION_EVENT_TYPE_RUNNING_APPLICATION_TERMINATED;
+    out->data.running_application_terminated.application = nativeapi::HandleTable::GetInstance().Insert(typed->GetApplication());
+    return true;
+  }
+  if (const auto* typed = dynamic_cast<const nativeapi::ApplicationLifecyclePhaseChangedEvent*>(&event)) {
+    out->type = NATIVE_APPLICATION_EVENT_TYPE_LIFECYCLE_PHASE_CHANGED;
+    out->data.lifecycle_phase_changed.phase = to_c_application_lifecycle_phase(typed->GetPhase());
+    return true;
+  }
+  if (const auto* typed = dynamic_cast<const nativeapi::ApplicationMemoryWarningEvent*>(&event)) {
+    out->type = NATIVE_APPLICATION_EVENT_TYPE_MEMORY_WARNING;
+    out->data.memory_warning.level = to_c_memory_pressure_level(typed->GetLevel());
+    return true;
+  }
+  if (const auto* typed = dynamic_cast<const nativeapi::ApplicationLocaleChangedEvent*>(&event)) {
+    out->type = NATIVE_APPLICATION_EVENT_TYPE_LOCALE_CHANGED;
+    out->data.locale_changed.locale = to_c_str(typed->GetLocale());
+    return true;
+  }
   return false;
 }
 
@@ -246,6 +337,18 @@ void free_c_application_event(native_application_event_t* value) {
     native_string_list_free(&value->data.second_instance.arguments);
     free_c_str(value->data.second_instance.working_directory);
     value->data.second_instance.working_directory = nullptr;
+  }
+  if (value->type == NATIVE_APPLICATION_EVENT_TYPE_RUNNING_APPLICATION_LAUNCHED) {
+    nativeapi::HandleTable::GetInstance().Release(value->data.running_application_launched.application);
+    value->data.running_application_launched.application = 0;
+  }
+  if (value->type == NATIVE_APPLICATION_EVENT_TYPE_RUNNING_APPLICATION_TERMINATED) {
+    nativeapi::HandleTable::GetInstance().Release(value->data.running_application_terminated.application);
+    value->data.running_application_terminated.application = 0;
+  }
+  if (value->type == NATIVE_APPLICATION_EVENT_TYPE_LOCALE_CHANGED) {
+    free_c_str(value->data.locale_changed.locale);
+    value->data.locale_changed.locale = nullptr;
   }
 }
 

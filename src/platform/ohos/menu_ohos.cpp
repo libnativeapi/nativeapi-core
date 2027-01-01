@@ -8,7 +8,9 @@
 #include "../../menu.h"
 #include "../../window_manager.h"
 #include "ohos_menus.h"
+#ifndef NATIVEAPI_EXCLUDE_TRAY_ICON
 #include "ohos_tray.h"
+#endif
 #include "ohos_napi.h"
 #include "ohos_runtime.h"
 #include "ohos_window.h"
@@ -271,7 +273,9 @@ bool Active(MenuId id) {
 void Refresh() {
   if (!Main())
     return;
+#ifndef NATIVEAPI_EXCLUDE_TRAY_ICON
   ohos::RefreshTrayMenu();
+#endif
   std::vector<std::shared_ptr<Session>> copy;
   for (auto& entry : sessions)
     copy.push_back(entry.second);

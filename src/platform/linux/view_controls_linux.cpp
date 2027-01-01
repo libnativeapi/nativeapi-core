@@ -321,6 +321,71 @@ void OnTextViewLongPress(GtkGestureLongPress* gesture,
 }
 #endif
 
+constexpr const char* kTextFieldScrollCssClass = "nativeapi-textfield-scroll";
+constexpr const char* kTextFieldScrollCssKey = "NativeAPITextFieldScrollCss";
+
+void EnsureTextViewScrollCss(GtkWidget* scrolled) {
+  if (!scrolled || !GTK_IS_SCROLLED_WINDOW(scrolled)) {
+    return;
+  }
+  static constexpr const char* kCss =
+      "scrolledwindow.nativeapi-textfield-scroll {\n"
+      "  min-width: 0;\n"
+      "  min-height: 0;\n"
+      "}\n"
+      "scrolledwindow.nativeapi-textfield-scroll scrollbar.vertical,\n"
+      "scrolledwindow.nativeapi-textfield-scroll scrollbar.vertical contents,\n"
+      "scrolledwindow.nativeapi-textfield-scroll scrollbar.vertical range,\n"
+      "scrolledwindow.nativeapi-textfield-scroll scrollbar.vertical trough,\n"
+      "scrolledwindow.nativeapi-textfield-scroll scrollbar.vertical slider {\n"
+      "  min-height: 0;\n"
+      "  margin-top: 0;\n"
+      "  margin-bottom: 0;\n"
+      "  padding-top: 0;\n"
+      "  padding-bottom: 0;\n"
+      "  border-top-width: 0;\n"
+      "  border-bottom-width: 0;\n"
+      "}\n";
+#if NATIVEAPI_GTK4
+  gtk_widget_add_css_class(scrolled, kTextFieldScrollCssClass);
+  GdkDisplay* display = gtk_widget_get_display(scrolled);
+  if (!display) {
+    display = gdk_display_get_default();
+  }
+  if (!display || !GDK_IS_DISPLAY(display) ||
+      g_object_get_data(G_OBJECT(display), kTextFieldScrollCssKey)) {
+    return;
+  }
+  GtkCssProvider* provider = gtk_css_provider_new();
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  gtk_css_provider_load_from_data(provider, kCss, -1);
+  G_GNUC_END_IGNORE_DEPRECATIONS
+  gtk_style_context_add_provider_for_display(display, GTK_STYLE_PROVIDER(provider),
+                                             GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 10);
+  g_object_set_data_full(G_OBJECT(display), kTextFieldScrollCssKey, provider, g_object_unref);
+#else
+  gtk_style_context_add_class(gtk_widget_get_style_context(scrolled), kTextFieldScrollCssClass);
+  GdkScreen* screen = gtk_widget_get_screen(scrolled);
+  if (!screen) {
+    screen = gdk_screen_get_default();
+  }
+  if (!screen || !GDK_IS_SCREEN(screen) ||
+      g_object_get_data(G_OBJECT(screen), kTextFieldScrollCssKey)) {
+    return;
+  }
+  GtkCssProvider* provider = gtk_css_provider_new();
+  GError* error = nullptr;
+  if (!gtk_css_provider_load_from_data(provider, kCss, -1, &error)) {
+    if (error) g_error_free(error);
+    g_object_unref(provider);
+    return;
+  }
+  gtk_style_context_add_provider_for_screen(screen, GTK_STYLE_PROVIDER(provider),
+                                            GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 10);
+  g_object_set_data_full(G_OBJECT(screen), kTextFieldScrollCssKey, provider, g_object_unref);
+#endif
+}
+
 /// A multi-line field: a GtkTextView in a GtkScrolledWindow wrapped by a
 /// GtkOverlay so a pass-through label can render its placeholder text.
 GtkWidget* MakeTextView(const std::string& text,
@@ -346,8 +411,17 @@ GtkWidget* MakeTextView(const std::string& text,
     }
     return nullptr;
   }
-  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_AUTOMATIC,
+  // Never let the scrolled viewport or theme scrollbar minimum length (~54px)
+  // inflate compact vertical multiline fields above their requested frame.
+  // Horizontal wrapping uses GTK_POLICY_EXTERNAL (no horizontal scrollbar and
+  // no unwrapped content-width propagation); vertical scrolling stays
+  // GTK_POLICY_AUTOMATIC with scrollbar vertical min-height/insets cleared via
+  // EnsureTextViewScrollCss().
+  gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scrolled), FALSE);
+  gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scrolled), FALSE);
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_EXTERNAL,
                                  GTK_POLICY_AUTOMATIC);
+  EnsureTextViewScrollCss(scrolled);
 #if NATIVEAPI_GTK4
   gtk_scrolled_window_set_has_frame(GTK_SCROLLED_WINDOW(scrolled), impl.bordered ? TRUE : FALSE);
 #else
@@ -819,9 +893,15 @@ void Label::SetText(const std::string& text) {
   GtkWidget* widget = pimpl_->platform->widget;
   if (!widget || !GTK_IS_LABEL(widget)) return;
   if (pimpl_->text_runs.empty() && pimpl_->platform->label_text == text) return;
+  [[maybe_unused]] const bool had_runs = !pimpl_->text_runs.empty();
   pimpl_->text_runs.clear();
   pimpl_->platform->label_text = text;
   pimpl_->platform->SyncLabelDisplay();
+#if NATIVEAPI_GTK4
+  if (had_runs && pimpl_->font_weight >= 800) {
+    pimpl_->platform->ApplyCss(false);
+  }
+#endif
   pimpl_->InvalidateIntrinsicSize();
 }
 
@@ -837,10 +917,16 @@ std::string Label::GetText() const {
 }
 
 void Label::SetTextRuns(const std::vector<TextRun>& runs) {
+  [[maybe_unused]] const bool was_empty = pimpl_->text_runs.empty();
   pimpl_->text_runs = runs;
   pimpl_->platform->label_text.clear();
   for (const auto& run : runs) pimpl_->platform->label_text += run.text;
   pimpl_->platform->SyncLabelDisplay();
+#if NATIVEAPI_GTK4
+  if (was_empty != pimpl_->text_runs.empty() && pimpl_->font_weight >= 800) {
+    pimpl_->platform->ApplyCss(false);
+  }
+#endif
   pimpl_->InvalidateIntrinsicSize();
 }
 
@@ -848,6 +934,11 @@ void Label::ClearTextRuns() {
   if (pimpl_->text_runs.empty()) return;
   pimpl_->text_runs.clear();
   pimpl_->platform->SyncLabelDisplay();
+#if NATIVEAPI_GTK4
+  if (pimpl_->font_weight >= 800) {
+    pimpl_->platform->ApplyCss(false);
+  }
+#endif
   pimpl_->InvalidateIntrinsicSize();
 }
 
@@ -1016,6 +1107,7 @@ void TextField::SetText(const std::string& text) {
     if (buffer) {
       gtk_text_buffer_set_text(buffer, text.c_str(), -1);
     }
+    pimpl_->InvalidateIntrinsicSize();
   } else if (GTK_IS_ENTRY(platform.widget)) {
 #if NATIVEAPI_GTK4
     gtk_editable_set_text(GTK_EDITABLE(platform.widget), text.c_str());
@@ -1037,6 +1129,7 @@ void TextField::SetPlaceholder(const std::optional<std::string>& placeholder) {
   pimpl_->placeholder = placeholder;
   if (platform.placeholder_label) {
     platform.SyncPlaceholderVisibility();
+    pimpl_->InvalidateIntrinsicSize();
   } else if (platform.widget && GTK_IS_ENTRY(platform.widget)) {
     gtk_entry_set_placeholder_text(GTK_ENTRY(platform.widget),
                                    placeholder ? placeholder->c_str() : nullptr);

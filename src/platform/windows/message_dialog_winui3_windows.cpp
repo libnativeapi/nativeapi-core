@@ -6,6 +6,7 @@
 
 #include "../../message_dialog.h"
 #include "../../foundation/log.h"
+#include "../shared/file_io_common.h"
 #include "application_theme_windows.h"
 #include "winui3_runtime_windows.h"
 #include <winrt/Microsoft.UI.Content.h>
@@ -16,6 +17,7 @@
 #include <winrt/Microsoft.UI.Xaml.Markup.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
+#include <atomic>
 #include <iostream>
 #include <vector>
 
@@ -28,7 +30,10 @@ class MessageDialog::Impl {
  public:
   MessageDialogState state_;
   Impl(const std::string& title, const std::string& message) : title_(title), message_(message) {}
-  ~Impl() { Reset(); }
+  ~Impl() {
+    alive_->store(false, std::memory_order_release);
+    Reset();
+  }
 
   void SetTitle(const std::string& title) {
     title_ = title;
@@ -43,6 +48,36 @@ class MessageDialog::Impl {
   }
 
   bool Open(DialogModality modality) {
+    return OpenInternal(modality, /*async_mode=*/false);
+  }
+
+  void OpenAsync(DialogModality modality, std::function<void(bool)> callback) {
+    auto alive = alive_;
+    auto cb_shared = std::make_shared<std::function<void(bool)>>(std::move(callback));
+    auto start = [this, alive, modality, cb_shared]() {
+      if (!alive->load(std::memory_order_acquire)) {
+        if (*cb_shared) (*cb_shared)(false);
+        return;
+      }
+      if (running_) {
+        if (*cb_shared) (*cb_shared)(false);
+        return;
+      }
+      async_callback_ = *cb_shared;
+      if (!OpenInternal(modality, /*async_mode=*/true)) {
+        auto cb = std::move(async_callback_);
+        async_callback_ = {};
+        if (cb) cb(false);
+      }
+    };
+    if (IsMainThread()) {
+      start();
+    } else {
+      file_io::DeliverOnMainOrInline(std::move(start));
+    }
+  }
+
+  bool OpenInternal(DialogModality modality, bool async_mode) {
     if (running_ || (thread_ && thread_ != GetCurrentThreadId())) return false;
     if (modality != DialogModality::None && modality != DialogModality::Application &&
         modality != DialogModality::Window) return false;
@@ -196,6 +231,9 @@ class MessageDialog::Impl {
       SetForegroundWindow(owner_ ? owner_ : host_);
       // Wait for actual presentation so initialization/layout errors reach Open.
       // A modeless call then returns; the caller's UI loop continues dispatching.
+      if (async_mode) {
+        return true;
+      }
       while (running_ && (modality != DialogModality::None || !presented_)) {
         MSG msg{};
         const int result = GetMessageW(&msg, nullptr, 0, 0);
@@ -314,6 +352,9 @@ class MessageDialog::Impl {
     if (owner_ && GetPropW(owner_, kDialogProperty) == this) RemovePropW(owner_, kDialogProperty);
     if (restore_focus && focus_ && IsWindow(focus_) && IsWindowEnabled(focus_)) SetFocus(focus_);
     focus_ = nullptr;
+    auto cb = std::move(async_callback_);
+    async_callback_ = {};
+    if (cb) cb(!failed_);
   }
   void Reset() noexcept {
     if (resetting_) return;
@@ -362,6 +403,8 @@ class MessageDialog::Impl {
   X::FrameworkElement::Loaded_revoker loaded_;
   C::ContentDialog::Opened_revoker opened_;
   C::ContentDialog::Closed_revoker closed_;
+  std::function<void(bool)> async_callback_;
+  std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
 };
 
 MessageDialog::MessageDialog(const std::string& title, const std::string& message)
@@ -374,6 +417,9 @@ std::string MessageDialog::GetMessage() const { return pimpl_->message_; }
 DialogModality MessageDialog::GetModality() const { return modality_; }
 void MessageDialog::SetModality(DialogModality modality) { modality_ = modality; }
 bool MessageDialog::Open() { return pimpl_->Open(modality_); }
+void MessageDialog::OpenAsync(std::function<void(bool)> callback) {
+  pimpl_->OpenAsync(modality_, std::move(callback));
+}
 bool MessageDialog::Close() { return pimpl_->Close(); }
 bool MessageDialog::IsExtendedSupported() { return true; }
 #include "../message_dialog_extensions.inc"

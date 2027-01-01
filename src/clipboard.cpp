@@ -170,6 +170,9 @@ bool Clipboard::HasImage() const {
 bool Clipboard::HasFilePaths() const {
   return IsSupported() && pimpl_->HasFormat(ClipboardReadFormat::FilePaths);
 }
+bool Clipboard::HasImageFile() const {
+  return IsSupported() && pimpl_->HasFormat(ClipboardReadFormat::ImageFile);
+}
 bool Clipboard::HasFormat(const std::string& format) const {
   return IsSupported() && !format.empty() && clipboard_internal::ValidString(format) &&
          pimpl_->HasCustomFormat(format);
@@ -354,6 +357,10 @@ bool ClipboardScope::HasImage() const {
 
 bool ClipboardScope::HasFilePaths() const {
   return IsSupported() && !IsReleased() && pimpl_->HasFormat(ClipboardReadFormat::FilePaths);
+}
+
+bool ClipboardScope::HasImageFile() const {
+  return IsSupported() && !IsReleased() && pimpl_->HasFormat(ClipboardReadFormat::ImageFile);
 }
 
 bool ClipboardScope::HasFormat(const std::string& format) const {
@@ -585,6 +592,12 @@ bool HasMemoryScopeFormat(const MemoryScopeState* state, ClipboardReadFormat for
       return state->store->data.image != nullptr;
     case ClipboardReadFormat::FilePaths:
       return !state->store->data.file_paths.empty();
+    case ClipboardReadFormat::ImageFile:
+      for (const auto& path : state->store->data.file_paths) {
+        if (IsImageFilePath(path))
+          return true;
+      }
+      return false;
     default:
       return false;
   }

@@ -298,6 +298,49 @@ int RunBackendSuite(ViewBackend target_backend) {
     }
   }
 
+  // 3b. Root view DirectSnapshot with sub-region (verifies identity/root capture path
+  // on GTK 4 without solid hot-pink GSK fallback and WinUI 3 RenderTargetBitmap capture
+  // with full pixel readback).
+  {
+    // Snapshot only the view subtree. GTK draws the window background
+    // outside it, so give the content itself a deterministic backdrop.
+    auto backdrop = std::make_shared<View>();
+    backdrop->SetFrame({180, 115, 30, 30});
+    backdrop->SetBackgroundColor(Color::FromRGBA(240, 240, 240, 255));
+    root->AddSubview(backdrop);
+    PumpFor(80);
+    ViewCaptureOptions root_opts;
+    root_opts.method = ViewCaptureMethod::DirectSnapshot;
+    root_opts.region_enabled = true;
+    root_opts.region = {10.0, 10.0, 200.0, 130.0};
+    auto r = CaptureSync(root, root_opts);
+    root->RemoveSubview(backdrop);
+    check(r.status == ViewCaptureStatus::Succeeded && r.image != nullptr,
+          "root view DirectSnapshot with sub-region succeeds: " + r.error_message);
+    if (r.status == ViewCaptureStatus::Succeeded && r.image) {
+      const int exp_w = static_cast<int>(std::ceil(200.0 * r.scale_factor - 1e-9));
+      const int exp_h = static_cast<int>(std::ceil(130.0 * r.scale_factor - 1e-9));
+      check(std::abs(static_cast<int>(r.pixel_size.width) - exp_w) <= 1 &&
+                std::abs(static_cast<int>(r.pixel_size.height) - exp_h) <= 1,
+            "root view sub-region pixel dimensions match logical region * scale_factor");
+
+      // Sample inside red_child (at root (35, 70) -> region (25, 60)).
+      const int red_px = static_cast<int>(std::floor(25.0 * r.scale_factor));
+      const int red_py = static_cast<int>(std::floor(60.0 * r.scale_factor));
+      const PixelRgba p_red = SampleImagePixel(r.image, red_px, red_py);
+      check(p_red.valid && p_red.r > 180 && p_red.g < 80 && p_red.b < 80,
+            "root view DirectSnapshot renders red child (not solid hot-pink or blank)");
+
+      // Sample backdrop outside container (at root (195, 130) -> region (185, 120)).
+      const int bg_px = static_cast<int>(std::floor(185.0 * r.scale_factor));
+      const int bg_py = static_cast<int>(std::floor(120.0 * r.scale_factor));
+      const PixelRgba p_win = SampleImagePixel(r.image, bg_px, bg_py);
+      check(p_win.valid && p_win.r > 180 && p_win.g > 180 && p_win.b > 180 &&
+                !(p_win.r == p_red.r && p_win.g == p_red.g && p_win.b == p_red.b),
+            "root view DirectSnapshot preserves distinct light backdrop");
+    }
+  }
+
   // 4. Sub-region capture + invalid region checks.
   {
     ViewCaptureOptions sub;
@@ -583,8 +626,18 @@ int RunBackendSuite(ViewBackend target_backend) {
       got = r.status;
     });
     check(req != 0, "CaptureView accepted before window destruction");
-    window->Close();
+#if defined(__linux__) && !defined(__ANDROID__)
+    // A GTK event handler owns the default context. Without ownership Close
+    // queues behind the pending capture and this tests a live window instead.
+    GMainContext* context = g_main_context_default();
+    const bool acquired = g_main_context_acquire(context);
+    check(acquired, "GTK close runs on the owning main context");
+#endif
+    check(window->Close(), "window close accepted");
     window.reset();
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (acquired) g_main_context_release(context);
+#endif
     WaitUntil([&] { return calls > 0; });
     PumpFor(30);
     check(calls == 1 && got == ViewCaptureStatus::WindowDestroyed,

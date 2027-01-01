@@ -511,6 +511,10 @@ struct Clipboard::Impl::Platform {
   NativeBoard board = nullptr;
   gulong signal = 0;
   int64_t change_count = 0;
+#if NATIVEAPI_GTK4
+  GdkContentProvider* last_written_content = nullptr;
+  bool last_written_has_image_file = false;
+#endif
 };
 
 Clipboard::Impl::Impl(Clipboard* owner) : owner(owner), platform(std::make_unique<Platform>()) {}
@@ -586,6 +590,8 @@ bool Clipboard::Impl::Write(const ClipboardData& data) {
     add_bytes("x-special/gnome-copied-files", gnome_copied.data(), gnome_copied.size());
   }
   if (providers.empty()) {
+    platform->last_written_content = nullptr;
+    platform->last_written_has_image_file = false;
     return gdk_clipboard_set_content(board, nullptr) != FALSE;
   }
   if (data.is_concealed) {
@@ -596,6 +602,11 @@ bool Clipboard::Impl::Write(const ClipboardData& data) {
       providers.size() == 1 ? providers[0]
                             : gdk_content_provider_new_union(providers.data(), providers.size());
   const gboolean ok = gdk_clipboard_set_content(board, content);
+  if (ok) {
+    platform->last_written_content = content;
+    platform->last_written_has_image_file = std::any_of(
+        data.file_paths.begin(), data.file_paths.end(), clipboard_internal::IsImageFilePath);
+  }
   g_object_unref(content);
   if (!ok) {
     NATIVEAPI_LOG_WARN("Clipboard", "gdk_clipboard_set_content failed");
@@ -728,6 +739,10 @@ bool Clipboard::Impl::WriteCustomFormatBase64(const std::string& format,
   GdkContentProvider* provider = gdk_content_provider_new_for_bytes(format.c_str(), gbytes);
   g_bytes_unref(gbytes);
   const gboolean ok = gdk_clipboard_set_content(board, provider);
+  if (ok) {
+    platform->last_written_content = nullptr;
+    platform->last_written_has_image_file = false;
+  }
   g_object_unref(provider);
   if (!ok) {
     NATIVEAPI_LOG_WARN("Clipboard",
@@ -785,6 +800,45 @@ bool Clipboard::Impl::HasFormat(ClipboardReadFormat format) const {
     case ClipboardReadFormat::FilePaths:
       return gdk_content_formats_contain_gtype(formats, GDK_TYPE_FILE_LIST) ||
              gdk_content_formats_contain_mime_type(formats, "text/uri-list");
+    case ClipboardReadFormat::ImageFile: {
+      if (!gdk_content_formats_contain_gtype(formats, GDK_TYPE_FILE_LIST) &&
+          !gdk_content_formats_contain_mime_type(formats, "text/uri-list")) {
+        return false;
+      }
+      GdkContentProvider* content = gdk_clipboard_get_content(board);
+      if (!content) {
+        return false;
+      }
+      if (content == platform->last_written_content) {
+        return platform->last_written_has_image_file;
+      }
+      if (gdk_content_formats_contain_gtype(formats, GDK_TYPE_FILE_LIST)) {
+        GValue value = G_VALUE_INIT;
+        g_value_init(&value, GDK_TYPE_FILE_LIST);
+        bool found = false;
+        if (gdk_content_provider_get_value(content, &value, nullptr)) {
+          if (auto* file_list = static_cast<GdkFileList*>(g_value_get_boxed(&value))) {
+            GSList* files = gdk_file_list_get_files(file_list);
+            for (GSList* it = files; it != nullptr; it = it->next) {
+              if (auto* file = G_FILE(it->data)) {
+                gchar* path = g_file_get_path(file);
+                if (path) {
+                  if (clipboard_internal::IsImageFilePath(path)) {
+                    found = true;
+                  }
+                  g_free(path);
+                  if (found) break;
+                }
+              }
+            }
+            g_slist_free(files);
+          }
+        }
+        g_value_unset(&value);
+        return found;
+      }
+      return false;
+    }
     default:
       return false;
   }
@@ -802,6 +856,19 @@ bool Clipboard::Impl::HasFormat(ClipboardReadFormat format) const {
       return gtk_clipboard_wait_is_image_available(board) != FALSE;
     case ClipboardReadFormat::FilePaths:
       return gtk_clipboard_wait_is_uris_available(board) != FALSE;
+    case ClipboardReadFormat::ImageFile: {
+      if (!gtk_clipboard_wait_is_uris_available(board)) {
+        return false;
+      }
+      gchar** uris = gtk_clipboard_wait_for_uris(board);
+      if (!uris) {
+        return false;
+      }
+      std::vector<std::string> paths;
+      AppendLocalFileUris(uris, paths);
+      g_strfreev(uris);
+      return std::any_of(paths.begin(), paths.end(), clipboard_internal::IsImageFilePath);
+    }
     default:
       return false;
   }

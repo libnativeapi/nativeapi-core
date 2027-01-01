@@ -14,6 +14,7 @@ namespace nativeapi {
 class EventRequest;
 namespace detail { struct WindowEventSubscription; struct WindowPropertyDispatch; }
 
+class Image;
 class View;
 class WindowShape;
 class WindowShadow;
@@ -143,7 +144,21 @@ enum class TitleBarStyle {
    * the window control buttons go back to what the style implies - set
    * SetWindowControlButtonsVisible() afterwards to override that.
    */
-  Hidden
+  Hidden,
+
+  /**
+   * Compact transparent title bar with integrated toolbar styling.
+   *
+   * - macOS: configures a transparent, title-hidden full-size content window
+   *   with `NSWindowToolbarStyleUnifiedCompact`, `NSTitlebarSeparatorStyleNone`,
+   *   a borderless `NSToolbar` (`showsBaselineSeparator = NO`), visible window
+   *   control buttons by default, and full-screen presentation options including
+   *   `NSApplicationPresentationAutoHideToolbar`.
+   * - Windows / Linux / OpenHarmony / WASI: behaves like Hidden (content
+   *   reaches the top edge for custom chrome) while preserving Compact from
+   *   GetTitleBarStyle().
+   */
+  Compact
 };
 
 /**
@@ -518,6 +533,41 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
    *         the native window is gone.
    */
   std::shared_ptr<View> GetContentView() const;
+
+  /**
+   * @brief Captures a bitmap snapshot of this window's currently rendered content area.
+   *
+   * Renders the window's content area directly into an independent SDR `Image`
+   * without prompting for OS screen-recording permission and without capturing
+   * overlapping external windows.
+   *
+   * Returns `nullptr` when the window is closed or destroyed, its content area
+   * is empty (zero width or height), capture fails, or the platform does not
+   * support direct window content snapshots.
+   *
+   * @return A shared pointer to the captured content Image, or nullptr if
+   *         capture failed, the window/content area is invalid or empty, or
+   *         the platform is unsupported.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Renders `NSWindow.contentView` via AppKit
+   *   `bitmapImageRepForCachingDisplayInRect:` / `cacheDisplayInRect:toBitmapImageRep:`
+   *   (laying out the subtree if needed), falling back to CoreAnimation
+   *   `CALayer renderInContext:` at the window's backing scale factor. Works
+   *   for both on-screen and offscreen windows without Screen Recording permission.
+   * - Windows: ✅ Fully supported - Captures the client area via `PrintWindow`
+   *   (`PW_CLIENTONLY | PW_RENDERFULLCONTENT`, falling back to `PW_CLIENTONLY`)
+   *   into a top-down 32-bit BGRA DIB section at the window's physical client
+   *   dimensions for both classic Win32 and WinUI 3 windows.
+   * - Linux: ✅ Fully supported - On GTK 4 renders the window's content widget
+   *   via `GtkWidgetPaintable` + `GskCairoRenderer` at `gtk_widget_get_scale_factor`;
+   *   on GTK 3 draws the content widget via `gtk_widget_draw` onto a Cairo ARGB32
+   *   surface.
+   * - Android: ❌ Not applicable - Always returns nullptr.
+   * - iOS: ❌ Not applicable - Always returns nullptr.
+   * - OpenHarmony: ❌ Not applicable - Always returns nullptr.
+   */
+  std::shared_ptr<Image> CaptureContentImage() const;
 
   // === Focus Management ===
 
@@ -1834,6 +1884,28 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
   Point GetPosition() const;
 
   /**
+   * @brief Checks whether top-level windows can be positioned at arbitrary global
+   * screen coordinates via SetPosition() / SetBounds().
+   *
+   * On Linux Wayland sessions, the display protocol does not allow regular
+   * top-level windows to choose their own global screen coordinates; callers can
+   * check this capability to fall back to anchored or in-window UI without
+   * importing platform-specific toolkit headers.
+   *
+   * @return true if programmatic global top-level window positioning is supported
+   *         in the current display session; false otherwise.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Returns true
+   * - Windows: ✅ Fully supported - Returns true
+   * - Linux: ⚠️ Session-dependent - Returns true on X11/XWayland, false on native Wayland
+   * - Android: ❌ Not applicable - Returns false
+   * - iOS: ❌ Not applicable - Returns false
+   * - OpenHarmony: ❌ Not applicable - Returns false
+   */
+  static bool IsPositioningSupported();
+
+  /**
    * @brief Centers the window on the screen.
    *
    * Moves the window to the center of the primary display. The window
@@ -1841,6 +1913,23 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
    * of the screen.
    */
   void Center();
+
+  /**
+   * @brief Centers the window within the work area of the active display.
+   *
+   * Resolves the display containing the current mouse cursor via
+   * DisplayManager::GetDisplayAtCursor() (falling back to the primary display)
+   * and positions this window centered inside that display's work area.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported
+   * - Windows: ✅ Fully supported
+   * - Linux: ✅ Fully supported
+   * - Android: ❌ Not applicable - No-op
+   * - iOS: ❌ Not applicable - No-op
+   * - OpenHarmony: ✅ Supported on desktop displays
+   */
+  void CenterOnActiveDisplay();
 
   /**
    * @brief Sets the text displayed in the window's title bar.
@@ -1942,7 +2031,10 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
    * custom region, per-pixel transparency or a frame it does not draw.
    *
    * @note Platform availability:
-   * - macOS: ❌ Not supported - Always returns false
+   * - macOS: ✅ Supported - Configures the window content view's layer corner radius
+   *   with continuous corner curve (`kCACornerCurveContinuous`) and masks-to-bounds
+   *   (Default resets to system corners, DoNotRound sets 0, RoundSmall sets 6 pt,
+   *   Round sets 10 pt) and invalidates the window shadow.
    * - Windows: ✅ Supported on Windows 11 build 22000 and later - DWM corner preference
    * - Linux: ❌ Not supported - Always returns false
    * - Android: ❌ Not applicable - Always returns false
@@ -1969,11 +2061,112 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
 
   /**
    * @brief Checks if this platform supports window corner preferences.
-   * @return true on supported Windows versions or an initialized OpenHarmony
-   *         Window.SessionManager host; false elsewhere.
+   * @return true on macOS, supported Windows versions, or an initialized
+   *         OpenHarmony Window.SessionManager host; false elsewhere.
    * @see SetCornerPreference() for platform availability.
    */
   static bool IsCornerPreferenceSupported();
+
+  /**
+   * @brief Sets an explicit corner radius for the window in logical points.
+   *
+   * Pass `0.0` to remove explicit corner rounding. Negative or non-finite
+   * values are rejected and return `false`.
+   *
+   * @param radius Corner radius in logical points (>= 0.0).
+   * @return true if the corner radius was applied; false if unsupported, the
+   *         native window no longer exists, or @p radius is negative or
+   *         non-finite.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Applies layer corner radius with continuous
+   *   corner curve and masks-to-bounds on the window's content view and
+   *   invalidates the window shadow.
+   * - Windows: ❌ Not supported - Always returns false; use SetCornerPreference().
+   * - Linux: ❌ Not supported - Always returns false.
+   * - Android: ❌ Not applicable - Always returns false.
+   * - iOS: ❌ Not applicable - Always returns false.
+   * - OpenHarmony: ❌ Not supported - Always returns false; use SetCornerPreference().
+   */
+  bool SetCornerRadius(double radius);
+
+  /**
+   * @brief Gets the explicit corner radius applied to this window in logical points.
+   *
+   * @return Corner radius in logical points, or 0.0 when unset or unsupported.
+   * @see SetCornerRadius() for platform availability.
+   */
+  double GetCornerRadius() const;
+
+  /**
+   * @brief Checks whether this window currently has an attached modal sheet.
+   *
+   * Useful for floating or non-activating panels to avoid auto-hiding on blur
+   * while a file dialog or modal sheet is attached to the window.
+   *
+   * @return true if an attached sheet is currently open on this window;
+   *         false otherwise or on unsupported platforms.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Reads `NSWindow.attachedSheet != nil`.
+   * - Windows: ❌ Not applicable - Always returns false.
+   * - Linux: ❌ Not applicable - Always returns false.
+   * - Android: ❌ Not applicable - Always returns false.
+   * - iOS: ❌ Not applicable - Always returns false.
+   * - OpenHarmony: ❌ Not applicable - Always returns false.
+   */
+  bool HasAttachedSheet() const;
+
+  /**
+   * @brief Sets the accessibility title exposed for this window to assistive
+   *        technologies and UI automation tools.
+   *
+   * @param title The accessibility title string (UTF-8).
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Calls `NSWindow.setAccessibilityTitle:`.
+   * - Windows: ⚠️ Stored only - Recorded for GetAccessibilityTitle(); Win32
+   *   windows expose their window title to UI Automation.
+   * - Linux: ✅ Supported - Updates GTK 4 `GTK_ACCESSIBLE_PROPERTY_LABEL` or
+   *   GTK 3 `atk_object_set_name`.
+   * - Android: ❌ Not applicable - Always ignored.
+   * - iOS: ❌ Not applicable - Always ignored.
+   * - OpenHarmony: ❌ Not applicable - Always ignored.
+   */
+  void SetAccessibilityTitle(const std::string& title);
+
+  /**
+   * @brief Gets the accessibility title of this window.
+   *
+   * @return The accessibility title, or an empty string when unset or unsupported.
+   * @see SetAccessibilityTitle() for platform availability.
+   */
+  std::string GetAccessibilityTitle() const;
+
+  /**
+   * @brief Sets the accessibility identifier of the window's standard close button.
+   *
+   * @param identifier The accessibility identifier string (UTF-8).
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Sets `accessibilityIdentifier` on
+   *   `[NSWindow standardWindowButton:NSWindowCloseButton]`.
+   * - Windows: ❌ Not applicable - Always ignored.
+   * - Linux: ❌ Not applicable - Always ignored.
+   * - Android: ❌ Not applicable - Always ignored.
+   * - iOS: ❌ Not applicable - Always ignored.
+   * - OpenHarmony: ❌ Not applicable - Always ignored.
+   */
+  void SetCloseButtonAccessibilityIdentifier(const std::string& identifier);
+
+  /**
+   * @brief Gets the accessibility identifier of the window's standard close button.
+   *
+   * @return The close button accessibility identifier, or an empty string when
+   *         unset or unsupported.
+   * @see SetCloseButtonAccessibilityIdentifier() for platform availability.
+   */
+  std::string GetCloseButtonAccessibilityIdentifier() const;
 
   /**
    * @brief Lets the content area take in the title bar, which becomes a
@@ -3691,6 +3884,34 @@ class WindowResignedMainEvent : public WindowEvent {
   explicit WindowResignedMainEvent(WindowId window_id) : WindowEvent(window_id) {}
 
   std::string GetTypeName() const override { return "WindowResignedMainEvent"; }
+};
+
+/**
+ * @brief Event emitted when the user invokes the system paste shortcut
+ *        (Cmd+V on macOS, Ctrl+V on Windows and Linux) while this window is
+ *        focused and keyboard focus is not inside an editable text input.
+ *
+ * Allows application layers to handle pasting clipboard images or structured
+ * payloads when no text editor has focus. Subscribe on the Window instance via
+ * Window::AddListener<WindowPasteRequestedEvent>().
+ *
+ * @note Platform availability:
+ * - macOS: ✅ Fully supported - Emitted on Cmd+V key-down when this window is
+ *   key and firstResponder is not an active text input (`NSText` / editable
+ *   `NSTextField`).
+ * - Windows: ✅ Fully supported - Emitted on Ctrl+V `WM_KEYDOWN` when keyboard
+ *   focus is not inside an `EDIT` / `RichEdit` control.
+ * - Linux: ✅ Fully supported - Emitted on Ctrl+V key-press when window focus
+ *   is not inside a `GtkEditable` or `GtkTextView`.
+ * - Android: ❌ Not applicable - Never emitted.
+ * - iOS: ❌ Not applicable - Never emitted.
+ * - OpenHarmony: ❌ Not applicable - Never emitted.
+ */
+class WindowPasteRequestedEvent : public WindowEvent {
+ public:
+  explicit WindowPasteRequestedEvent(WindowId window_id) : WindowEvent(window_id) {}
+
+  std::string GetTypeName() const override { return "WindowPasteRequestedEvent"; }
 };
 
 }  // namespace nativeapi

@@ -387,6 +387,104 @@ int main() {
       ScalePremultipliedBgraAlpha(premul, 1, 0.5);
       CHECK(premul[3] >= 127 && premul[3] <= 128 && premul[0] >= 99 && premul[0] <= 101);
 
+      // 2D affine decomposition for GTK 4 gsk_cairo_renderer (no gsk_transform_matrix).
+      auto verify_affine = [](double a, double b, double c, double d, double tx, double ty,
+                              const DecomposedAffine2D& dec) {
+        constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+        const double th = (dec.has_pre_rotate ? dec.pre_rotate_deg : 0.0) * kDegToRad;
+        const double ph = (dec.has_post_rotate ? dec.post_rotate_deg : 0.0) * kDegToRad;
+        const double sx = dec.has_scale ? dec.scale_x : 1.0;
+        const double sy = dec.has_scale ? dec.scale_y : 1.0;
+        const double ct = std::cos(th), st = std::sin(th);
+        const double cp = std::cos(ph), sp = std::sin(ph);
+        // R(th) * diag(sx, sy) * R(ph)
+        const double ra = sx * ct * cp - sy * st * sp;
+        const double rb = sx * st * cp + sy * ct * sp;
+        const double rc = -sx * ct * sp - sy * st * cp;
+        const double rd = -sx * st * sp + sy * ct * cp;
+        const double rtx = dec.has_translate ? dec.tx : 0.0;
+        const double rty = dec.has_translate ? dec.ty : 0.0;
+        return std::abs(ra - a) < 1e-5 && std::abs(rb - b) < 1e-5 &&
+               std::abs(rc - c) < 1e-5 && std::abs(rd - d) < 1e-5 &&
+               std::abs(rtx - tx) < 1e-5 && std::abs(rty - ty) < 1e-5;
+      };
+      {
+        DecomposedAffine2D dec{};
+        // Identity emits zero transform steps.
+        CHECK(DecomposeAffine2D(1.0, 0.0, 0.0, 1.0, 0.0, 0.0, dec));
+        CHECK(!dec.has_translate && !dec.has_pre_rotate && !dec.has_scale && !dec.has_post_rotate);
+        CHECK(verify_affine(1.0, 0.0, 0.0, 1.0, 0.0, 0.0, dec));
+
+        // Pure translation emits only translate.
+        CHECK(DecomposeAffine2D(1.0, 0.0, 0.0, 1.0, 24.5, -10.25, dec));
+        CHECK(dec.has_translate && !dec.has_pre_rotate && !dec.has_scale && !dec.has_post_rotate);
+        CHECK(verify_affine(1.0, 0.0, 0.0, 1.0, 24.5, -10.25, dec));
+
+        // Axis-aligned scale + translate emits no rotations.
+        CHECK(DecomposeAffine2D(2.0, 0.0, 0.0, 0.5, 10.0, 20.0, dec));
+        CHECK(dec.has_translate && !dec.has_pre_rotate && dec.has_scale && !dec.has_post_rotate);
+        CHECK(verify_affine(2.0, 0.0, 0.0, 0.5, 10.0, 20.0, dec));
+
+        // Rotate(45 deg) * Scale(1.5, 1.5) (SetTransform uniform scale + rotation).
+        constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+        const double c45 = std::cos(45.0 * kDegToRad);
+        const double s45 = std::sin(45.0 * kDegToRad);
+        CHECK(DecomposeAffine2D(1.5 * c45, 1.5 * s45, -1.5 * s45, 1.5 * c45, 50.0, 80.0, dec));
+        CHECK(dec.has_translate && dec.has_pre_rotate && dec.has_scale && !dec.has_post_rotate);
+        CHECK(verify_affine(1.5 * c45, 1.5 * s45, -1.5 * s45, 1.5 * c45, 50.0, 80.0, dec));
+
+        // Rotate(-30 deg) * Scale(1.5, 2.5) (non-uniform scale + rotation, zero shear).
+        const double cm30 = std::cos(-30.0 * kDegToRad);
+        const double sm30 = std::sin(-30.0 * kDegToRad);
+        CHECK(DecomposeAffine2D(1.5 * cm30, 1.5 * sm30, -2.5 * sm30, 2.5 * cm30, 5.0, 7.0, dec));
+        CHECK(!dec.has_post_rotate);
+        CHECK(verify_affine(1.5 * cm30, 1.5 * sm30, -2.5 * sm30, 2.5 * cm30, 5.0, 7.0, dec));
+
+        // Axis reflection and general rotated reflection.
+        CHECK(DecomposeAffine2D(-1.0, 0.0, 0.0, 1.0, 100.0, 0.0, dec));
+        CHECK(verify_affine(-1.0, 0.0, 0.0, 1.0, 100.0, 0.0, dec));
+        CHECK(DecomposeAffine2D(c45, s45, s45, -c45, 0.0, 0.0, dec));
+        CHECK(verify_affine(c45, s45, s45, -c45, 0.0, 0.0, dec));
+
+        // General 2D affine with shear (both positive and negative determinant).
+        CHECK(DecomposeAffine2D(1.2, 0.4, 0.7, 1.8, 15.0, -8.0, dec));
+        CHECK(verify_affine(1.2, 0.4, 0.7, 1.8, 15.0, -8.0, dec));
+        CHECK(DecomposeAffine2D(1.2, -0.5, 0.9, -1.1, 3.0, 4.0, dec));
+        CHECK(verify_affine(1.2, -0.5, 0.9, -1.1, 3.0, 4.0, dec));
+
+        // Singular / non-finite matrices are rejected explicitly.
+        CHECK(!DecomposeAffine2D(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, dec));
+        CHECK(!DecomposeAffine2D(1.0, 2.0, 2.0, 4.0, 0.0, 0.0, dec));
+        CHECK(!DecomposeAffine2D(NAN, 0.0, 0.0, 1.0, 0.0, 0.0, dec));
+        CHECK(!DecomposeAffine2D(1.0, 0.0, 0.0, 1.0, INFINITY, 0.0, dec));
+      }
+
+      // Snapshot pixel buffer validation & effective scale resolution (WinUI 3 RenderTargetBitmap).
+      {
+        uint8_t dummy_pixel[16] = {};
+        size_t expected = 0;
+        std::string buf_err;
+        CHECK(ValidateSnapshotPixelBuffer(2, 2, dummy_pixel, 16, expected, buf_err));
+        CHECK(expected == 16);
+        CHECK(ValidateSnapshotPixelBuffer(2, 2, dummy_pixel, 32, expected, buf_err));
+        CHECK(expected == 16);
+
+        // Truncated pixel buffer reports concrete byte/dimension diagnostics.
+        CHECK(!ValidateSnapshotPixelBuffer(492, 1044, dummy_pixel, 0, expected, buf_err));
+        CHECK(expected == 492u * 1044u * 4u);
+        CHECK(buf_err.find("truncated") != std::string::npos);
+        CHECK(buf_err.find("492x1044") != std::string::npos);
+        CHECK(!ValidateSnapshotPixelBuffer(2, 2, dummy_pixel, 15, expected, buf_err));
+        CHECK(!ValidateSnapshotPixelBuffer(2, 2, nullptr, 16, expected, buf_err));
+        CHECK(!ValidateSnapshotPixelBuffer(0, 10, dummy_pixel, 40, expected, buf_err));
+        CHECK(!ValidateSnapshotPixelBuffer(-1, 10, dummy_pixel, 40, expected, buf_err));
+
+        // Scale resolution preserves expected RasterizationScale within ±1 px rounding drift.
+        CHECK(std::abs(ResolveEffectiveSnapshotScale(492, 1044, 328.0, 696.0, 1.5) - 1.5) < 1e-9);
+        CHECK(std::abs(ResolveEffectiveSnapshotScale(152, 77, 101.0, 51.0, 1.5) - 1.5) < 1e-9);
+        CHECK(std::abs(ResolveEffectiveSnapshotScale(246, 522, 328.0, 696.0, 1.5) - 0.75) < 1e-9);
+      }
+
       // Empty callback returns 0 immediately.
       CHECK(ScreenCapturer::CaptureView(nullptr, {}, nullptr) == 0);
       CHECK(!ScreenCapturer::CancelViewCapture(0));
