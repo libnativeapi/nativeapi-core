@@ -119,6 +119,10 @@ class AudioRecorder;
 class NfcTag;
 class MediaAsset;
 class MediaPickSession;
+class Timer;
+class FrameClock;
+class HttpClient;
+class FileLock;
 namespace capi { class EventDelivery; }
 
 // ---------------------------------------------------------------------------
@@ -388,6 +392,23 @@ struct IdTypeTag<SpeechVoice> {
 template <>
 struct IdTypeTag<SpeechRecognizer> {
   static constexpr uint32_t value = 61;
+};
+// Keep tag 62 reserved for the parallel module work in #250.
+template <>
+struct IdTypeTag<Timer> {
+  static constexpr uint32_t value = 63;
+};
+template <>
+struct IdTypeTag<FrameClock> {
+  static constexpr uint32_t value = 64;
+};
+template <>
+struct IdTypeTag<HttpClient> {
+  static constexpr uint32_t value = 65;
+};
+template <>
+struct IdTypeTag<FileLock> {
+  static constexpr uint32_t value = 66;
 };
 
 /**

@@ -23,12 +23,17 @@ extern const void* kWindowIdKey;
 // no longer one of the application's windows, and GetAll() must not register
 // it again — the registry would then keep it alive for good.
 static const void* kWindowClosedKey = &kWindowClosedKey;
+// Set once a window has been shown so WindowClosedEvent still fires even if
+// Show()/ShowInactive() ran without triggering focus/resize/occlusion events
+// or before WindowManager started listening.
+static const void* kWindowWasShownKey = &kWindowWasShownKey;
 
 bool NativeApiWindowIsClosed(NSWindow* window) {
   return window != nil && objc_getAssociatedObject(window, kWindowClosedKey) != nil;
 }
 // Attaches a window that became visible to its pending parent (window_macos.mm)
 void NativeApiAttachPendingParentWindow(NSWindow* window);
+void NativeApiNotifyWindowShown(NSWindow* window);
 
 namespace nativeapi {
 
@@ -62,6 +67,7 @@ class WindowManager::Impl {
   ~Impl();
   void StartEventListening();
   void StopEventListening();
+  void OnWindowShown(NSWindow* window);
   void OnWindowEvent(NSWindow* window, const std::string& event_type);
 
  private:
@@ -81,7 +87,10 @@ class WindowManager::Impl {
 };
 
 using WindowEventTrampoline = void (*)(void* impl, NSWindow* window, const char* event_type);
+using WindowShownTrampoline = void (*)(void* impl, NSWindow* window);
 static WindowEventTrampoline g_window_event_trampoline = nullptr;
+static WindowShownTrampoline g_window_shown_trampoline = nullptr;
+static void* g_window_manager_impl = nullptr;
 
 static WindowId ResolveWindowId(NSWindow* ns_window);
 static WindowId LookupExistingWindowId(NSWindow* ns_window);
@@ -241,9 +250,49 @@ static WindowId ResolveWindowId(NSWindow* ns_window) {
   return window ? window->GetId() : IdAllocator::kInvalidId;
 }
 
-WindowManager::Impl::Impl(WindowManager* manager) : manager_(manager), delegate_(nullptr) {}
+WindowManager::Impl::Impl(WindowManager* manager) : manager_(manager), delegate_(nullptr) {
+  g_window_shown_trampoline = [](void* impl, NSWindow* window) {
+    static_cast<Impl*>(impl)->OnWindowShown(window);
+  };
+  g_window_manager_impl = this;
+}
 
-WindowManager::Impl::~Impl() { StopEventListening(); }
+WindowManager::Impl::~Impl() {
+  StopEventListening();
+  if (g_window_manager_impl == this) {
+    g_window_manager_impl = nullptr;
+    g_window_shown_trampoline = nullptr;
+  }
+}
+
+void WindowManager::Impl::OnWindowShown(NSWindow* window) {
+  if (!window || IsShadowHelperWindow(window) || NativeApiWindowIsClosed(window) ||
+      ![window isVisible]) {
+    return;
+  }
+  NSNumber* existing_id = objc_getAssociatedObject(window, kWindowIdKey);
+  WindowId window_id = existing_id ? [existing_id unsignedIntValue] : ResolveWindowId(window);
+  if (window_id == IdAllocator::kInvalidId) {
+    return;
+  }
+  const bool newly_shown = shown_.insert(window_id).second;
+  if (!delegate_) {
+    return;
+  }
+  if (!WindowRegistry::GetInstance().Get(window_id)) {
+    (void)GetOrRegisterWindow(window);
+  }
+  maximized_.try_emplace(window_id,
+                         [window isZoomed] && ![window isMiniaturized] &&
+                             !([window styleMask] & NSWindowStyleMaskFullScreen));
+  CGPoint top_left = NSRectExt::topLeft([window frame]);
+  positions_.try_emplace(window_id, Point{top_left.x, top_left.y});
+  const double scale = [window backingScaleFactor];
+  scale_factors_.try_emplace(window_id, scale > 0.0 ? scale : 1.0);
+  if (newly_shown) {
+    manager_->DispatchWindowEvent(WindowCreatedEvent(window_id));
+  }
+}
 
 void WindowManager::Impl::StartEventListening() {
   if (delegate_) {
@@ -265,6 +314,7 @@ void WindowManager::Impl::StartEventListening() {
   for (NSWindow* window in [[NSApplication sharedApplication] windows]) {
     const bool closed = NativeApiWindowIsClosed(window);
     const bool visible = [window isVisible];
+    const bool was_shown = objc_getAssociatedObject(window, kWindowWasShownKey) != nil;
     if (closed && !visible) {
       continue;
     }
@@ -280,7 +330,7 @@ void WindowManager::Impl::StartEventListening() {
       const double scale = [window backingScaleFactor];
       scale_factors_[id] = scale > 0.0 ? scale : 1.0;
     }
-    if (visible) {
+    if (visible || (!closed && was_shown)) {
       shown_.insert(id);
     }
     if (!closed && [window isKeyWindow]) {
@@ -303,9 +353,13 @@ void WindowManager::Impl::StopEventListening() {
 
 void WindowManager::Impl::OnWindowEvent(NSWindow* window, const std::string& event_type) {
   if (event_type == "closing") {
+    const bool already_closed = NativeApiWindowIsClosed(window);
     const bool was_key_ns = [window isKeyWindow] != NO;
     const bool was_main_ns = [window isMainWindow] != NO;
+    const bool was_visible_ns = [window isVisible] != NO;
+    const bool was_shown_flag = objc_getAssociatedObject(window, kWindowWasShownKey) != nil;
     objc_setAssociatedObject(window, kWindowClosedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(window, kWindowWasShownKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSNumber* existing_id = objc_getAssociatedObject(window, kWindowIdKey);
     if (existing_id) {
       const WindowId closing_id = [existing_id unsignedIntValue];
@@ -320,7 +374,9 @@ void WindowManager::Impl::OnWindowEvent(NSWindow* window, const std::string& eve
       maximized_.erase(closing_id);
       positions_.erase(closing_id);
       scale_factors_.erase(closing_id);
-      const bool was_shown = shown_.erase(closing_id) > 0;
+      const bool erased_shown = shown_.erase(closing_id) > 0;
+      const bool was_shown =
+          !already_closed && (erased_shown || was_shown_flag || was_visible_ns);
       if (was_shown) {
         if (was_key) {
           manager_->DispatchWindowEvent(WindowResignedKeyEvent(closing_id));
@@ -368,6 +424,7 @@ void WindowManager::Impl::OnWindowEvent(NSWindow* window, const std::string& eve
   NativeApiAttachPendingParentWindow(window);
 
   if ([window isVisible] && shown_.insert(window_id).second) {
+    objc_setAssociatedObject(window, kWindowWasShownKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     manager_->DispatchWindowEvent(WindowCreatedEvent(window_id));
   }
 
@@ -601,3 +658,13 @@ void WindowManager::DispatchWindowEvent(const WindowEvent& event) {
 }
 
 }  // namespace nativeapi
+
+void NativeApiNotifyWindowShown(NSWindow* window) {
+  if (!window || ![window isVisible] || NativeApiWindowIsClosed(window)) {
+    return;
+  }
+  objc_setAssociatedObject(window, kWindowWasShownKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  if (nativeapi::g_window_manager_impl && nativeapi::g_window_shown_trampoline) {
+    nativeapi::g_window_shown_trampoline(nativeapi::g_window_manager_impl, window);
+  }
+}

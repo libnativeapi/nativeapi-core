@@ -3504,6 +3504,21 @@ bool Window::IsKeyboardGrabSupported() {
 }
 
 #if NATIVEAPI_GTK4
+namespace {
+
+#if GTK_CHECK_VERSION(4, 2, 0)
+// Resolves the GtkWindow that owns a toplevel GdkSurface (a GdkWindow* in GTK 3
+// terms), or nullptr when the surface belongs to something else: a GtkPopover,
+// a GTK-internal surface, or a surface from another toolkit. Hosts that only
+// hold the surface can then still wrap the window (#249, N53).
+static GtkWidget* GtkWindowForSurface(GdkSurface* surface) {
+  GtkNative* native = gtk_native_get_for_surface(surface);
+  return native && GTK_IS_WINDOW(native) ? GTK_WIDGET(native) : nullptr;
+}
+#endif
+
+}  // namespace
+
 Window::Window() : Window(nullptr) {}
 
 Window::Window(void* native_window) {
@@ -3517,6 +3532,19 @@ Window::Window(void* native_window) {
   bool created_new_window = false;
   if (native_window && GTK_IS_WINDOW(native_window)) {
     widget = GTK_WIDGET(native_window);
+  } else if (native_window && GDK_IS_SURFACE(native_window)) {
+    // Both GtkWindow and GdkSurface are GObjects, so the type check above is
+    // safe for either pointer; only the GtkWindow that owns a toplevel surface
+    // can be wrapped.
+#if GTK_CHECK_VERSION(4, 2, 0)
+    widget = GtkWindowForSurface(GDK_SURFACE(native_window));
+#endif
+    if (!widget) {
+      // Like a failed creation: an invalid window whose GetNativeObject() is
+      // nullptr, instead of silently creating a new window for a handle the
+      // caller meant to wrap.
+      NATIVEAPI_LOG_WARN("Window", "native handle is a GdkSurface without a GtkWindow owner; not wrapping it");
+    }
   } else if (gdk_display_get_default()) {
     GApplication* def_app = g_application_get_default();
     if (def_app && GTK_IS_APPLICATION(def_app)) {

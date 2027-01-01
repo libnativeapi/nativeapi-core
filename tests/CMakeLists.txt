@@ -1436,6 +1436,11 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT CMAKE_SYSTEM_NA
   target_link_libraries(application_frontmost_test PRIVATE nativeapi)
   add_test(NAME application_frontmost_test COMMAND application_frontmost_test)
   set_tests_properties(application_frontmost_test PROPERTIES TIMEOUT 20)
+
+  add_executable(window_popup_test window_popup_test.cpp)
+  target_link_libraries(window_popup_test PRIVATE nativeapi)
+  add_test(NAME window_popup_test COMMAND window_popup_test)
+  set_tests_properties(window_popup_test PROPERTIES TIMEOUT 60)
 endif()
 
 add_executable(notification_manager_test notification_manager_test.cpp)
@@ -1481,6 +1486,22 @@ add_executable(audio_player_test audio_player_test.cpp)
 target_link_libraries(audio_player_test PRIVATE nativeapi)
 add_test(NAME audio_player_test COMMAND audio_player_test)
 set_tests_properties(audio_player_test PROPERTIES TIMEOUT 30)
+
+# Layer-1 primitives (#249): timers, the frame clock, HTTP and file locks.
+add_executable(timer_test timer_test.cpp)
+target_link_libraries(timer_test PRIVATE nativeapi)
+add_test(NAME timer_test COMMAND timer_test)
+set_tests_properties(timer_test PROPERTIES TIMEOUT 90)
+
+add_executable(http_client_test http_client_test.cpp)
+target_link_libraries(http_client_test PRIVATE nativeapi Threads::Threads)
+add_test(NAME http_client_test COMMAND http_client_test)
+set_tests_properties(http_client_test PROPERTIES TIMEOUT 120)
+
+add_executable(file_lock_test file_lock_test.cpp)
+target_link_libraries(file_lock_test PRIVATE nativeapi Threads::Threads)
+add_test(NAME file_lock_test COMMAND file_lock_test)
+set_tests_properties(file_lock_test PROPERTIES TIMEOUT 60)
 
 add_executable(media_library_test media_library_test.cpp)
 target_link_libraries(media_library_test PRIVATE nativeapi Threads::Threads)

@@ -30,6 +30,7 @@ const void* kWindowIdKey = &kWindowIdKey;
 // Shared with window_drag_session_macos.mm so active pointer drags bypass AppKit frame clamping.
 const void* kWindowDragUnconstrainedKey = &kWindowDragUnconstrainedKey;
 bool NativeApiWindowIsClosed(NSWindow* window);
+void NativeApiNotifyWindowShown(NSWindow* window);
 
 // Window::SetFocusable() and Window::SetNonActivating() state lives on the NSWindow itself
 // (associated objects) rather than in Window::Impl: the registry may hand out a fresh
@@ -1244,9 +1245,13 @@ Window::Window(void* native_window) {
   WindowId id;
 
   if (native_window == nullptr) {
+    // Ensure NSApp exists even when a caller constructs Window directly without
+    // initializing Application::GetInstance() first.
+    [NSApplication sharedApplication];
     // Create new platform object
     id = IdAllocator::Allocate<Window>();
     NativeApiPanel* panel = [[NativeApiPanel alloc] init];
+    panel.releasedWhenClosed = NO;
     panel.styleMask = NSWindowStyleMaskResizable | NSWindowStyleMaskTitled |
                       NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable;
     panel.hidesOnDeactivate = NO;
@@ -1543,6 +1548,7 @@ void Window::Show() {
   NativeApiAttachPendingParentWindow(window);
   NativeApiRefreshLightDismiss(window);
   MacKeepScreenOnRegistry().SetVisible(MacWindowKeepScreenOnKey(window), true);
+  NativeApiNotifyWindowShown(window);
 }
 
 void Window::ShowInactive() {
@@ -1559,6 +1565,7 @@ void Window::ShowInactive() {
   NativeApiAttachPendingParentWindow(window);
   NativeApiRefreshLightDismiss(window);
   MacKeepScreenOnRegistry().SetVisible(MacWindowKeepScreenOnKey(window), true);
+  NativeApiNotifyWindowShown(window);
 }
 
 void Window::Hide() {
@@ -2058,6 +2065,11 @@ std::shared_ptr<Window> Window::GetParentWindow() const {
   }
   if (!parent_window) {
     return nullptr;
+  }
+  if (NSNumber* existing_id = objc_getAssociatedObject(parent_window, kWindowIdKey)) {
+    if (auto registered = WindowManager::GetInstance().Get([existing_id unsignedIntValue])) {
+      return registered;
+    }
   }
   // The wrapper takes the ID the native window already carries, which is how
   // the registered Window for it, if there is one, is found.

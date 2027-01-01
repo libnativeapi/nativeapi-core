@@ -204,6 +204,32 @@ enum class WindowLevel {
   ScreenSaver
 };
 
+/**
+ * @brief Settings applied by Window::SetPopupWindow().
+ *
+ * They are the composition every anchored popup, menu, tooltip and floating
+ * panel needs; each field maps onto one existing Window setter, so the preset
+ * is only a shorthand and the setters can still be called afterwards.
+ */
+struct PopupWindowOptions {
+  /** Do not activate the application or take keyboard focus when shown (SetNonActivating). */
+  bool non_activating = true;
+  /** Hide the system title bar and frame (SetFrameless). */
+  bool frameless = true;
+  /** Keep the popup out of the taskbar and window switcher (SetVisibleInTaskbar). */
+  bool visible_in_taskbar = false;
+  /** Emit WindowDismissRequestedEvent on outside clicks and Escape (SetLightDismiss). */
+  bool light_dismiss = true;
+  /** Draw the system shadow around the frameless popup (SetHasShadow). */
+  bool has_shadow = true;
+  /**
+   * Stacking level relative to other windows (SetLevel). Normal is enough to
+   * stay above the parent on every desktop platform; Floating or Status also
+   * keep the popup above other applications' windows.
+   */
+  WindowLevel level = WindowLevel::Normal;
+};
+
 /** Native window-server number; distinct from nativeapi's WindowId. */
 using WindowNumber = int64_t;
 
@@ -424,7 +450,12 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
    * Accepted handle types by platform:
    * - macOS: `NSWindow*`
    * - Windows: `HWND`
-   * - Linux: `GtkWindow*` (`GtkWidget*`; GTK3 also accepts `GdkWindow*`)
+   * - Linux: `GtkWindow*` (`GtkWidget*`); GTK 3 and GTK 4 also accept the
+   *   toplevel `GdkWindow*` / `GdkSurface*` of a `GtkWindow`. A bare X11
+   *   `Window` XID or a `wl_surface*` cannot be wrapped: the Linux backend is
+   *   a `GtkWindow` wrapper, and an integer XID would not survive GTK's pointer
+   *   type checks. On GTK 4 a surface without a `GtkWindow` owner yields an
+   *   invalid window (GetNativeObject() returns nullptr).
    * - iOS: `UIWindow*`
    * - Android: `ANativeWindow*`
    * - OpenHarmony: borrowed opaque token returned by an attached Window's
@@ -1865,6 +1896,44 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
    */
   bool IsLightDismiss() const;
 
+  /**
+   * @brief Turns this window into an owned popup of `parent`.
+   *
+   * Applies the PopupWindowOptions preset through the corresponding setters:
+   * parent, frameless, non-activating, hidden from the taskbar, light dismiss,
+   * shadow and stacking level. When the parent later closes, the popup is
+   * closed as well, so a popup never outlives its owner; the cascade runs
+   * after the parent's WindowClosedEvent and requests Close() on the popup,
+   * which still honours its own close listeners.
+   *
+   * Call it before Show(). Calling it again replaces the preset and the
+   * owner; pass `parent` as nullptr to make the window a plain window again
+   * (the options are still applied, the cascade is removed).
+   *
+   * @param parent The owning window, or nullptr to detach.
+   * @param options The preset to apply.
+   * @return false if a non-null parent could not be established (see
+   *         SetParentWindow()); the other settings are then still applied.
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Child window of the parent; closes with it.
+   * - Windows: ✅ Fully supported - Owned window; closes with its owner.
+   * - Linux: ⚠️ Transient window - Owned by the window manager's transient
+   *   hint; closes with its parent through the WindowClosedEvent cascade.
+   * - Android: ❌ Not applicable - The setters are ignored and SetParentWindow()
+   *   returns false; no cascade.
+   * - iOS: ❌ Not applicable - The setters are ignored and SetParentWindow()
+   *   returns false; no cascade.
+   * - OpenHarmony: ⚠️ Only attached application subwindows - See
+   *   SetParentWindow(); the cascade applies when a parent was established.
+   */
+  bool SetPopupWindow(std::shared_ptr<Window> parent, const PopupWindowOptions& options);
+
+  /** @brief Checks if this window was configured as an owned popup with SetPopupWindow(). */
+  bool IsPopupWindow() const;
+
+  /** @brief Returns the preset last applied by SetPopupWindow(); default-constructed if none. */
+  PopupWindowOptions GetPopupWindowOptions() const;
+
   // === Position and Title ===
 
   /**
@@ -3211,6 +3280,9 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
   mutable std::shared_ptr<View> content_view_;
   mutable std::shared_ptr<WindowTaskbar> taskbar_;
   std::shared_ptr<detail::WindowEventSubscription> event_subscription_;
+  // Owned-popup preset and the parent-close cascade (window_popup.cpp).
+  struct PopupBinding;
+  std::shared_ptr<PopupBinding> popup_binding_;
   bool DispatchWindowTask(std::function<void()> task);
   void StartModifierObservation();
   void StopModifierObservation();
