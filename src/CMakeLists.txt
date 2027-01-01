@@ -6,10 +6,25 @@ cmake_minimum_required(VERSION 3.10)
 project(nativeapi VERSION 0.0.1 LANGUAGES CXX)
 
 option(NATIVEAPI_ENABLE_WINUI3 "Use WinUI 3 for Windows UI components (MSVC only)" OFF)
+option(NATIVEAPI_APPLE_PERMISSION_CAMERA "Include Apple AVFoundation camera permission support" ON)
+option(NATIVEAPI_APPLE_PERMISSION_MICROPHONE "Include Apple AVFoundation microphone permission support" ON)
+option(NATIVEAPI_APPLE_PERMISSION_PHOTOS "Include Apple Photos permission support" ON)
+option(NATIVEAPI_APPLE_PERMISSION_LOCATION "Include Apple CoreLocation permission support" ON)
+option(NATIVEAPI_APPLE_PERMISSION_BLUETOOTH "Include Apple CoreBluetooth permission support" ON)
+option(NATIVEAPI_APPLE_PERMISSION_CONTACTS "Include Apple Contacts permission support" ON)
+option(NATIVEAPI_APPLE_PERMISSION_CALENDAR "Include Apple EventKit calendar permission support" ON)
+option(NATIVEAPI_APPLE_PERMISSION_REMINDERS "Include Apple EventKit reminders permission support" ON)
+option(NATIVEAPI_APPLE_PERMISSION_SENSORS "Include Apple CoreMotion sensors permission support (iOS)" ON)
+option(NATIVEAPI_APP_STORE "Exclude Mac App Store restricted APIs (Accessibility trust checks)" OFF)
 set(NATIVEAPI_LINUX_BACKEND "GTK4" CACHE STRING "Linux GTK backend (GTK4 or GTK3)")
 set_property(CACHE NATIVEAPI_LINUX_BACKEND PROPERTY STRINGS GTK4 GTK3)
 set(NATIVEAPI_INCLUDE_MODULES "" CACHE STRING "Comma/semicolon-separated module stems to include (with automatic dependency resolution)")
 set(NATIVEAPI_EXCLUDE_MODULES "" CACHE STRING "Comma/semicolon-separated module stems or features to exclude")
+set(NATIVEAPI_MOBILE_EXCLUDE_MODULES
+    "tray_icon,tray_manager,window_taskbar,launch_at_login,screen_capturer,screen_recorder,audio_capturer"
+    CACHE STRING "Desktop-only module stems excluded when NATIVEAPI_MOBILE_PRESET is enabled")
+option(NATIVEAPI_MOBILE_PRESET
+    "Exclude desktop-only modules (NATIVEAPI_MOBILE_EXCLUDE_MODULES) for leaner mobile builds" OFF)
 
 # Enable Objective-C++
 if(APPLE)
@@ -58,12 +73,33 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     file(GLOB PLATFORM_SOURCES CONFIGURE_DEPENDS "platform/ohos/*.cpp")
 elseif(WIN32)
     file(GLOB PLATFORM_SOURCES "platform/windows/*.cpp")
-    list(FILTER PLATFORM_SOURCES EXCLUDE REGEX "(menu_winui3|message_dialog_winui3|window_winui3|winui3_runtime|view_winui3)_windows\\.cpp$")
+    list(FILTER PLATFORM_SOURCES EXCLUDE REGEX "(menu_winui3|message_dialog_winui3|system_colors_winui3|window_winui3|winui3_runtime|view_winui3)_windows\\.cpp$")
     if(NATIVEAPI_ENABLE_WINUI3)
       list(FILTER PLATFORM_SOURCES EXCLUDE REGEX "message_dialog_windows\\.cpp$")
     endif()
 else()
     set(PLATFORM_SOURCES "")
+endif()
+
+# Apply optional mobile pruning preset before module filtering.
+set(_nativeapi_mobile_preset "${NATIVEAPI_MOBILE_PRESET}")
+if(NOT _nativeapi_mobile_preset AND DEFINED ENV{NATIVEAPI_MOBILE_PRESET})
+  string(TOUPPER "$ENV{NATIVEAPI_MOBILE_PRESET}" _env_mobile_preset)
+  if(_env_mobile_preset STREQUAL "1" OR _env_mobile_preset STREQUAL "ON" OR
+     _env_mobile_preset STREQUAL "TRUE" OR _env_mobile_preset STREQUAL "YES")
+    set(_nativeapi_mobile_preset ON)
+  endif()
+endif()
+if(_nativeapi_mobile_preset)
+  set(_effective_exclude "${NATIVEAPI_EXCLUDE_MODULES}")
+  if("${_effective_exclude}" STREQUAL "" AND DEFINED ENV{NATIVEAPI_EXCLUDE_MODULES})
+    set(_effective_exclude "$ENV{NATIVEAPI_EXCLUDE_MODULES}")
+  endif()
+  if("${_effective_exclude}" STREQUAL "")
+    set(NATIVEAPI_EXCLUDE_MODULES "${NATIVEAPI_MOBILE_EXCLUDE_MODULES}")
+  else()
+    set(NATIVEAPI_EXCLUDE_MODULES "${_effective_exclude},${NATIVEAPI_MOBILE_EXCLUDE_MODULES}")
+  endif()
 endif()
 
 # Apply optional module include/exclude filtering before creating the library target.
@@ -85,6 +121,10 @@ add_library(nativeapi STATIC
 
 if(NATIVEAPI_MODULE_DEFINES)
   target_compile_definitions(nativeapi PUBLIC ${NATIVEAPI_MODULE_DEFINES})
+endif()
+
+if(NATIVEAPI_APP_STORE)
+  target_compile_definitions(nativeapi PUBLIC NATIVEAPI_APP_STORE=1)
 endif()
 
 if(NATIVEAPI_ENABLE_WINUI3)
@@ -128,28 +168,91 @@ if(ANDROID)
     # position independent, which the NDK does not default to on x86_64.
     set_target_properties(nativeapi PROPERTIES POSITION_INDEPENDENT_CODE ON)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework UserNotifications" "-weak_framework UniformTypeIdentifiers")
+    target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework UserNotifications")
+    target_compile_definitions(nativeapi PRIVATE
+      NATIVEAPI_APPLE_PERMISSION_CAMERA=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_CAMERA}>
+      NATIVEAPI_APPLE_PERMISSION_MICROPHONE=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_MICROPHONE}>
+      NATIVEAPI_APPLE_PERMISSION_PHOTOS=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_PHOTOS}>
+      NATIVEAPI_APPLE_PERMISSION_LOCATION=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_LOCATION}>
+      NATIVEAPI_APPLE_PERMISSION_BLUETOOTH=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_BLUETOOTH}>
+      NATIVEAPI_APPLE_PERMISSION_CONTACTS=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_CONTACTS}>
+      NATIVEAPI_APPLE_PERMISSION_CALENDAR=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_CALENDAR}>
+      NATIVEAPI_APPLE_PERMISSION_REMINDERS=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_REMINDERS}>
+      NATIVEAPI_APPLE_PERMISSION_SENSORS=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_SENSORS}>
+    )
+    if(NATIVEAPI_APPLE_PERMISSION_CAMERA OR NATIVEAPI_APPLE_PERMISSION_MICROPHONE)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework AVFoundation")
+    endif()
+    if(NATIVEAPI_APPLE_PERMISSION_PHOTOS)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework Photos")
+    endif()
+    if(NATIVEAPI_APPLE_PERMISSION_LOCATION)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework CoreLocation")
+    endif()
+    if(NATIVEAPI_APPLE_PERMISSION_BLUETOOTH)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework CoreBluetooth")
+    endif()
+    if(NATIVEAPI_APPLE_PERMISSION_CONTACTS)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework Contacts")
+    endif()
+    if(NATIVEAPI_APPLE_PERMISSION_CALENDAR OR NATIVEAPI_APPLE_PERMISSION_REMINDERS)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework EventKit")
+    endif()
+    if(NATIVEAPI_APPLE_PERMISSION_SENSORS)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework CoreMotion")
+    endif()
+    target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework MediaPlayer" "-framework ImageIO" "-framework Security" "-framework LocalAuthentication" "-framework UserNotifications" "-framework StoreKit" "-framework Network" "-framework CoreTelephony" "-framework Contacts" "-framework ContactsUI" "-framework AuthenticationServices"
+      "-weak_framework UniformTypeIdentifiers")
     target_compile_options(nativeapi PRIVATE "-x" "objective-c++")
 elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_libraries(nativeapi PUBLIC PkgConfig::GTK PkgConfig::X11 PkgConfig::XI pthread)
+    target_link_libraries(nativeapi PUBLIC PkgConfig::GTK PkgConfig::X11 PkgConfig::XI pthread ${CMAKE_DL_LIBS})
 elseif(APPLE)
-    target_link_libraries(nativeapi PUBLIC "-framework Cocoa" "-framework CoreServices")
+    target_link_libraries(nativeapi PUBLIC "-framework Cocoa" "-framework CoreServices" "-framework ImageIO" "-framework Security" "-framework StoreKit")
     target_link_libraries(nativeapi PUBLIC "-weak_framework ScreenCaptureKit" "-framework AVFoundation"
-      "-framework CoreMedia" "-framework CoreVideo" "-framework VideoToolbox")
+      "-framework CoreAudio" "-framework CoreMedia" "-framework CoreVideo" "-framework VideoToolbox"
+      "-framework MediaPlayer")
     target_link_libraries(nativeapi PUBLIC "-framework QuartzCore")
     target_link_libraries(nativeapi PUBLIC "-framework Carbon")
     target_link_libraries(nativeapi PUBLIC "-framework IOKit")
+    target_link_libraries(nativeapi PUBLIC "-framework LocalAuthentication" "-framework Contacts" "-framework ContactsUI")
     target_link_libraries(nativeapi PUBLIC "-weak_framework ServiceManagement"
-      "-weak_framework UniformTypeIdentifiers")
+      "-weak_framework UniformTypeIdentifiers" "-weak_framework Network" "-weak_framework AuthenticationServices")
+    target_compile_definitions(nativeapi PRIVATE
+      NATIVEAPI_APPLE_PERMISSION_CAMERA=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_CAMERA}>
+      NATIVEAPI_APPLE_PERMISSION_MICROPHONE=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_MICROPHONE}>
+      NATIVEAPI_APPLE_PERMISSION_PHOTOS=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_PHOTOS}>
+      NATIVEAPI_APPLE_PERMISSION_LOCATION=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_LOCATION}>
+      NATIVEAPI_APPLE_PERMISSION_BLUETOOTH=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_BLUETOOTH}>
+      NATIVEAPI_APPLE_PERMISSION_CONTACTS=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_CONTACTS}>
+      NATIVEAPI_APPLE_PERMISSION_CALENDAR=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_CALENDAR}>
+      NATIVEAPI_APPLE_PERMISSION_REMINDERS=$<BOOL:${NATIVEAPI_APPLE_PERMISSION_REMINDERS}>
+      NATIVEAPI_APPLE_PERMISSION_SENSORS=0
+    )
+    if(NATIVEAPI_APPLE_PERMISSION_PHOTOS)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework Photos")
+    endif()
+    if(NATIVEAPI_APPLE_PERMISSION_LOCATION)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework CoreLocation")
+    endif()
+    if(NATIVEAPI_APPLE_PERMISSION_BLUETOOTH)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework CoreBluetooth")
+    endif()
+    if(NATIVEAPI_APPLE_PERMISSION_CONTACTS)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework Contacts")
+    endif()
+    if(NATIVEAPI_APPLE_PERMISSION_CALENDAR OR NATIVEAPI_APPLE_PERMISSION_REMINDERS)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework EventKit")
+    endif()
     target_compile_options(nativeapi PRIVATE "-x" "objective-c++")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     # Full Preferences enumeration/flush requires API 23; display queries use
     # API 14+, and clipboard/ArkTS dispatch use the public NDK/N-API services.
     target_link_libraries(nativeapi PUBLIC hilog_ndk.z deviceinfo_ndk.z
       native_display_manager native_window_manager ohpreferences pasteboard udmf ace_napi.z uv dl
-      image_source image_packer pixelmap image_common asset_ndk.z ohfileuri ace_ndk.z ohinput)
+      image_source image_packer pixelmap image_common asset_ndk.z huks_ndk.z ohfileuri ace_ndk.z ohinput
+      net_connection)
     set_target_properties(nativeapi PROPERTIES POSITION_INDEPENDENT_CODE ON)
 elseif(WIN32)
-    target_link_libraries(nativeapi PUBLIC user32 shell32 ole32 uuid comctl32 dwmapi gdiplus crypt32 advapi32 version)
+    target_link_libraries(nativeapi PUBLIC user32 shell32 shlwapi ole32 uuid comctl32 dwmapi gdiplus crypt32 advapi32 version ws2_32)
     target_link_libraries(nativeapi PUBLIC d3d11 dxgi windowsapp runtimeobject mfplat mfreadwrite mfuuid windowscodecs)
 endif ()

@@ -24,6 +24,8 @@
 #include "../../file_manager.h"
 #include "../../foundation/log.h"
 #include "../shared/file_io_common.h"
+#include "../shared/disk_mounts_linux.inl"
+#include "../shared/disk_space_posix.inl"
 
 namespace nativeapi {
 namespace {

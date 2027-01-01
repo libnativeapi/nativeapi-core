@@ -1,8 +1,10 @@
 #include "../../device_info.h"
+#include "../shared/device_info_utils.h"
 #include "ohos_napi.h"
 #include "ohos_runtime.h"
 
 #include <deviceinfo.h>
+#include <dlfcn.h>
 #include <sys/utsname.h>
 
 namespace nativeapi {
@@ -42,6 +44,19 @@ class OhosDeviceInfoImpl final : public DeviceInfo::Impl {
   std::string GetOsVersion() const override {
     auto version = String(OH_GetDistributionOSVersion());
     return version.empty() ? String(OH_GetOSFullName()) : version;
+  }
+
+  int GetOsApiLevel() const override { return OH_GetSdkApiVersion(); }
+
+  DeviceFormFactor GetFormFactor() const override {
+    bool is_foldable = false;
+    using IsFoldableFn = bool (*)();
+    static const auto is_foldable_fn = reinterpret_cast<IsFoldableFn>(
+        dlsym(RTLD_DEFAULT, "OH_NativeDisplayManager_IsFoldable"));
+    if (is_foldable_fn) {
+      is_foldable = is_foldable_fn();
+    }
+    return detail::ClassifyOhosFormFactor(String(OH_GetDeviceType()), is_foldable);
   }
 
   std::string GetKernelVersion() const override {

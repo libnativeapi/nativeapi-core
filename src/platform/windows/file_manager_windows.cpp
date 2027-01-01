@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cwchar>
 #include <cwctype>
 #include <filesystem>
 #include <memory>
@@ -477,6 +478,56 @@ class WindowsFileManagerImpl final : public FileManager::Impl {
 };
 
 }  // namespace
+
+bool FileManager::IsDiskSpaceSupported() {
+  return true;
+}
+
+std::vector<std::string> FileManager::EnumerateDiskMountPoints() const {
+  // Walking volumes also finds disks mounted only at an NTFS directory.
+  std::vector<std::string> paths;
+  wchar_t volume[MAX_PATH];
+  HANDLE search = FindFirstVolumeW(volume, MAX_PATH);
+  if (search == INVALID_HANDLE_VALUE) {
+    return paths;
+  }
+  std::vector<wchar_t> names(MAX_PATH);
+  do {
+    const UINT type = GetDriveTypeW(volume);
+    if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE) {
+      continue;
+    }
+    DWORD length = 0;
+    if (!GetVolumePathNamesForVolumeNameW(volume, names.data(), static_cast<DWORD>(names.size()),
+                                          &length)) {
+      if (GetLastError() != ERROR_MORE_DATA) {
+        continue;
+      }
+      names.resize(length);
+      if (!GetVolumePathNamesForVolumeNameW(volume, names.data(), length, &length)) {
+        continue;
+      }
+    }
+    for (const wchar_t* path = names.data(); *path; path += std::wcslen(path) + 1) {
+      paths.push_back(WideToUtf8(std::wstring(path)));
+    }
+  } while (FindNextVolumeW(search, volume, MAX_PATH));
+  FindVolumeClose(search);
+  return paths;
+}
+
+DiskSpace FileManager::QueryDiskSpace(const std::string& path) const {
+  const auto directory = Utf8ToWide(path);
+  ULARGE_INTEGER available{}, total{};
+  // Both values respect caller quotas. The third output is volume-wide and
+  // must not be subtracted from a quota-limited total.
+  if (directory.empty() ||
+      !GetDiskFreeSpaceExW(directory.c_str(), &available, &total, nullptr) ||
+      available.QuadPart > total.QuadPart) {
+    return {};
+  }
+  return {true, total.QuadPart, total.QuadPart - available.QuadPart, available.QuadPart};
+}
 
 bool FileManager::IsDirectoryWatchingSupported() {
   return true;

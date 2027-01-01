@@ -4,7 +4,10 @@
 // clang-format on
 
 #include "../../font_manager_impl.h"
+#include "../../foundation/font_runtime_state.h"
+#include "font_resolution_windows.h"
 #include "string_utils_windows.h"
+#include "window_identity_windows.h"
 
 #include <atomic>
 #include <future>
@@ -107,6 +110,7 @@ struct FontManager::Impl::Platform {
       // HWND_BROADCAST messages such as WM_FONTCHANGE are delivered.
       HWND w = CreateWindowExW(0, kFontMonitorWindowClass, L"", WS_OVERLAPPED, 0, 0, 0, 0, nullptr,
                                nullptr, wc.hInstance, impl);
+      detail::MarkInternalWindow(w);
       hwnd.store(w, std::memory_order_release);
       ready.set_value(w);
       if (!w) {
@@ -155,6 +159,21 @@ FontManager::Impl::~Impl() {
 
 bool FontManager::Impl::IsNativeSupported() {
   return true;
+}
+
+bool FontManager::Impl::IsNativeFontMatchingSupported() {
+  return windows_font::GetDirectWriteFactory() != nullptr;
+}
+
+FontMatchResult FontManager::Impl::ResolveNativeFont(const FontMatchOptions& options) {
+  return windows_font::ResolveWindowsFontMatch(options, detail::IsWinUI3FontBackendActive());
+}
+
+bool FontManager::Impl::QueryNativeFamilyCapabilities(const std::string& family_name,
+                                                      FontFamilyCapabilities& out_caps,
+                                                      std::vector<FontFaceInfo>& out_faces) {
+  return windows_font::QueryWindowsFamilyCapabilities(
+      family_name, detail::IsWinUI3FontBackendActive(), out_caps, out_faces);
 }
 
 bool FontManager::Impl::EnumerateNativeFontFamilies(std::vector<FontFamilyInfo>& out_families) {

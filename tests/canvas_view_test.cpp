@@ -13,6 +13,7 @@
 #include <vector>
 
 using nativeapi::Application;
+using nativeapi::CanvasStrokeStyle;
 using nativeapi::CanvasView;
 using nativeapi::Color;
 using nativeapi::GradientStop;
@@ -20,6 +21,9 @@ using nativeapi::PathCommand;
 using nativeapi::Point;
 using nativeapi::Rectangle;
 using nativeapi::Size;
+using nativeapi::StrokeDash;
+using nativeapi::StrokeLineCap;
+using nativeapi::StrokeLineJoin;
 using nativeapi::View;
 using nativeapi::Window;
 
@@ -77,6 +81,15 @@ int main(int argc, char** argv) {
     canvas->SetFrame(Rectangle{12.0, 16.0, 200.0, 120.0});
     check(RectApproxEqual(canvas->GetBoundsInRoot(), Rectangle{12.0, 16.0, 200.0, 120.0}, 1.0),
           "CanvasView GetBoundsInRoot within 1pt");
+    check(CanvasView::IsAntialiasingControlSupported(),
+          "CanvasView::IsAntialiasingControlSupported() is true on desktop");
+    check(canvas->IsAntialiased(), "CanvasView anti-aliasing defaults to enabled");
+    check(canvas->SetAntialiased(false) && !canvas->IsAntialiased(),
+          "CanvasView SetAntialiased(false) disables anti-aliasing");
+    check(canvas->SetAntialiased(false) && !canvas->IsAntialiased(),
+          "CanvasView SetAntialiased(false) is idempotent");
+    check(canvas->SetAntialiased(true) && canvas->IsAntialiased(),
+          "CanvasView SetAntialiased(true) re-enables anti-aliasing");
 
     const std::vector<PathCommand> commands = {
         PathCommand{0, 10.0, 10.0, 0.0, 0.0, 0.0, 0.0},
@@ -94,7 +107,31 @@ int main(int argc, char** argv) {
     canvas->SetPath(commands, false);
     canvas->SetFillColor(Color::FromRGBA(40, 120, 220, 200));
     canvas->SetStroke(Color::FromRGBA(20, 20, 20, 255), 2.0);
+    check(canvas->HasStroke() && canvas->GetStrokeStyle().line_cap == StrokeLineCap::Butt &&
+              canvas->GetStrokeStyle().line_join == StrokeLineJoin::Miter &&
+              canvas->GetStrokeDashCount() == 0,
+          "CanvasView legacy SetStroke defaults");
+
+    CanvasStrokeStyle dashed_style;
+    dashed_style.width = 4.0;
+    dashed_style.line_cap = StrokeLineCap::Round;
+    dashed_style.line_join = StrokeLineJoin::Bevel;
+    dashed_style.miter_limit = 3.0;
+    dashed_style.dash_phase = 2.0;
+    canvas->SetStrokeStyle(Color::FromRGBA(220, 40, 40, 255), dashed_style,
+                           {StrokeDash{10.0}, StrokeDash{6.0}});
+    check(canvas->HasStroke() && canvas->GetStrokeStyle().line_cap == StrokeLineCap::Round &&
+              canvas->GetStrokeStyle().line_join == StrokeLineJoin::Bevel &&
+              canvas->GetStrokeDashCount() == 2,
+          "CanvasView SetStrokeStyle applies cap/join/dashes");
+
+    canvas->SetStroke(Color::FromRGBA(20, 20, 20, 255), 2.0);
+    check(canvas->HasStroke() && canvas->GetStrokeStyle().line_cap == StrokeLineCap::Butt &&
+              canvas->GetStrokeStyle().line_join == StrokeLineJoin::Miter &&
+              canvas->GetStrokeDashCount() == 0,
+          "CanvasView legacy SetStroke resets prior stroke style");
     canvas->ClearStroke();
+    check(!canvas->HasStroke(), "CanvasView ClearStroke clears stroke");
     canvas->ClearFill();
 
     canvas->SetPath(commands, true);
@@ -120,7 +157,12 @@ int main(int argc, char** argv) {
     canvas->SetRadialGradient(Point{80.0, 50.0}, 0.0, 75.0, updated_stops);
     check(RectApproxEqual(canvas->GetBoundsInRoot(), Rectangle{12.0, 16.0, 160.0, 100.0}, 1.0),
           "CanvasView resized bounds after gradient cache invalidation");
+    check(canvas->SetAntialiased(false) && !canvas->IsAntialiased(),
+          "CanvasView SetAntialiased(false) before ClearDrawing");
     canvas->ClearDrawing();
+    check(!canvas->IsAntialiased(), "CanvasView ClearDrawing preserves anti-aliasing preference");
+    check(canvas->SetAntialiased(true) && canvas->IsAntialiased(),
+          "CanvasView restores anti-aliasing after ClearDrawing");
 
     root->RemoveSubview(canvas);
   }

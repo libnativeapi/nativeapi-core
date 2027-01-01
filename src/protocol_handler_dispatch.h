@@ -1,6 +1,8 @@
 #pragma once
 
 // Private platform/host protocol; not part of API_HEADERS or the umbrella.
+#include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -24,9 +26,25 @@ class ProtocolHandlerDispatch {
   // Any thread. A launch URL becomes the initial URL when none was recorded and
   // no other URL arrived first; everything else is emitted or queued.
   static void Deliver(const std::string& url, bool is_launch);
-  // Mobile hosts (Android/iOS) mark the process as able to receive URLs.
+  // Delivers an inbound URL captured by a mobile platform runtime seam
+  // (android_runtime / ios_runtime / ohos_runtime), deduplicating against
+  // external host bridge forwarding of the same launch or warm link.
+  static void DeliverFromRuntime(const std::string& url, bool is_launch);
+  // Delivers an inbound URL forwarded by an external host bridge
+  // (nativeapi_protocol_handler_host_deliver / ProtocolHandlerBridge),
+  // deduplicating against runtime seam capture of the same link.
+  static void DeliverFromHostBridge(const std::string& url, bool is_launch);
+  // Resets the cross-source inbound link deduplicator (primarily for unit tests).
+  static void ResetInboundDeduplicator();
+  // Mobile hosts (Android/iOS/OpenHarmony) mark the process as able to receive URLs.
   static void MarkHostAttached();
   static bool IsHostAttached();
+
+  // Priority inbound URL interceptor (used by WebAuthSession so OAuth callback
+  // redirects are consumed before polluting ProtocolHandler listeners or initial URL).
+  using UrlInterceptor = std::function<bool(const std::string& url, bool is_launch)>;
+  static uint64_t AddUrlInterceptor(UrlInterceptor interceptor);
+  static void RemoveUrlInterceptor(uint64_t token);
 };
 
 }  // namespace nativeapi::detail

@@ -92,6 +92,9 @@ class WindowsAppInfoImpl final : public AppInfo::Impl {
     }
 
     version_ = QueryString(data, L"ProductVersion");
+    if (version_.empty()) {
+      version_ = QueryString(data, L"FileVersion");
+    }
 
     VS_FIXEDFILEINFO* fixed_info = nullptr;
     UINT fixed_size = 0;

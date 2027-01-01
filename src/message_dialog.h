@@ -68,6 +68,7 @@ class MessageDialog : public Dialog {
    * - Android: ✅ Supported (AlertDialog.Builder with title, message, 3 buttons, input, checkbox, and progress bar).
    * - iOS: ✅ Supported (UIAlertController with title, message, 3 buttons, and text input; checkbox/progress recorded only).
    * - OpenHarmony: ✅ Native ArkUI controls after UI host initialization (API 23+), with promptAction.showDialog fallback for OpenAsync().
+   * - WASI: ⚠️ Opt-in browser host (`message-dialog-host.js` via `<dialog>` or `confirm`/`alert`); plain WASI commands report unsupported.
    */
   static bool IsExtendedSupported();
   /** Empty labels hide buttons. At least one label must be nonempty. Configure before Open. */

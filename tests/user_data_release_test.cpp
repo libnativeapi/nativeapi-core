@@ -14,6 +14,7 @@
 #include "../src/capi/shortcut_c.h"
 #include "../src/capi/shortcut_manager_c.h"
 #include "../src/capi/string_utils_c.h"
+#include "../src/capi/url_opener_c.h"
 #include "../src/capi/user_data.h"
 #include "../src/capi/window_manager_c.h"
 #include "../src/foundation/dispatcher.h"
@@ -53,6 +54,17 @@ int Released(void* user_data) {
 void OnShortcutEvent(const native_shortcut_event_t*, void*) {}
 void OnShortcut(void*) {}
 void OnHook(unsigned int, void*) {}
+
+int g_url_open_async_calls = 0;
+native_url_open_error_code_t g_url_open_async_code = NATIVE_URL_OPEN_ERROR_CODE_NONE;
+void OnUrlOpenAsync(const native_url_open_result_t* result,
+                    native_event_delivery_t delivery,
+                    void*) {
+  ++g_url_open_async_calls;
+  if (result)
+    g_url_open_async_code = result->error_code;
+  native_event_delivery_complete(delivery, true);
+}
 
 // Distinct addresses to pass as user_data.
 char g_tokens[16];
@@ -221,6 +233,25 @@ void TestStringListAndMapPreserveEmptyStrings() {
   native_string_map_free(&map);
 }
 
+void TestUrlOpenerOpenAsyncRelease() {
+  g_url_open_async_calls = 0;
+  g_url_open_async_code = NATIVE_URL_OPEN_ERROR_CODE_NONE;
+  void* data = Token(13);
+  native_url_opener_open_async("", OnUrlOpenAsync, data, Release);
+  Check(g_url_open_async_calls == 0, "open_async callback does not run inline");
+  Check(Released(data) == 0, "open_async user_data not released before callback completes");
+  Drain();
+  Check(g_url_open_async_calls == 1 &&
+            g_url_open_async_code == NATIVE_URL_OPEN_ERROR_CODE_INVALID_URL_EMPTY,
+        "open_async callback received validation error");
+  Check(Released(data) == 1, "open_async user_data released exactly once after completion");
+
+  void* null_cb = Token(14);
+  native_url_opener_open_async("", nullptr, null_cb, Release);
+  Drain();
+  Check(Released(null_cb) == 1, "open_async NULL callback releases user_data exactly once");
+}
+
 }  // namespace
 
 int main() {
@@ -240,6 +271,7 @@ int main() {
   TestRegistration();
   TestRevokeBetweenDestructorAndDrain();
   TestStringListAndMapPreserveEmptyStrings();
+  TestUrlOpenerOpenAsyncRelease();
 
   if (g_failures > 0) {
     std::cerr << g_failures << " check(s) failed" << std::endl;

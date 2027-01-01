@@ -17,6 +17,10 @@ bool native_accessibility_manager_is_enabled(void) {
   return nativeapi::capi::Call<bool>("native_accessibility_manager_is_enabled", false, [&]() -> bool { return nativeapi::AccessibilityManager::GetInstance().IsEnabled(); });
 }
 
+bool native_accessibility_manager_open_permission_settings(void) {
+  return nativeapi::capi::Call<bool>("native_accessibility_manager_open_permission_settings", false, [&]() -> bool { return nativeapi::AccessibilityManager::GetInstance().OpenPermissionSettings(); });
+}
+
 bool native_accessibility_manager_is_display_preferences_supported(void) {
   return nativeapi::capi::Call<bool>("native_accessibility_manager_is_display_preferences_supported", false, [&]() -> bool { return nativeapi::AccessibilityManager::GetInstance().IsDisplayPreferencesSupported(); });
 }
