@@ -382,6 +382,12 @@ class SensorManager::Impl {
             napi_ref ref = nullptr;
             if (napi_create_reference(res_env, lock_obj, 1, &ref) != napi_ok || !ref) {
               ohos::js::ClearException(res_env);
+              UnholdRunningLockObject(res_env, lock_obj);
+              ohos::js::ClearException(res_env);
+              std::lock_guard<std::mutex> lock(state->prox_mutex);
+              if (state->prox_request_gen == request_gen) {
+                state->proximity_screen_off_enabled = false;
+              }
               return;
             }
 
@@ -600,9 +606,10 @@ class SensorManager::Impl {
         }
         break;
       case SensorType::Proximity: {
-        const double dist_cm = static_cast<double>(data[0]);
-        const bool is_near = detail::NormalizeProximityNear(dist_cm);
-        owner->EmitAsync<SensorProximityEvent>(is_near, dist_cm, ts_ns);
+        bool is_near = false;
+        if (detail::TryNormalizeOhosProximityNear(static_cast<double>(data[0]), is_near)) {
+          owner->EmitAsync<SensorProximityEvent>(is_near, -1.0, ts_ns);
+        }
         break;
       }
       case SensorType::AmbientLight:

@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -106,6 +107,16 @@ struct AndroidPermissionSpec {
 };
 
 AndroidPermissionSpec MapAndroidPermission(Permission permission, int sdk_int);
+
+bool IsAndroidSpecDeclaredInManifest(
+    const AndroidPermissionSpec& spec,
+    const std::unordered_set<std::string>& declared_permissions,
+    bool manifest_available);
+
+std::vector<std::string> FilterDeclaredAndroidPermissions(
+    const std::vector<std::string>& permissions,
+    const std::unordered_set<std::string>& declared_permissions,
+    bool manifest_available);
 
 PermissionStatus ResolveAndroidPermissionStatus(bool all_granted,
                                                 bool limited_granted,

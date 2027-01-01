@@ -65,6 +65,57 @@ bool HasMotionUsageDescription() {
   }
 }
 
+detail::MotionAuthorizationStatus QueryMotionAuthorizationStatus(SensorType type) {
+#if defined(__IPHONE_11_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 110000
+  if (@available(iOS 11.0, *)) {
+    @autoreleasepool {
+      CMAuthorizationStatus status = CMAuthorizationStatusNotDetermined;
+      if (type == SensorType::StepCounter) {
+        status = [CMPedometer authorizationStatus];
+      } else if (type == SensorType::Barometer) {
+        status = [CMAltimeter authorizationStatus];
+      } else {
+        return detail::MotionAuthorizationStatus::NotDetermined;
+      }
+      switch (status) {
+        case CMAuthorizationStatusNotDetermined:
+          return detail::MotionAuthorizationStatus::NotDetermined;
+        case CMAuthorizationStatusRestricted:
+          return detail::MotionAuthorizationStatus::Restricted;
+        case CMAuthorizationStatusDenied:
+          return detail::MotionAuthorizationStatus::Denied;
+        case CMAuthorizationStatusAuthorized:
+          return detail::MotionAuthorizationStatus::Authorized;
+      }
+      return detail::MotionAuthorizationStatus::Denied;
+    }
+  }
+#else
+  (void)type;
+#endif
+  return detail::MotionAuthorizationStatus::NotDetermined;
+}
+
+bool CanStartMotionSensor(SensorType type) {
+  if (!detail::RequiresIosMotionAuthorization(type)) {
+    return true;
+  }
+  const bool has_usage_description = HasMotionUsageDescription();
+  if (!has_usage_description) {
+    NATIVEAPI_LOG_ERROR(
+        "SensorManager",
+        "iOS TCC guard blocked sensor start: missing NSMotionUsageDescription in Info.plist");
+    return false;
+  }
+  const detail::MotionAuthorizationStatus auth_status = QueryMotionAuthorizationStatus(type);
+  if (!detail::CanStartIosMotionSensor(type, has_usage_description, auth_status)) {
+    NATIVEAPI_LOG_WARN("SensorManager",
+                       "iOS motion authorization blocked sensor start (denied or restricted)");
+    return false;
+  }
+  return true;
+}
+
 int64_t MotionTimestampToNs(NSTimeInterval timestamp_seconds) {
   if (timestamp_seconds > 0.0) {
     return static_cast<int64_t>(timestamp_seconds * 1e9);
@@ -307,10 +358,7 @@ class SensorManager::Impl {
       return false;
     }
 #if NATIVEAPI_APPLE_PERMISSION_SENSORS
-    if ((type == SensorType::StepCounter || type == SensorType::Barometer) &&
-        !HasMotionUsageDescription()) {
-      NATIVEAPI_LOG_ERROR("SensorManager",
-                          "iOS TCC guard blocked sensor start: missing NSMotionUsageDescription in Info.plist");
+    if (!CanStartMotionSensor(type)) {
       return false;
     }
 #endif
@@ -550,7 +598,8 @@ class SensorManager::Impl {
           return true;
         }
         case SensorType::Barometer: {
-          if (![CMAltimeter isRelativeAltitudeAvailable]) {
+          if (![CMAltimeter isRelativeAltitudeAvailable] ||
+              !CanStartMotionSensor(SensorType::Barometer)) {
             return false;
           }
           if (!state->altimeter) {
@@ -571,7 +620,8 @@ class SensorManager::Impl {
           return true;
         }
         case SensorType::StepCounter: {
-          if (![CMPedometer isStepCountingAvailable]) {
+          if (![CMPedometer isStepCountingAvailable] ||
+              !CanStartMotionSensor(SensorType::StepCounter)) {
             return false;
           }
           if (!state->pedometer) {

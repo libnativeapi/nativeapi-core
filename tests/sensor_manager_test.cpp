@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <deque>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -101,7 +102,7 @@ void TestUnitNormalization() {
   Check(Approx(gyro_rad.y, -1.57079632679489661923, 1e-9), "-90 deg/s -> -pi/2 rad/s");
   Check(Approx(gyro_rad.z, 6.28318530717958647692, 1e-9), "360 deg/s -> 2*pi rad/s");
 
-  // Proximity distance normalization.
+  // Proximity distance normalization (Android).
   Check(detail::NormalizeProximityNear(0.0, 5.0), "0.0 cm with maxRange 5.0 cm is near");
   Check(!detail::NormalizeProximityNear(5.0, 5.0), "5.0 cm with maxRange 5.0 cm is far");
   Check(detail::NormalizeProximityNear(2.5, 10.0), "2.5 cm with maxRange 10.0 cm is near (<5cm)");
@@ -109,6 +110,28 @@ void TestUnitNormalization() {
   Check(detail::NormalizeProximityNear(1.0, 3.0), "1.0 cm with maxRange 3.0 cm is near");
   Check(!detail::NormalizeProximityNear(3.0, 3.0), "3.0 cm with maxRange 3.0 cm is far");
   Check(!detail::NormalizeProximityNear(-1.0, 5.0), "negative distance is not near");
+
+  // OpenHarmony proximity state normalization (0 = near, positive = far, negative/non-finite rejected).
+  bool ohos_near = false;
+  Check(detail::TryNormalizeOhosProximityNear(0.0, ohos_near) && ohos_near,
+        "OHOS proximity state 0.0 is near");
+  ohos_near = true;
+  Check(detail::TryNormalizeOhosProximityNear(1.0, ohos_near) && !ohos_near,
+        "OHOS proximity state 1.0 is far");
+  ohos_near = true;
+  Check(detail::TryNormalizeOhosProximityNear(5.0, ohos_near) && !ohos_near,
+        "OHOS proximity state 5.0 is far");
+  ohos_near = true;
+  Check(detail::TryNormalizeOhosProximityNear(0.5, ohos_near) && !ohos_near,
+        "OHOS proximity state 0.5 (positive) is far");
+  Check(!detail::TryNormalizeOhosProximityNear(-1.0, ohos_near),
+        "OHOS proximity negative state is rejected");
+  Check(!detail::TryNormalizeOhosProximityNear(std::numeric_limits<double>::quiet_NaN(), ohos_near),
+        "OHOS proximity NaN state is rejected");
+  Check(!detail::TryNormalizeOhosProximityNear(std::numeric_limits<double>::infinity(), ohos_near),
+        "OHOS proximity +inf state is rejected");
+  Check(!detail::TryNormalizeOhosProximityNear(-std::numeric_limits<double>::infinity(), ohos_near),
+        "OHOS proximity -inf state is rejected");
 }
 
 void TestSamplingRatesAndThrottling() {
@@ -249,6 +272,78 @@ void TestBackgroundAutoPauseStateMachine() {
   auto stopped = ctrl.BeginStopAll();
   Check(stopped.size() == 2 && ctrl.RequestedCount() == 0,
         "BeginStopAll returns all hardware-active sensors and clears state");
+
+  // Foreground resume failure (e.g. motion permission revoked in background)
+  // marks hardware inactive while preserving consistent lifecycle state.
+  ctrl.BeginStart(SensorType::StepCounter, SensorSamplingRate::Ui);
+  ctrl.BeginStart(SensorType::Barometer, SensorSamplingRate::Normal);
+  auto bg2 = ctrl.OnLifecyclePhaseChanged(ApplicationLifecyclePhase::Background);
+  Check(bg2.to_pause.size() == 2, "StepCounter and Barometer pause in background");
+  auto fg2 = ctrl.OnLifecyclePhaseChanged(ApplicationLifecyclePhase::Active);
+  Check(fg2.to_resume.size() == 2, "StepCounter and Barometer scheduled for foreground resume");
+  ctrl.MarkResumeFailed(SensorType::StepCounter);
+  Check(ctrl.IsRequested(SensorType::StepCounter) &&
+            !ctrl.IsHardwareActive(SensorType::StepCounter),
+        "Failed foreground resume leaves StepCounter hardware inactive");
+  Check(ctrl.IsHardwareActive(SensorType::Barometer),
+        "Unaffected Barometer remains hardware active");
+  auto stop_step = ctrl.BeginStop(SensorType::StepCounter);
+  Check(stop_step.was_requested && !stop_step.should_stop_hardware,
+        "Stopping failed-resume StepCounter does not issue redundant hardware stop");
+  ctrl.BeginStopAll();
+}
+
+void TestIosMotionAuthorizationHelpers() {
+  // Only StepCounter and Barometer require iOS motion authorization.
+  Check(detail::RequiresIosMotionAuthorization(SensorType::StepCounter),
+        "StepCounter requires iOS motion authorization");
+  Check(detail::RequiresIosMotionAuthorization(SensorType::Barometer),
+        "Barometer requires iOS motion authorization");
+  Check(!detail::RequiresIosMotionAuthorization(SensorType::Accelerometer),
+        "Accelerometer does not require iOS motion authorization");
+  Check(!detail::RequiresIosMotionAuthorization(SensorType::Proximity),
+        "Proximity does not require iOS motion authorization");
+
+  // Allowed authorization statuses for start: NotDetermined (allows system prompt) & Authorized.
+  Check(detail::IsMotionAuthorizationAllowedForStart(
+            detail::MotionAuthorizationStatus::NotDetermined),
+        "NotDetermined is allowed to trigger system prompt");
+  Check(detail::IsMotionAuthorizationAllowedForStart(
+            detail::MotionAuthorizationStatus::Authorized),
+        "Authorized is allowed to start");
+  Check(!detail::IsMotionAuthorizationAllowedForStart(
+            detail::MotionAuthorizationStatus::Denied),
+        "Denied is rejected");
+  Check(!detail::IsMotionAuthorizationAllowedForStart(
+            detail::MotionAuthorizationStatus::Restricted),
+        "Restricted is rejected");
+
+  // Combined start policy for StepCounter and Barometer.
+  for (SensorType type : {SensorType::StepCounter, SensorType::Barometer}) {
+    Check(!detail::CanStartIosMotionSensor(type, false,
+                                           detail::MotionAuthorizationStatus::Authorized),
+          "Missing NSMotionUsageDescription blocks motion sensor even when Authorized");
+    Check(!detail::CanStartIosMotionSensor(type, false,
+                                           detail::MotionAuthorizationStatus::NotDetermined),
+          "Missing NSMotionUsageDescription blocks motion sensor when NotDetermined");
+    Check(detail::CanStartIosMotionSensor(type, true,
+                                          detail::MotionAuthorizationStatus::NotDetermined),
+          "Present NSMotionUsageDescription + NotDetermined allows motion sensor start");
+    Check(detail::CanStartIosMotionSensor(type, true,
+                                          detail::MotionAuthorizationStatus::Authorized),
+          "Present NSMotionUsageDescription + Authorized allows motion sensor start");
+    Check(!detail::CanStartIosMotionSensor(type, true,
+                                           detail::MotionAuthorizationStatus::Denied),
+          "Denied blocks motion sensor start even with NSMotionUsageDescription");
+    Check(!detail::CanStartIosMotionSensor(type, true,
+                                           detail::MotionAuthorizationStatus::Restricted),
+          "Restricted blocks motion sensor start even with NSMotionUsageDescription");
+  }
+
+  // Non-motion sensors are unaffected by motion usage description or authorization status.
+  Check(detail::CanStartIosMotionSensor(SensorType::Accelerometer, false,
+                                        detail::MotionAuthorizationStatus::Denied),
+        "Accelerometer ignores motion authorization status");
 }
 
 void TestHostBehaviorAndCAbi() {
@@ -365,6 +460,7 @@ int main() {
   TestUnitNormalization();
   TestSamplingRatesAndThrottling();
   TestBackgroundAutoPauseStateMachine();
+  TestIosMotionAuthorizationHelpers();
   TestHostBehaviorAndCAbi();
   std::cout << "sensor_manager_test: PASS (" << g_checks << " checks)" << std::endl;
   return 0;

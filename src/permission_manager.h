@@ -69,7 +69,14 @@ enum class Permission {
   Calendar,
   /** Access to the user's reminders / tasks store. */
   Reminders,
-  /** Body / motion & fitness sensors access. */
+  /**
+   * Body / motion & fitness sensors access.
+   *
+   * @note On Android 10+ (API 29+), maps to `BODY_SENSORS` and
+   * `ACTIVITY_RECOGNITION` (required for step counter/detector) and filters
+   * checks/requests to whichever permission(s) are declared in
+   * `AndroidManifest.xml`. On API < 29, maps to `BODY_SENSORS` only.
+   */
   Sensors,
   /** Pasteboard / clipboard read permission (OpenHarmony `READ_PASTEBOARD`). */
   PasteboardRead

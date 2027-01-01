@@ -175,7 +175,14 @@ AndroidPermissionSpec MapAndroidPermission(Permission permission, int sdk_int) {
       };
       break;
     case Permission::Sensors:
-      spec.permissions = {"android.permission.BODY_SENSORS"};
+      if (sdk_int >= 29) {
+        spec.permissions = {
+            "android.permission.BODY_SENSORS",
+            "android.permission.ACTIVITY_RECOGNITION",
+        };
+      } else {
+        spec.permissions = {"android.permission.BODY_SENSORS"};
+      }
       break;
     case Permission::Reminders:
     case Permission::PasteboardRead:
@@ -183,6 +190,48 @@ AndroidPermissionSpec MapAndroidPermission(Permission permission, int sdk_int) {
       break;
   }
   return spec;
+}
+
+bool IsAndroidSpecDeclaredInManifest(
+    const AndroidPermissionSpec& spec,
+    const std::unordered_set<std::string>& declared_permissions,
+    bool manifest_available) {
+  if (spec.permissions.empty()) {
+    return true;
+  }
+  if (!manifest_available) {
+    return true;
+  }
+  // Treat as declared if at least one of the mapped permissions is declared in
+  // AndroidManifest.xml (e.g. an app may declare READ_MEDIA_IMAGES without
+  // video, or ACTIVITY_RECOGNITION without BODY_SENSORS).
+  for (const auto& p : spec.permissions) {
+    if (declared_permissions.find(p) != declared_permissions.end()) {
+      return true;
+    }
+  }
+  if (!spec.limited_permission.empty() &&
+      declared_permissions.find(spec.limited_permission) != declared_permissions.end()) {
+    return true;
+  }
+  return false;
+}
+
+std::vector<std::string> FilterDeclaredAndroidPermissions(
+    const std::vector<std::string>& permissions,
+    const std::unordered_set<std::string>& declared_permissions,
+    bool manifest_available) {
+  if (!manifest_available) {
+    return permissions;
+  }
+  std::vector<std::string> filtered;
+  filtered.reserve(permissions.size());
+  for (const auto& p : permissions) {
+    if (declared_permissions.find(p) != declared_permissions.end()) {
+      filtered.push_back(p);
+    }
+  }
+  return filtered;
 }
 
 PermissionStatus ResolveAndroidPermissionStatus(bool all_granted,

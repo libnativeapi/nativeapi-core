@@ -13,6 +13,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -213,6 +214,121 @@ void TestAndroidMappingAndStateMachine() {
             loc30.permissions ==
                 std::vector<std::string>({"android.permission.ACCESS_BACKGROUND_LOCATION"}),
         "Android API 30+ LocationAlways two-step prerequisite");
+
+  // SDK >= 29 Sensors maps to BODY_SENSORS + ACTIVITY_RECOGNITION
+  auto sensors29 = detail::MapAndroidPermission(Permission::Sensors, 29);
+  Check(sensors29.permissions ==
+            std::vector<std::string>({"android.permission.BODY_SENSORS",
+                                      "android.permission.ACTIVITY_RECOGNITION"}),
+        "Android API 29 Sensors mapping includes BODY_SENSORS and ACTIVITY_RECOGNITION");
+  auto sensors34 = detail::MapAndroidPermission(Permission::Sensors, 34);
+  Check(sensors34.permissions ==
+            std::vector<std::string>({"android.permission.BODY_SENSORS",
+                                      "android.permission.ACTIVITY_RECOGNITION"}),
+        "Android API 34 Sensors mapping includes BODY_SENSORS and ACTIVITY_RECOGNITION");
+
+  // SDK < 29 Sensors preserves previous BODY_SENSORS-only mapping
+  auto sensors28 = detail::MapAndroidPermission(Permission::Sensors, 28);
+  Check(sensors28.permissions == std::vector<std::string>({"android.permission.BODY_SENSORS"}),
+        "Android API <29 Sensors mapping preserves BODY_SENSORS only");
+
+  // Manifest filtering for Sensors on API >= 29:
+  // - Host declares only ACTIVITY_RECOGNITION (step counter/detector)
+  const std::unordered_set<std::string> only_activity = {
+      "android.permission.ACTIVITY_RECOGNITION",
+  };
+  Check(detail::IsAndroidSpecDeclaredInManifest(sensors29, only_activity, true),
+        "Android Sensors declared when only ACTIVITY_RECOGNITION is in manifest");
+  Check(detail::FilterDeclaredAndroidPermissions(sensors29.permissions, only_activity, true) ==
+            std::vector<std::string>({"android.permission.ACTIVITY_RECOGNITION"}),
+        "Android Sensors filtering keeps only ACTIVITY_RECOGNITION when declared alone");
+
+  // - Host declares only BODY_SENSORS
+  const std::unordered_set<std::string> only_body = {
+      "android.permission.BODY_SENSORS",
+  };
+  Check(detail::IsAndroidSpecDeclaredInManifest(sensors29, only_body, true),
+        "Android Sensors declared when only BODY_SENSORS is in manifest");
+  Check(detail::FilterDeclaredAndroidPermissions(sensors29.permissions, only_body, true) ==
+            std::vector<std::string>({"android.permission.BODY_SENSORS"}),
+        "Android Sensors filtering keeps only BODY_SENSORS when declared alone");
+
+  // - Host declares both BODY_SENSORS and ACTIVITY_RECOGNITION
+  const std::unordered_set<std::string> both_sensors = {
+      "android.permission.BODY_SENSORS",
+      "android.permission.ACTIVITY_RECOGNITION",
+  };
+  Check(detail::IsAndroidSpecDeclaredInManifest(sensors29, both_sensors, true),
+        "Android Sensors declared when both permissions are in manifest");
+  Check(detail::FilterDeclaredAndroidPermissions(sensors29.permissions, both_sensors, true) ==
+            std::vector<std::string>({"android.permission.BODY_SENSORS",
+                                      "android.permission.ACTIVITY_RECOGNITION"}),
+        "Android Sensors filtering keeps both permissions when both are declared");
+
+  // - Host declares neither sensor permission (e.g. only CAMERA)
+  const std::unordered_set<std::string> neither_sensor = {
+      "android.permission.CAMERA",
+  };
+  Check(!detail::IsAndroidSpecDeclaredInManifest(sensors29, neither_sensor, true),
+        "Android Sensors not declared when neither permission is in manifest");
+  Check(detail::FilterDeclaredAndroidPermissions(sensors29.permissions, neither_sensor, true)
+            .empty(),
+        "Android Sensors filtering returns empty when neither permission is declared");
+
+  // - Known empty manifest (manifest_available=true, declared_permissions={})
+  //   must treat permissions as undeclared and filter to empty (never fall back).
+  const std::unordered_set<std::string> known_empty = {};
+  Check(!detail::IsAndroidSpecDeclaredInManifest(sensors29, known_empty, true),
+        "Android Sensors not declared when manifest is available and empty");
+  Check(detail::FilterDeclaredAndroidPermissions(sensors29.permissions, known_empty, true)
+            .empty(),
+        "Android Sensors filtering returns empty when manifest is available and empty");
+  auto camera34 = detail::MapAndroidPermission(Permission::Camera, 34);
+  Check(!detail::IsAndroidSpecDeclaredInManifest(camera34, known_empty, true),
+        "Android Camera not declared when manifest is available and empty");
+  Check(detail::FilterDeclaredAndroidPermissions(camera34.permissions, known_empty, true)
+            .empty(),
+        "Android Camera filtering returns empty when manifest is available and empty");
+
+  // - Manifest unavailable (unknown) falls back to full mapped permissions
+  Check(detail::IsAndroidSpecDeclaredInManifest(sensors29, {}, false),
+        "Android Sensors assumes declared when manifest is unavailable");
+  Check(detail::FilterDeclaredAndroidPermissions(sensors29.permissions, {}, false) ==
+            sensors29.permissions,
+        "Android Sensors filtering falls back to all mapped permissions when manifest unavailable");
+
+  // - Limited-permission-only manifest (API 34 PhotosRead with only
+  //   READ_MEDIA_VISUAL_USER_SELECTED): spec is declared via limited_permission,
+  //   primary active permissions filter to empty, and empty active permissions
+  //   must not accidentally resolve to Granted.
+  const std::unordered_set<std::string> only_visual_selected = {
+      "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+  };
+  Check(detail::IsAndroidSpecDeclaredInManifest(photos34, only_visual_selected, true),
+        "Android API 34 PhotosRead declared when only limited_permission is in manifest");
+  const auto photos34_active =
+      detail::FilterDeclaredAndroidPermissions(photos34.permissions, only_visual_selected, true);
+  Check(photos34_active.empty(),
+        "Android API 34 PhotosRead primary active permissions empty when only limited_permission "
+        "is declared");
+  Check(detail::ResolveAndroidPermissionStatus(!photos34_active.empty(), false, false, false,
+                                               true) == PermissionStatus::NotDetermined,
+        "Android empty active permissions with limited not granted does not accidentally grant");
+  Check(detail::ResolveAndroidPermissionStatus(!photos34_active.empty(), true, false, false,
+                                               true) == PermissionStatus::Limited,
+        "Android empty active permissions with limited granted resolves to Limited");
+
+  // - Older SDK (< 29) with only ACTIVITY_RECOGNITION in manifest is not declared
+  Check(!detail::IsAndroidSpecDeclaredInManifest(sensors28, only_activity, true),
+        "Android API <29 Sensors not declared when only ACTIVITY_RECOGNITION is in manifest");
+  Check(detail::FilterDeclaredAndroidPermissions(sensors28.permissions, only_activity, true)
+            .empty(),
+        "Android API <29 Sensors filtering excludes undeclared BODY_SENSORS");
+  Check(detail::IsAndroidSpecDeclaredInManifest(sensors28, only_body, true),
+        "Android API <29 Sensors declared when BODY_SENSORS is in manifest");
+  Check(detail::FilterDeclaredAndroidPermissions(sensors28.permissions, only_body, true) ==
+            std::vector<std::string>({"android.permission.BODY_SENSORS"}),
+        "Android API <29 Sensors filtering keeps BODY_SENSORS when declared");
 
   // State machine transitions:
   // 1. First query: !requested && !rationale -> NotDetermined

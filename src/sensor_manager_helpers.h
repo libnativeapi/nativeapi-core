@@ -98,7 +98,7 @@ inline double NormalizeKpaToHpa(double pressure_kpa) {
 
 // Evaluates whether a distance reading in centimeters represents a "near"
 // ear/object detection. Uses min(5.0 cm, max_range_cm) when max_range_cm > 0,
-// matching standard Android/OHOS proximity sensor semantics.
+// matching standard Android proximity sensor semantics.
 inline bool NormalizeProximityNear(double distance_cm, double max_range_cm = -1.0) {
   if (!std::isfinite(distance_cm) || distance_cm < 0.0) {
     return false;
@@ -108,6 +108,18 @@ inline bool NormalizeProximityNear(double distance_cm, double max_range_cm = -1.
     threshold = max_range_cm;
   }
   return distance_cm < threshold;
+}
+
+// Evaluates an OpenHarmony OH_SensorEvent_GetData proximity state value.
+// Per OH_SensorEvent_GetData semantics, data[0] is a proximity state rather
+// than a distance in centimeters: 0.0 indicates "near" and any positive finite
+// value indicates "far". Negative or non-finite values are invalid and rejected.
+inline bool TryNormalizeOhosProximityNear(double state_value, bool& is_near) {
+  if (!std::isfinite(state_value) || state_value < 0.0) {
+    return false;
+  }
+  is_near = (state_value == 0.0);
+  return true;
 }
 
 inline int64_t SamplingRateToIntervalNs(SensorSamplingRate rate) {
@@ -163,6 +175,34 @@ inline bool IsContinuousThrottledSensor(SensorType type) {
 // battery drain and store review rejection.
 inline bool IsAutoPausedInBackground(SensorType type) {
   return IsValidSensorType(type);
+}
+
+enum class MotionAuthorizationStatus {
+  NotDetermined,
+  Restricted,
+  Denied,
+  Authorized,
+};
+
+inline bool RequiresIosMotionAuthorization(SensorType type) {
+  return type == SensorType::StepCounter || type == SensorType::Barometer;
+}
+
+inline bool IsMotionAuthorizationAllowedForStart(MotionAuthorizationStatus status) {
+  return status == MotionAuthorizationStatus::NotDetermined ||
+         status == MotionAuthorizationStatus::Authorized;
+}
+
+inline bool CanStartIosMotionSensor(SensorType type,
+                                    bool has_motion_usage_description,
+                                    MotionAuthorizationStatus auth_status) {
+  if (!RequiresIosMotionAuthorization(type)) {
+    return true;
+  }
+  if (!has_motion_usage_description) {
+    return false;
+  }
+  return IsMotionAuthorizationAllowedForStart(auth_status);
 }
 
 inline int64_t SteadyClockNowNs() {

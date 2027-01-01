@@ -313,22 +313,26 @@ bool QueryManifestRequestedPermissions(JNIEnv* env,
                    : nullptr;
       if (!android::ClearException(env) && req_fid) {
         auto arr = static_cast<jobjectArray>(env->GetObjectField(info, req_fid));
-        if (!android::ClearException(env) && arr) {
-          const jsize len = env->GetArrayLength(arr);
-          if (!android::ClearException(env)) {
-            for (jsize i = 0; i < len; ++i) {
-              auto elem = static_cast<jstring>(env->GetObjectArrayElement(arr, i));
-              if (!android::ClearException(env) && elem) {
-                try {
-                  out_perms.insert(android::FromJavaString(env, elem));
-                } catch (...) {
-                }
-                env->DeleteLocalRef(elem);
-              }
-            }
+        if (!android::ClearException(env)) {
+          if (!arr) {
             ok = true;
+          } else {
+            const jsize len = env->GetArrayLength(arr);
+            if (!android::ClearException(env)) {
+              for (jsize i = 0; i < len; ++i) {
+                auto elem = static_cast<jstring>(env->GetObjectArrayElement(arr, i));
+                if (!android::ClearException(env) && elem) {
+                  try {
+                    out_perms.insert(android::FromJavaString(env, elem));
+                  } catch (...) {
+                  }
+                  env->DeleteLocalRef(elem);
+                }
+              }
+              ok = true;
+            }
+            env->DeleteLocalRef(arr);
           }
-          env->DeleteLocalRef(arr);
         }
       }
       if (info_cls) {
@@ -345,44 +349,28 @@ bool QueryManifestRequestedPermissions(JNIEnv* env,
   return ok;
 }
 
-bool IsSpecDeclaredInManifest(JNIEnv* env,
-                              jobject context,
-                              const detail::AndroidPermissionSpec& spec) {
+struct ManifestPermissionsSnapshot {
+  std::unordered_set<std::string> declared;
+  bool available = false;
+};
+
+ManifestPermissionsSnapshot CaptureManifestPermissionsSnapshot(JNIEnv* env, jobject context) {
+  ManifestPermissionsSnapshot snapshot;
+  snapshot.available = QueryManifestRequestedPermissions(env, context, snapshot.declared);
+  return snapshot;
+}
+
+bool IsSpecDeclaredInManifest(const detail::AndroidPermissionSpec& spec,
+                              const ManifestPermissionsSnapshot& manifest) {
   if (spec.permissions.empty()) {
     return true;
   }
-  std::unordered_set<std::string> declared;
-  if (!QueryManifestRequestedPermissions(env, context, declared) || declared.empty()) {
-    return true;
-  }
-  // Treat as declared if at least one of the mapped permissions is declared in
-  // AndroidManifest.xml (e.g. an app may declare READ_MEDIA_IMAGES without video).
-  for (const auto& p : spec.permissions) {
-    if (declared.find(p) != declared.end()) {
-      return true;
-    }
-  }
-  if (!spec.limited_permission.empty() &&
-      declared.find(spec.limited_permission) != declared.end()) {
-    return true;
-  }
-  return false;
+  return detail::IsAndroidSpecDeclaredInManifest(spec, manifest.declared, manifest.available);
 }
 
-std::vector<std::string> FilterDeclaredPermissions(JNIEnv* env,
-                                                   jobject context,
-                                                   const std::vector<std::string>& perms) {
-  std::unordered_set<std::string> declared;
-  if (!QueryManifestRequestedPermissions(env, context, declared) || declared.empty()) {
-    return perms;
-  }
-  std::vector<std::string> filtered;
-  for (const auto& p : perms) {
-    if (declared.find(p) != declared.end()) {
-      filtered.push_back(p);
-    }
-  }
-  return filtered.empty() ? perms : filtered;
+std::vector<std::string> FilterDeclaredPermissions(const std::vector<std::string>& perms,
+                                                   const ManifestPermissionsSnapshot& manifest) {
+  return detail::FilterDeclaredAndroidPermissions(perms, manifest.declared, manifest.available);
 }
 
 bool IsForegroundLocationGranted(JNIEnv* env, jobject context, int sdk_int) {
@@ -392,11 +380,13 @@ bool IsForegroundLocationGranted(JNIEnv* env, jobject context, int sdk_int) {
                                     "android.permission.ACCESS_COARSE_LOCATION");
 }
 
-PermissionStatus EvaluateStatusWithEnv(JNIEnv* env,
-                                       jobject context,
-                                       jobject activity,
-                                       int sdk_int,
-                                       Permission permission) {
+PermissionStatus EvaluateStatusWithEnv(
+    JNIEnv* env,
+    jobject context,
+    jobject activity,
+    int sdk_int,
+    Permission permission,
+    const ManifestPermissionsSnapshot* manifest = nullptr) {
   if (!PermissionManager::IsPermissionSupported(permission)) {
     return PermissionStatus::NotDetermined;
   }
@@ -413,10 +403,14 @@ PermissionStatus EvaluateStatusWithEnv(JNIEnv* env,
     return PermissionStatus::NotDetermined;
   }
 
-  const bool manifest_declared = IsSpecDeclaredInManifest(env, context, spec);
-  const auto active_perms = FilterDeclaredPermissions(env, context, spec.permissions);
+  ManifestPermissionsSnapshot local_manifest;
+  const ManifestPermissionsSnapshot& effective_manifest =
+      manifest ? *manifest : (local_manifest = CaptureManifestPermissionsSnapshot(env, context));
 
-  bool all_granted = true;
+  const bool manifest_declared = IsSpecDeclaredInManifest(spec, effective_manifest);
+  const auto active_perms = FilterDeclaredPermissions(spec.permissions, effective_manifest);
+
+  bool all_granted = !active_perms.empty();
   bool any_rationale = false;
   bool any_requested = false;
   for (const auto& p : active_perms) {
@@ -438,6 +432,26 @@ PermissionStatus EvaluateStatusWithEnv(JNIEnv* env,
 
   return detail::ResolveAndroidPermissionStatus(all_granted, limited_granted, any_rationale,
                                                 any_requested, manifest_declared);
+}
+
+PermissionStatus GetStatusWithManifest(Permission permission,
+                                       const ManifestPermissionsSnapshot* manifest) {
+  if (!PermissionManager::IsPermissionSupported(permission)) {
+    return PermissionStatus::NotDetermined;
+  }
+  android::Environment env;
+  jobject context = android::ApplicationContext();
+  if (!env || !context) {
+    return PermissionStatus::Restricted;
+  }
+  const int sdk_int = GetSdkInt(env.get());
+  jobject activity = android::AcquireCurrentActivity(env.get());
+  const PermissionStatus status =
+      EvaluateStatusWithEnv(env.get(), context, activity, sdk_int, permission, manifest);
+  if (activity) {
+    env.get()->DeleteLocalRef(activity);
+  }
+  return status;
 }
 
 }  // namespace
@@ -541,22 +555,7 @@ bool PermissionManager::IsPermissionSupported(Permission permission) {
 }
 
 PermissionStatus PermissionManager::GetStatus(Permission permission) const {
-  if (!IsPermissionSupported(permission)) {
-    return PermissionStatus::NotDetermined;
-  }
-  android::Environment env;
-  jobject context = android::ApplicationContext();
-  if (!env || !context) {
-    return PermissionStatus::Restricted;
-  }
-  const int sdk_int = GetSdkInt(env.get());
-  jobject activity = android::AcquireCurrentActivity(env.get());
-  PermissionStatus status =
-      EvaluateStatusWithEnv(env.get(), context, activity, sdk_int, permission);
-  if (activity) {
-    env.get()->DeleteLocalRef(activity);
-  }
-  return status;
+  return GetStatusWithManifest(permission, nullptr);
 }
 
 bool PermissionManager::IsRationaleRecommended(Permission permission) const {
@@ -581,7 +580,9 @@ bool PermissionManager::IsRationaleRecommended(Permission permission) const {
     return false;
   }
   bool recommended = false;
-  const auto active_perms = FilterDeclaredPermissions(env.get(), context, spec.permissions);
+  const ManifestPermissionsSnapshot manifest =
+      CaptureManifestPermissionsSnapshot(env.get(), context);
+  const auto active_perms = FilterDeclaredPermissions(spec.permissions, manifest);
   for (const auto& p : active_perms) {
     if (!CheckSelfPermissionGranted(env.get(), context, sdk_int, p) &&
         ShouldShowRationaleForString(env.get(), activity, sdk_int, p)) {
@@ -626,7 +627,10 @@ void PermissionManager::Request(Permission permission,
     return;
   }
 
-  if (!IsSpecDeclaredInManifest(env.get(), context, spec)) {
+  auto manifest = std::make_shared<const ManifestPermissionsSnapshot>(
+      CaptureManifestPermissionsSnapshot(env.get(), context));
+
+  if (!IsSpecDeclaredInManifest(spec, *manifest)) {
     once.Complete(PermissionResult{permission, PermissionStatus::Restricted,
                                    "Required Android permission is not declared in AndroidManifest.xml"});
     return;
@@ -644,7 +648,7 @@ void PermissionManager::Request(Permission permission,
 
   jobject activity = android::AcquireCurrentActivity(env.get());
   const PermissionStatus current =
-      EvaluateStatusWithEnv(env.get(), context, activity, sdk_int, permission);
+      EvaluateStatusWithEnv(env.get(), context, activity, sdk_int, permission, manifest.get());
   if (activity) {
     env.get()->DeleteLocalRef(activity);
   }
@@ -653,14 +657,24 @@ void PermissionManager::Request(Permission permission,
     return;
   }
 
-  const auto to_request = FilterDeclaredPermissions(env.get(), context, spec.permissions);
+  const auto to_request = FilterDeclaredPermissions(spec.permissions, *manifest);
+  if (to_request.empty()) {
+    // Spec is already verified as declared in AndroidManifest.xml (e.g. via
+    // limited_permission such as READ_MEDIA_VISUAL_USER_SELECTED), so there are
+    // no active primary permissions to prompt for. Return the current status
+    // unchanged without error and without invoking the Java request flow.
+    once.Complete(PermissionResult{permission, current, {}});
+    return;
+  }
   pimpl_->RequestAndroidStrings(
-      to_request, [this, permission, once](bool launched, std::string error) {
+      to_request,
+      [permission, manifest = std::move(manifest), once](bool launched, std::string error) {
+        const PermissionStatus status = GetStatusWithManifest(permission, manifest.get());
         if (!launched) {
-          once.Complete(PermissionResult{permission, GetStatus(permission), std::move(error)});
+          once.Complete(PermissionResult{permission, status, std::move(error)});
           return;
         }
-        once.Complete(PermissionResult{permission, GetStatus(permission), {}});
+        once.Complete(PermissionResult{permission, status, {}});
       });
 }
 
@@ -683,6 +697,8 @@ void PermissionManager::RequestMultiple(
   }
 
   const int sdk_int = GetSdkInt(env.get());
+  auto manifest = std::make_shared<const ManifestPermissionsSnapshot>(
+      CaptureManifestPermissionsSnapshot(env.get(), context));
   std::vector<std::string> primary_perms;
   std::unordered_set<std::string> seen_strings;
   bool wants_background_location = false;
@@ -697,7 +713,7 @@ void PermissionManager::RequestMultiple(
         spec.permissions.empty()) {
       continue;
     }
-    if (!IsSpecDeclaredInManifest(env.get(), context, spec)) {
+    if (!IsSpecDeclaredInManifest(spec, *manifest)) {
       if (first_error.empty()) {
         first_error = "One or more permissions are not declared in AndroidManifest.xml";
       }
@@ -709,7 +725,7 @@ void PermissionManager::RequestMultiple(
       wants_background_location = true;
       continue;
     }
-    const auto active = FilterDeclaredPermissions(env.get(), context, spec.permissions);
+    const auto active = FilterDeclaredPermissions(spec.permissions, *manifest);
     for (const auto& p : active) {
       if (!CheckSelfPermissionGranted(env.get(), context, sdk_int, p) &&
           seen_strings.insert(p).second) {
@@ -719,24 +735,25 @@ void PermissionManager::RequestMultiple(
   }
 
   auto finish_with_background = [this, items, sdk_int, wants_background_location, first_error,
+                                 manifest = std::move(manifest),
                                  once](std::string primary_err) mutable {
     std::string combined_err = first_error.empty() ? primary_err : first_error;
-    auto finalize = [this, items, once](std::string err,
-                                        bool override_bg_denied,
-                                        std::string bg_err) {
+    auto finalize = [items, manifest, once](std::string err,
+                                            bool override_bg_denied,
+                                            std::string bg_err) {
       if (err.empty() && !bg_err.empty()) {
         err = std::move(bg_err);
       }
       auto batch = detail::BuildBatchResultFromItems(
           items,
-          [this, override_bg_denied](Permission p) {
+          [&manifest, override_bg_denied](Permission p) {
             if (!IsPermissionSupported(p)) {
               return PermissionStatus::Restricted;
             }
             if (override_bg_denied && p == Permission::LocationAlways) {
               return PermissionStatus::Denied;
             }
-            return GetStatus(p);
+            return GetStatusWithManifest(p, manifest.get());
           },
           std::move(err));
       once.Complete(std::move(batch));
