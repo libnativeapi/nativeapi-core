@@ -359,6 +359,23 @@ template <>
 struct IdTypeTag<BlePeripheral> {
   static constexpr uint32_t value = 58;
 };
+// 59-62 are reserved by the parallel module groups in flight (#250); do not renumber.
+template <>
+struct IdTypeTag<Timer> {
+  static constexpr uint32_t value = 63;
+};
+template <>
+struct IdTypeTag<FrameClock> {
+  static constexpr uint32_t value = 64;
+};
+template <>
+struct IdTypeTag<HttpClient> {
+  static constexpr uint32_t value = 65;
+};
+template <>
+struct IdTypeTag<FileLock> {
+  static constexpr uint32_t value = 66;
+};
 
 /**
  * Thread-safe ID allocator with type information.
@@ -532,21 +549,3 @@ class IdAllocator {
 };
 
 }  // namespace nativeapi
-
-// 59-62 are reserved by the parallel module groups in flight (#250); do not renumber.
-template <>
-struct IdTypeTag<Timer> {
-  static constexpr uint32_t value = 63;
-};
-template <>
-struct IdTypeTag<FrameClock> {
-  static constexpr uint32_t value = 64;
-};
-template <>
-struct IdTypeTag<HttpClient> {
-  static constexpr uint32_t value = 65;
-};
-template <>
-struct IdTypeTag<FileLock> {
-  static constexpr uint32_t value = 66;
-};
