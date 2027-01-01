@@ -1434,6 +1434,11 @@ add_executable(notification_manager_test notification_manager_test.cpp)
 target_link_libraries(notification_manager_test PRIVATE nativeapi)
 add_test(NAME notification_manager_test COMMAND notification_manager_test)
 
+add_executable(sensor_manager_test sensor_manager_test.cpp)
+target_link_libraries(sensor_manager_test PRIVATE nativeapi Threads::Threads)
+add_test(NAME sensor_manager_test COMMAND sensor_manager_test)
+set_tests_properties(sensor_manager_test PROPERTIES TIMEOUT 20)
+
 add_executable(permission_manager_test permission_manager_test.cpp)
 target_link_libraries(permission_manager_test PRIVATE nativeapi Threads::Threads)
 add_test(NAME permission_manager_test COMMAND permission_manager_test)

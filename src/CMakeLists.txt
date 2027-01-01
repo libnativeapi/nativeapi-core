@@ -257,7 +257,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     target_link_libraries(nativeapi PUBLIC hilog_ndk.z deviceinfo_ndk.z
       native_display_manager native_window_manager ohpreferences pasteboard udmf ace_napi.z uv dl
       image_source image_packer pixelmap image_common asset_ndk.z huks_ndk.z ohfileuri ace_ndk.z ohinput ohaudio
-      net_connection ohvibrator.z)
+      net_connection ohvibrator.z ohsensor)
 
     set_target_properties(nativeapi PROPERTIES POSITION_INDEPENDENT_CODE ON)
 elseif(WIN32)
