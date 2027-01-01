@@ -1806,8 +1806,8 @@ void View::Impl::CancelOwnFrameNotifications() {
     if (auto sync = weak_sync.lock()) {
       sync->waiters.erase(
           std::remove_if(sync->waiters.begin(), sync->waiters.end(),
-                         [update_id](const PendingFrameWaiter& w) {
-                           return w.update_id == update_id;
+                         [id = update_id](const PendingFrameWaiter& w) {
+                           return w.update_id == id;
                          }),
           sync->waiters.end());
       if (touched_syncs.insert(sync.get()).second) {

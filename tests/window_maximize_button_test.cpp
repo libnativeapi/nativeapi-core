@@ -39,10 +39,16 @@ bool track_mouse_leave = false;
 bool content_tracking_leave = false;
 bool handle_setcursor = false;
 int setcursor_client_hits = 0;
+Window* clear_bounds_window = nullptr;
+UINT clear_bounds_on_message = 0;
 
-void PumpWindowMessages(HWND hwnd, UINT min_msg, UINT max_msg) {
+void PumpMouseLeaveMessages(HWND hwnd) {
   MSG msg;
-  while (PeekMessageW(&msg, hwnd, min_msg, max_msg, PM_REMOVE)) {
+  while (PeekMessageW(&msg, hwnd, WM_MOUSELEAVE, WM_MOUSELEAVE, PM_REMOVE)) {
+    if (msg.message == WM_QUIT) {
+      PostQuitMessage(static_cast<int>(msg.wParam));
+      break;
+    }
     TranslateMessage(&msg);
     DispatchMessageW(&msg);
   }
@@ -52,6 +58,12 @@ LRESULT CALLBACK ContentProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
   if (message == WM_MOUSEMOVE || message == WM_LBUTTONDOWN || message == WM_LBUTTONUP ||
       message == WM_MOUSELEAVE)
     received.push_back({message, wp, static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))});
+  if (clear_bounds_window && clear_bounds_on_message == message) {
+    Window* target_window = clear_bounds_window;
+    clear_bounds_window = nullptr;
+    clear_bounds_on_message = 0;
+    target_window->SetMaximizeButtonBounds({0, 0, 0, 0});
+  }
   // Flutter arms TrackMouseEvent(TME_LEAVE) on WM_MOUSEMOVE and resets on
   // WM_MOUSELEAVE. While the cursor is over HTMAXBUTTON (where the child
   // returned HTTRANSPARENT), Win32 immediately posts WM_MOUSELEAVE.
@@ -74,6 +86,13 @@ LRESULT CALLBACK ContentProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
 // --serve: a window for a real-pointer check (tools/gui/core_window_snap_layout_test.ps1).
 // Prints the button's screen rectangle, then logs what the content receives.
 LRESULT CALLBACK LoggingContentProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
+  static bool serve_tracking = false;
+  if (message == WM_MOUSEMOVE && !serve_tracking) {
+    TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, hwnd, 0};
+    serve_tracking = TrackMouseEvent(&track) != FALSE;
+  } else if (message == WM_MOUSELEAVE) {
+    serve_tracking = false;
+  }
   const char* name = message == WM_MOUSEMOVE     ? "WM_MOUSEMOVE"
                      : message == WM_MOUSELEAVE  ? "WM_MOUSELEAVE"
                      : message == WM_LBUTTONDOWN ? "WM_LBUTTONDOWN"
@@ -263,12 +282,12 @@ int main(int argc, char** argv) {
   content_tracking_leave = false;
   received.clear();
   SendMessageW(root, WM_NCMOUSEMOVE, HTMAXBUTTON, inside);
-  PumpWindowMessages(content, WM_MOUSELEAVE, WM_MOUSELEAVE);
+  PumpMouseLeaveMessages(content);
   Check(received.size() == 1 && received[0].message == WM_MOUSEMOVE,
         "TrackMouseEvent(TME_LEAVE) on forwarded hover does not cancel hover");
   // Moving again inside the button still keeps hover without spurious leaves.
   SendMessageW(root, WM_NCMOUSEMOVE, HTMAXBUTTON, inside);
-  PumpWindowMessages(content, WM_MOUSELEAVE, WM_MOUSELEAVE);
+  PumpMouseLeaveMessages(content);
   Check(received.size() == 2 && received[0].message == WM_MOUSEMOVE &&
             received[1].message == WM_MOUSEMOVE,
         "continued hover over maximize button stays hovered");
@@ -293,7 +312,7 @@ int main(int argc, char** argv) {
   // hit-test code must end the maximize button hover.
   received.clear();
   SendMessageW(root, WM_NCMOUSEMOVE, HTMAXBUTTON, inside);
-  PumpWindowMessages(content, WM_MOUSELEAVE, WM_MOUSELEAVE);
+  PumpMouseLeaveMessages(content);
   received.clear();
   SendMessageW(root, WM_NCMOUSEMOVE, HTTOP, top_edge);
   Check(received.size() == 1 && received[0].message == WM_MOUSELEAVE && !content_tracking_leave,
@@ -303,21 +322,63 @@ int main(int argc, char** argv) {
   // WM_MOUSEMOVE arrives before root's WM_NCMOUSELEAVE, the delayed
   // WM_NCMOUSELEAVE must not kill hover on the adjacent client widget, and
   // client TME_LEAVE must be re-armed so a later exit still delivers leave.
+  POINT outside_client = {static_cast<short>(LOWORD(outside)), static_cast<short>(HIWORD(outside))};
+  ScreenToClient(content, &outside_client);
   received.clear();
   SendMessageW(root, WM_NCMOUSEMOVE, HTMAXBUTTON, inside);
-  PumpWindowMessages(content, WM_MOUSELEAVE, WM_MOUSELEAVE);
+  PumpMouseLeaveMessages(content);
   Check(content_tracking_leave, "content still believes client leave tracking is armed");
   received.clear();
-  SendMessageW(content, WM_MOUSEMOVE, 0, MAKELPARAM(10, 10));
+  SendMessageW(content, WM_MOUSEMOVE, 0, MAKELPARAM(outside_client.x, outside_client.y));
   SendMessageW(root, WM_NCMOUSELEAVE, 0, 0);
   Check(received.size() == 1 && received[0].message == WM_MOUSEMOVE,
         "delayed WM_NCMOUSELEAVE after client move does not cancel client hover");
   // Re-armed TME_LEAVE fires once the pointer is outside the content window.
   received.clear();
-  PumpWindowMessages(content, WM_MOUSELEAVE, WM_MOUSELEAVE);
+  PumpMouseLeaveMessages(content);
   Check(received.size() == 1 && received[0].message == WM_MOUSELEAVE && !content_tracking_leave,
         "re-armed client TME_LEAVE still fires when leaving the content window");
   track_mouse_leave = false;
+
+  // Maximize-button transitions must not drain WM_QUIT or child window
+  // WM_MOUSELEAVE messages via PeekMessage filtering.
+  HWND nested_child = CreateWindowExW(0, cls.lpszClassName, L"", WS_CHILD | WS_VISIBLE, 0, 0, 16,
+                                      16, content, nullptr, cls.hInstance, nullptr);
+  Check(nested_child != nullptr, "a nested child window is created");
+  if (nested_child) {
+    SendMessageW(root, WM_NCMOUSEMOVE, HTMAXBUTTON, inside);
+    PostMessageW(nested_child, WM_MOUSELEAVE, 0, 0);
+    Check(PostThreadMessageW(GetCurrentThreadId(), WM_QUIT, 42, 0) != FALSE,
+          "WM_QUIT is queued on the current thread");
+    SendMessageW(root, WM_NCMOUSELEAVE, 0, 0);
+    MSG quit_msg = {};
+    const bool kept_quit = PeekMessageW(&quit_msg, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE) != FALSE &&
+                           quit_msg.message == WM_QUIT && quit_msg.wParam == 42;
+    Check(kept_quit, "WM_NCMOUSELEAVE does not swallow WM_QUIT");
+    MSG nested_msg = {};
+    const bool kept_child_leave =
+        PeekMessageW(&nested_msg, nested_child, WM_MOUSELEAVE, WM_MOUSELEAVE, PM_REMOVE) != FALSE &&
+        nested_msg.hwnd == nested_child && nested_msg.message == WM_MOUSELEAVE;
+    Check(kept_child_leave, "WM_NCMOUSELEAVE does not swallow a child window's WM_MOUSELEAVE");
+    DestroyWindow(nested_child);
+  }
+
+  // Reentrant SetMaximizeButtonBounds clear during forwarded messages must not
+  // dereference freed MaximizeButtonArea state.
+  clear_bounds_window = &window;
+  clear_bounds_on_message = WM_MOUSEMOVE;
+  SendMessageW(root, WM_NCMOUSEMOVE, HTMAXBUTTON, inside);
+  Check(IsEmpty(window.GetMaximizeButtonBounds()),
+        "reentrant bounds clear during forwarded WM_MOUSEMOVE is safe");
+  Check(window.SetMaximizeButtonBounds(button), "bounds restore after reentrant move clear");
+
+  SendMessageW(root, WM_NCMOUSEMOVE, HTMAXBUTTON, inside);
+  clear_bounds_window = &window;
+  clear_bounds_on_message = WM_MOUSELEAVE;
+  SendMessageW(root, WM_NCMOUSELEAVE, 0, 0);
+  Check(IsEmpty(window.GetMaximizeButtonBounds()),
+        "reentrant bounds clear during forwarded WM_MOUSELEAVE is safe");
+  Check(window.SetMaximizeButtonBounds(button), "bounds restore after reentrant leave clear");
 
   // A separate background window both owns unrelated capture and exercises
   // applications whose content lives directly in the root HWND.
@@ -370,13 +431,20 @@ int main(int argc, char** argv) {
     content_tracking_leave = false;
     received.clear();
     SendMessageW(standalone, WM_NCMOUSEMOVE, HTMAXBUTTON, standalone_inside);
-    PumpWindowMessages(standalone, WM_MOUSELEAVE, WM_MOUSELEAVE);
+    PumpMouseLeaveMessages(standalone);
     Check(received.size() == 1 && received[0].message == WM_MOUSEMOVE,
           "root content TrackMouseEvent(TME_LEAVE) on forwarded hover does not cancel hover");
     received.clear();
     SendMessageW(standalone, WM_NCMOUSELEAVE, 0, 0);
     Check(received.size() == 1 && received[0].message == WM_MOUSELEAVE && !content_tracking_leave,
           "root content receives WM_MOUSELEAVE once when leaving HTMAXBUTTON");
+    received.clear();
+    SendMessageW(standalone, WM_NCMOUSEMOVE, HTMAXBUTTON, standalone_inside);
+    PumpMouseLeaveMessages(standalone);
+    received.clear();
+    SendMessageW(standalone, WM_NCMOUSEMOVE, HTTOP, standalone_inside);
+    Check(received.size() == 1 && received[0].message == WM_MOUSELEAVE && !content_tracking_leave,
+          "root content clears hover when moving from HTMAXBUTTON to HTTOP");
     track_mouse_leave = false;
     DestroyWindow(standalone);
   }
@@ -391,15 +459,47 @@ int main(int argc, char** argv) {
   content_tracking_leave = false;
   received.clear();
   SendMessageW(root, WM_NCMOUSEMOVE, HTMAXBUTTON, inside);
-  PumpWindowMessages(content, WM_MOUSELEAVE, WM_MOUSELEAVE);
+  PumpMouseLeaveMessages(content);
   SendMessageW(root, WM_NCLBUTTONDOWN, HTMAXBUTTON, inside);
   SendMessageW(root, WM_NCMOUSELEAVE, 0, 0);
   received.clear();
   SendMessageW(content, WM_LBUTTONUP, 0, MAKELPARAM(10, 10));
-  PumpWindowMessages(content, WM_MOUSELEAVE, WM_MOUSELEAVE);
+  PumpMouseLeaveMessages(content);
   Check(received.size() == 2 && received[0].message == WM_LBUTTONUP &&
             received[1].message == WM_MOUSELEAVE && !content_tracking_leave,
         "releasing a captured drag re-arms client TME_LEAVE");
+
+  // External capture loss (WM_CAPTURECHANGED without WM_LBUTTONUP) also
+  // re-arms client TME_LEAVE.
+  content_tracking_leave = false;
+  received.clear();
+  SendMessageW(root, WM_NCMOUSEMOVE, HTMAXBUTTON, inside);
+  PumpMouseLeaveMessages(content);
+  SendMessageW(root, WM_NCLBUTTONDOWN, HTMAXBUTTON, inside);
+  SendMessageW(root, WM_NCMOUSELEAVE, 0, 0);
+  received.clear();
+  ReleaseCapture();
+  PumpMouseLeaveMessages(content);
+  Check(received.size() == 1 && received[0].message == WM_MOUSELEAVE && !content_tracking_leave,
+        "losing capture via WM_CAPTURECHANGED re-arms client TME_LEAVE");
+
+  // Reentrant bounds clear during capture-release WM_LBUTTONUP is safe and
+  // still re-arms client TME_LEAVE.
+  content_tracking_leave = false;
+  SendMessageW(root, WM_NCMOUSEMOVE, HTMAXBUTTON, inside);
+  PumpMouseLeaveMessages(content);
+  SendMessageW(root, WM_NCLBUTTONDOWN, HTMAXBUTTON, inside);
+  SendMessageW(root, WM_NCMOUSELEAVE, 0, 0);
+  clear_bounds_window = &window;
+  clear_bounds_on_message = WM_LBUTTONUP;
+  SendMessageW(content, WM_LBUTTONUP, 0, MAKELPARAM(10, 10));
+  Check(IsEmpty(window.GetMaximizeButtonBounds()) && GetCapture() != content,
+        "reentrant bounds clear during capture release is safe");
+  received.clear();
+  PumpMouseLeaveMessages(content);
+  Check(received.size() == 1 && received[0].message == WM_MOUSELEAVE && !content_tracking_leave,
+        "reentrant bounds clear during capture release re-arms client TME_LEAVE");
+  Check(window.SetMaximizeButtonBounds(button), "bounds restore after capture release clear");
   capture_on_press = false;
 
   // Clearing maximize button bounds while hovered with suppressed leave
@@ -407,11 +507,11 @@ int main(int argc, char** argv) {
   content_tracking_leave = false;
   received.clear();
   SendMessageW(root, WM_NCMOUSEMOVE, HTMAXBUTTON, inside);
-  PumpWindowMessages(content, WM_MOUSELEAVE, WM_MOUSELEAVE);
+  PumpMouseLeaveMessages(content);
   Check(content_tracking_leave, "hover armed client leave before clearing bounds");
   Check(window.SetMaximizeButtonBounds({0, 0, 0, 0}), "an empty rectangle clears it");
   received.clear();
-  PumpWindowMessages(content, WM_MOUSELEAVE, WM_MOUSELEAVE);
+  PumpMouseLeaveMessages(content);
   Check(received.size() == 1 && received[0].message == WM_MOUSELEAVE && !content_tracking_leave,
         "clearing bounds while hovered re-arms client TME_LEAVE");
   track_mouse_leave = false;

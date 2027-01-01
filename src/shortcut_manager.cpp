@@ -1,10 +1,10 @@
 #include "shortcut_manager.h"
 
-#include <regex>
 #include <algorithm>
 #include <cctype>
+#include <vector>
 
-#include "platform/shared/shortcut_native_key.h"
+#include "platform/shared/shortcut_accelerator.h"
 
 namespace nativeapi {
 
@@ -366,44 +366,12 @@ bool ShortcutManager::IsAvailableUnlocked(const std::string& accelerator) const 
 
 // Validate accelerator format
 bool ShortcutManager::IsValidAccelerator(const std::string& accelerator) {
-  if (accelerator.empty()) {
+  std::vector<std::string> modifiers;
+  std::string key_token;
+  if (!detail::ParseCanonicalShortcutAccelerator(accelerator, modifiers, key_token)) {
     return false;
   }
-
-  // Basic validation using regex.
-  // Format: [Modifier+]*Key
-  //
-  // Modifiers: Ctrl/Control, Alt/Option, Shift, Cmd/Command, Super, Meta,
-  //            CmdOrCtrl/CommandOrControl
-  // Keys:      A-Z, 0-9, F1-F24, named keys (Space, Enter, PageUp, Comma, ...),
-  //            the keypad (Num0-Num9, NumAdd, ...), and the literal punctuation
-  //            characters those names stand for (",", ".", "/", ...).
-  //
-  // This has to stay in step with the per-platform token tables in
-  // src/platform/*/shortcut_manager_*. Anything accepted here but unknown to a
-  // platform parser degrades to a ShortcutRegistrationFailedEvent rather than a
-  // silent no-op, but the two lists are meant to agree.
-  static const std::regex accelerator_regex(
-      R"(^(?:(?:Ctrl|Control|Alt|Option|Shift|Cmd|Command|Super|Meta|CmdOrCtrl|CommandOrControl|CapsLock|Fn)\+)*)"
-      R"((?:F1[0-9]|F2[0-4]|F[1-9]|Num[0-9]|NumDec|NumAdd|NumSub|NumMult|NumDiv|NumEnter)"
-      R"(|Space|Tab|Enter|Return|Escape|Esc|Backspace|ForwardDelete|Delete|Insert|Help)"
-      R"(|Home|End|PageUp|PageDown|Up|Down|Left|Right)"
-      R"(|Plus|Minus|Equal|Comma|Period|Slash|Backslash|Semicolon|Quote)"
-      R"(|LeftBracket|RightBracket|Grave|Backquote|NativeKey[0-9]{1,10}|NativeMediaKey[0-9]{1,10})"
-      R"(|MediaPlayPause|MediaNextTrack|MediaPreviousTrack|MediaFastForward|MediaRewind)"
-      R"(|VolumeUp|VolumeDown|VolumeMute|BrightnessUp|BrightnessDown|Eject)"
-      R"(|[A-Za-z0-9]|[,./\\;'\[\]`=\-])$)",
-      std::regex::icase);
-
-  if (!std::regex_match(accelerator, accelerator_regex)) return false;
-  auto key = accelerator.substr(accelerator.find_last_of('+') + 1);
-  std::transform(key.begin(), key.end(), key.begin(),
-                 [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-  if (key.compare(0, 9, "nativekey") == 0) {
-    uint32_t keycode = 0;
-    return detail::ParseNativeShortcutKey(key, keycode);
-  }
-  return true;
+  return detail::IsValidCanonicalShortcutKey(key_token);
 }
 
 // Enable or disable shortcut processing

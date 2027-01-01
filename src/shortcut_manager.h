@@ -375,19 +375,22 @@ class ShortcutManager : public EventEmitter<ShortcutEvent> {
   /**
    * @brief Validate an accelerator string format.
    *
-   * Checks if the provided accelerator string follows the correct format
-   * and contains valid key combinations. This is useful for validating
-   * user input before attempting registration.
+   * Checks if the provided accelerator string follows the `[Modifier+]*Key`
+   * format and contains recognized modifier and key names (case-insensitive,
+   * with optional ASCII whitespace around `+`). Common aliases are accepted
+   * natively, including `Command`, `Option`/`Opt`, `CmdOrCtrl`/`CommandOrControl`,
+   * `Win`/`Windows`, `Return`, `Escape`/`Esc`, `DeleteForward`,
+   * `UpArrow`/`DownArrow`/`LeftArrow`/`RightArrow`, and `Keypad0`..`Keypad9` /
+   * `KeypadDecimal` / `KeypadPlus` / `KeypadMinus` / `KeypadMultiply` /
+   * `KeypadDivide` / `KeypadEnter`.
    *
    * @param accelerator The keyboard shortcut string to validate
    * @return true if the format is valid, false otherwise
    *
    * @example
    * ```cpp
-   * if (manager.IsValidAccelerator("Ctrl+Shift+Q")) {
+   * if (manager.IsValidAccelerator("Command+Option+UpArrow")) {
    *     // Valid format, safe to register
-   * } else {
-   *     std::cout << "Invalid shortcut format" << std::endl;
    * }
    * ```
    */

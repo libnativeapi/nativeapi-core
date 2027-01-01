@@ -9,6 +9,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../shared/shortcut_accelerator.h"
+
 namespace nativeapi::ohos {
 struct HotkeyDeleter {
   void operator()(Input_Hotkey* value) const { OH_Input_DestroyHotkey(&value); }
@@ -81,30 +83,23 @@ inline std::vector<Hotkey> HotkeyVariants(const HotkeySpec& spec) {
 }
 inline bool ParseHotkey(const std::string& accelerator, HotkeySpec& result, bool application = false) {
   result = {};
-  std::vector<std::string> parts;
-  size_t start = 0;
-  while (start <= accelerator.size()) {
-    const auto end = accelerator.find('+', start);
-    auto token = accelerator.substr(start, end == std::string::npos ? end : end - start);
-    std::transform(token.begin(), token.end(), token.begin(), [](unsigned char c) { return std::tolower(c); });
-    if (token.empty()) return false;
-    parts.push_back(std::move(token));
-    if (end == std::string::npos) break;
-    start = end + 1;
+  std::vector<std::string> modifier_tokens;
+  std::string token;
+  if (!detail::ParseCanonicalShortcutAccelerator(accelerator, modifier_tokens, token,
+                                                 /*allow_capslock=*/false, /*allow_fn=*/false)) {
+    return false;
   }
-  if (parts.size() < 2 && !application) return false;  // Global SDK requires modifiers.
-  for (size_t i = 0; i + 1 < parts.size(); ++i) {
-    const auto& token = parts[i];
+  if (modifier_tokens.empty() && !application) return false;  // Global SDK requires modifiers.
+  for (const auto& mod : modifier_tokens) {
     int32_t key;
-    if (token == "ctrl" || token == "control" || token == "cmdorctrl" || token == "commandorcontrol") key = KEYCODE_CTRL_LEFT;
-    else if (token == "alt" || token == "option") key = KEYCODE_ALT_LEFT;
-    else if (token == "shift") key = KEYCODE_SHIFT_LEFT;
+    if (mod == "ctrl" || mod == "cmdorctrl") key = KEYCODE_CTRL_LEFT;
+    else if (mod == "alt") key = KEYCODE_ALT_LEFT;
+    else if (mod == "shift") key = KEYCODE_SHIFT_LEFT;
     else return false;  // Meta/Fn/lock modifiers are not representable by this SDK.
     if (std::find(result.modifiers.begin(), result.modifiers.end(), key) != result.modifiers.end()) return false;
     result.modifiers.push_back(key);
   }
   std::sort(result.modifiers.begin(), result.modifiers.end());
-  const auto& token = parts.back();
   if (token.size() == 1 && token[0] >= 'a' && token[0] <= 'z') result.key = KEYCODE_A + token[0] - 'a';
   else if (token.size() == 1 && token[0] >= '0' && token[0] <= '9') result.key = KEYCODE_0 + token[0] - '0';
   else if (token[0] == 'f' && token.size() <= 3 && token.size() > 1 &&

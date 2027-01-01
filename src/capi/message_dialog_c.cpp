@@ -92,6 +92,17 @@ bool native_message_dialog_open(native_message_dialog_t message_dialog) {
   return nativeapi::capi::WithHandle<nativeapi::MessageDialog, bool>(message_dialog, "native_message_dialog_open", false, [&](const auto& self) -> bool { return self->Open(); });
 }
 
+void native_message_dialog_open_async(native_message_dialog_t message_dialog, native_message_dialog_open_async_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data) {
+  auto callback_holder = nativeapi::capi::UserData::Make(callback_user_data, callback_release_user_data);
+  nativeapi::capi::WithHandleVoid<nativeapi::MessageDialog>(message_dialog, "native_message_dialog_open_async", [&](const auto& self) {
+    std::function<void(bool)> callback_cpp;
+    if (callback) {
+      callback_cpp = [callback, callback_holder](bool arg0) { if (!callback_holder->revoked()) callback(arg0, callback_holder->get()); };
+    }
+    self->OpenAsync(callback_cpp);
+  });
+}
+
 bool native_message_dialog_close(native_message_dialog_t message_dialog) {
   return nativeapi::capi::WithHandle<nativeapi::MessageDialog, bool>(message_dialog, "native_message_dialog_close", false, [&](const auto& self) -> bool { return self->Close(); });
 }

@@ -122,6 +122,34 @@ int main() {
     check(dialog->GetResult() == MessageDialogResult::Close,
           "GetResult() is Close after programmatic Close()");
 
+    // 3. True non-blocking OpenAsync() on a sheet invokes callback after dismissal.
+    check(dialog->SetButtons("Confirm", "", "Cancel"), "SetButtons for OpenAsync sheet");
+    bool async_called = false;
+    bool async_ok = false;
+    dialog->OpenAsync([&](bool ok) {
+      async_called = true;
+      async_ok = ok;
+    });
+    check(!async_called, "OpenAsync() returns immediately without blocking");
+    check(dialog->IsOpen(), "IsOpen() is true immediately after OpenAsync() on sheet");
+    PumpRunLoop(0.1);
+    NSWindow* async_sheet = [ns_window attachedSheet];
+    check(async_sheet != nil, "parent window has attachedSheet for OpenAsync");
+    if (async_sheet) {
+      NSButton* confirm_btn = FindButtonWithTitle([async_sheet contentView], @"Confirm");
+      check(confirm_btn != nil, "Confirm button present in OpenAsync sheet");
+      if (confirm_btn) {
+        [confirm_btn performClick:nil];
+      }
+    }
+    for (int i = 0; i < 30 && !async_called; ++i) {
+      PumpRunLoop(0.05);
+    }
+    check(async_called && async_ok, "OpenAsync() callback invoked with true after dismissal");
+    check(!dialog->IsOpen(), "IsOpen() is false after OpenAsync() dismissal");
+    check(dialog->GetResult() == MessageDialogResult::Primary,
+          "GetResult() is Primary inside/after OpenAsync() Confirm click");
+
     [ns_window close];
   }
 

@@ -29,8 +29,31 @@ int main() {
   ok &= check(!View::IsSupported() && !FileDialog::IsSupported() && !SecureStorage::IsAvailable() &&
                   !Preferences::IsSupported() && !Preferences().GetOptional("k").has_value() &&
                   !LaunchAtLogin::IsSupported() && !NotificationManager::IsSupported() &&
-                  !InAppReview::IsSupported() && !TrayManager::GetInstance().IsSupported(),
+                  !MediaSession::IsSupported() &&
+                  !AudioSession::IsSupported() && !AudioPlayer::IsSupported() &&
+                  !MediaPicker::IsSupported() && !MediaPicker::IsCameraSupported() &&
+                  !InAppReview::IsSupported() && !TrayManager::GetInstance().IsSupported() &&
+                  !BackgroundTaskManager::IsSupported() &&
+                  BackgroundTaskManager::GetInstance().BeginTask("wasi", nullptr) == 0 &&
+                  !BackgroundTaskManager::GetInstance().EndTask(1) &&
+                  BackgroundTaskManager::GetInstance().GetRemainingTimeMs(1) == 0,
               "Desktop services must report unavailable");
+  ok &= check(!AudioSession::GetInstance().Configure(AudioSessionCategory::Playback, false) &&
+                  AudioSession::GetInstance().GetCategory() == AudioSessionCategory::Ambient &&
+                  !AudioSession::GetInstance().SetActive(true) &&
+                  !AudioSession::GetInstance().IsActive() &&
+                  !AudioSession::GetInstance().SetSpeakerphoneOn(true) &&
+                  !AudioSession::GetInstance().IsSpeakerphoneOn() &&
+                  AudioSession::GetInstance().GetCurrentRoute() == AudioRoute::Unknown,
+              "WASI AudioSession must remain unsupported");
+  {
+    AudioPlayer player;
+    ok &= check(!player.SetSourceFile("/test.wav") && !player.SetSourceUrl("https://example.com/a.mp3") &&
+                    !player.Play() && !player.Pause() && !player.Stop() && !player.Seek(0.5) &&
+                    !player.SetPlaybackRate(1.5) && player.GetState() == AudioPlayerState::Idle &&
+                    !player.IsPlaying() && player.GetDuration() == 0.0 && player.GetPosition() == 0.0,
+                "WASI AudioPlayer must remain unsupported");
+  }
   {
     CanvasView canvas;
     ok &= check(!CanvasView::IsAntialiasingControlSupported() && canvas.IsAntialiased() &&
@@ -46,6 +69,27 @@ int main() {
                                                 [&](bool ok_val) { listing_called = !ok_val; });
     ok &= check(review_called && listing_called,
                 "Unsupported InAppReview calls must complete with failure");
+  }
+
+  ok &= check(MediaSession::GetInstance().GetPlaybackState() == MediaPlaybackState::None &&
+                  !MediaSession::GetInstance().IsCommandEnabled(MediaRemoteCommand::Play) &&
+                  !MediaSession::GetInstance().SetActive(true) &&
+                  !MediaSession::GetInstance().IsActive(),
+              "WASI MediaSession must remain unsupported");
+  {
+    AudioRecorder recorder;
+    AudioFileRecordOptions file_opts;
+    file_opts.output_path = "/tmp/wasi.m4a";
+    AudioStreamRecordOptions stream_opts;
+    ok &= check(!AudioRecorder::IsSupported() &&
+                    !AudioRecorder::IsFormatSupported(AudioRecordFormat::AacM4a) &&
+                    !AudioRecorder::IsFormatSupported(AudioRecordFormat::WavPcm16) &&
+                    !AudioRecorder::IsFormatSupported(AudioRecordFormat::OpusOgg) &&
+                    !recorder.StartToFile(file_opts) && !recorder.StartStream(stream_opts) &&
+                    !recorder.Pause() && !recorder.Resume() && !recorder.Stop() &&
+                    !recorder.Cancel() && recorder.GetState() == AudioRecorderState::Idle &&
+                    !recorder.IsActive() && recorder.GetDuration() == 0.0,
+                "WASI AudioRecorder must remain unsupported");
   }
   {
     FileDialog dialog(FileDialogMode::OpenFile);

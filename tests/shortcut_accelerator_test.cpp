@@ -49,16 +49,18 @@ void ExpectInvalid(const std::string& accelerator) {
 
 void TestModifierSpellings() {
   // Every spelling the platform parsers accept must pass validation too.
-  for (const char* mod : {"Ctrl", "Control", "Alt", "Option", "Shift", "Cmd", "Command", "Super",
-                          "Meta", "CmdOrCtrl", "CommandOrControl"}) {
+  for (const char* mod : {"Ctrl", "Control", "Alt", "Option", "Opt", "Shift", "Cmd", "Command",
+                          "Super", "Meta", "Win", "Windows", "CmdOrCtrl", "CommandOrControl"}) {
     ExpectValid(std::string(mod) + "+A");
   }
 
   ExpectValid("Ctrl+Shift+Alt+Cmd+A");  // stacked
   ExpectValid("ctrl+shift+a");          // case-insensitive
+  ExpectValid("Command + Option + K");  // optional whitespace around '+'
   ExpectValid("CapsLock+Shift+A");      // macOS-only modifier
   ExpectValid("Fn+F1");                 // macOS-only modifier
   ExpectInvalid("Hyper+A");             // unknown modifier
+  ExpectInvalid("Opt");                 // lone modifier without key
 }
 
 // ---------------------------------------------------------------------------
@@ -82,8 +84,9 @@ void TestLettersDigitsAndFunctionKeys() {
 
 void TestNamedKeys() {
   for (const char* key : {"Space", "Tab", "Enter", "Return", "Escape", "Esc", "Backspace",
-                          "Delete", "ForwardDelete", "Insert", "Help", "Home", "End", "PageUp",
-                          "PageDown", "Up", "Down", "Left", "Right"}) {
+                          "Delete", "ForwardDelete", "DeleteForward", "Insert", "Help", "Home",
+                          "End", "PageUp", "PageDown", "Up", "Down", "Left", "Right", "UpArrow",
+                          "DownArrow", "LeftArrow", "RightArrow"}) {
     ExpectValid(std::string("Ctrl+") + key);
   }
 }
@@ -108,9 +111,15 @@ void TestPunctuationKeys() {
 
 void TestKeypadKeys() {
   for (const char* key : {"Num0", "Num5", "Num9", "NumDec", "NumAdd", "NumSub", "NumMult",
-                          "NumDiv", "NumEnter"}) {
+                          "NumDiv", "NumEnter", "Keypad0", "Keypad5", "Keypad9", "KeypadDecimal",
+                          "KeypadPlus", "KeypadMinus", "KeypadMultiply", "KeypadDivide",
+                          "KeypadEnter"}) {
     ExpectValid(std::string("Ctrl+") + key);
   }
+  ExpectValid("Command+Option+Return");
+  ExpectValid("CmdOrCtrl+Escape");
+  ExpectValid("Opt+UpArrow");
+  ExpectValid("Win+KeypadEnter");
 }
 
 // ---------------------------------------------------------------------------

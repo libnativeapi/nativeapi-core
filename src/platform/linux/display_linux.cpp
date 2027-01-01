@@ -1,6 +1,11 @@
 #include "../../display.h"
 
-#include "gtk_compat_linux.h"
+#include <algorithm>
+#include <optional>
+#include <vector>
+
+#include "workarea_utils_linux.h"
+#include "gtk_x11_compat_linux.h"
 
 namespace nativeapi {
 
@@ -75,13 +80,140 @@ Rectangle Display::GetWorkArea() const {
     return {0.0, 0.0, 0.0, 0.0};
   GdkRectangle workarea{};
 #if NATIVEAPI_GTK4
-  // GTK 4 removed gdk_monitor_get_workarea(); fall back to monitor geometry.
+  // GTK 4 removed gdk_monitor_get_workarea(). Start with monitor geometry as the
+  // safe Wayland/fallback baseline, and refine via EWMH _NET_WORKAREA + panel
+  // struts on X11/XWayland.
   gdk_monitor_get_geometry(pimpl_->gdk_monitor_, &workarea);
+  const Rectangle monitor_geom{static_cast<double>(workarea.x), static_cast<double>(workarea.y),
+                               static_cast<double>(workarea.width),
+                               static_cast<double>(workarea.height)};
+#ifdef GDK_WINDOWING_X11
+  GdkDisplay* gdk_display = gdk_monitor_get_display(pimpl_->gdk_monitor_);
+  if (gdk_display && GDK_IS_X11_DISPLAY(gdk_display)) {
+    ::Display* xdisplay = gdk_x11_display_get_xdisplay(gdk_display);
+    if (xdisplay) {
+      const double scale = std::max(1.0, GetScaleFactor());
+      const int screen_num = DefaultScreen(xdisplay);
+      const ::Window root = RootWindow(xdisplay, screen_num);
+      const Size screen_size{static_cast<double>(DisplayWidth(xdisplay, screen_num)) / scale,
+                             static_cast<double>(DisplayHeight(xdisplay, screen_num)) / scale};
+
+      auto read_cardinals = [&](::Window win, Atom atom, long max_len,
+                                std::vector<unsigned long>& out) -> bool {
+        if (atom == 0) {
+          return false;
+        }
+        Atom actual_type = 0;
+        int actual_format = 0;
+        unsigned long nitems = 0;
+        unsigned long bytes_after = 0;
+        unsigned char* prop = nullptr;
+        gdk_x11_display_error_trap_push(gdk_display);
+        const int status = XGetWindowProperty(xdisplay, win, atom, 0, max_len, False, XA_CARDINAL,
+                                              &actual_type, &actual_format, &nitems, &bytes_after,
+                                              &prop);
+        const int err = gdk_x11_display_error_trap_pop(gdk_display);
+        if (err != 0 || status != Success || !prop || actual_format != 32 || nitems == 0) {
+          if (prop) XFree(prop);
+          return false;
+        }
+        const auto* values = reinterpret_cast<const unsigned long*>(prop);
+        out.assign(values, values + nitems);
+        XFree(prop);
+        return true;
+      };
+
+      // 1. Query _NET_WORKAREA for _NET_CURRENT_DESKTOP (if advertised by WM).
+      std::optional<Rectangle> net_workarea;
+      unsigned long current_desktop = 0;
+      std::vector<unsigned long> desktop_vals;
+      Atom current_desktop_atom = XInternAtom(xdisplay, "_NET_CURRENT_DESKTOP", True);
+      if (read_cardinals(root, current_desktop_atom, 1, desktop_vals) && !desktop_vals.empty()) {
+        current_desktop = desktop_vals[0];
+      }
+      Atom workarea_atom = XInternAtom(xdisplay, "_NET_WORKAREA", True);
+      std::vector<unsigned long> wa_vals;
+      if (read_cardinals(root, workarea_atom, 1024, wa_vals) && wa_vals.size() >= 4) {
+        const size_t base = static_cast<size_t>(current_desktop) * 4;
+        const size_t offset = (base + 4 <= wa_vals.size()) ? base : 0;
+        const double wx = static_cast<double>(wa_vals[offset + 0]) / scale;
+        const double wy = static_cast<double>(wa_vals[offset + 1]) / scale;
+        const double ww = static_cast<double>(wa_vals[offset + 2]) / scale;
+        const double wh = static_cast<double>(wa_vals[offset + 3]) / scale;
+        if (ww > 0.0 && wh > 0.0) {
+          net_workarea = Rectangle{wx, wy, ww, wh};
+        }
+      }
+
+      // 2. Query _NET_WM_STRUT_PARTIAL / _NET_WM_STRUT across _NET_CLIENT_LIST
+      // for per-monitor panel/dock accuracy on multi-monitor X11 setups.
+      std::vector<linux_workarea::StrutPartial> struts;
+      Atom client_list_atom = XInternAtom(xdisplay, "_NET_CLIENT_LIST", True);
+      Atom strut_partial_atom = XInternAtom(xdisplay, "_NET_WM_STRUT_PARTIAL", True);
+      Atom strut_atom = XInternAtom(xdisplay, "_NET_WM_STRUT", True);
+      if (client_list_atom != 0 && (strut_partial_atom != 0 || strut_atom != 0)) {
+        Atom actual_type = 0;
+        int actual_format = 0;
+        unsigned long nclients = 0;
+        unsigned long bytes_after = 0;
+        unsigned char* prop = nullptr;
+        gdk_x11_display_error_trap_push(gdk_display);
+        const int status =
+            XGetWindowProperty(xdisplay, root, client_list_atom, 0, 4096, False, XA_WINDOW,
+                               &actual_type, &actual_format, &nclients, &bytes_after, &prop);
+        const int err = gdk_x11_display_error_trap_pop(gdk_display);
+        if (err == 0 && status == Success && prop && actual_format == 32 && nclients > 0) {
+          const auto* clients = reinterpret_cast<const ::Window*>(prop);
+          std::vector<unsigned long> svals;
+          for (unsigned long i = 0; i < nclients; ++i) {
+            svals.clear();
+            if (read_cardinals(clients[i], strut_partial_atom, 12, svals) && svals.size() >= 12) {
+              linux_workarea::StrutPartial sp;
+              sp.left = static_cast<double>(svals[0]) / scale;
+              sp.right = static_cast<double>(svals[1]) / scale;
+              sp.top = static_cast<double>(svals[2]) / scale;
+              sp.bottom = static_cast<double>(svals[3]) / scale;
+              sp.left_start_y = static_cast<double>(svals[4]) / scale;
+              sp.left_end_y = static_cast<double>(svals[5]) / scale;
+              sp.right_start_y = static_cast<double>(svals[6]) / scale;
+              sp.right_end_y = static_cast<double>(svals[7]) / scale;
+              sp.top_start_x = static_cast<double>(svals[8]) / scale;
+              sp.top_end_x = static_cast<double>(svals[9]) / scale;
+              sp.bottom_start_x = static_cast<double>(svals[10]) / scale;
+              sp.bottom_end_x = static_cast<double>(svals[11]) / scale;
+              struts.push_back(sp);
+            } else if (read_cardinals(clients[i], strut_atom, 4, svals) && svals.size() >= 4) {
+              linux_workarea::StrutPartial sp;
+              sp.left = static_cast<double>(svals[0]) / scale;
+              sp.right = static_cast<double>(svals[1]) / scale;
+              sp.top = static_cast<double>(svals[2]) / scale;
+              sp.bottom = static_cast<double>(svals[3]) / scale;
+              sp.left_start_y = 0.0;
+              sp.left_end_y = screen_size.height;
+              sp.right_start_y = 0.0;
+              sp.right_end_y = screen_size.height;
+              sp.top_start_x = 0.0;
+              sp.top_end_x = screen_size.width;
+              sp.bottom_start_x = 0.0;
+              sp.bottom_end_x = screen_size.width;
+              struts.push_back(sp);
+            }
+          }
+        }
+        if (prop) XFree(prop);
+      }
+
+      return linux_workarea::ComputeMonitorWorkArea(monitor_geom, screen_size, net_workarea,
+                                                    struts);
+    }
+  }
+#endif
+  return monitor_geom;
 #else
   gdk_monitor_get_workarea(pimpl_->gdk_monitor_, &workarea);
-#endif
   return {static_cast<double>(workarea.x), static_cast<double>(workarea.y),
           static_cast<double>(workarea.width), static_cast<double>(workarea.height)};
+#endif
 }
 
 double Display::GetScaleFactor() const {

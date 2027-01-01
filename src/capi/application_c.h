@@ -58,6 +58,18 @@ typedef enum {
   NATIVE_SYSTEM_SESSION_CHANGE_REASON_REMOTE_CONTROL = 9,
 } native_system_session_change_reason_t;
 
+typedef enum {
+  NATIVE_APPLICATION_LIFECYCLE_PHASE_ACTIVE = 0,
+  NATIVE_APPLICATION_LIFECYCLE_PHASE_INACTIVE = 1,
+  NATIVE_APPLICATION_LIFECYCLE_PHASE_BACKGROUND = 2,
+} native_application_lifecycle_phase_t;
+
+typedef enum {
+  NATIVE_MEMORY_PRESSURE_LEVEL_MODERATE = 0,
+  NATIVE_MEMORY_PRESSURE_LEVEL_LOW = 1,
+  NATIVE_MEMORY_PRESSURE_LEVEL_CRITICAL = 2,
+} native_memory_pressure_level_t;
+
 typedef struct {
   char* identifier;
   char* name;
@@ -101,6 +113,9 @@ typedef enum {
   NATIVE_APPLICATION_EVENT_TYPE_SYSTEM_SESSION_CHANGED = 9,
   NATIVE_APPLICATION_EVENT_TYPE_RUNNING_APPLICATION_LAUNCHED = 10,
   NATIVE_APPLICATION_EVENT_TYPE_RUNNING_APPLICATION_TERMINATED = 11,
+  NATIVE_APPLICATION_EVENT_TYPE_LIFECYCLE_PHASE_CHANGED = 12,
+  NATIVE_APPLICATION_EVENT_TYPE_MEMORY_WARNING = 13,
+  NATIVE_APPLICATION_EVENT_TYPE_LOCALE_CHANGED = 14,
 } native_application_event_type_t;
 
 /// One ApplicationEvent, tagged by its concrete type.
@@ -139,6 +154,15 @@ typedef struct {
     struct {
       native_running_application_t application;
     } running_application_terminated;
+    struct {
+      native_application_lifecycle_phase_t phase;
+    } lifecycle_phase_changed;
+    struct {
+      native_memory_pressure_level_t level;
+    } memory_warning;
+    struct {
+      char* locale;
+    } locale_changed;
   } data;
 } native_application_event_t;
 
@@ -236,6 +260,9 @@ FFI_PLUGIN_EXPORT
 bool native_application_is_active(void);
 
 FFI_PLUGIN_EXPORT
+native_application_lifecycle_phase_t native_application_get_lifecycle_phase(void);
+
+FFI_PLUGIN_EXPORT
 bool native_application_deactivate(void);
 
 FFI_PLUGIN_EXPORT
@@ -247,11 +274,19 @@ bool native_application_set_progress_bar(double progress);
 FFI_PLUGIN_EXPORT
 bool native_application_set_badge_label(const char* label);
 
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_application_get_badge_label(void);
+
 FFI_PLUGIN_EXPORT
 bool native_application_set_brightness(native_brightness_t brightness);
 
 FFI_PLUGIN_EXPORT
 native_brightness_t native_application_get_system_brightness(void);
+
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_application_get_system_locale(void);
 
 FFI_PLUGIN_EXPORT
 bool native_application_set_menu_bar(native_menu_t menu);
@@ -336,6 +371,10 @@ inline native_system_shutdown_reason_t to_c_system_shutdown_reason(nativeapi::Sy
 inline nativeapi::SystemShutdownReason to_cpp_system_shutdown_reason(native_system_shutdown_reason_t value);
 inline native_system_session_change_reason_t to_c_system_session_change_reason(nativeapi::SystemSessionChangeReason value);
 inline nativeapi::SystemSessionChangeReason to_cpp_system_session_change_reason(native_system_session_change_reason_t value);
+inline native_application_lifecycle_phase_t to_c_application_lifecycle_phase(nativeapi::ApplicationLifecyclePhase value);
+inline nativeapi::ApplicationLifecyclePhase to_cpp_application_lifecycle_phase(native_application_lifecycle_phase_t value);
+inline native_memory_pressure_level_t to_c_memory_pressure_level(nativeapi::MemoryPressureLevel value);
+inline nativeapi::MemoryPressureLevel to_cpp_memory_pressure_level(native_memory_pressure_level_t value);
 inline native_application_metadata_t to_c_application_metadata(const nativeapi::ApplicationMetadata& value);
 inline nativeapi::ApplicationMetadata to_cpp_application_metadata(const native_application_metadata_t& value);
 inline native_frontmost_application_t to_c_frontmost_application(const nativeapi::FrontmostApplication& value);
@@ -456,6 +495,58 @@ inline nativeapi::SystemSessionChangeReason to_cpp_system_session_change_reason(
       return nativeapi::SystemSessionChangeReason::RemoteControl;
     default:
       return static_cast<nativeapi::SystemSessionChangeReason>(value);
+  }
+}
+
+inline native_application_lifecycle_phase_t to_c_application_lifecycle_phase(nativeapi::ApplicationLifecyclePhase value) {
+  switch (value) {
+    case nativeapi::ApplicationLifecyclePhase::Active:
+      return NATIVE_APPLICATION_LIFECYCLE_PHASE_ACTIVE;
+    case nativeapi::ApplicationLifecyclePhase::Inactive:
+      return NATIVE_APPLICATION_LIFECYCLE_PHASE_INACTIVE;
+    case nativeapi::ApplicationLifecyclePhase::Background:
+      return NATIVE_APPLICATION_LIFECYCLE_PHASE_BACKGROUND;
+    default:
+      return NATIVE_APPLICATION_LIFECYCLE_PHASE_ACTIVE;
+  }
+}
+
+inline nativeapi::ApplicationLifecyclePhase to_cpp_application_lifecycle_phase(native_application_lifecycle_phase_t value) {
+  switch (value) {
+    case NATIVE_APPLICATION_LIFECYCLE_PHASE_ACTIVE:
+      return nativeapi::ApplicationLifecyclePhase::Active;
+    case NATIVE_APPLICATION_LIFECYCLE_PHASE_INACTIVE:
+      return nativeapi::ApplicationLifecyclePhase::Inactive;
+    case NATIVE_APPLICATION_LIFECYCLE_PHASE_BACKGROUND:
+      return nativeapi::ApplicationLifecyclePhase::Background;
+    default:
+      return static_cast<nativeapi::ApplicationLifecyclePhase>(value);
+  }
+}
+
+inline native_memory_pressure_level_t to_c_memory_pressure_level(nativeapi::MemoryPressureLevel value) {
+  switch (value) {
+    case nativeapi::MemoryPressureLevel::Moderate:
+      return NATIVE_MEMORY_PRESSURE_LEVEL_MODERATE;
+    case nativeapi::MemoryPressureLevel::Low:
+      return NATIVE_MEMORY_PRESSURE_LEVEL_LOW;
+    case nativeapi::MemoryPressureLevel::Critical:
+      return NATIVE_MEMORY_PRESSURE_LEVEL_CRITICAL;
+    default:
+      return NATIVE_MEMORY_PRESSURE_LEVEL_MODERATE;
+  }
+}
+
+inline nativeapi::MemoryPressureLevel to_cpp_memory_pressure_level(native_memory_pressure_level_t value) {
+  switch (value) {
+    case NATIVE_MEMORY_PRESSURE_LEVEL_MODERATE:
+      return nativeapi::MemoryPressureLevel::Moderate;
+    case NATIVE_MEMORY_PRESSURE_LEVEL_LOW:
+      return nativeapi::MemoryPressureLevel::Low;
+    case NATIVE_MEMORY_PRESSURE_LEVEL_CRITICAL:
+      return nativeapi::MemoryPressureLevel::Critical;
+    default:
+      return static_cast<nativeapi::MemoryPressureLevel>(value);
   }
 }
 

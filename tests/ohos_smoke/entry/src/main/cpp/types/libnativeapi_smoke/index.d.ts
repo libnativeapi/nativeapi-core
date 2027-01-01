@@ -13,6 +13,7 @@ export const handleNotificationWant: (want: Want, onCreate?: boolean) => boolean
 
 export const attachViewContent: (owner: window.Window, content: NodeContent) => boolean;
 export const detachViewContent: () => void;
+export const runTextMetrics: (inspect: boolean) => boolean;
 export const runViews: () => void;
 
 export const attachMenuHost: (owner: window.Window, host: Object) => boolean;

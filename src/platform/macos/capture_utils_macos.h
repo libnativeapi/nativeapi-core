@@ -51,7 +51,6 @@ struct Completion {
   std::condition_variable changed;
   bool done = false;
   std::string error;
-  Obj<SCShareableContent*> content;
   void Complete(NSError* failure) {
     std::lock_guard<std::mutex> lock(mutex);
     error = ToStdString(failure.localizedDescription);
@@ -82,6 +81,10 @@ struct Completion {
     failure = error;
     return error.empty();
   }
+};
+
+struct API_AVAILABLE(macos(12.3)) ContentCompletion : Completion {
+  Obj<SCShareableContent*> content;
 };
 
 }  // namespace

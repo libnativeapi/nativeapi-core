@@ -35,7 +35,7 @@ asm(".linker_option \"-framework\", \"ScreenCaptureKit\"");
 
 namespace nativeapi::detail {
 namespace {
-struct FrameMailbox {
+struct API_AVAILABLE(macos(14.0)) FrameMailbox {
   std::mutex mutex;
   std::condition_variable changed;
   std::shared_ptr<CaptureFrame> latest;
@@ -47,6 +47,7 @@ struct FrameMailbox {
 }  // namespace
 }  // namespace nativeapi::detail
 
+API_AVAILABLE(macos(14.0))
 @interface NativeAPICaptureOutput : NSObject <SCStreamOutput, SCStreamDelegate> {
  @public
   std::shared_ptr<nativeapi::detail::FrameMailbox> mailbox;
@@ -136,7 +137,7 @@ struct FrameMailbox {
 
 namespace nativeapi::detail {
 namespace {
-class MacStream : public CaptureStream {
+class API_AVAILABLE(macos(14.0)) MacStream : public CaptureStream {
  public:
   explicit MacStream(SCContentFilter* filter, const ScreenCaptureOptions& options, double fps)
       : mailbox_(std::make_shared<FrameMailbox>()) {
@@ -208,7 +209,7 @@ class MacStream : public CaptureStream {
   dispatch_queue_t queue_ = nullptr;
 };
 
-class MacTarget : public CaptureTarget {
+class API_AVAILABLE(macos(14.0)) MacTarget : public CaptureTarget {
  public:
   CaptureSourceType kind = CaptureSourceType::None;
   uint32_t identity = 0;
@@ -251,7 +252,7 @@ class MacTarget : public CaptureTarget {
     @autoreleasepool {
       Obj<SCContentFilter*> filter = selected;
       if (!filter.get()) {
-        auto completion = std::make_shared<Completion>();
+        auto completion = std::make_shared<ContentCompletion>();
         [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:NO
             completionHandler:^(SCShareableContent* content, NSError* failure) {
               completion->content = Obj<SCShareableContent*>(content);
@@ -376,6 +377,7 @@ class MacEncoder : public CaptureEncoder {
 }  // namespace
 }  // namespace nativeapi::detail
 
+API_AVAILABLE(macos(14.0))
 @interface NativeAPICapturePicker : NSObject <SCContentSharingPickerObserver> {
  @public
   std::function<void(bool, SCContentFilter*)> completion;
@@ -403,7 +405,7 @@ namespace nativeapi::detail {
 namespace {
 std::atomic<int> picker_users{0};
 bool picker_was_active = false;
-struct PickerLifetime {
+struct API_AVAILABLE(macos(14.0)) PickerLifetime {
   PickerLifetime() {
     if (picker_users.fetch_add(1) == 0) picker_was_active = SCContentSharingPicker.sharedPicker.active;
     SCContentSharingPicker.sharedPicker.active = YES;
@@ -414,7 +416,7 @@ struct PickerLifetime {
     });
   }
 };
-Obj<NativeAPICapturePicker*> pending_picker;
+Obj<NativeAPICapturePicker*> pending_picker API_AVAILABLE(macos(14.0));
 }  // namespace
 
 bool CaptureBackendSupported() { if (@available(macOS 14.0, *)) return true; return false; }
@@ -444,8 +446,8 @@ bool CaptureEncodingSupported() {
   return supported;
 }
 std::shared_ptr<CaptureTarget> CaptureDisplayTarget(std::shared_ptr<Display> display) {
-  if (!CaptureBackendSupported() || !display) return nullptr;
-  @autoreleasepool {
+  if (!display) return nullptr;
+  if (@available(macOS 14.0, *)) @autoreleasepool {
     NSScreen* screen = (__bridge NSScreen*)display->GetNativeObject();
     uint32_t identity = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
     if (!identity || !CGDisplayIsActive(identity)) return nullptr;
@@ -455,10 +457,11 @@ std::shared_ptr<CaptureTarget> CaptureDisplayTarget(std::shared_ptr<Display> dis
     target->display = std::move(display);
     return target;
   }
+  return nullptr;
 }
 std::shared_ptr<CaptureTarget> CaptureWindowTarget(std::shared_ptr<Window> window) {
-  if (!CaptureBackendSupported() || !window) return nullptr;
-  @autoreleasepool {
+  if (!window) return nullptr;
+  if (@available(macOS 14.0, *)) @autoreleasepool {
     NSWindow* native = (__bridge NSWindow*)window->GetNativeObject();
     if (!native || native.windowNumber <= 0) return nullptr;
     auto target = std::make_shared<MacTarget>();
@@ -467,10 +470,11 @@ std::shared_ptr<CaptureTarget> CaptureWindowTarget(std::shared_ptr<Window> windo
     target->window = std::move(window);
     return target;
   }
+  return nullptr;
 }
-void SelectCaptureTarget(const CaptureSourceSelectionOptions& options,
+API_AVAILABLE(macos(14.0))
+static void PresentCapturePicker(const CaptureSourceSelectionOptions& options,
     std::function<void(bool, std::shared_ptr<CaptureTarget>)> callback) {
-  if (!CapturePickerSupported()) { callback(false, nullptr); return; }
   @autoreleasepool {
     auto lifetime = std::make_shared<PickerLifetime>();
     SCContentSharingPicker* picker = SCContentSharingPicker.sharedPicker;
@@ -511,6 +515,14 @@ void SelectCaptureTarget(const CaptureSourceSelectionOptions& options,
       pending_picker = Obj<NativeAPICapturePicker*>();
       callback(false, nullptr);
     }
+  }
+}
+void SelectCaptureTarget(const CaptureSourceSelectionOptions& options,
+    std::function<void(bool, std::shared_ptr<CaptureTarget>)> callback) {
+  if (@available(macOS 14.0, *)) {
+    PresentCapturePicker(options, std::move(callback));
+  } else {
+    callback(false, nullptr);
   }
 }
 std::shared_ptr<Image> CaptureFrameImage(const CaptureFrame& frame) {
@@ -1064,7 +1076,7 @@ void StartPlatformViewCapture(
         return;
       }
       target = lease->target;
-    } else {
+    } else if (@available(macOS 14.0, *)) {
       auto mac_target = std::make_shared<MacTarget>();
       mac_target->kind = CaptureSourceType::Window;
       mac_target->identity = static_cast<uint32_t>(resolved.ns_window.windowNumber);

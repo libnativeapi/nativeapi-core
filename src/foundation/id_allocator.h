@@ -102,9 +102,23 @@ class AudioCapturer;
 class RunningApplication;
 class ClipboardScope;
 class Separator;
+class PermissionBatchResult;
+class GeoPlace;
+class GeocodeSession;
+class Barcode;
+class BarcodeScanSession;
 class WebAuthSession;
 class PickedContact;
 class ContactPickSession;
+class BlePeripheral;
+class SpeechSynthesizer;
+class SpeechVoice;
+class SpeechRecognizer;
+class AudioPlayer;
+class AudioRecorder;
+class NfcTag;
+class MediaAsset;
+class MediaPickSession;
 namespace capi { class EventDelivery; }
 
 // ---------------------------------------------------------------------------
@@ -308,8 +322,44 @@ struct IdTypeTag<Separator> {
   using Base = View;
 };
 template <>
+struct IdTypeTag<PermissionBatchResult> {
+  static constexpr uint32_t value = 45;
+};
+template <>
+struct IdTypeTag<MediaAsset> {
+  static constexpr uint32_t value = 46;
+};
+template <>
+struct IdTypeTag<MediaPickSession> {
+  static constexpr uint32_t value = 47;
+};
+template <>
 struct IdTypeTag<WebAuthSession> {
   static constexpr uint32_t value = 48;
+};
+template <>
+struct IdTypeTag<Barcode> {
+  static constexpr uint32_t value = 49;
+};
+template <>
+struct IdTypeTag<BarcodeScanSession> {
+  static constexpr uint32_t value = 50;
+};
+template <>
+struct IdTypeTag<AudioRecorder> {
+  static constexpr uint32_t value = 51;
+};
+template <>
+struct IdTypeTag<AudioPlayer> {
+  static constexpr uint32_t value = 52;
+};
+template <>
+struct IdTypeTag<GeoPlace> {
+  static constexpr uint32_t value = 53;
+};
+template <>
+struct IdTypeTag<GeocodeSession> {
+  static constexpr uint32_t value = 54;
 };
 template <>
 struct IdTypeTag<PickedContact> {
@@ -318,6 +368,26 @@ struct IdTypeTag<PickedContact> {
 template <>
 struct IdTypeTag<ContactPickSession> {
   static constexpr uint32_t value = 56;
+};
+template <>
+struct IdTypeTag<NfcTag> {
+  static constexpr uint32_t value = 57;
+};
+template <>
+struct IdTypeTag<BlePeripheral> {
+  static constexpr uint32_t value = 58;
+};
+template <>
+struct IdTypeTag<SpeechSynthesizer> {
+  static constexpr uint32_t value = 59;
+};
+template <>
+struct IdTypeTag<SpeechVoice> {
+  static constexpr uint32_t value = 60;
+};
+template <>
+struct IdTypeTag<SpeechRecognizer> {
+  static constexpr uint32_t value = 61;
 };
 
 /**

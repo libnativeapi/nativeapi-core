@@ -108,7 +108,8 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('nativeapiTrayReference', suite === 'tray-reference');
     AppStorage.setOrCreate('nativeapiApplicationOnly', suite === 'application');
     AppStorage.setOrCreate('nativeapiAppColorMode', this.context.config.colorMode ?? -1);
-    AppStorage.setOrCreate('nativeapiViewsOnly', suite === 'views');
+    AppStorage.setOrCreate('nativeapiViewsOnly', suite === 'views' || suite === 'text-metrics');
+    AppStorage.setOrCreate('nativeapiTextMetrics', suite === 'text-metrics');
     AppStorage.setOrCreate('nativeapiMenusOnly', suite === 'menus');
     AppStorage.setOrCreate('nativeapiAccessibilityOnly', suite === 'accessibility');
     AppStorage.setOrCreate('nativeapiAccessibilityRun', String(want.parameters?.['nativeapiAccessRun'] ?? 'boot'));
