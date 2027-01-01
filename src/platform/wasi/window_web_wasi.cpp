@@ -47,7 +47,7 @@ __attribute__((export_name("nativeapi_window_attach"))) bool nativeapi_window_at
     PresentDOM(s.id, s.title.data(), s.title.size(), b.x, b.y, b.width, b.height, s.TitleInset(),
                layer, s.visible, focused, s.minimized, s.maximized, s.movable, s.resizable,
                s.closable, s.minimizable, s.maximizable, s.controls, s.focusable, s.minimum.width,
-               s.minimum.height, !s.frameless && s.title_bar_style == TitleBarStyle::Hidden);
+               s.minimum.height, !s.frameless && s.title_bar_style != TitleBarStyle::Normal);
   };
   host.remove = RemoveDOM;
   return true;

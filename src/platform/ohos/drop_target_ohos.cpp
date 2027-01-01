@@ -273,4 +273,5 @@ void DropTarget::Impl::Unregister() {
   if (lease)
     ohos::RunSync([lease] { Platform::Remove(lease); });
 }
+void DropTarget::Impl::ReleaseTemporaryFiles() {}
 }  // namespace nativeapi

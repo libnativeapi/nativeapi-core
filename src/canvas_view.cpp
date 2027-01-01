@@ -10,9 +10,91 @@ namespace nativeapi {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
+constexpr double kDefaultMiterLimit = 10.0;
+constexpr double kMinDashCycleLength = 0.05;
 
 double SanitizeDouble(double value, double fallback = 0.0) {
   return std::isfinite(value) ? value : fallback;
+}
+
+StrokeLineCap SanitizeLineCap(StrokeLineCap cap) {
+  switch (cap) {
+    case StrokeLineCap::Butt:
+    case StrokeLineCap::Round:
+    case StrokeLineCap::Square:
+      return cap;
+    default:
+      return StrokeLineCap::Butt;
+  }
+}
+
+StrokeLineJoin SanitizeLineJoin(StrokeLineJoin join) {
+  switch (join) {
+    case StrokeLineJoin::Miter:
+    case StrokeLineJoin::Round:
+    case StrokeLineJoin::Bevel:
+      return join;
+    default:
+      return StrokeLineJoin::Miter;
+  }
+}
+
+double SanitizeMiterLimit(double value) {
+  if (!std::isfinite(value)) {
+    return kDefaultMiterLimit;
+  }
+  return std::max(1.0, value);
+}
+
+void NormalizeDashPattern(const std::vector<StrokeDash>& dashes,
+                          double raw_phase,
+                          std::vector<double>& out_dashes,
+                          double& out_phase) {
+  out_dashes.clear();
+  out_phase = 0.0;
+  if (dashes.empty()) {
+    return;
+  }
+
+  std::vector<double> normalized;
+  normalized.reserve(dashes.size() % 2 == 0 ? dashes.size() : dashes.size() * 2);
+  double cycle_sum = 0.0;
+  for (const auto& segment : dashes) {
+    if (!std::isfinite(segment.length) || segment.length < 0.0) {
+      return;
+    }
+    cycle_sum += segment.length;
+    if (!std::isfinite(cycle_sum)) {
+      return;
+    }
+    normalized.push_back(segment.length);
+  }
+
+  if (normalized.size() % 2 != 0) {
+    const size_t base_count = normalized.size();
+    for (size_t i = 0; i < base_count; ++i) {
+      normalized.push_back(normalized[i]);
+    }
+    cycle_sum *= 2.0;
+    if (!std::isfinite(cycle_sum)) {
+      return;
+    }
+  }
+
+  if (cycle_sum < kMinDashCycleLength) {
+    return;
+  }
+
+  double phase = std::isfinite(raw_phase) ? std::fmod(raw_phase, cycle_sum) : 0.0;
+  if (phase < 0.0) {
+    phase += cycle_sum;
+  }
+  if (!std::isfinite(phase) || phase >= cycle_sum) {
+    phase = 0.0;
+  }
+
+  out_dashes = std::move(normalized);
+  out_phase = phase;
 }
 
 std::vector<GradientStop> NormalizeStops(const std::vector<GradientStop>& stops) {
@@ -38,6 +120,7 @@ unsigned char LerpChannel(unsigned char a, unsigned char b, double t) {
 }  // namespace
 
 CanvasView::CanvasView() : View(CreateNativeCanvas()), state_(std::make_unique<State>()) {
+  ViewInternal::Of(*this).is_canvas = true;
   AttachNativeCanvas();
 }
 
@@ -78,7 +161,15 @@ void CanvasView::ClearFill() {
 }
 
 void CanvasView::SetStroke(const Color& color, double width) {
-  const double safe_width = SanitizeDouble(width, 0.0);
+  CanvasStrokeStyle style;
+  style.width = width;
+  SetStrokeStyle(color, style, {});
+}
+
+void CanvasView::SetStrokeStyle(const Color& color,
+                                const CanvasStrokeStyle& style,
+                                const std::vector<StrokeDash>& dashes) {
+  const double safe_width = SanitizeDouble(style.width, 0.0);
   if (safe_width <= 0.0) {
     ClearStroke();
     return;
@@ -86,13 +177,61 @@ void CanvasView::SetStroke(const Color& color, double width) {
   state_->has_stroke = true;
   state_->stroke_color = color;
   state_->stroke_width = safe_width;
+  state_->stroke_line_cap = SanitizeLineCap(style.line_cap);
+  state_->stroke_line_join = SanitizeLineJoin(style.line_join);
+  state_->stroke_miter_limit = SanitizeMiterLimit(style.miter_limit);
+  NormalizeDashPattern(dashes, style.dash_phase, state_->stroke_dashes,
+                       state_->stroke_dash_phase);
   InvalidateNativeCanvas();
+}
+
+CanvasStrokeStyle CanvasView::GetStrokeStyle() const {
+  CanvasStrokeStyle style;
+  if (!state_ || !state_->has_stroke) {
+    return style;
+  }
+  style.width = state_->stroke_width;
+  style.line_cap = state_->stroke_line_cap;
+  style.line_join = state_->stroke_line_join;
+  style.miter_limit = state_->stroke_miter_limit;
+  style.dash_phase = state_->stroke_dash_phase;
+  return style;
+}
+
+Color CanvasView::GetStrokeColor() const {
+  if (!state_ || !state_->has_stroke) {
+    return Color{0, 0, 0, 0};
+  }
+  return state_->stroke_color;
+}
+
+bool CanvasView::HasStroke() const {
+  return state_ && state_->has_stroke;
+}
+
+size_t CanvasView::GetStrokeDashCount() const {
+  if (!state_ || !state_->has_stroke) {
+    return 0;
+  }
+  return state_->stroke_dashes.size();
+}
+
+double CanvasView::GetStrokeDashAt(size_t index) const {
+  if (!state_ || !state_->has_stroke || index >= state_->stroke_dashes.size()) {
+    return 0.0;
+  }
+  return state_->stroke_dashes[index];
 }
 
 void CanvasView::ClearStroke() {
   state_->has_stroke = false;
   state_->stroke_color = Color{0, 0, 0, 0};
   state_->stroke_width = 0.0;
+  state_->stroke_line_cap = StrokeLineCap::Butt;
+  state_->stroke_line_join = StrokeLineJoin::Miter;
+  state_->stroke_miter_limit = kDefaultMiterLimit;
+  state_->stroke_dash_phase = 0.0;
+  state_->stroke_dashes.clear();
   InvalidateNativeCanvas();
 }
 
@@ -142,6 +281,22 @@ void CanvasView::SetAngularGradient(Point center,
   InvalidateNativeCanvas();
 }
 
+bool CanvasView::SetAntialiased(bool is_antialiased) {
+  if (!state_ || !IsNativeAntialiasingControlSupported()) {
+    return false;
+  }
+  if (state_->antialiased == is_antialiased) {
+    return true;
+  }
+  state_->antialiased = is_antialiased;
+  InvalidateNativeCanvas();
+  return true;
+}
+
+bool CanvasView::IsAntialiased() const {
+  return state_ ? state_->antialiased : true;
+}
+
 void CanvasView::ClearDrawing() {
   state_->commands.clear();
   state_->even_odd = false;
@@ -151,6 +306,11 @@ void CanvasView::ClearDrawing() {
   state_->has_stroke = false;
   state_->stroke_color = Color{0, 0, 0, 0};
   state_->stroke_width = 0.0;
+  state_->stroke_line_cap = StrokeLineCap::Butt;
+  state_->stroke_line_join = StrokeLineJoin::Miter;
+  state_->stroke_miter_limit = kDefaultMiterLimit;
+  state_->stroke_dash_phase = 0.0;
+  state_->stroke_dashes.clear();
   InvalidateNativeCanvas();
 }
 

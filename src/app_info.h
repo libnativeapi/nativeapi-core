@@ -17,7 +17,8 @@ namespace nativeapi {
  * - Windows: the executable's version resource; the MSIX package identity
  *   when the app is packaged
  * - Linux: the executable path (there is no standard metadata source)
- * - Android: not available from this native layer
+ * - Android: PackageManager.getPackageInfo (application label, package name,
+ *   versionName, longVersionCode) with /proc/self/cmdline fallback for identifier
  * - OpenHarmony: current bundle through the initialized ArkTS UI environment;
  *   the localized name uses the attached UIAbilityContext resource manager.
  *   Calls from workers marshal to that UI environment.
@@ -45,6 +46,7 @@ class AppInfo {
    * - Windows: version resource ProductName, falling back to
    *   FileDescription, then the executable file name
    * - Linux: the executable file name
+   * - Android: PackageManager.getApplicationLabel()
    *
    * @return The application name, or "" if unavailable.
    */
@@ -58,6 +60,7 @@ class AppInfo {
    * - macOS / iOS: the bundle identifier, e.g. "com.example.myapp"
    * - Windows: the MSIX package family name; "" for unpackaged apps
    * - Linux: "" (no standard identifier source)
+   * - Android: Context.getPackageName() (falling back to /proc/self/cmdline)
    * - OpenHarmony: the installed bundle name
    *
    * @return The identifier, or "" if unavailable.
@@ -69,6 +72,7 @@ class AppInfo {
    *
    * - macOS / iOS: CFBundleShortVersionString
    * - Windows: version resource ProductVersion
+   * - Android: PackageInfo.versionName
    * - OpenHarmony: bundle versionName
    *
    * @return The version, or "" if unavailable.
@@ -80,6 +84,7 @@ class AppInfo {
    *
    * - macOS / iOS: CFBundleVersion
    * - Windows: the fourth component of the fixed file version
+   * - Android: PackageInfo.getLongVersionCode() (API 28+) or versionCode as decimal text
    * - OpenHarmony: bundle versionCode as decimal text
    *
    * @return The build number, or "" if unavailable.

@@ -52,6 +52,22 @@ enum class MenuItemRole {
   BringAllToFront,  ///< Bring application windows to the front.
   Windows,  ///< Register the attached Window submenu.
   Help,  ///< Register the attached Help submenu.
+  FindAndReplace,  ///< Show the text finder replace interface.
+  JumpToSelection,  ///< Scroll to and center the current selection.
+  CheckGrammarWithSpelling,  ///< Toggle grammar checking alongside spelling.
+  CorrectSpellingAutomatically,  ///< Toggle automatic spelling correction.
+  ShowSubstitutions,  ///< Show the text substitutions panel.
+  SmartCopyPaste,  ///< Toggle smart copy and paste.
+  SmartQuotes,  ///< Toggle automatic quote substitution.
+  SmartDashes,  ///< Toggle automatic dash substitution.
+  SmartLinks,  ///< Toggle automatic link detection.
+  DataDetectors,  ///< Toggle automatic data detection.
+  TextReplacement,  ///< Toggle automatic text replacement.
+  Uppercase,  ///< Transform the selection to uppercase.
+  Lowercase,  ///< Transform the selection to lowercase.
+  Capitalize,  ///< Capitalize words in the selection.
+  StartSpeaking,  ///< Start speaking the selection or content.
+  StopSpeaking,  ///< Stop speaking.
 };
 
 /** Presentation backend. WinUI3 is the Windows default when enabled at build time. */
@@ -224,9 +240,10 @@ class MenuItemSubmenuClosedEvent : public MenuEvent {
 };
 
 /**
- * @brief A menu item is about to be validated. Synchronous listeners can
- * update SetEnabled here. Asynchronous hosts should push changes as their
- * context changes, before the menu opens or a shortcut is pressed.
+ * @brief A menu item is about to be validated. Synchronous listeners (attached
+ * to either the item or its owning Menu) can update SetEnabled() and SetState()
+ * here. Asynchronous hosts should push changes as their context changes, before
+ * the menu opens or a shortcut is pressed.
  */
 class MenuItemValidatingEvent : public MenuEvent {
  public:

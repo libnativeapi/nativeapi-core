@@ -24,8 +24,8 @@ extern const void* kWindowIdKey;
 // it again — the registry would then keep it alive for good.
 static const void* kWindowClosedKey = &kWindowClosedKey;
 
-static bool NativeApiWindowIsClosed(NSWindow* window) {
-  return objc_getAssociatedObject(window, kWindowClosedKey) != nil;
+bool NativeApiWindowIsClosed(NSWindow* window) {
+  return window != nil && objc_getAssociatedObject(window, kWindowClosedKey) != nil;
 }
 // Attaches a window that became visible to its pending parent (window_macos.mm)
 void NativeApiAttachPendingParentWindow(NSWindow* window);
@@ -41,6 +41,8 @@ static const std::vector<WindowNotificationBinding>& WindowNotificationBindings(
   static const std::vector<WindowNotificationBinding> kBindings = {
       {NSWindowDidBecomeKeyNotification, "focused"},
       {NSWindowDidResignKeyNotification, "blurred"},
+      {NSWindowDidBecomeMainNotification, "became_main"},
+      {NSWindowDidResignMainNotification, "resigned_main"},
       {NSWindowDidMiniaturizeNotification, "minimized"},
       {NSWindowDidDeminiaturizeNotification, "restored"},
       {NSWindowDidResizeNotification, "resized"},
@@ -70,6 +72,8 @@ class WindowManager::Impl {
   std::unordered_map<WindowId, Point> positions_;
   std::unordered_map<WindowId, double> scale_factors_;
   std::unordered_set<WindowId> shown_;
+  WindowId key_window_id_ = IdAllocator::kInvalidId;
+  WindowId main_window_id_ = IdAllocator::kInvalidId;
   std::shared_ptr<WindowManager::WindowWillShowHook> will_show_hook_;
   std::shared_ptr<WindowManager::WindowWillHideHook> will_hide_hook_;
 
@@ -172,7 +176,8 @@ static void NativeAPIInstallNSWindowWillHideSwizzleOnce() {
 
 - (void)handleWindowNotification:(NSNotification*)notification {
   NSWindow* window = [notification object];
-  if (!_impl || !window || !nativeapi::g_window_event_trampoline) {
+  // Frameworks may reuse AppKit notification names for their own window objects.
+  if (!_impl || ![window isKindOfClass:[NSWindow class]] || !nativeapi::g_window_event_trampoline) {
     return;
   }
   NSNotificationName name = [notification name];
@@ -278,6 +283,12 @@ void WindowManager::Impl::StartEventListening() {
     if (visible) {
       shown_.insert(id);
     }
+    if (!closed && [window isKeyWindow]) {
+      key_window_id_ = id;
+    }
+    if (!closed && [window isMainWindow]) {
+      main_window_id_ = id;
+    }
   }
 }
 
@@ -286,22 +297,42 @@ void WindowManager::Impl::StopEventListening() {
     [[NSNotificationCenter defaultCenter] removeObserver:delegate_];
     delegate_ = nil;
   }
+  key_window_id_ = IdAllocator::kInvalidId;
+  main_window_id_ = IdAllocator::kInvalidId;
 }
 
 void WindowManager::Impl::OnWindowEvent(NSWindow* window, const std::string& event_type) {
   if (event_type == "closing") {
+    const bool was_key_ns = [window isKeyWindow] != NO;
+    const bool was_main_ns = [window isMainWindow] != NO;
+    objc_setAssociatedObject(window, kWindowClosedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSNumber* existing_id = objc_getAssociatedObject(window, kWindowIdKey);
     if (existing_id) {
       const WindowId closing_id = [existing_id unsignedLongLongValue];
+      const bool was_key = (key_window_id_ == closing_id) || was_key_ns;
+      const bool was_main = (main_window_id_ == closing_id) || was_main_ns;
+      if (key_window_id_ == closing_id) {
+        key_window_id_ = IdAllocator::kInvalidId;
+      }
+      if (main_window_id_ == closing_id) {
+        main_window_id_ = IdAllocator::kInvalidId;
+      }
       maximized_.erase(closing_id);
       positions_.erase(closing_id);
       scale_factors_.erase(closing_id);
-      if (shown_.erase(closing_id) > 0) {
+      const bool was_shown = shown_.erase(closing_id) > 0;
+      if (was_shown) {
+        if (was_key) {
+          manager_->DispatchWindowEvent(WindowResignedKeyEvent(closing_id));
+          manager_->DispatchWindowEvent(WindowBlurredEvent(closing_id));
+        }
+        if (was_main) {
+          manager_->DispatchWindowEvent(WindowResignedMainEvent(closing_id));
+        }
         manager_->DispatchWindowEvent(WindowClosedEvent(closing_id));
       }
       WindowRegistry::GetInstance().Remove(closing_id);
     }
-    objc_setAssociatedObject(window, kWindowClosedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return;
   }
 
@@ -309,17 +340,24 @@ void WindowManager::Impl::OnWindowEvent(NSWindow* window, const std::string& eve
   // scanning [[NSApplication sharedApplication] windows] on every 60-120 Hz
   // move/resize/focus notification.
   WindowId window_id = IdAllocator::kInvalidId;
-  if (!NativeApiWindowIsClosed(window)) {
+  if (NativeApiWindowIsClosed(window)) {
+    // Ignore resign/blur/geometry notifications trailing NSWindowWillCloseNotification
+    // so a closing window is never re-registered with a new ID. Only allow a
+    // genuinely reopened window that becomes visible and key/main again.
+    const bool reopening =
+        (event_type == "focused" || event_type == "became_main") && [window isVisible];
+    if (!reopening) {
+      return;
+    }
+    objc_setAssociatedObject(window, kWindowClosedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(window, kWindowIdKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  } else {
     window_id = LookupExistingWindowId(window);
   }
   if (window_id == IdAllocator::kInvalidId) {
     if (IsShadowHelperWindow(window) ||
         ![[[NSApplication sharedApplication] windows] containsObject:window]) {
       return;
-    }
-    if ([window isVisible] && NativeApiWindowIsClosed(window)) {
-      objc_setAssociatedObject(window, kWindowClosedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-      objc_setAssociatedObject(window, kWindowIdKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     window_id = ResolveWindowId(window);
     if (window_id == IdAllocator::kInvalidId) {
@@ -343,9 +381,23 @@ void WindowManager::Impl::OnWindowEvent(NSWindow* window, const std::string& eve
   }
 
   if (event_type == "focused") {
+    key_window_id_ = window_id;
     manager_->DispatchWindowEvent(WindowFocusedEvent(window_id));
+    manager_->DispatchWindowEvent(WindowBecameKeyEvent(window_id));
   } else if (event_type == "blurred") {
+    if (key_window_id_ == window_id) {
+      key_window_id_ = IdAllocator::kInvalidId;
+    }
+    manager_->DispatchWindowEvent(WindowResignedKeyEvent(window_id));
     manager_->DispatchWindowEvent(WindowBlurredEvent(window_id));
+  } else if (event_type == "became_main") {
+    main_window_id_ = window_id;
+    manager_->DispatchWindowEvent(WindowBecameMainEvent(window_id));
+  } else if (event_type == "resigned_main") {
+    if (main_window_id_ == window_id) {
+      main_window_id_ = IdAllocator::kInvalidId;
+    }
+    manager_->DispatchWindowEvent(WindowResignedMainEvent(window_id));
   } else if (event_type == "minimized") {
     manager_->DispatchWindowEvent(WindowMinimizedEvent(window_id));
   } else if (event_type == "restored") {
@@ -434,11 +486,34 @@ std::vector<std::shared_ptr<Window>> WindowManager::GetAll() {
 std::shared_ptr<Window> WindowManager::GetCurrent() {
   NSApplication* app = [NSApplication sharedApplication];
   NSWindow* ns_window = [app mainWindow];
-  if (ns_window == nil) {
-    NSArray* ns_windows = [app windows];
-    if ([ns_windows count] > 0) {
-      ns_window = [ns_windows objectAtIndex:0];
+  if (ns_window == nil || NativeApiWindowIsClosed(ns_window)) {
+    ns_window = nil;
+    for (NSWindow* candidate in [app windows]) {
+      if (!NativeApiWindowIsClosed(candidate) && !IsShadowHelperWindow(candidate)) {
+        ns_window = candidate;
+        break;
+      }
     }
+  }
+  return GetOrRegisterWindow(ns_window);
+}
+
+std::shared_ptr<Window> WindowManager::GetFocused() const {
+  return GetKeyWindow();
+}
+
+std::shared_ptr<Window> WindowManager::GetKeyWindow() const {
+  NSWindow* ns_window = [[NSApplication sharedApplication] keyWindow];
+  if (ns_window == nil || NativeApiWindowIsClosed(ns_window)) {
+    return nullptr;
+  }
+  return GetOrRegisterWindow(ns_window);
+}
+
+std::shared_ptr<Window> WindowManager::GetMainWindow() const {
+  NSWindow* ns_window = [[NSApplication sharedApplication] mainWindow];
+  if (ns_window == nil || NativeApiWindowIsClosed(ns_window)) {
+    return nullptr;
   }
   return GetOrRegisterWindow(ns_window);
 }

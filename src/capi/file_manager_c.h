@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "common_c.h"
+#include "string_utils_c.h"
 
 #if _WIN32
 #define FFI_PLUGIN_EXPORT __declspec(dllexport)
@@ -34,10 +35,31 @@ typedef enum {
   NATIVE_FILE_READ_TEXT_STATUS_UNSUPPORTED = 8,
 } native_file_read_text_status_t;
 
+typedef struct native_file_import_result_t native_file_import_result_t;
+/// Arguments are borrowed until event_delivery_complete(delivery, ...), which is required exactly once.
+typedef void (*native_file_manager_import_uri_to_cache_async_callback_t)(const native_file_import_result_t* arg0, native_event_delivery_t delivery, void* user_data);
+
+typedef void (*native_file_manager_export_file_to_uri_async_callback_t)(bool arg0, void* user_data);
+
 typedef struct {
   native_file_read_text_status_t status;
   char* content;
 } native_file_read_text_result_t;
+
+typedef struct {
+  bool success;
+  unsigned long long total_bytes;
+  unsigned long long used_bytes;
+  unsigned long long available_bytes;
+} native_disk_space_t;
+
+struct native_file_import_result_t {
+  native_file_read_text_status_t status;
+  char* local_path;
+  char* display_name;
+  char* mime_type;
+  long long byte_size;
+};
 
 /// Which concrete FileWatchEvent arrived.
 typedef enum {
@@ -61,8 +83,25 @@ typedef void (*native_file_watch_event_callback_t_async)(const native_file_watch
 FFI_PLUGIN_EXPORT
 void native_file_read_text_result_free(native_file_read_text_result_t* value);
 
+/// Frees everything the struct owns.
+FFI_PLUGIN_EXPORT
+void native_disk_space_free(native_disk_space_t* value);
+
+/// Frees everything the struct owns.
+FFI_PLUGIN_EXPORT
+void native_file_import_result_free(native_file_import_result_t* value);
+
 FFI_PLUGIN_EXPORT
 bool native_file_manager_is_supported(void);
+
+FFI_PLUGIN_EXPORT
+bool native_file_manager_is_disk_space_supported(void);
+
+FFI_PLUGIN_EXPORT
+native_string_list_t native_file_manager_get_disk_mount_points(void);
+
+FFI_PLUGIN_EXPORT
+native_disk_space_t native_file_manager_get_disk_space_for_path(const char* path);
 
 FFI_PLUGIN_EXPORT
 bool native_file_manager_is_directory_watching_supported(void);
@@ -92,6 +131,24 @@ char* native_file_manager_get_user_config_directory(void);
 /// Caller owns the returned string; free it with free_c_str().
 FFI_PLUGIN_EXPORT
 char* native_file_manager_get_user_state_directory(void);
+
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_file_manager_get_documents_directory(void);
+
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_file_manager_get_cache_directory(void);
+
+/// Caller owns the returned string; free it with free_c_str().
+FFI_PLUGIN_EXPORT
+char* native_file_manager_get_temp_directory(void);
+
+FFI_PLUGIN_EXPORT
+void native_file_manager_import_uri_to_cache_async(const char* uri, native_file_manager_import_uri_to_cache_async_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data);
+
+FFI_PLUGIN_EXPORT
+void native_file_manager_export_file_to_uri_async(const char* source_path, const char* destination_uri, native_file_manager_export_file_to_uri_async_callback_t callback, void* callback_user_data, native_release_user_data_t callback_release_user_data);
 
 /// Registers @p callback for every FileWatchEvent this FileManager emits.
 /// @return the listener id, or NATIVE_INVALID_LISTENER_ID on failure.
@@ -136,6 +193,10 @@ inline native_file_read_text_status_t to_c_file_read_text_status(nativeapi::File
 inline nativeapi::FileReadTextStatus to_cpp_file_read_text_status(native_file_read_text_status_t value);
 inline native_file_read_text_result_t to_c_file_read_text_result(const nativeapi::FileReadTextResult& value);
 inline nativeapi::FileReadTextResult to_cpp_file_read_text_result(const native_file_read_text_result_t& value);
+inline native_disk_space_t to_c_disk_space(const nativeapi::DiskSpace& value);
+inline nativeapi::DiskSpace to_cpp_disk_space(const native_disk_space_t& value);
+inline native_file_import_result_t to_c_file_import_result(const nativeapi::FileImportResult& value);
+inline nativeapi::FileImportResult to_cpp_file_import_result(const native_file_import_result_t& value);
 
 inline native_file_read_text_status_t to_c_file_read_text_status(nativeapi::FileReadTextStatus value) {
   switch (value) {
@@ -204,6 +265,56 @@ inline bool try_to_cpp_file_read_text_result(const native_file_read_text_result_
 inline nativeapi::FileReadTextResult to_cpp_file_read_text_result(const native_file_read_text_result_t& value) {
   nativeapi::FileReadTextResult result = {};
   (void)try_to_cpp_file_read_text_result(value, result);
+  return result;
+}
+
+inline native_disk_space_t to_c_disk_space(const nativeapi::DiskSpace& value) {
+  native_disk_space_t result = {};
+  result.success = value.success;
+  result.total_bytes = value.total_bytes;
+  result.used_bytes = value.used_bytes;
+  result.available_bytes = value.available_bytes;
+  return result;
+}
+
+inline bool try_to_cpp_disk_space(const native_disk_space_t& value, nativeapi::DiskSpace& result) {
+  result = {};
+  result.success = value.success;
+  result.total_bytes = value.total_bytes;
+  result.used_bytes = value.used_bytes;
+  result.available_bytes = value.available_bytes;
+  return true;
+}
+
+inline nativeapi::DiskSpace to_cpp_disk_space(const native_disk_space_t& value) {
+  nativeapi::DiskSpace result = {};
+  (void)try_to_cpp_disk_space(value, result);
+  return result;
+}
+
+inline native_file_import_result_t to_c_file_import_result(const nativeapi::FileImportResult& value) {
+  native_file_import_result_t result = {};
+  result.status = to_c_file_read_text_status(value.status);
+  result.local_path = to_c_str(value.local_path);
+  result.display_name = to_c_str(value.display_name);
+  result.mime_type = to_c_str(value.mime_type);
+  result.byte_size = value.byte_size;
+  return result;
+}
+
+inline bool try_to_cpp_file_import_result(const native_file_import_result_t& value, nativeapi::FileImportResult& result) {
+  result = {};
+  result.status = to_cpp_file_read_text_status(value.status);
+  result.local_path = value.local_path ? value.local_path : "";
+  result.display_name = value.display_name ? value.display_name : "";
+  result.mime_type = value.mime_type ? value.mime_type : "";
+  result.byte_size = value.byte_size;
+  return true;
+}
+
+inline nativeapi::FileImportResult to_cpp_file_import_result(const native_file_import_result_t& value) {
+  nativeapi::FileImportResult result = {};
+  (void)try_to_cpp_file_import_result(value, result);
   return result;
 }
 

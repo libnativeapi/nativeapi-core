@@ -60,6 +60,15 @@ class MacosDeviceInfoImpl final : public DeviceInfo::Impl {
     }
   }
 
+  int GetOsApiLevel() const override {
+    @autoreleasepool {
+      NSOperatingSystemVersion version = [[NSProcessInfo processInfo] operatingSystemVersion];
+      return static_cast<int>(version.majorVersion);
+    }
+  }
+
+  DeviceFormFactor GetFormFactor() const override { return DeviceFormFactor::Desktop; }
+
   std::string GetKernelVersion() const override { return UnameRelease(); }
 
   std::string GetArchitecture() const override { return UnameMachine(); }

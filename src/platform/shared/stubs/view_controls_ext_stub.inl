@@ -15,6 +15,7 @@ namespace detail {
 
 ViewInternal::NativeControl CreateNativeToggle(bool) { return ViewInternal::NativeControl{nullptr}; }
 void ApplyNativeToggleChecked(ViewInternal::Impl&, bool) {}
+bool TryReadNativeToggleChecked(const ViewInternal::Impl&, bool*) { return false; }
 void HookNativeToggle(ViewInternal::Impl&, std::function<void(bool)>) {}
 
 ViewInternal::NativeControl CreateNativeCheckbox(const std::string&, bool) {
@@ -22,6 +23,7 @@ ViewInternal::NativeControl CreateNativeCheckbox(const std::string&, bool) {
 }
 void ApplyNativeCheckboxText(ViewInternal::Impl&, const std::string&) {}
 void ApplyNativeCheckboxChecked(ViewInternal::Impl&, bool) {}
+bool TryReadNativeCheckboxChecked(const ViewInternal::Impl&, bool*) { return false; }
 void HookNativeCheckbox(ViewInternal::Impl&, std::function<void(bool)>) {}
 
 ViewInternal::NativeControl CreateNativeSlider(double, double, double) {
@@ -35,6 +37,7 @@ void HookNativeSlider(ViewInternal::Impl&, std::function<void(double)>) {}
 ViewInternal::NativeControl CreateNativePicker() { return ViewInternal::NativeControl{nullptr}; }
 void ApplyNativePickerItems(ViewInternal::Impl&, const std::vector<std::string>&, int) {}
 void ApplyNativePickerSelectedIndex(ViewInternal::Impl&, int) {}
+bool TryReadNativePickerSelectedIndex(const ViewInternal::Impl&, int*) { return false; }
 void HookNativePicker(ViewInternal::Impl&, std::function<void(int)>) {}
 
 ViewInternal::NativeControl CreateNativeProgressBar(double) {

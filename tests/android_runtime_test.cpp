@@ -1,5 +1,5 @@
 // Android NDK compile/link & runtime contract verification target for
-// android_runtime V2 (non-ANativeActivity ComponentActivity host seam).
+// android_runtime (non-ANativeActivity ComponentActivity host seam).
 
 #include <jni.h>
 
@@ -36,9 +36,9 @@ JNIEXPORT jboolean JNICALL nativeapi_android_dispatch_request_permissions_result
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_dev_nativeapi_AndroidRuntimeV2Smoke_nativeVerifyEarlyDispatch(JNIEnv* env,
-                                                                   jclass,
-                                                                   jobject app_context) {
+Java_dev_nativeapi_AndroidRuntimeSmoke_nativeVerifyEarlyDispatch(JNIEnv* env,
+                                                                 jclass,
+                                                                 jobject app_context) {
   if (!nativeapi_android_initialize(env, app_context)) {
     return JNI_FALSE;
   }
@@ -64,14 +64,14 @@ Java_dev_nativeapi_AndroidRuntimeV2Smoke_nativeVerifyEarlyDispatch(JNIEnv* env,
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_dev_nativeapi_AndroidRuntimeV2Smoke_nativeVerifyRouterAndLifecycle(JNIEnv* env,
-                                                                        jclass,
-                                                                        jobject old_activity,
-                                                                        jobject new_activity,
-                                                                        jobject intent,
-                                                                        jobject config,
-                                                                        jobjectArray perms,
-                                                                        jintArray grants) {
+Java_dev_nativeapi_AndroidRuntimeSmoke_nativeVerifyRouterAndLifecycle(JNIEnv* env,
+                                                                      jclass,
+                                                                      jobject old_activity,
+                                                                      jobject new_activity,
+                                                                      jobject intent,
+                                                                      jobject config,
+                                                                      jobjectArray perms,
+                                                                      jintArray grants) {
   using namespace nativeapi::android;
 
   // Verify rotation lifecycle & AcquireCurrentActivity local ref handling.
@@ -95,11 +95,13 @@ Java_dev_nativeapi_AndroidRuntimeV2Smoke_nativeVerifyRouterAndLifecycle(JNIEnv* 
 
   // Verify NewIntent & ConfigurationChanged handlers.
   bool intent_seen = false;
-  AddNewIntentHandler([&intent_seen](JNIEnv*, jobject, bool is_launch) {
+  const auto token = RegisterNewIntentHandler([&intent_seen](JNIEnv*, jobject, bool is_launch) {
     intent_seen = is_launch;
     return true;
   });
-  if (!nativeapi_android_dispatch_new_intent(env, intent, JNI_TRUE) || !intent_seen) {
+  const bool dispatched = nativeapi_android_dispatch_new_intent(env, intent, JNI_TRUE);
+  RemoveNewIntentHandler(token);
+  if (!dispatched || !intent_seen) {
     return JNI_FALSE;
   }
 

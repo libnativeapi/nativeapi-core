@@ -29,20 +29,25 @@ constexpr const wchar_t* kBiosKey = L"HARDWARE\\DESCRIPTION\\System\\BIOS";
 
 // GetVersionExW lies to manifest-less processes; RtlGetVersion reports the
 // real OS version.
-std::string RealOsVersion() {
+bool QueryRealOsVersionInfo(RTL_OSVERSIONINFOW& out_info) {
   using RtlGetVersionFn = LONG(WINAPI*)(PRTL_OSVERSIONINFOW);
   HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
   if (!ntdll) {
-    return "";
+    return false;
   }
   auto rtl_get_version =
       reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion"));
   if (!rtl_get_version) {
-    return "";
+    return false;
   }
+  out_info = {};
+  out_info.dwOSVersionInfoSize = sizeof(out_info);
+  return rtl_get_version(&out_info) == 0;
+}
+
+std::string RealOsVersion() {
   RTL_OSVERSIONINFOW info{};
-  info.dwOSVersionInfoSize = sizeof(info);
-  if (rtl_get_version(&info) != 0) {
+  if (!QueryRealOsVersionInfo(info)) {
     return "";
   }
   return std::to_string(info.dwMajorVersion) + "." + std::to_string(info.dwMinorVersion) + "." +
@@ -76,6 +81,13 @@ class WindowsDeviceInfoImpl final : public DeviceInfo::Impl {
   std::string GetOsName() const override { return "Windows"; }
 
   std::string GetOsVersion() const override { return RealOsVersion(); }
+
+  int GetOsApiLevel() const override {
+    RTL_OSVERSIONINFOW info{};
+    return QueryRealOsVersionInfo(info) ? static_cast<int>(info.dwMajorVersion) : 0;
+  }
+
+  DeviceFormFactor GetFormFactor() const override { return DeviceFormFactor::Desktop; }
 
   std::string GetKernelVersion() const override { return RealOsVersion(); }
 

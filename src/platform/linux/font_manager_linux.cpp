@@ -1,4 +1,5 @@
 #include "../../font_manager_impl.h"
+#include "font_resolution_linux.h"
 
 #include <gio/gio.h>
 #include <pango/pangocairo.h>
@@ -70,6 +71,20 @@ FontManager::Impl::~Impl() {
 
 bool FontManager::Impl::IsNativeSupported() {
   return true;
+}
+
+bool FontManager::Impl::IsNativeFontMatchingSupported() {
+  return true;
+}
+
+FontMatchResult FontManager::Impl::ResolveNativeFont(const FontMatchOptions& options) {
+  return linux_font::ResolveLinuxFontMatch(options);
+}
+
+bool FontManager::Impl::QueryNativeFamilyCapabilities(const std::string& family_name,
+                                                      FontFamilyCapabilities& out_caps,
+                                                      std::vector<FontFaceInfo>& out_faces) {
+  return linux_font::QueryLinuxFamilyCapabilities(family_name, out_caps, out_faces);
 }
 
 bool FontManager::Impl::EnumerateNativeFontFamilies(std::vector<FontFamilyInfo>& out_families) {

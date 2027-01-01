@@ -51,6 +51,73 @@ void native_text_run_free(native_text_run_t* value) {
   native_color_free(&value->foreground);
 }
 
+void native_text_layout_options_free(native_text_layout_options_t* value) {
+  if (!value) return;
+  free_c_str(value->font_family);
+  value->font_family = nullptr;
+}
+
+void native_text_layout_metrics_free(native_text_layout_metrics_t* value) {
+  if (!value) return;
+  native_size_free(&value->size);
+  native_rectangle_free(&value->logical_bounds);
+  native_rectangle_free(&value->ink_bounds);
+  native_edge_insets_free(&value->content_insets);
+  native_edge_insets_free(&value->clip_margins);
+}
+
+void native_text_metrics_free(native_text_metrics_t* value) {
+  if (!value) return;
+  native_rectangle_free(&value->layout_bounds);
+  native_rectangle_free(&value->ink_bounds);
+  native_rectangle_free(&value->clipped_ink_bounds);
+  native_edge_insets_free(&value->ink_overhang);
+  native_edge_insets_free(&value->safety_margin);
+  native_size_free(&value->measured_size);
+}
+
+void native_view_text_diagnostics_free(native_view_text_diagnostics_t* value) {
+  if (!value) return;
+  free_c_str(value->requested_font_family);
+  value->requested_font_family = nullptr;
+  free_c_str(value->actual_font_family);
+  value->actual_font_family = nullptr;
+  native_rectangle_free(&value->ink_bounds);
+  native_rectangle_free(&value->layout_bounds);
+}
+
+void native_view_diagnostics_free(native_view_diagnostics_t* value) {
+  if (!value) return;
+  free_c_str(value->backend_name);
+  value->backend_name = nullptr;
+  native_rectangle_free(&value->requested_frame);
+  native_rectangle_free(&value->actual_frame);
+  native_rectangle_free(&value->bounds_in_root);
+  native_rectangle_free(&value->visible_bounds_in_root);
+  native_rectangle_free(&value->screen_bounds);
+  native_rectangle_free(&value->visible_screen_bounds);
+  native_rectangle_free(&value->parent_clip_bounds_in_root);
+  native_rectangle_free(&value->scroll_viewport_bounds_in_root);
+  native_view_text_diagnostics_free(&value->text);
+}
+
+void native_control_measure_options_free(native_control_measure_options_t* value) {
+  if (!value) return;
+  free_c_str(value->text);
+  value->text = nullptr;
+  free_c_str(value->font_family);
+  value->font_family = nullptr;
+}
+
+void native_control_measure_result_free(native_control_measure_result_t* value) {
+  if (!value) return;
+  native_size_free(&value->natural_size);
+  native_size_free(&value->minimum_size);
+  native_edge_insets_free(&value->content_insets);
+}
+
+void native_view_interaction_state_free(native_view_interaction_state_t* value) { (void)value; }
+
 native_view_t native_view_create(void) {
   return nativeapi::capi::Call<native_view_t>("native_view_create", 0, [&]() -> native_view_t { return nativeapi::capi::Insert(std::make_shared<nativeapi::View>()); });
 }
@@ -73,6 +140,10 @@ bool native_view_set_default_backend(native_view_backend_t backend) {
 
 native_view_backend_t native_view_get_default_backend(void) {
   return nativeapi::capi::Call<native_view_backend_t>("native_view_get_default_backend", static_cast<native_view_backend_t>(NATIVE_VIEW_BACKEND_NATIVE), [&]() -> native_view_backend_t { return to_c_view_backend(nativeapi::View::GetDefaultBackend()); });
+}
+
+native_view_feature_support_t native_view_get_backend_feature_support(native_view_backend_t backend, native_view_feature_t feature) {
+  return nativeapi::capi::Call<native_view_feature_support_t>("native_view_get_backend_feature_support", static_cast<native_view_feature_support_t>(NATIVE_VIEW_FEATURE_SUPPORT_UNKNOWN), [&]() -> native_view_feature_support_t { return to_c_view_feature_support(nativeapi::View::GetBackendFeatureSupport(to_cpp_view_backend(backend), to_cpp_view_feature(feature))); });
 }
 
 void native_view_begin_updates(void) {
@@ -114,6 +185,16 @@ native_size_t native_view_measure_text(const char* text, native_text_measure_opt
   });
 }
 
+native_text_metrics_t native_view_measure_text_metrics(const char* text, native_text_measure_options_t options) {
+  return nativeapi::capi::Call<native_text_metrics_t>("native_view_measure_text_metrics", native_text_metrics_t{}, [&]() -> native_text_metrics_t {
+    nativeapi::TextMeasureOptions options_cpp = {};
+    if (!try_to_cpp_text_measure_options(options, options_cpp)) {
+        return native_text_metrics_t{};
+    }
+    return to_c_text_metrics(nativeapi::View::MeasureTextMetrics(std::string(text ? text : ""), options_cpp));
+  });
+}
+
 native_font_metrics_t native_view_measure_font_metrics(native_font_metrics_options_t options) {
   return nativeapi::capi::Call<native_font_metrics_t>("native_view_measure_font_metrics", native_font_metrics_t{}, [&]() -> native_font_metrics_t {
     nativeapi::FontMetricsOptions options_cpp = {};
@@ -122,6 +203,56 @@ native_font_metrics_t native_view_measure_font_metrics(native_font_metrics_optio
     }
     return to_c_font_metrics(nativeapi::View::MeasureFontMetrics(options_cpp));
   });
+}
+
+native_text_layout_metrics_t native_view_measure_text_layout(const char* text, native_text_layout_options_t options) {
+  return nativeapi::capi::Call<native_text_layout_metrics_t>("native_view_measure_text_layout", native_text_layout_metrics_t{}, [&]() -> native_text_layout_metrics_t {
+    nativeapi::TextLayoutOptions options_cpp = {};
+    if (!try_to_cpp_text_layout_options(options, options_cpp)) {
+        return native_text_layout_metrics_t{};
+    }
+    return to_c_text_layout_metrics(nativeapi::View::MeasureTextLayout(std::string(text ? text : ""), options_cpp));
+  });
+}
+
+native_text_layout_metrics_t native_view_measure_text_runs_layout(const native_text_run_t* runs, size_t runs_count, native_text_layout_options_t options) {
+  return nativeapi::capi::Call<native_text_layout_metrics_t>("native_view_measure_text_runs_layout", native_text_layout_metrics_t{}, [&]() -> native_text_layout_metrics_t {
+    if (runs_count > 0 && !runs) {
+        return native_text_layout_metrics_t{};
+    }
+    std::vector<nativeapi::TextRun> runs_cpp;
+    runs_cpp.reserve(runs_count);
+    for (size_t i = 0; i < runs_count; ++i) {
+      runs_cpp.emplace_back();
+      if (!try_to_cpp_text_run(runs[i], runs_cpp.back())) {
+          return native_text_layout_metrics_t{};
+      }
+    }
+    nativeapi::TextLayoutOptions options_cpp = {};
+    if (!try_to_cpp_text_layout_options(options, options_cpp)) {
+        return native_text_layout_metrics_t{};
+    }
+    return to_c_text_layout_metrics(nativeapi::View::MeasureTextRunsLayout(runs_cpp, options_cpp));
+  });
+}
+
+native_control_measure_result_t native_view_measure_control(native_control_measure_options_t options, native_string_list_t items, native_window_t window) {
+  return nativeapi::capi::Call<native_control_measure_result_t>("native_view_measure_control", native_control_measure_result_t{}, [&]() -> native_control_measure_result_t {
+    nativeapi::ControlMeasureOptions options_cpp = {};
+    if (!try_to_cpp_control_measure_options(options, options_cpp)) {
+        return native_control_measure_result_t{};
+    }
+    std::vector<std::string> items_cpp;
+    for (long i = 0; i < items.count; ++i) {
+      items_cpp.emplace_back(items.items[i] ? items.items[i] : "");
+    }
+    auto window_cpp = nativeapi::HandleTable::GetInstance().Resolve<nativeapi::Window>(window);
+    return to_c_control_measure_result(nativeapi::View::MeasureControl(options_cpp, items_cpp, window_cpp));
+  });
+}
+
+void native_view_release_control_measure_resources(void) {
+  nativeapi::capi::CallVoid("native_view_release_control_measure_resources", [&]() { nativeapi::View::ReleaseControlMeasureResources(); });
 }
 
 bool native_view_request_update(native_view_t view) {
@@ -136,12 +267,36 @@ bool native_view_is_update_pending(native_view_t view) {
   return nativeapi::capi::WithHandle<nativeapi::View, bool>(view, "native_view_is_update_pending", false, [&](const auto& self) -> bool { return self->IsUpdatePending(); });
 }
 
+native_view_frame_stage_t native_view_get_guaranteed_frame_stage(native_view_t view) {
+  return nativeapi::capi::WithHandle<nativeapi::View, native_view_frame_stage_t>(view, "native_view_get_guaranteed_frame_stage", static_cast<native_view_frame_stage_t>(NATIVE_VIEW_FRAME_STAGE_NONE), [&](const auto& self) -> native_view_frame_stage_t { return to_c_view_frame_stage(self->GetGuaranteedFrameStage()); });
+}
+
+unsigned long long native_view_request_frame_notification(native_view_t view, native_view_frame_stage_t required_stage) {
+  return nativeapi::capi::WithHandle<nativeapi::View, unsigned long long>(view, "native_view_request_frame_notification", 0, [&](const auto& self) -> unsigned long long { return self->RequestFrameNotification(to_cpp_view_frame_stage(required_stage)); });
+}
+
+bool native_view_cancel_frame_notification(native_view_t view, unsigned long long update_id) {
+  return nativeapi::capi::WithHandle<nativeapi::View, bool>(view, "native_view_cancel_frame_notification", false, [&](const auto& self) -> bool { return self->CancelFrameNotification(update_id); });
+}
+
+void native_view_cancel_all_frame_notifications(native_view_t view) {
+  nativeapi::capi::WithHandleVoid<nativeapi::View>(view, "native_view_cancel_all_frame_notifications", [&](const auto& self) { self->CancelAllFrameNotifications(); });
+}
+
+bool native_view_has_pending_frame_notifications(native_view_t view) {
+  return nativeapi::capi::WithHandle<nativeapi::View, bool>(view, "native_view_has_pending_frame_notifications", false, [&](const auto& self) -> bool { return self->HasPendingFrameNotifications(); });
+}
+
 native_view_id_t native_view_get_id(native_view_t view) {
   return nativeapi::capi::WithHandle<nativeapi::View, native_view_id_t>(view, "native_view_get_id", 0, [&](const auto& self) -> native_view_id_t { return self->GetId(); });
 }
 
 native_view_backend_t native_view_get_backend(native_view_t view) {
   return nativeapi::capi::WithHandle<nativeapi::View, native_view_backend_t>(view, "native_view_get_backend", static_cast<native_view_backend_t>(NATIVE_VIEW_BACKEND_NATIVE), [&](const auto& self) -> native_view_backend_t { return to_c_view_backend(self->GetBackend()); });
+}
+
+native_view_feature_support_t native_view_get_feature_support(native_view_t view, native_view_feature_t feature) {
+  return nativeapi::capi::WithHandle<nativeapi::View, native_view_feature_support_t>(view, "native_view_get_feature_support", static_cast<native_view_feature_support_t>(NATIVE_VIEW_FEATURE_SUPPORT_UNKNOWN), [&](const auto& self) -> native_view_feature_support_t { return to_c_view_feature_support(self->GetFeatureSupport(to_cpp_view_feature(feature))); });
 }
 
 void native_view_add_subview(native_view_t view, native_view_t subview) {
@@ -209,6 +364,10 @@ native_rectangle_t native_view_get_frame(native_view_t view) {
 
 native_rectangle_t native_view_get_bounds_in_root(native_view_t view) {
   return nativeapi::capi::WithHandle<nativeapi::View, native_rectangle_t>(view, "native_view_get_bounds_in_root", native_rectangle_t{}, [&](const auto& self) -> native_rectangle_t { return to_c_rectangle(self->GetBoundsInRoot()); });
+}
+
+native_view_diagnostics_t native_view_get_diagnostics(native_view_t view) {
+  return nativeapi::capi::WithHandle<nativeapi::View, native_view_diagnostics_t>(view, "native_view_get_diagnostics", native_view_diagnostics_t{}, [&](const auto& self) -> native_view_diagnostics_t { return to_c_view_diagnostics(self->GetDiagnostics()); });
 }
 
 void native_view_set_preferred_size(native_view_t view, native_size_t size) {
@@ -437,6 +596,10 @@ bool native_view_is_focused(native_view_t view) {
   return nativeapi::capi::WithHandle<nativeapi::View, bool>(view, "native_view_is_focused", false, [&](const auto& self) -> bool { return self->IsFocused(); });
 }
 
+native_view_interaction_state_t native_view_get_interaction_state(native_view_t view) {
+  return nativeapi::capi::WithHandle<nativeapi::View, native_view_interaction_state_t>(view, "native_view_get_interaction_state", native_view_interaction_state_t{}, [&](const auto& self) -> native_view_interaction_state_t { return to_c_view_interaction_state(self->GetInteractionState()); });
+}
+
 void* native_view_get_native_object(native_view_t view) { return nativeapi::capi::GetNativeObject<nativeapi::View>(view); }
 void native_view_free(native_view_t view) { nativeapi::capi::Release(view); }
 void native_view_list_free(native_view_list_t* list) { nativeapi::capi::FreeHandleList<native_view_list_t, native_view_t, &native_view_list_t::views>(list); }
@@ -528,12 +691,32 @@ native_text_alignment_t native_label_get_text_alignment(native_label_t label) {
   return nativeapi::capi::WithHandle<nativeapi::Label, native_text_alignment_t>(label, "native_label_get_text_alignment", static_cast<native_text_alignment_t>(NATIVE_TEXT_ALIGNMENT_START), [&](const auto& self) -> native_text_alignment_t { return to_c_text_alignment(self->GetTextAlignment()); });
 }
 
+void native_label_set_text_vertical_alignment(native_label_t label, native_text_vertical_alignment_t alignment) {
+  nativeapi::capi::WithHandleVoid<nativeapi::Label>(label, "native_label_set_text_vertical_alignment", [&](const auto& self) { self->SetTextVerticalAlignment(to_cpp_text_vertical_alignment(alignment)); });
+}
+
+native_text_vertical_alignment_t native_label_get_text_vertical_alignment(native_label_t label) {
+  return nativeapi::capi::WithHandle<nativeapi::Label, native_text_vertical_alignment_t>(label, "native_label_get_text_vertical_alignment", static_cast<native_text_vertical_alignment_t>(NATIVE_TEXT_VERTICAL_ALIGNMENT_TOP), [&](const auto& self) -> native_text_vertical_alignment_t { return to_c_text_vertical_alignment(self->GetTextVerticalAlignment()); });
+}
+
+native_text_layout_metrics_t native_label_get_text_layout_metrics(native_label_t label) {
+  return nativeapi::capi::WithHandle<nativeapi::Label, native_text_layout_metrics_t>(label, "native_label_get_text_layout_metrics", native_text_layout_metrics_t{}, [&](const auto& self) -> native_text_layout_metrics_t { return to_c_text_layout_metrics(self->GetTextLayoutMetrics()); });
+}
+
 void native_label_set_line_limit(native_label_t label, int limit) {
   nativeapi::capi::WithHandleVoid<nativeapi::Label>(label, "native_label_set_line_limit", [&](const auto& self) { self->SetLineLimit(limit); });
 }
 
 int native_label_get_line_limit(native_label_t label) {
   return nativeapi::capi::WithHandle<nativeapi::Label, int>(label, "native_label_get_line_limit", 0, [&](const auto& self) -> int { return self->GetLineLimit(); });
+}
+
+void native_label_set_truncation_mode(native_label_t label, native_text_truncation_mode_t mode) {
+  nativeapi::capi::WithHandleVoid<nativeapi::Label>(label, "native_label_set_truncation_mode", [&](const auto& self) { self->SetTruncationMode(to_cpp_text_truncation_mode(mode)); });
+}
+
+native_text_truncation_mode_t native_label_get_truncation_mode(native_label_t label) {
+  return nativeapi::capi::WithHandle<nativeapi::Label, native_text_truncation_mode_t>(label, "native_label_get_truncation_mode", static_cast<native_text_truncation_mode_t>(NATIVE_TEXT_TRUNCATION_MODE_TAIL), [&](const auto& self) -> native_text_truncation_mode_t { return to_c_text_truncation_mode(self->GetTruncationMode()); });
 }
 
 void native_label_set_line_height(native_label_t label, double height) {
@@ -920,6 +1103,11 @@ bool to_c_view_event(const nativeapi::ViewEvent& event, native_view_event_t* out
     (void)typed;
     return true;
   }
+  if (const auto* typed = dynamic_cast<const nativeapi::ViewInteractionStateChangedEvent*>(&event)) {
+    out->type = NATIVE_VIEW_EVENT_TYPE_INTERACTION_STATE_CHANGED;
+    out->data.interaction_state_changed.state = to_c_view_interaction_state(typed->GetState());
+    return true;
+  }
   if (const auto* typed = dynamic_cast<const nativeapi::ButtonClickedEvent*>(&event)) {
     out->type = NATIVE_VIEW_EVENT_TYPE_BUTTON_CLICKED;
     (void)typed;
@@ -990,6 +1178,26 @@ bool to_c_view_event(const nativeapi::ViewEvent& event, native_view_event_t* out
   if (const auto* typed = dynamic_cast<const nativeapi::TextViewPasteRequestedEvent*>(&event)) {
     out->type = NATIVE_VIEW_EVENT_TYPE_TEXT_VIEW_PASTE_REQUESTED;
     out->data.text_view_paste_requested.request = nativeapi::HandleTable::GetInstance().Insert(typed->GetRequest());
+    return true;
+  }
+  if (const auto* typed = dynamic_cast<const nativeapi::ViewFrameNotificationEvent*>(&event)) {
+    out->type = NATIVE_VIEW_EVENT_TYPE_FRAME_NOTIFICATION;
+    out->data.frame_notification.update_id = typed->GetUpdateId();
+    out->data.frame_notification.presented_update_id = typed->GetPresentedUpdateId();
+    out->data.frame_notification.backend = to_c_view_backend(typed->GetBackend());
+    out->data.frame_notification.requested_stage = to_c_view_frame_stage(typed->GetRequestedStage());
+    out->data.frame_notification.reached_stage = to_c_view_frame_stage(typed->GetReachedStage());
+    out->data.frame_notification.status = to_c_view_frame_notification_status(typed->GetStatus());
+    return true;
+  }
+  if (const auto* typed = dynamic_cast<const nativeapi::ViewMouseEnteredEvent*>(&event)) {
+    out->type = NATIVE_VIEW_EVENT_TYPE_MOUSE_ENTERED;
+    (void)typed;
+    return true;
+  }
+  if (const auto* typed = dynamic_cast<const nativeapi::ViewMouseExitedEvent*>(&event)) {
+    out->type = NATIVE_VIEW_EVENT_TYPE_MOUSE_EXITED;
+    (void)typed;
     return true;
   }
   return false;

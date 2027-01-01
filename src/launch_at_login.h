@@ -76,8 +76,9 @@ class LaunchAtLogin {
    * @param id A stable, unique identifier for your app.
    *           Examples:
    *           - Windows: used as the registry value name, e.g., "MyApp"
-   *           - macOS: bundle identifier for a bundled LoginItem helper, e.g.,
-   *             "com.example.myapp.Helper"; the default constructor registers the main app
+   *           - macOS: selects a bundled LoginItem helper under Contents/Library/LoginItems
+   *             matching this bundle identifier when present; otherwise registers the main app
+   *             via SMAppService.mainAppService
    *           - Linux: used as the .desktop file name (without extension), e.g., "myapp"
    *
    * Recommendation: Use a reverse-DNS identifier when possible, e.g., "com.example.myapp".
