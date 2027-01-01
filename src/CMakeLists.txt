@@ -201,6 +201,9 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     if(NATIVEAPI_APPLE_PERMISSION_SENSORS)
       target_link_libraries(nativeapi PUBLIC "-weak_framework CoreMotion")
     endif()
+    if(NOT "NATIVEAPI_EXCLUDE_SPEECH_RECOGNIZER=1" IN_LIST NATIVEAPI_MODULE_DEFINES)
+      target_link_libraries(nativeapi PUBLIC "-weak_framework Speech")
+    endif()
     target_link_libraries(nativeapi PUBLIC "-framework UIKit" "-framework Foundation" "-framework CoreGraphics" "-framework MediaPlayer" "-framework ImageIO" "-framework Security" "-framework LocalAuthentication" "-framework UserNotifications" "-framework StoreKit" "-framework Network" "-framework CoreTelephony" "-framework Contacts" "-framework ContactsUI" "-framework AuthenticationServices"
       "-weak_framework UniformTypeIdentifiers")
 

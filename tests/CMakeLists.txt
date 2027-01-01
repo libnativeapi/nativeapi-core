@@ -23,7 +23,7 @@ if(WASI OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
   add_test(NAME wasi_web_hosts_test COMMAND wasi_web_hosts_test)
 
   # These tests exercise shared arithmetic without desktop APIs or threads.
-  foreach(test haptics nfc window_shape view_layout pixel_rounding view_frame_notification screen_layout positioning_strategy ohos_window_mask ohos_text_metrics window_shadow_blur menu_backend_support share_manager secure_storage in_app_review window_mobile biometric_auth contact_picker view_backend_feature_support text_metrics view_interaction_state canvas_stroke_style text_truncation image_bytes linux_workarea window_capture_content)
+  foreach(test haptics nfc window_shape view_layout pixel_rounding view_frame_notification screen_layout positioning_strategy ohos_window_mask ohos_text_metrics window_shadow_blur menu_backend_support share_manager secure_storage in_app_review window_mobile biometric_auth contact_picker view_backend_feature_support text_metrics view_interaction_state canvas_stroke_style text_truncation image_bytes linux_workarea window_capture_content speech)
 
     add_executable(${test}_test ${test}_test.cpp)
     target_link_libraries(${test}_test PRIVATE nativeapi)
@@ -109,6 +109,10 @@ if(MSVC)
   target_compile_options(nfc_test PRIVATE /utf-8)
 endif()
 add_test(NAME nfc_test COMMAND nfc_test)
+
+add_executable(speech_test speech_test.cpp)
+target_link_libraries(speech_test PRIVATE nativeapi)
+add_test(NAME speech_test COMMAND speech_test)
 add_executable(preferences_test preferences_test.cpp)
 target_link_libraries(preferences_test PRIVATE nativeapi)
 add_test(NAME preferences_test COMMAND preferences_test)

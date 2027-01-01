@@ -111,6 +111,9 @@ class WebAuthSession;
 class PickedContact;
 class ContactPickSession;
 class BlePeripheral;
+class SpeechSynthesizer;
+class SpeechVoice;
+class SpeechRecognizer;
 class AudioPlayer;
 class AudioRecorder;
 class NfcTag;
@@ -364,6 +367,18 @@ struct IdTypeTag<NfcTag> {
 template <>
 struct IdTypeTag<BlePeripheral> {
   static constexpr uint32_t value = 58;
+};
+template <>
+struct IdTypeTag<SpeechSynthesizer> {
+  static constexpr uint32_t value = 59;
+};
+template <>
+struct IdTypeTag<SpeechVoice> {
+  static constexpr uint32_t value = 60;
+};
+template <>
+struct IdTypeTag<SpeechRecognizer> {
+  static constexpr uint32_t value = 61;
 };
 
 /**

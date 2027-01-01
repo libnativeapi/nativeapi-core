@@ -269,6 +269,8 @@
       "share_manager": ["color", "event_request", "file_manager", "geometry", "ohos_arkui", "ohos_file_uri", "positioning_strategy", "view", "view_controls", "view_controls_ext", "view_layout", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape", "window_taskbar"],
       "shortcut": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "shortcut_manager": ["positioning_strategy", "shortcut", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
+      "speech_recognizer": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
+      "speech_synthesizer": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "system_colors": ["color", "event_request", "geometry", "ohos_arkui", "positioning_strategy", "view", "view_controls", "view_controls_ext", "view_layout", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape", "window_taskbar"],
       "system_typography": ["positioning_strategy", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape"],
       "tray_manager": ["color", "event_request", "geometry", "keyboard", "ohos_arkui", "placement", "positioning_strategy", "view", "view_controls", "view_controls_ext", "view_layout", "window_close_dispatch", "window_property_dispatch", "window_registry", "window_shadow", "window_shape", "window_taskbar"],
