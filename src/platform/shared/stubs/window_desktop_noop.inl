@@ -27,6 +27,10 @@ WindowOcclusionState Window::GetOcclusionState() const { return WindowOcclusionS
 bool Window::IsOcclusionStateSupported() { return false; }
 #endif
 
+#ifndef NATIVEAPI_WINDOW_CUSTOM_POSITIONING
+bool Window::IsPositioningSupported() { return false; }
+#endif
+
 #ifndef NATIVEAPI_WINDOW_CUSTOM_MAXIMIZE
 void Window::Maximize() {}
 void Window::Unmaximize() {}

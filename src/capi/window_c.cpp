@@ -444,6 +444,10 @@ native_point_t native_window_get_position(native_window_t window) {
   return nativeapi::capi::WithHandle<nativeapi::Window, native_point_t>(window, "native_window_get_position", native_point_t{}, [&](const auto& self) -> native_point_t { return to_c_point(self->GetPosition()); });
 }
 
+bool native_window_is_positioning_supported(void) {
+  return nativeapi::capi::Call<bool>("native_window_is_positioning_supported", false, [&]() -> bool { return nativeapi::Window::IsPositioningSupported(); });
+}
+
 void native_window_center(native_window_t window) {
   nativeapi::capi::WithHandleVoid<nativeapi::Window>(window, "native_window_center", [&](const auto& self) { self->Center(); });
 }

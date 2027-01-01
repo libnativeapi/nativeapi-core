@@ -1848,6 +1848,28 @@ class Window : public EventEmitter<WindowEvent>, public NativeObjectProvider,
   Point GetPosition() const;
 
   /**
+   * @brief Checks whether top-level windows can be positioned at arbitrary global
+   * screen coordinates via SetPosition() / SetBounds().
+   *
+   * On Linux Wayland sessions, the display protocol does not allow regular
+   * top-level windows to choose their own global screen coordinates; callers can
+   * check this capability to fall back to anchored or in-window UI without
+   * importing platform-specific toolkit headers.
+   *
+   * @return true if programmatic global top-level window positioning is supported
+   *         in the current display session; false otherwise.
+   *
+   * @note Platform availability:
+   * - macOS: ✅ Fully supported - Returns true
+   * - Windows: ✅ Fully supported - Returns true
+   * - Linux: ⚠️ Session-dependent - Returns true on X11/XWayland, false on native Wayland
+   * - Android: ❌ Not applicable - Returns false
+   * - iOS: ❌ Not applicable - Returns false
+   * - OpenHarmony: ❌ Not applicable - Returns false
+   */
+  static bool IsPositioningSupported();
+
+  /**
    * @brief Centers the window on the screen.
    *
    * Moves the window to the center of the primary display. The window
