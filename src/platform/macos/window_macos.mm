@@ -13,6 +13,7 @@
 #include "../../window_mobile_helpers.h"
 #include "../../window_registry.h"
 #include "coordinate_utils_macos.h"
+#include "window_snapshot_macos.h"
 #ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
 #include "../../system_colors_impl.h"
 #endif
@@ -1719,6 +1720,13 @@ Size Window::GetContentSize() const {
   NSRect frame = [pimpl_->ns_window_ contentRectForFrameRect:[pimpl_->ns_window_ frame]];
   Size size = {static_cast<double>(frame.size.width), static_cast<double>(frame.size.height)};
   return size;
+}
+
+std::shared_ptr<Image> Window::CaptureContentImage() const {
+  if (!pimpl_->ns_window_ || pimpl_->closed_) {
+    return nullptr;
+  }
+  return detail::CaptureMacNSViewSnapshot(pimpl_->ns_window_.contentView);
 }
 
 void Window::SetContentBounds(Rectangle bounds) {

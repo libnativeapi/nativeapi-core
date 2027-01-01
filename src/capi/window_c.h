@@ -8,6 +8,7 @@
 
 #include "common_c.h"
 typedef uint64_t native_event_request_t;
+typedef uint64_t native_image_t;
 typedef uint64_t native_view_t;
 typedef uint64_t native_window_shadow_t;
 typedef uint64_t native_window_shape_t;
@@ -16,6 +17,7 @@ typedef uint64_t native_window_taskbar_t;
 #include "color_c.h"
 #include "event_request_c.h"
 #include "geometry_c.h"
+#include "image_c.h"
 #include "view_c.h"
 #include "window_shadow_c.h"
 #include "window_shape_c.h"
@@ -236,6 +238,10 @@ native_window_number_t native_window_get_native_number(native_window_t window);
 /// Caller owns the returned handle; release it with native_view_free().
 FFI_PLUGIN_EXPORT
 native_view_t native_window_get_content_view(native_window_t window);
+
+/// Caller owns the returned handle; release it with native_image_free().
+FFI_PLUGIN_EXPORT
+native_image_t native_window_capture_content_image(native_window_t window);
 
 FFI_PLUGIN_EXPORT
 void native_window_focus(native_window_t window);

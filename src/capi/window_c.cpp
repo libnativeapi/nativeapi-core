@@ -11,6 +11,8 @@
 #include "color_c.h"
 #include "../foundation/event_request.h"
 #include "event_request_c.h"
+#include "../image.h"
+#include "image_c.h"
 #include "../window_shape.h"
 #include "window_shape_c.h"
 #include "../window_shadow.h"
@@ -47,6 +49,10 @@ native_window_number_t native_window_get_native_number(native_window_t window) {
 
 native_view_t native_window_get_content_view(native_window_t window) {
   return nativeapi::capi::WithHandle<nativeapi::Window, native_view_t>(window, "native_window_get_content_view", 0, [&](const auto& self) -> native_view_t { return nativeapi::capi::Insert(self->GetContentView()); });
+}
+
+native_image_t native_window_capture_content_image(native_window_t window) {
+  return nativeapi::capi::WithHandle<nativeapi::Window, native_image_t>(window, "native_window_capture_content_image", 0, [&](const auto& self) -> native_image_t { return nativeapi::capi::Insert(self->CaptureContentImage()); });
 }
 
 void native_window_focus(native_window_t window) {
