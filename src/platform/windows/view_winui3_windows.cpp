@@ -2247,9 +2247,8 @@ struct XamlView::State {
     }
   }
 
-  void ApplyLabelTextRunsInlines() {
-    if (!label_text) return;
-    auto inlines = label_text.Inlines();
+  void ApplyLabelTextRunsInlines(const C::TextBlock& block) const {
+    auto inlines = block.Inlines();
     inlines.Clear();
     for (const auto& run : cached_text_runs) {
       X::Documents::Run r;
@@ -2286,6 +2285,32 @@ struct XamlView::State {
     }
   }
 
+  // ClearValue(Width) + Measure(infinity) on a mounted TextBlock destroys
+  // its line breaks until the next arrange pass. Restoring Width alone does
+  // not restore the character rectangles or IsTextTrimmed. Measure the same
+  // content on a detached block, including the individual rich-text runs.
+  C::TextBlock LabelMeasurementBlock() const {
+    C::TextBlock block;
+    block.FontFamily(label_text.FontFamily());
+    block.FontSize(label_text.FontSize());
+    block.FontWeight(label_text.FontWeight());
+    block.FontStyle(label_text.FontStyle());
+    block.CharacterSpacing(label_text.CharacterSpacing());
+    block.FlowDirection(label_text.FlowDirection());
+    block.Language(label_text.Language());
+    block.TextAlignment(label_text.TextAlignment());
+    block.TextWrapping(label_text.TextWrapping());
+    block.TextTrimming(label_text.TextTrimming());
+    block.MaxLines(label_text.MaxLines());
+    ApplyLineHeight(block, label_text.LineHeight());
+    if (has_text_runs && !label_display_truncated) {
+      ApplyLabelTextRunsInlines(block);
+    } else {
+      block.Text(label_text.Text());
+    }
+    return block;
+  }
+
   void SyncLabelDisplay() {
     if (!label_text) return;
     const double inner_w =
@@ -2302,7 +2327,7 @@ struct XamlView::State {
       label_text.TextWrapping(X::TextWrapping::Wrap);
       label_text.TextTrimming(X::TextTrimming::None);
       if (has_text_runs) {
-        ApplyLabelTextRunsInlines();
+        ApplyLabelTextRunsInlines(label_text);
       } else {
         const auto full_h = ToHString(full_label_text);
         if (label_text.Text() != full_h) label_text.Text(full_h);
@@ -2321,7 +2346,7 @@ struct XamlView::State {
                                   ? X::TextTrimming::CharacterEllipsis
                                   : X::TextTrimming::Clip);
       if (has_text_runs) {
-        ApplyLabelTextRunsInlines();
+        ApplyLabelTextRunsInlines(label_text);
       } else {
         const auto full_h = ToHString(full_label_text);
         if (label_text.Text() != full_h) label_text.Text(full_h);
@@ -2368,7 +2393,7 @@ struct XamlView::State {
                                             : X::TextWrapping::Wrap);
     label_text.TextTrimming(X::TextTrimming::Clip);
     if (!res.truncated && has_text_runs) {
-      ApplyLabelTextRunsInlines();
+      ApplyLabelTextRunsInlines(label_text);
     } else {
       if (has_text_runs) {
         label_text.Inlines().Clear();
@@ -4481,10 +4506,14 @@ void InspectWinUI3TextWithDirectWrite(const std::wstring& wide_text,
         y_acc += static_cast<double>(line_metrics[i].height);
       }
       double last_bl = y_acc + static_cast<double>(line_metrics[effective_lines - 1].baseline);
+      double single_line_baseline_shift = 0.0;
       if (has_live_baseline && live_baseline > 0.0) {
         const double baseline_shift = live_baseline - first_bl;
         first_bl = live_baseline;
         last_bl += baseline_shift;
+        if (effective_lines == 1) {
+          single_line_baseline_shift = baseline_shift;
+        }
       }
       td.has_baselines = true;
       td.first_baseline = offset_y + first_bl;
@@ -4510,14 +4539,15 @@ void InspectWinUI3TextWithDirectWrite(const std::wstring& wide_text,
         const double l_ref_h = static_cast<double>(tm.layoutHeight);
         // Overhangs are relative to layout box edges when layout box is finite.
         const double ink_l = offset_x - static_cast<double>(oh.left);
-        const double ink_t = offset_y - static_cast<double>(oh.top);
+        const double ink_t = offset_y - static_cast<double>(oh.top) + single_line_baseline_shift;
         const double ink_r = (l_ref_w < 1.0e6)
                                  ? (offset_x + l_ref_w + static_cast<double>(oh.right))
                                  : (td.layout_bounds.x + td.layout_bounds.width);
         const double ink_b =
-            (effective_lines == actual_count && l_ref_h < 1.0e6)
-                ? (offset_y + l_ref_h + static_cast<double>(oh.bottom))
-                : (td.layout_bounds.y + td.layout_bounds.height);
+            ((effective_lines == actual_count && l_ref_h < 1.0e6)
+                 ? (offset_y + l_ref_h + static_cast<double>(oh.bottom))
+                 : (td.layout_bounds.y + td.layout_bounds.height)) +
+            single_line_baseline_shift;
         if (std::isfinite(ink_l) && std::isfinite(ink_t) && std::isfinite(ink_r) &&
             std::isfinite(ink_b) && ink_r >= ink_l && ink_b >= ink_t) {
           td.has_ink_bounds = true;
@@ -4556,6 +4586,42 @@ void InspectWinUI3TextWithDirectWrite(const std::wstring& wide_text,
 
   td.has_truncation = true;
   td.is_truncated = truncated_by_limit || overflows_h || overflows_v;
+}
+
+void MergeCompatibleDirectWriteInkBounds(const ViewTextDiagnostics& dw_td,
+                                         bool has_live_baseline,
+                                         ViewTextDiagnostics& td) {
+  if (!dw_td.has_ink_bounds || !dw_td.has_line_count || !dw_td.has_layout_bounds ||
+      !td.has_layout_bounds || dw_td.line_count != td.line_count) {
+    return;
+  }
+  const double dx = td.layout_bounds.x - dw_td.layout_bounds.x;
+  const double dy = td.layout_bounds.y - dw_td.layout_bounds.y;
+  const double w_tol = (std::max)(2.0, td.layout_bounds.width * 0.05);
+  const double h_tol = (std::max)(2.0, td.layout_bounds.height * 0.15);
+  const bool size_agrees =
+      std::fabs(td.layout_bounds.width - dw_td.layout_bounds.width) <= w_tol &&
+      std::fabs(td.layout_bounds.height - dw_td.layout_bounds.height) <= h_tol;
+  bool ink_compatible = false;
+  Rectangle adjusted_ink = dw_td.ink_bounds;
+  if (td.line_count == 1) {
+    if (size_agrees && std::isfinite(dx) && std::isfinite(dy)) {
+      adjusted_ink.x += dx;
+      if (!has_live_baseline) {
+        adjusted_ink.y += dy;
+      }
+      ink_compatible = true;
+    }
+  } else {
+    const bool origin_agrees = std::fabs(dx) <= 2.0 && std::fabs(dy) <= 2.0;
+    if (origin_agrees && size_agrees) {
+      ink_compatible = true;
+    }
+  }
+  if (ink_compatible) {
+    td.has_ink_bounds = true;
+    td.ink_bounds = adjusted_ink;
+  }
 }
 
 bool TryInspectLiveWinUI3TextBlock(const C::TextBlock& tb,
@@ -4687,22 +4753,31 @@ bool TryInspectLiveWinUI3TextBlock(const C::TextBlock& tb,
   td.has_ink_bounds = false;
   td.ink_bounds = Rectangle{0.0, 0.0, 0.0, 0.0};
 
-  const bool overflows_h =
-      (view_width > 0.0) &&
-      (td.layout_bounds.x + td.layout_bounds.width > view_width + 0.5 ||
-       td.layout_bounds.x < -0.5);
-  const bool overflows_v =
-      (view_height > 0.0) &&
-      (td.layout_bounds.y + td.layout_bounds.height > view_height + 0.5 ||
-       td.layout_bounds.y < -0.5);
+  // A caret after a wrap space (or before a hard break) can sit outside
+  // the label even when the text fits. XAML excludes these hanging spaces
+  // from ActualWidth. Keep the full caret bounds for layout diagnostics.
+  const bool wraps = tb.TextWrapping() != X::TextWrapping::NoWrap;
+  const double right = wraps && actual_w > 0.0 ? (std::min)(actual_w, max_x) : max_x;
+  const bool overflows_h = view_width > 0.0 &&
+      (offset_x + right > view_width + 0.5 || offset_x + min_x < -0.5);
+
+  // BaselineToBaseline can place the font's ascent box above the first
+  // line. Exclude this leading, not a negative Canvas offset or an actual
+  // bottom edge beyond the frame. Additional line spacing may be present
+  // after the last glyph, so use the last live band rather than ActualHeight.
+  const bool fixed = tb.LineStackingStrategy() == X::LineStackingStrategy::BaselineToBaseline;
+  const double top = fixed ? (std::max)(0.0, min_y) : min_y;
+  const bool overflows_v = view_height > 0.0 &&
+      (offset_y + max_y > view_height + 0.5 || offset_y + top < -0.5);
 
   diag.has_content_overflow = true;
   diag.overflows_horizontally = overflows_h;
   diag.overflows_vertically = overflows_v;
-  diag.clipped_by_self_overflow = overflows_h || overflows_v;
 
   td.has_truncation = true;
-  td.is_truncated = truncated_by_limit || overflows_h || overflows_v;
+  // Keep trimming independent until the caller has merged the available
+  // glyph bounds and finalized the clipping decision.
+  td.is_truncated = truncated_by_limit;
   return true;
 } catch (const winrt::hresult_error&) {
   return false;
@@ -5025,50 +5100,19 @@ ViewDiagnostics XamlView::GetDiagnostics() const {
             wide, resolved_w, fs, fw, is_italic, s.tracking, s.EffectiveLineHeight(),
             s.line_limit, wrap, offset_x, offset_y, layout_w, diag.actual_frame.width,
             diag.actual_frame.height, live_bl > 0.0, live_bl, live_trimmed, dw_td, dw_diag);
-        if (dw_td.has_ink_bounds && dw_td.has_line_count && dw_td.has_layout_bounds &&
-            diag.text.has_layout_bounds && dw_td.line_count == diag.text.line_count) {
-          const double dx = diag.text.layout_bounds.x - dw_td.layout_bounds.x;
-          const double dy = diag.text.layout_bounds.y - dw_td.layout_bounds.y;
-          const double w_tol = (std::max)(2.0, diag.text.layout_bounds.width * 0.05);
-          const double h_tol = (std::max)(2.0, diag.text.layout_bounds.height * 0.15);
-          const bool size_agrees =
-              std::fabs(diag.text.layout_bounds.width - dw_td.layout_bounds.width) <= w_tol &&
-              std::fabs(diag.text.layout_bounds.height - dw_td.layout_bounds.height) <= h_tol;
-          bool ink_compatible = false;
-          Rectangle adjusted_ink = dw_td.ink_bounds;
-          if (diag.text.line_count == 1) {
-            if (size_agrees && std::isfinite(dx) && std::isfinite(dy)) {
-              adjusted_ink.x += dx;
-              adjusted_ink.y += dy;
-              ink_compatible = true;
-            }
-          } else {
-            const bool origin_agrees = std::fabs(dx) <= 2.0 && std::fabs(dy) <= 2.0;
-            if (origin_agrees && size_agrees) {
-              ink_compatible = true;
-            }
-          }
-          if (ink_compatible) {
-            diag.text.has_ink_bounds = true;
-            diag.text.ink_bounds = adjusted_ink;
-            if (diag.actual_frame.width > 0.0 &&
-                (diag.text.ink_bounds.x + diag.text.ink_bounds.width >
-                     diag.actual_frame.width + 0.5 ||
-                 diag.text.ink_bounds.x < -0.5)) {
-              diag.overflows_horizontally = true;
-              diag.clipped_by_self_overflow = true;
-              diag.text.is_truncated = true;
-            }
-            if (diag.actual_frame.height > 0.0 &&
-                (diag.text.ink_bounds.y + diag.text.ink_bounds.height >
-                     diag.actual_frame.height + 0.5 ||
-                 diag.text.ink_bounds.y < -0.5)) {
-              diag.overflows_vertically = true;
-              diag.clipped_by_self_overflow = true;
-              diag.text.is_truncated = true;
-            }
-          }
+        // DirectWrite's synthetic line boxes cannot establish XAML clipping.
+        // A single plain line with the same geometry and live baseline does
+        // have reliable ink edges. Use them to distinguish clipped glyphs
+        // from negative leading when vertically centering a tight line.
+        MergeCompatibleDirectWriteInkBounds(dw_td, live_bl > 0.0, diag.text);
+        if (live_bl > 0.0 && !s.has_text_runs && diag.text.line_count == 1 &&
+            diag.text.has_ink_bounds && diag.actual_frame.height > 0.0) {
+          const auto& ink = diag.text.ink_bounds;
+          diag.overflows_vertically =
+              ink.y < -0.5 || ink.y + ink.height > diag.actual_frame.height + 0.5;
         }
+        diag.clipped_by_self_overflow = diag.overflows_horizontally || diag.overflows_vertically;
+        diag.text.is_truncated = diag.text.is_truncated || diag.clipped_by_self_overflow;
       } else {
         InspectWinUI3TextWithDirectWrite(
             wide, resolved_w, fs, fw, is_italic, s.tracking, s.EffectiveLineHeight(),
@@ -5197,7 +5241,7 @@ Size XamlView::GetIntrinsicSize() const {
     // Measure what the element wants, not the size the layout gave it.
     X::FrameworkElement target = s.element;
     if (s.kind == ViewKind::TextField) target = s.FocusTarget();
-    else if (s.kind == ViewKind::Label && s.label_text) target = s.label_text;
+    else if (s.kind == ViewKind::Label && s.label_text) target = s.LabelMeasurementBlock();
     const double width = target.Width();
     const double height = target.Height();
     target.ClearValue(X::FrameworkElement::WidthProperty());
@@ -6762,15 +6806,11 @@ TextLayoutMetrics XamlView::GetLabelTextLayoutMetrics() const {
     if (metrics.line_count > 0) {
       const float inf = std::numeric_limits<float>::infinity();
       const bool wrap = has_width && opts.line_limit != 1;
-      const double saved_w = s.label_text.Width();
-      s.label_text.ClearValue(X::FrameworkElement::WidthProperty());
-      s.label_text.Measure(winrt::Windows::Foundation::Size{
+      const auto block = s.LabelMeasurementBlock();
+      block.Measure(winrt::Windows::Foundation::Size{
           wrap ? static_cast<float>(inner_w) : inf, inf});
-      const auto desired = s.label_text.DesiredSize();
-      const double live_baseline = static_cast<double>(s.label_text.BaselineOffset());
-      if (!std::isnan(saved_w)) {
-        s.label_text.Width(saved_w);
-      }
+      const auto desired = block.DesiredSize();
+      const double live_baseline = static_cast<double>(block.BaselineOffset());
 
       if (desired.Width > 0.0f && desired.Height > 0.0f) {
         const double xaml_w = static_cast<double>(desired.Width);

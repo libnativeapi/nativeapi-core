@@ -591,11 +591,72 @@ void RunWinUI3LiveDiagnosticsSuite(int& failures) {
             !fit_mono_d.clipped_by_self_overflow,
         "live WinUI3 fitting 2-line monospace Label does not over-report truncation or self overflow");
 
+  // Query the intrinsic size between two diagnostics reads, without pumping
+  // the dispatcher. Measurement must not replace the live wrapped layout.
+  const auto wrap_intrinsic = wrapped_label->GetIntrinsicSize();
+  const auto after_intrinsic = wrapped_label->GetDiagnostics();
+  const auto layout_metrics = wrapped_label->GetTextLayoutMetrics();
+  const auto after_metrics = wrapped_label->GetDiagnostics();
+  check(wrap_intrinsic.width > 120.0 && layout_metrics.valid,
+        "unconstrained measurement and label metrics are available");
+  for (const auto* reading : {&after_intrinsic, &after_metrics}) {
+    check(reading->text.has_line_count && reading->text.line_count == wrapped_d.text.line_count &&
+              reading->text.has_truncation && !reading->text.is_truncated &&
+              !reading->clipped_by_self_overflow,
+          "measuring a fitting wrapped label preserves line count and truncation state");
+  }
+
   root->RemoveSubview(fit_mono);
   root->RemoveSubview(fit_multiline);
   root->RemoveSubview(wrapped_label);
   root->RemoveSubview(centered_label);
   root->RemoveSubview(top_label);
+  // Reuse the same mounted label to catch stale trim state on resizing or
+  // switching between explicit breaks, automatic wrapping and ellipsis.
+  auto sample = std::make_shared<Label>("Pack one two three four five six seven eight");
+  sample->SetFontSize(13.0);
+  root->AddSubview(sample);
+  auto inspect = [&](double w, double h, bool truncated, const char* description) {
+    sample->SetFrame(nativeapi::Rectangle{10.0, 10.0, w, h});
+    PumpWinUI3Frames(8);
+    const auto d = sample->GetDiagnostics();
+    check(d.text.has_truncation && d.text.is_truncated == truncated, description);
+    if (!truncated) {
+      check(!d.clipped_by_self_overflow, std::string(description) + ": no self clipping");
+    }
+    return d;
+  };
+
+  const auto full = inspect(118, 100, false, "unlimited wrapping fits");
+  check(full.text.has_line_count && full.text.line_count > 2, "paragraph needs more than two lines");
+  const auto clipped = inspect(118, 20, true, "height clips the wrapped paragraph");
+  check(clipped.overflows_vertically && clipped.clipped_by_self_overflow, "vertical overflow");
+  inspect(118, 100, false, "restoring the height clears clipping");
+  sample->SetLineLimit(2);
+  sample->SetTruncationMode(nativeapi::TextTruncationMode::Tail);
+  inspect(118, 48, true, "two-line tail");
+  sample->SetText("First line\nSecond line");
+  inspect(118, 48, false, "exactly two lines fit");
+  sample->SetText("First line\nSecond line\nLast");
+  inspect(118, 48, true, "third hard line truncated");
+
+  sample->SetLineLimit(0);
+  sample->SetText("Heading\nBlue italic   \nHidden");
+  inspect(66, 80, false, "trailing spaces do not clip glyphs");
+  sample->SetLineLimit(1);
+  sample->SetText("Alpha beta gamma delta 18");
+  using Mode = nativeapi::TextTruncationMode;
+  for (const auto mode : {Mode::None, Mode::Head, Mode::Middle, Mode::Tail}) {
+    sample->SetTruncationMode(mode);
+    inspect(60, 24, true, "narrow single line clipped or trimmed");
+    inspect(260, 24, false, "widened single line fits");
+  }
+  sample->SetText("Title 28");
+  sample->SetFontSize(28.0);
+  sample->SetLineHeight(33.0);
+  inspect(140, 34, false, "typographic leading outside the line box is not ink");
+  inspect(140, 8, true, "tight single line with clipped glyphs");
+  root->RemoveSubview(sample);
   window->Hide();
   window->Close();
   PumpWinUI3Frames(3);
