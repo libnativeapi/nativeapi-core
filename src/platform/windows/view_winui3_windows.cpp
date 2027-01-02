@@ -4773,10 +4773,11 @@ bool TryInspectLiveWinUI3TextBlock(const C::TextBlock& tb,
   diag.has_content_overflow = true;
   diag.overflows_horizontally = overflows_h;
   diag.overflows_vertically = overflows_v;
-  diag.clipped_by_self_overflow = overflows_h || overflows_v;
 
   td.has_truncation = true;
-  td.is_truncated = truncated_by_limit || overflows_h || overflows_v;
+  // Keep trimming independent until the caller has merged the available
+  // glyph bounds and finalized the clipping decision.
+  td.is_truncated = truncated_by_limit;
   return true;
 } catch (const winrt::hresult_error&) {
   return false;
@@ -5099,9 +5100,19 @@ ViewDiagnostics XamlView::GetDiagnostics() const {
             wide, resolved_w, fs, fw, is_italic, s.tracking, s.EffectiveLineHeight(),
             s.line_limit, wrap, offset_x, offset_y, layout_w, diag.actual_frame.width,
             diag.actual_frame.height, live_bl > 0.0, live_bl, live_trimmed, dw_td, dw_diag);
-        // DirectWrite uses a surrogate line box and cannot reproduce every
-        // inline style. Do not overwrite XAML's live overflow/trim decisions.
+        // DirectWrite's synthetic line boxes cannot establish XAML clipping.
+        // A single plain line with the same geometry and live baseline does
+        // have reliable ink edges. Use them to distinguish clipped glyphs
+        // from negative leading when vertically centering a tight line.
         MergeCompatibleDirectWriteInkBounds(dw_td, live_bl > 0.0, diag.text);
+        if (live_bl > 0.0 && !s.has_text_runs && diag.text.line_count == 1 &&
+            diag.text.has_ink_bounds && diag.actual_frame.height > 0.0) {
+          const auto& ink = diag.text.ink_bounds;
+          diag.overflows_vertically =
+              ink.y < -0.5 || ink.y + ink.height > diag.actual_frame.height + 0.5;
+        }
+        diag.clipped_by_self_overflow = diag.overflows_horizontally || diag.overflows_vertically;
+        diag.text.is_truncated = diag.text.is_truncated || diag.clipped_by_self_overflow;
       } else {
         InspectWinUI3TextWithDirectWrite(
             wide, resolved_w, fs, fw, is_italic, s.tracking, s.EffectiveLineHeight(),

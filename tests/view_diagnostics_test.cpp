@@ -635,13 +635,13 @@ void RunWinUI3LiveDiagnosticsSuite(int& failures) {
   sample->SetLineLimit(2);
   sample->SetTruncationMode(nativeapi::TextTruncationMode::Tail);
   inspect(118, 48, true, "two-line tail");
-  sample->SetText("First line\\nSecond line");
+  sample->SetText("First line\nSecond line");
   inspect(118, 48, false, "exactly two lines fit");
-  sample->SetText("First line\\nSecond line\\nLast");
+  sample->SetText("First line\nSecond line\nLast");
   inspect(118, 48, true, "third hard line truncated");
 
   sample->SetLineLimit(0);
-  sample->SetText("Heading\\nBlue italic   \\nHidden");
+  sample->SetText("Heading\nBlue italic   \nHidden");
   inspect(66, 80, false, "trailing spaces do not clip glyphs");
   sample->SetLineLimit(1);
   sample->SetText("Alpha beta gamma delta 18");
