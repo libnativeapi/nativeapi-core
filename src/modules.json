@@ -1,7 +1,7 @@
 {
   "$comment": "AUTO-GENERATED. DO NOT EDIT.",
   "base_sources": ["capi/common_c.cpp", "capi/string_utils_c.cpp", "platform/wasi/wasi_runtime.cpp"],
-  "winui3_sources": ["platform/windows/menu_winui3_windows.cpp", "platform/windows/message_dialog_winui3_windows.cpp", "platform/windows/view_winui3_windows.cpp", "platform/windows/window_winui3_windows.cpp", "platform/windows/winui3_runtime_windows.cpp"],
+  "winui3_sources": ["platform/windows/menu_winui3_windows.cpp", "platform/windows/message_dialog_winui3_windows.cpp", "platform/windows/system_colors_winui3_windows.cpp", "platform/windows/view_winui3_windows.cpp", "platform/windows/window_winui3_windows.cpp", "platform/windows/winui3_runtime_windows.cpp"],
   "winui3_replaced_sources": ["platform/windows/message_dialog_windows.cpp"],
   "platform_links": {
     "android": {"libs": ["log", "android"]},

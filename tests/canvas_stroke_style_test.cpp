@@ -1,6 +1,6 @@
 #include "../src/canvas_view.h"
 
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__)
 #include "gtk_test_compat.h"
 #endif
 
@@ -31,7 +31,7 @@ bool SameColor(const Color& a, const Color& b) {
 }  // namespace
 
 int main(int argc, char** argv) {
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__)
   if (!GtkTestInit(&argc, &argv)) {
     return 77;
   }

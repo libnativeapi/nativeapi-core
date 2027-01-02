@@ -649,7 +649,7 @@ def build_cmake_configure_args(
 
     if generator:
         cmd.extend(["-G", generator])
-    elif plat.id in ("linux-gtk4", "linux-gtk3", "macos", "android-arm64", "ohos", "wasi") and shutil.which("ninja"):
+    elif plat.id in ("linux-gtk4", "linux-gtk3", "macos", "ios-device", "android-arm64", "ohos", "wasi") and shutil.which("ninja"):
         cmd.extend(["-G", "Ninja"])
 
     if not os.environ.get("CMAKE_CXX_COMPILER_LAUNCHER"):
@@ -658,6 +658,8 @@ def build_cmake_configure_args(
             if found:
                 cmd.append(f"-DCMAKE_CXX_COMPILER_LAUNCHER={found}")
                 cmd.append(f"-DCMAKE_C_COMPILER_LAUNCHER={found}")
+                cmd.append(f"-DCMAKE_OBJCXX_COMPILER_LAUNCHER={found}")
+                cmd.append(f"-DCMAKE_OBJC_COMPILER_LAUNCHER={found}")
                 break
 
     if plat.id == "android-arm64":
@@ -772,10 +774,8 @@ def measure_profile(
     run_cmd(cfg_cmd)
 
     build_cmd = ["cmake", "--build", str(build_dir), "--config", "Release"]
-    if jobs:
-        build_cmd.extend(["--parallel", str(jobs)])
-    else:
-        build_cmd.append("--parallel")
+    parallel_jobs = jobs or os.cpu_count() or 4
+    build_cmd.extend(["--parallel", str(parallel_jobs)])
     run_cmd(build_cmd)
 
     static_lib = locate_artifact(

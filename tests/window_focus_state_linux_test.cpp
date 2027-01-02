@@ -212,6 +212,12 @@ int main(int argc, char** argv) {
         "step Close(B): GetFocused() never points to closed window B");
 
   // 7. Close remaining window A -> application deactivates cleanly.
+  // Without a window manager that automatically refocuses A when B closes, the
+  // app may already have deactivated in step 6; ensure A is active before closing.
+  if (!app.IsActive() || !a.IsFocused()) {
+    a.Focus();
+    WaitFor([&] { return app.IsActive() && a.IsFocused(); }, 2000);
+  }
   log.clear();
   a.Close();
   Check(WaitFor([&] { return !app.IsActive() && ContainsEvent(log, "app:deactivated"); }, 2500),

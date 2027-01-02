@@ -16,21 +16,22 @@ struct Policy : std::enable_shared_from_this<Policy> {
   bool bypass = false;
   GSList* blocked = nullptr;
   bool Valid() const {
-    if (destroyed.load() || !widget || !state->IsAlive() || gtk_widget_in_destruction(widget) ||
-        !gtk_widget_get_realized(widget)) {
+    if (destroyed.load() || !widget || !state->IsAlive() || gtk_widget_in_destruction(widget)) {
       return false;
     }
+    if (gtk_widget_get_realized(widget)) {
 #if NATIVEAPI_GTK4
-    GdkSurface* surface = gtk_native_get_surface(GTK_NATIVE(widget));
-    if (!surface || gdk_surface_is_destroyed(surface)) {
-      return false;
-    }
+      GdkSurface* surface = gtk_native_get_surface(GTK_NATIVE(widget));
+      if (!surface || gdk_surface_is_destroyed(surface)) {
+        return false;
+      }
 #else
-    GdkWindow* window = gtk_widget_get_window(widget);
-    if (!window || gdk_window_is_destroyed(window)) {
-      return false;
-    }
+      GdkWindow* window = gtk_widget_get_window(widget);
+      if (!window || gdk_window_is_destroyed(window)) {
+        return false;
+      }
 #endif
+    }
     return reinterpret_cast<uintptr_t>(g_object_get_data(G_OBJECT(widget), kId)) == id;
   }
   void Restore(GArray* frame) {

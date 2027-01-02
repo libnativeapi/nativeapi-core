@@ -4439,6 +4439,9 @@ bool Window::IsKeyboardGrabbed() const { return pimpl_->keyboard_grabbed_; }
 #else
 Window::Window() {
   // Check if GTK is available
+  if (!gdk_display_get_default()) {
+    linux_gtk::InitCheck();
+  }
   GdkDisplay* display = gdk_display_get_default();
   if (!display) {
     NATIVEAPI_LOG_ERROR("Window", "No display available for window creation");
@@ -5218,6 +5221,9 @@ Point Window::GetPosition() const {
     return {0, 0};
   }
   if (!gdk_window_is_viewable(pimpl_->gdk_window_)) {
+    if (pimpl_->has_persisted_position_) {
+      return pimpl_->persisted_position_;
+    }
     GdkRectangle frame = {};
     gdk_window_get_frame_extents(pimpl_->gdk_window_, &frame);
     return {static_cast<double>(frame.x), static_cast<double>(frame.y)};

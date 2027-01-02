@@ -18,6 +18,7 @@ namespace {
 
 constexpr const char* kExtControlHookKey = "NativeAPIExtControlHook";
 constexpr const char* kProgressPulseTimerKey = "NativeAPIProgressPulseTimer";
+constexpr const char* kDropDownUnselectedKey = "NativeAPIDropDownUnselected";
 
 ViewInternal::NativeControl Adopt(GtkWidget* widget) {
   if (!widget) return ViewInternal::NativeControl{nullptr};
@@ -123,6 +124,9 @@ void OnDropDownSelectedChanged(GObject* obj, GParamSpec*, gpointer data) {
   auto* hook = static_cast<GtkExtControlHook*>(data);
   if (!hook || !hook->int_cb || !GTK_IS_DROP_DOWN(obj)) return;
   const guint selected = gtk_drop_down_get_selected(GTK_DROP_DOWN(obj));
+  if (selected != GTK_INVALID_LIST_POSITION) {
+    g_object_set_data(obj, kDropDownUnselectedKey, nullptr);
+  }
   auto cb = hook->int_cb;
   cb(selected == GTK_INVALID_LIST_POSITION ? -1 : static_cast<int>(selected));
 }
@@ -295,6 +299,7 @@ ViewInternal::NativeControl CreateNativePicker() {
   GtkStringList* model = gtk_string_list_new(nullptr);
   GtkWidget* dropdown = gtk_drop_down_new(G_LIST_MODEL(model), nullptr);
   if (dropdown) {
+    g_object_set_data(G_OBJECT(dropdown), kDropDownUnselectedKey, GINT_TO_POINTER(1));
     gtk_drop_down_set_selected(GTK_DROP_DOWN(dropdown), GTK_INVALID_LIST_POSITION);
   }
   return Adopt(dropdown);
@@ -317,9 +322,13 @@ void ApplyNativePickerItems(ViewInternal::Impl& impl,
   GtkStringList* list = gtk_string_list_new(c_items.data());
   gtk_drop_down_set_model(GTK_DROP_DOWN(widget), G_LIST_MODEL(list));
   g_object_unref(list);
+  const bool has_selection =
+      selected_index >= 0 && selected_index < static_cast<int>(items.size());
+  g_object_set_data(G_OBJECT(widget), kDropDownUnselectedKey,
+                    has_selection ? nullptr : GINT_TO_POINTER(1));
   gtk_drop_down_set_selected(
       GTK_DROP_DOWN(widget),
-      selected_index >= 0 ? static_cast<guint>(selected_index) : GTK_INVALID_LIST_POSITION);
+      has_selection ? static_cast<guint>(selected_index) : GTK_INVALID_LIST_POSITION);
 #else
   if (!GTK_IS_COMBO_BOX_TEXT(widget)) return;
   gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(widget));
@@ -335,6 +344,8 @@ void ApplyNativePickerSelectedIndex(ViewInternal::Impl& impl, int selected_index
   if (!widget) return;
 #if NATIVEAPI_GTK4
   if (GTK_IS_DROP_DOWN(widget)) {
+    g_object_set_data(G_OBJECT(widget), kDropDownUnselectedKey,
+                      selected_index >= 0 ? nullptr : GINT_TO_POINTER(1));
     gtk_drop_down_set_selected(
         GTK_DROP_DOWN(widget),
         selected_index >= 0 ? static_cast<guint>(selected_index) : GTK_INVALID_LIST_POSITION);
@@ -350,6 +361,10 @@ bool TryReadNativePickerSelectedIndex(const ViewInternal::Impl& impl, int* out_i
   if (!widget) return false;
 #if NATIVEAPI_GTK4
   if (GTK_IS_DROP_DOWN(widget)) {
+    if (g_object_get_data(G_OBJECT(widget), kDropDownUnselectedKey) != nullptr) {
+      *out_index = -1;
+      return true;
+    }
     const guint selected = gtk_drop_down_get_selected(GTK_DROP_DOWN(widget));
     *out_index = (selected == GTK_INVALID_LIST_POSITION) ? -1 : static_cast<int>(selected);
     return true;

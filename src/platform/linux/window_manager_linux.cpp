@@ -760,7 +760,7 @@ static gboolean on_map_emission_hook(GSignalInvocationHint*,
 }
 
 static void InstallWindowSignalHooks() {
-  guint map_id = g_signal_lookup("map-event", GTK_TYPE_WIDGET);
+  guint map_id = g_signal_lookup("map", GTK_TYPE_WIDGET);
   guint state_id = g_signal_lookup("window-state-event", GTK_TYPE_WIDGET);
   guint configure_id = g_signal_lookup("configure-event", GTK_TYPE_WIDGET);
   if (map_id && !g_map_hook_id) {
@@ -777,7 +777,7 @@ static void InstallWindowSignalHooks() {
 }
 
 static void RemoveWindowSignalHooks() {
-  guint map_id = g_signal_lookup("map-event", GTK_TYPE_WIDGET);
+  guint map_id = g_signal_lookup("map", GTK_TYPE_WIDGET);
   guint state_id = g_signal_lookup("window-state-event", GTK_TYPE_WIDGET);
   guint configure_id = g_signal_lookup("configure-event", GTK_TYPE_WIDGET);
   if (g_map_hook_id && map_id) g_signal_remove_emission_hook(map_id, g_map_hook_id);

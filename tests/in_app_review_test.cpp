@@ -122,7 +122,9 @@ void TestOnceCallbackAndExceptionSafety() {
 
   // Null callback and throwing callback must not crash or propagate exceptions.
   InvokeCallback(nullptr, true);
+#if !defined(__wasi__) && (defined(__cpp_exceptions) || defined(__EXCEPTIONS) || defined(_CPPUNWIND))
   InvokeCallback([](bool) { throw std::runtime_error("test callback exception"); }, false);
+#endif
   ++g_checks;
 }
 

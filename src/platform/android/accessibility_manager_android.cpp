@@ -356,6 +356,10 @@ bool AccessibilityManager::IsDisplayPreferencesSupported() {
   return true;
 }
 
+bool AccessibilityManager::OpenPermissionSettings() {
+  return false;
+}
+
 AccessibilityDisplayPreferences AccessibilityManager::GetDisplayPreferences() const {
   return ReadAndroidDisplayPreferences();
 }

@@ -1,8 +1,8 @@
 #include <atomic>
-#include <cassert>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <mutex>
 #include <string>
@@ -13,6 +13,15 @@
 #include "../src/bluetooth_le_helpers.h"
 #include "../src/capi/bluetooth_le_c.h"
 #include "../src/foundation/id_allocator.h"
+
+#undef assert
+#define assert(expr)                                                               \
+  do {                                                                             \
+    if (!(expr)) {                                                                 \
+      std::cerr << "FAIL (" << __FILE__ << ":" << __LINE__ << "): " #expr << "\n"; \
+      std::abort();                                                                \
+    }                                                                              \
+  } while (0)
 
 namespace {
 
