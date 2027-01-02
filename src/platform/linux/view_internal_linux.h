@@ -134,6 +134,10 @@ struct View::Impl::Platform {
   GtkCssProvider* css_provider = nullptr;
   GtkWidget* css_widget = nullptr;  // where the provider is currently added
   GtkWidget* placeholder_css_widget = nullptr;
+#if NATIVEAPI_GTK4
+  GtkWidget* shadow_realize_widget = nullptr;
+  gulong shadow_realize_id = 0;
+#endif
   std::string last_css;
   std::string last_font_css;
   bool last_unbordered_field = false;
