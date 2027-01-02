@@ -2247,9 +2247,8 @@ struct XamlView::State {
     }
   }
 
-  void ApplyLabelTextRunsInlines() {
-    if (!label_text) return;
-    auto inlines = label_text.Inlines();
+  void ApplyLabelTextRunsInlines(const C::TextBlock& block) const {
+    auto inlines = block.Inlines();
     inlines.Clear();
     for (const auto& run : cached_text_runs) {
       X::Documents::Run r;
@@ -2286,6 +2285,32 @@ struct XamlView::State {
     }
   }
 
+  // ClearValue(Width) + Measure(infinity) on a mounted TextBlock destroys
+  // its line breaks until the next arrange pass. Restoring Width alone does
+  // not restore the character rectangles or IsTextTrimmed. Measure the same
+  // content on a detached block, including the individual rich-text runs.
+  C::TextBlock LabelMeasurementBlock() const {
+    C::TextBlock block;
+    block.FontFamily(label_text.FontFamily());
+    block.FontSize(label_text.FontSize());
+    block.FontWeight(label_text.FontWeight());
+    block.FontStyle(label_text.FontStyle());
+    block.CharacterSpacing(label_text.CharacterSpacing());
+    block.FlowDirection(label_text.FlowDirection());
+    block.Language(label_text.Language());
+    block.TextAlignment(label_text.TextAlignment());
+    block.TextWrapping(label_text.TextWrapping());
+    block.TextTrimming(label_text.TextTrimming());
+    block.MaxLines(label_text.MaxLines());
+    ApplyLineHeight(block, label_text.LineHeight());
+    if (has_text_runs && !label_display_truncated) {
+      ApplyLabelTextRunsInlines(block);
+    } else {
+      block.Text(label_text.Text());
+    }
+    return block;
+  }
+
   void SyncLabelDisplay() {
     if (!label_text) return;
     const double inner_w =
@@ -2302,7 +2327,7 @@ struct XamlView::State {
       label_text.TextWrapping(X::TextWrapping::Wrap);
       label_text.TextTrimming(X::TextTrimming::None);
       if (has_text_runs) {
-        ApplyLabelTextRunsInlines();
+        ApplyLabelTextRunsInlines(label_text);
       } else {
         const auto full_h = ToHString(full_label_text);
         if (label_text.Text() != full_h) label_text.Text(full_h);
@@ -2321,7 +2346,7 @@ struct XamlView::State {
                                   ? X::TextTrimming::CharacterEllipsis
                                   : X::TextTrimming::Clip);
       if (has_text_runs) {
-        ApplyLabelTextRunsInlines();
+        ApplyLabelTextRunsInlines(label_text);
       } else {
         const auto full_h = ToHString(full_label_text);
         if (label_text.Text() != full_h) label_text.Text(full_h);
@@ -2368,7 +2393,7 @@ struct XamlView::State {
                                             : X::TextWrapping::Wrap);
     label_text.TextTrimming(X::TextTrimming::Clip);
     if (!res.truncated && has_text_runs) {
-      ApplyLabelTextRunsInlines();
+      ApplyLabelTextRunsInlines(label_text);
     } else {
       if (has_text_runs) {
         label_text.Inlines().Clear();
@@ -5197,7 +5222,7 @@ Size XamlView::GetIntrinsicSize() const {
     // Measure what the element wants, not the size the layout gave it.
     X::FrameworkElement target = s.element;
     if (s.kind == ViewKind::TextField) target = s.FocusTarget();
-    else if (s.kind == ViewKind::Label && s.label_text) target = s.label_text;
+    else if (s.kind == ViewKind::Label && s.label_text) target = s.LabelMeasurementBlock();
     const double width = target.Width();
     const double height = target.Height();
     target.ClearValue(X::FrameworkElement::WidthProperty());
@@ -6762,15 +6787,11 @@ TextLayoutMetrics XamlView::GetLabelTextLayoutMetrics() const {
     if (metrics.line_count > 0) {
       const float inf = std::numeric_limits<float>::infinity();
       const bool wrap = has_width && opts.line_limit != 1;
-      const double saved_w = s.label_text.Width();
-      s.label_text.ClearValue(X::FrameworkElement::WidthProperty());
-      s.label_text.Measure(winrt::Windows::Foundation::Size{
+      const auto block = s.LabelMeasurementBlock();
+      block.Measure(winrt::Windows::Foundation::Size{
           wrap ? static_cast<float>(inner_w) : inf, inf});
-      const auto desired = s.label_text.DesiredSize();
-      const double live_baseline = static_cast<double>(s.label_text.BaselineOffset());
-      if (!std::isnan(saved_w)) {
-        s.label_text.Width(saved_w);
-      }
+      const auto desired = block.DesiredSize();
+      const double live_baseline = static_cast<double>(block.BaselineOffset());
 
       if (desired.Width > 0.0f && desired.Height > 0.0f) {
         const double xaml_w = static_cast<double>(desired.Width);
