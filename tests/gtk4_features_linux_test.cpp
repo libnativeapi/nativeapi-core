@@ -11,6 +11,8 @@
 
 #include "../src/application.h"
 #include "../src/capture_source.h"
+#include "../src/display_manager.h"
+#include "../src/platform/linux/gtk_compat_linux.h"
 #include "../src/image.h"
 #include "../src/menu.h"
 #include "../src/screen_capturer.h"
@@ -165,10 +167,31 @@ int main() {
   // --- #122: GtkWidgetPaintable / GSK in-process Window capture ---
   CHECK(ScreenCapturer::IsSupported());
   CHECK(ScreenCapturer::IsDirectCaptureSupported(CaptureSourceType::Window));
-  CHECK(!ScreenCapturer::IsDirectCaptureSupported(CaptureSourceType::Display));
+  CHECK(ScreenCapturer::IsDirectCaptureSupported(CaptureSourceType::Display));
   CHECK(!ScreenCapturer::IsSourceSelectionSupported());
   CHECK(!ScreenRecorder::IsSupported());
   CHECK(CaptureSource::FromDisplay(nullptr) == nullptr);
+
+  auto monitors = DisplayManager::GetInstance().GetAll();
+  CHECK(!monitors.empty());
+  auto desktop = CaptureSource::FromDisplay(monitors.front());
+  CHECK(desktop && desktop->GetType() == CaptureSourceType::Display);
+  // Never open a permission prompt in an unattended Wayland test.
+  if (linux_gtk::IsX11Display(gdk_display_get_default()) && !g_getenv("WAYLAND_DISPLAY") &&
+      g_strcmp0(g_getenv("XDG_SESSION_TYPE"), "wayland") != 0) {
+    bool done = false;
+    std::shared_ptr<Image> screenshot;
+    ScreenCaptureOptions options;
+    options.crop_enabled = true;
+    options.crop = {0, 0, 24, 16};
+    ScreenCapturer::Capture(desktop, options, [&](bool ok, std::shared_ptr<Image> image) {
+      if (ok) screenshot = std::move(image);
+      done = true;
+    });
+    for (int count = 0; count < 100 && !done; ++count) PumpMainContextFor(50);
+    CHECK(done && screenshot);
+    CHECK(screenshot->GetSize().width == 24 && screenshot->GetSize().height == 16);
+  }
 
   auto source = CaptureSource::FromWindow(window);
   CHECK(source != nullptr);
