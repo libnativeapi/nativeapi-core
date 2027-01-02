@@ -298,6 +298,7 @@ class TrayIcon::Impl {
   mutable struct timespec cached_palette_mtim_{0, 0};
   mutable struct timespec cached_palette_ctim_{0, 0};
   mutable std::optional<GdkRGBA> cached_palette_color_;
+  const bool dark_shell_panel_ = UsesDarkShellPanel();
   guint32 color_scheme_ = 0;
   Size icon_size_ = Size{18, 18};
   TrayIconPosition icon_position_ = TrayIconPosition::Left;
@@ -487,11 +488,24 @@ class TrayIcon::Impl {
     return cached_palette_color_;
   }
 
+  static bool UsesDarkShellPanel() {
+    // GNOME Shell (including Ubuntu's ubuntu:GNOME session) keeps its top
+    // bar dark even when the portal requests light application windows.
+    // Classic uses a separate, light panel theme.
+    const char* desktop = g_getenv("XDG_CURRENT_DESKTOP");
+    if (!desktop || g_strcmp0(g_getenv("XDG_SESSION_DESKTOP"), "gnome-classic") == 0)
+      return false;
+    gchar** names = g_strsplit(desktop, ":", -1);
+    const bool dark = g_strv_contains(names, "GNOME") && !g_strv_contains(names, "GNOME-Classic");
+    g_strfreev(names);
+    return dark;
+  }
+
   GdkRGBA ReadForeground() const {
     if (auto palette_color = ReadPaletteForeground()) {
       return *palette_color;
     }
-    if (color_scheme_ == 1)
+    if (dark_shell_panel_ || color_scheme_ == 1)
       return GdkRGBA{1, 1, 1, 1};
     if (color_scheme_ == 2)
       return GdkRGBA{0, 0, 0, 1};

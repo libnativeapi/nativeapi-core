@@ -64,7 +64,10 @@ void Scheme(GDBusConnection* client, guint32 value) {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
+  const bool ubuntu = argc == 2 && g_str_equal(argv[1], "--ubuntu");
+  g_setenv("XDG_CURRENT_DESKTOP", ubuntu ? "ubuntu:GNOME" : "KDE", TRUE);
+  g_unsetenv("XDG_SESSION_DESKTOP");
   GTestDBus* bus = g_test_dbus_new(G_TEST_DBUS_NONE);
   g_test_dbus_up(bus);
   gchar* directory = g_dir_make_tmp("nativeapi-tray-theme-XXXXXX", nullptr);
@@ -105,10 +108,15 @@ int main() {
     g_file_set_contents(palette.c_str(), "foreground = '#abcdef'\n", -1, nullptr);
     Require(Wait([&] { return Pixels(client, service)[1] == 0xab; }), "live palette change updates pixmap");
     std::filesystem::remove(palette);
+    if (ubuntu) {
+      Require(Wait([&] { return Pixels(client, service)[1] == 255; }),
+              "dark shell panel uses white without a portal preference");
+    }
     Scheme(client, 1);
     Require(Wait([&] { return Pixels(client, service)[1] == 255; }), "portal dark mode uses white");
     Scheme(client, 2);
-    Require(Wait([&] { return Pixels(client, service)[1] == 0; }), "portal light mode uses black");
+    Require(Wait([&] { return Pixels(client, service)[1] == (ubuntu ? 255 : 0); }),
+            "light application mode respects the panel foreground");
     icon.SetIconTemplate(false);
     Require(Pixels(client, service) == original, "disabling template restores original pixels");
     Scheme(client, 1);
