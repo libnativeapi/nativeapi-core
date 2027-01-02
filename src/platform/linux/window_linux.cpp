@@ -21,6 +21,7 @@
 // Import GTK headers
 #include <dlfcn.h>
 #include <functional>
+#include "application_icon_linux.h"
 #include "gtk_x11_compat_linux.h"
 #if !NATIVEAPI_GTK4
 #include <gdk/gdkkeysyms.h>
@@ -2669,6 +2670,7 @@ class Window::Impl {
     if (!surface) {
       return;
     }
+    linux_gtk::ApplyApplicationIcon(surface);
 #ifdef GDK_WINDOWING_X11
     if (has_pending_position_ || has_persisted_position_) {
       const Point target = has_pending_position_ ? pending_position_ : persisted_position_;

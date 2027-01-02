@@ -20,6 +20,10 @@
 #include "../src/window.h"
 #include "../src/window_manager.h"
 
+#ifdef GDK_WINDOWING_X11
+#include "../src/platform/linux/gtk_x11_compat_linux.h"
+#endif
+
 using namespace nativeapi;
 
 namespace {
@@ -118,7 +122,7 @@ int main() {
   CHECK(save_clicks.load() == 1);
 
   // --- #121: Window HeaderBar, TitleBarColors, Frameless, BackgroundColor, Resize ---
-  auto window = std::make_shared<Window>();
+  auto window = std::make_shared<nativeapi::Window>();
   GtkWidget* gtk_win = static_cast<GtkWidget*>(window->GetNativeObject());
   CHECK(gtk_win != nullptr && GTK_IS_WINDOW(gtk_win));
 
@@ -202,8 +206,50 @@ int main() {
   GtkWidget* label = gtk_label_new("NativeAPI GTK4 Capture Test");
   gtk_box_append(GTK_BOX(box), label);
   gtk_window_set_child(GTK_WINDOW(gtk_win), box);
+  // Set an icon before mapping. The client can release its image immediately.
+  auto set_icon = [&](guint32 rgba) {
+    GdkPixbuf* pixels = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, 16, 16);
+    gdk_pixbuf_fill(pixels, rgba);
+    gchar* bytes = nullptr;
+    gsize size = 0;
+    bool saved = gdk_pixbuf_save_to_buffer(pixels, &bytes, &size, "png", nullptr, nullptr);
+    g_object_unref(pixels);
+    if (!saved) return false;
+    auto image = Image::FromBytes(std::vector<uint8_t>(bytes, bytes + size));
+    g_free(bytes);
+    return image && app.SetIconImage(image);
+  };
+  CHECK(set_icon(0x123456ff));
   window->Show();
   PumpMainContextFor(400);
+
+#ifdef GDK_WINDOWING_X11
+  auto* surface = gtk_native_get_surface(GTK_NATIVE(gtk_win));
+  if (surface && GDK_IS_X11_SURFACE(surface)) {
+    auto* display = gdk_x11_display_get_xdisplay(gdk_surface_get_display(surface));
+    auto icon_pixel = [&]() -> unsigned long {
+      Atom type;
+      int format;
+      unsigned long count, remaining;
+      unsigned char* data = nullptr;
+      XGetWindowProperty(display, gdk_x11_surface_get_xid(surface),
+                         XInternAtom(display, "_NET_WM_ICON", False), 0, 3, False,
+                         XA_CARDINAL, &type, &format, &count, &remaining, &data);
+      auto* words = reinterpret_cast<unsigned long*>(data);
+      unsigned long value = 0;
+      if (words && format == 32 && count == 3 && words[0] == 16 && words[1] == 16) {
+        value = words[2] & 0xffffffffUL;
+      }
+      if (data) XFree(data);
+      return value;
+    };
+    CHECK(icon_pixel() == 0xff123456);
+    CHECK(set_icon(0xabcdefff));
+    CHECK(icon_pixel() == 0xffabcdef);
+    CHECK(app.ResetIcon());
+    CHECK(icon_pixel() == 0);
+  }
+#endif
 
   std::atomic<bool> capture_done{false};
   std::atomic<bool> capture_ok{false};
