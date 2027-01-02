@@ -15,6 +15,7 @@
 #include "../../window.h"
 #include "image_linux.h"
 #include "window_snapshot_linux.h"
+#include "display_screenshot_linux.h"
 
 #if NATIVEAPI_GTK4
 #include <chrono>
@@ -23,6 +24,36 @@
 #endif
 
 namespace nativeapi::detail {
+
+bool CaptureBackendSupported() {
+  if (!gdk_display_get_default()) {
+    linux_gtk::InitCheck();
+  }
+  return gdk_display_get_default() != nullptr;
+}
+
+bool CaptureDirectSupported(CaptureSourceType type) {
+  if (!CaptureBackendSupported()) return false;
+  if (type == CaptureSourceType::Display) return true;
+  return NATIVEAPI_GTK4 && type == CaptureSourceType::Window;
+}
+
+std::shared_ptr<CaptureTarget> CaptureDisplayTarget(std::shared_ptr<Display> display) {
+  if (!display || !CaptureBackendSupported()) return nullptr;
+  const auto size = display->GetSize();
+  if (size.width <= 0 || size.height <= 0) return nullptr;
+  return std::make_shared<LinuxDisplayCaptureTarget>(*display, gdk_display_get_default());
+}
+
+std::shared_ptr<Image> CaptureFrameImage(const CaptureFrame& frame) {
+  if (frame.width <= 0 || frame.height <= 0 ||
+      frame.pixels.size() !=
+          static_cast<size_t>(frame.width) * static_cast<size_t>(frame.height) * 4) {
+    return nullptr;
+  }
+  return CreateLinuxImageFromPremulBgra(frame.pixels.data(), frame.width, frame.height,
+                                        static_cast<size_t>(frame.width) * 4);
+}
 
 #if NATIVEAPI_GTK4
 
@@ -250,21 +281,9 @@ class Gtk4WindowCaptureTarget : public CaptureTarget {
 
 }  // namespace
 
-bool CaptureBackendSupported() {
-  if (!gdk_display_get_default()) {
-    linux_gtk::InitCheck();
-  }
-  return gdk_display_get_default() != nullptr;
-}
-
-bool CaptureDirectSupported(CaptureSourceType type) {
-  return type == CaptureSourceType::Window && CaptureBackendSupported();
-}
-
 bool CapturePickerSupported() { return false; }
 bool CaptureEncodingSupported() { return false; }
 
-std::shared_ptr<CaptureTarget> CaptureDisplayTarget(std::shared_ptr<Display>) { return nullptr; }
 
 std::shared_ptr<CaptureTarget> CaptureWindowTarget(std::shared_ptr<Window> window) {
   if (!CaptureBackendSupported() || !window) {
@@ -284,16 +303,6 @@ std::shared_ptr<CaptureTarget> CaptureWindowTarget(std::shared_ptr<Window> windo
 void SelectCaptureTarget(const CaptureSourceSelectionOptions&,
                          std::function<void(bool, std::shared_ptr<CaptureTarget>)> callback) {
   callback(false, nullptr);
-}
-
-std::shared_ptr<Image> CaptureFrameImage(const CaptureFrame& frame) {
-  if (frame.width <= 0 || frame.height <= 0 ||
-      frame.pixels.size() !=
-          static_cast<size_t>(frame.width) * static_cast<size_t>(frame.height) * 4) {
-    return nullptr;
-  }
-  return CreateLinuxImageFromPremulBgra(frame.pixels.data(), frame.width, frame.height,
-                                        static_cast<size_t>(frame.width) * 4);
 }
 
 std::unique_ptr<CaptureEncoder> CreateCaptureEncoder(const std::string&,
@@ -739,17 +748,13 @@ void StartPlatformViewCapture(
 
 #else
 
-bool CaptureBackendSupported() { return false; }
-bool CaptureDirectSupported(CaptureSourceType) { return false; }
 bool CapturePickerSupported() { return false; }
 bool CaptureEncodingSupported() { return false; }
-std::shared_ptr<CaptureTarget> CaptureDisplayTarget(std::shared_ptr<Display>) { return nullptr; }
 std::shared_ptr<CaptureTarget> CaptureWindowTarget(std::shared_ptr<Window>) { return nullptr; }
 void SelectCaptureTarget(const CaptureSourceSelectionOptions&,
                          std::function<void(bool, std::shared_ptr<CaptureTarget>)> callback) {
   callback(false, nullptr);
 }
-std::shared_ptr<Image> CaptureFrameImage(const CaptureFrame&) { return nullptr; }
 std::unique_ptr<CaptureEncoder> CreateCaptureEncoder(const std::string&,
                                                      int,
                                                      int,

@@ -1117,6 +1117,28 @@ bool Menu::Open(const PositioningStrategy& strategy, Placement placement) {
         break;
     }
     gtk_popover_set_position(GTK_POPOVER(pimpl_->popover_), pos);
+    // The positioning strategy already resolves the requested corner to a
+    // client point. Align the menu edge, not its centre, with that point.
+    switch (placement) {
+      case Placement::TopStart:
+      case Placement::BottomStart:
+        gtk_widget_set_halign(pimpl_->popover_, GTK_ALIGN_START);
+        break;
+      case Placement::TopEnd:
+      case Placement::BottomEnd:
+        gtk_widget_set_halign(pimpl_->popover_, GTK_ALIGN_END);
+        break;
+      case Placement::LeftStart:
+      case Placement::RightStart:
+        gtk_widget_set_valign(pimpl_->popover_, GTK_ALIGN_START);
+        break;
+      case Placement::LeftEnd:
+      case Placement::RightEnd:
+        gtk_widget_set_valign(pimpl_->popover_, GTK_ALIGN_END);
+        break;
+      default:
+        break;
+    }
 
     pimpl_->map_handler_id_ =
         g_signal_connect(pimpl_->popover_, "map", G_CALLBACK(Impl::OnMap), this);

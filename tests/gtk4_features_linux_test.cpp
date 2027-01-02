@@ -11,12 +11,18 @@
 
 #include "../src/application.h"
 #include "../src/capture_source.h"
+#include "../src/display_manager.h"
+#include "../src/platform/linux/gtk_compat_linux.h"
 #include "../src/image.h"
 #include "../src/menu.h"
 #include "../src/screen_capturer.h"
 #include "../src/screen_recorder.h"
 #include "../src/window.h"
 #include "../src/window_manager.h"
+
+#ifdef GDK_WINDOWING_X11
+#include "../src/platform/linux/gtk_x11_compat_linux.h"
+#endif
 
 using namespace nativeapi;
 
@@ -116,7 +122,7 @@ int main() {
   CHECK(save_clicks.load() == 1);
 
   // --- #121: Window HeaderBar, TitleBarColors, Frameless, BackgroundColor, Resize ---
-  auto window = std::make_shared<Window>();
+  auto window = std::make_shared<nativeapi::Window>();
   GtkWidget* gtk_win = static_cast<GtkWidget*>(window->GetNativeObject());
   CHECK(gtk_win != nullptr && GTK_IS_WINDOW(gtk_win));
 
@@ -165,10 +171,31 @@ int main() {
   // --- #122: GtkWidgetPaintable / GSK in-process Window capture ---
   CHECK(ScreenCapturer::IsSupported());
   CHECK(ScreenCapturer::IsDirectCaptureSupported(CaptureSourceType::Window));
-  CHECK(!ScreenCapturer::IsDirectCaptureSupported(CaptureSourceType::Display));
+  CHECK(ScreenCapturer::IsDirectCaptureSupported(CaptureSourceType::Display));
   CHECK(!ScreenCapturer::IsSourceSelectionSupported());
   CHECK(!ScreenRecorder::IsSupported());
   CHECK(CaptureSource::FromDisplay(nullptr) == nullptr);
+
+  auto monitors = DisplayManager::GetInstance().GetAll();
+  CHECK(!monitors.empty());
+  auto desktop = CaptureSource::FromDisplay(monitors.front());
+  CHECK(desktop && desktop->GetType() == CaptureSourceType::Display);
+  // Never open a permission prompt in an unattended Wayland test.
+  if (linux_gtk::IsX11Display(gdk_display_get_default()) && !g_getenv("WAYLAND_DISPLAY") &&
+      g_strcmp0(g_getenv("XDG_SESSION_TYPE"), "wayland") != 0) {
+    bool done = false;
+    std::shared_ptr<Image> screenshot;
+    ScreenCaptureOptions options;
+    options.crop_enabled = true;
+    options.crop = {0, 0, 24, 16};
+    ScreenCapturer::Capture(desktop, options, [&](bool ok, std::shared_ptr<Image> image) {
+      if (ok) screenshot = std::move(image);
+      done = true;
+    });
+    for (int count = 0; count < 100 && !done; ++count) PumpMainContextFor(50);
+    CHECK(done && screenshot);
+    CHECK(screenshot->GetSize().width == 24 && screenshot->GetSize().height == 16);
+  }
 
   auto source = CaptureSource::FromWindow(window);
   CHECK(source != nullptr);
@@ -179,8 +206,50 @@ int main() {
   GtkWidget* label = gtk_label_new("NativeAPI GTK4 Capture Test");
   gtk_box_append(GTK_BOX(box), label);
   gtk_window_set_child(GTK_WINDOW(gtk_win), box);
+  // Set an icon before mapping. The client can release its image immediately.
+  auto set_icon = [&](guint32 rgba) {
+    GdkPixbuf* pixels = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, 16, 16);
+    gdk_pixbuf_fill(pixels, rgba);
+    gchar* bytes = nullptr;
+    gsize size = 0;
+    bool saved = gdk_pixbuf_save_to_buffer(pixels, &bytes, &size, "png", nullptr, nullptr);
+    g_object_unref(pixels);
+    if (!saved) return false;
+    auto image = Image::FromBytes(std::vector<uint8_t>(bytes, bytes + size));
+    g_free(bytes);
+    return image && app.SetIconImage(image);
+  };
+  CHECK(set_icon(0x123456ff));
   window->Show();
   PumpMainContextFor(400);
+
+#ifdef GDK_WINDOWING_X11
+  auto* surface = gtk_native_get_surface(GTK_NATIVE(gtk_win));
+  if (surface && GDK_IS_X11_SURFACE(surface)) {
+    auto* display = gdk_x11_display_get_xdisplay(gdk_surface_get_display(surface));
+    auto icon_pixel = [&]() -> unsigned long {
+      Atom type;
+      int format;
+      unsigned long count, remaining;
+      unsigned char* data = nullptr;
+      XGetWindowProperty(display, gdk_x11_surface_get_xid(surface),
+                         XInternAtom(display, "_NET_WM_ICON", False), 0, 3, False,
+                         XA_CARDINAL, &type, &format, &count, &remaining, &data);
+      auto* words = reinterpret_cast<unsigned long*>(data);
+      unsigned long value = 0;
+      if (words && format == 32 && count == 3 && words[0] == 16 && words[1] == 16) {
+        value = words[2] & 0xffffffffUL;
+      }
+      if (data) XFree(data);
+      return value;
+    };
+    CHECK(icon_pixel() == 0xff123456);
+    CHECK(set_icon(0xabcdefff));
+    CHECK(icon_pixel() == 0xffabcdef);
+    CHECK(app.ResetIcon());
+    CHECK(icon_pixel() == 0);
+  }
+#endif
 
   std::atomic<bool> capture_done{false};
   std::atomic<bool> capture_ok{false};

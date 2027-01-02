@@ -940,7 +940,7 @@ class Application : public EventEmitter<ApplicationEvent> {
    *   Alt+Tab) and small (title bar) icon of every top-level window the
    *   application has now; windows created later keep the executable's icon.
    *   False when the file is no icon or there is no window yet.
-   * - Linux: ✅ Supported - GTK's default icon for every window without its own.
+   * - Linux: ✅ Supported - Updates GTK window icons. Desktop shells may prefer the installed launcher icon.
    * - Android: ❌ Not supported - Always returns false
    * - iOS: ❌ Not supported - Always returns false; the icon comes from Info.plist
    * - OpenHarmony: ⚠️ Desktop UIAbilityContext.setMissionWindowIcon updates the
@@ -965,7 +965,7 @@ class Application : public EventEmitter<ApplicationEvent> {
    * @note Platform availability:
    * - macOS: ✅ Fully supported - Sets `NSApp.applicationIconImage` and refreshes `[NSApp.dockTile display]`
    * - Windows: ✅ Fully supported - Converts the Image to big/small `HICON` handles and applies via `WM_SETICON` on current top-level windows
-   * - Linux: ✅ Supported - Applies the `GdkPixbuf` via `gtk_window_set_default_icon` on GTK 3 (no-op returning true on GTK 4)
+   * - Linux: ✅ Supported - Sets GTK 3's default icon or updates GTK 4 toplevel icons where the desktop supports them
    * - Android: ❌ Not supported - Always returns false
    * - iOS: ❌ Not supported - Always returns false
    * - OpenHarmony: ⚠️ Desktop `setMissionWindowIcon` for square PixelMaps up to 128 MB RGBA
@@ -980,7 +980,7 @@ class Application : public EventEmitter<ApplicationEvent> {
    * @note Platform availability:
    * - macOS: ✅ Fully supported - Sets `NSApp.applicationIconImage = nil` and refreshes `[NSApp.dockTile display]`
    * - Windows: ✅ Fully supported - Clears custom `WM_SETICON` overrides on current top-level windows and frees owned `HICON`s
-   * - Linux: ✅ Supported - Clears GTK's default window icon
+   * - Linux: ✅ Supported - Clears the GTK application icon override
    * - Android: ❌ Not supported - Always returns false
    * - iOS: ❌ Not supported - Always returns false
    * - OpenHarmony: ❌ Not supported - Always returns false

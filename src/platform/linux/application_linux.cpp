@@ -27,6 +27,7 @@
 #include "../../window_manager.h"
 #include "../shared/application_mobile_utils.h"
 #include "../single_instance_posix.h"
+#include "application_icon_linux.h"
 #include "application_system_events_linux.h"
 #include "gtk_x11_compat_linux.h"
 #ifndef NATIVEAPI_EXCLUDE_SYSTEM_COLORS
@@ -222,13 +223,9 @@ class Application::Impl {
       return false;
     }
 
-#if !NATIVEAPI_GTK4
-    // Set application icon (GTK 4 uses icon themes / .desktop icons instead).
-    gtk_window_set_default_icon(pixbuf);
-#endif
-
+    const bool applied = linux_gtk::SetApplicationIcon(pixbuf);
     g_object_unref(pixbuf);
-    return true;
+    return applied;
   }
 
   bool SetIconImage(std::shared_ptr<Image> image) {
@@ -239,18 +236,10 @@ class Application::Impl {
     if (!pixbuf) {
       return false;
     }
-#if !NATIVEAPI_GTK4
-    gtk_window_set_default_icon(pixbuf);
-#endif
-    return true;
+    return linux_gtk::SetApplicationIcon(pixbuf);
   }
 
-  bool ResetIcon() {
-#if !NATIVEAPI_GTK4
-    gtk_window_set_default_icon(nullptr);
-#endif
-    return true;
-  }
+  bool ResetIcon() { return linux_gtk::SetApplicationIcon(nullptr); }
 
   bool SetDockIconVisible(bool visible) {
     // Linux doesn't have a dock in the same way as macOS
