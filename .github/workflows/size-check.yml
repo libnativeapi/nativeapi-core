@@ -20,12 +20,16 @@ concurrency:
 
 jobs:
   measure:
-    name: Measure (${{ matrix.platform }})
+    name: Measure (${{ matrix.platform }})${{ matrix.revision == 'base' && ' (base)' || '' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || 45 }}
     strategy:
       fail-fast: false
       matrix:
+        # Each Windows build needs its own runner. Other platforms listed
+        # only in include measure both revisions in one job as before.
+        platform: [windows, windows-winui3]
+        revision: ${{ fromJSON(github.event_name == 'pull_request' && '["head","base"]' || '["head"]') }}
         include:
           - platform: linux-gtk4
             os: ubuntu-latest
@@ -55,7 +59,7 @@ jobs:
           path: head
 
       - name: Checkout base (PR comparison)
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && matrix.revision != 'head'
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.base.sha }}
@@ -165,6 +169,7 @@ jobs:
             size-ccache-${{ matrix.platform }}-
 
       - name: Measure PR head
+        if: matrix.revision != 'base'
         shell: bash
         env:
           CCACHE_DIR: ${{ runner.temp }}/ccache
@@ -185,7 +190,7 @@ jobs:
             "${EXTRA_ARGS[@]}"
 
       - name: Measure PR base
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && matrix.revision != 'head'
         shell: bash
         env:
           CCACHE_DIR: ${{ runner.temp }}/ccache
@@ -210,7 +215,7 @@ jobs:
       - name: Upload measurement artifact
         uses: actions/upload-artifact@v4
         with:
-          name: size-core-${{ matrix.platform }}
+          name: size-core-${{ matrix.platform }}${{ matrix.revision == 'base' && '-base' || '' }}
           path: results/
           retention-days: 14
 
