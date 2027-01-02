@@ -2756,10 +2756,7 @@ void View::Impl::Platform::HookControl() {
   g_signal_connect(scroll_controller, "scroll", G_CALLBACK(OnScroll), impl);
   attach_ctrl(scroll_controller, false);
 
-  key_controller = gtk_event_controller_key_new();
-  g_signal_connect(key_controller, "key-pressed", G_CALLBACK(OnKeyPressed), impl);
-  g_signal_connect(key_controller, "key-released", G_CALLBACK(OnKeyReleased), impl);
-  attach_ctrl(key_controller, true);
+  SyncKeyControllerTarget();
 #else
   gtk_widget_add_events(widget, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
                                     GDK_POINTER_MOTION_MASK | GDK_ENTER_NOTIFY_MASK |
@@ -2885,6 +2882,11 @@ void View::Impl::Platform::RemoveWindowObservers() {
 
 void View::Impl::Platform::UpdateWindowObservers() {
   GtkWidget* top = (listening && widget) ? ToplevelWindowOf(widget) : nullptr;
+#if NATIVEAPI_GTK4
+  if (listening && impl && impl->is_root) {
+    SyncKeyControllerTarget();
+  }
+#endif
   if (top == observed_window) {
     return;
   }
@@ -2901,6 +2903,53 @@ void View::Impl::Platform::UpdateWindowObservers() {
   window_focus_id =
       g_signal_connect(top, "notify::focus-widget", G_CALLBACK(OnWindowFocusWidgetChanged), impl);
 }
+
+#if NATIVEAPI_GTK4
+void View::Impl::Platform::DetachKeyController() {
+  GtkEventController* controller = key_controller;
+  GtkWidget* target = key_controller_widget;
+  if (key_controller) {
+    g_object_remove_weak_pointer(G_OBJECT(key_controller),
+                                 reinterpret_cast<gpointer*>(&key_controller));
+    key_controller = nullptr;
+  }
+  if (key_controller_widget) {
+    g_object_remove_weak_pointer(G_OBJECT(key_controller_widget),
+                                 reinterpret_cast<gpointer*>(&key_controller_widget));
+    key_controller_widget = nullptr;
+  }
+  if (target && GTK_IS_WIDGET(target) && controller && GTK_IS_EVENT_CONTROLLER(controller)) {
+    gtk_widget_remove_controller(target, controller);
+  }
+}
+
+void View::Impl::Platform::SyncKeyControllerTarget() {
+  if (!listening || !widget || !GTK_IS_WIDGET(widget)) {
+    DetachKeyController();
+    return;
+  }
+  GtkWidget* desired = widget;
+  if (impl && impl->is_root) {
+    if (GtkWidget* top = ToplevelWindowOf(widget); top && GTK_IS_WIDGET(top)) {
+      desired = top;
+    }
+  }
+  if (key_controller && key_controller_widget == desired) {
+    return;
+  }
+  DetachKeyController();
+  key_controller = gtk_event_controller_key_new();
+  g_object_add_weak_pointer(G_OBJECT(key_controller),
+                            reinterpret_cast<gpointer*>(&key_controller));
+  g_signal_connect(key_controller, "key-pressed", G_CALLBACK(OnKeyPressed), impl);
+  g_signal_connect(key_controller, "key-released", G_CALLBACK(OnKeyReleased), impl);
+  gtk_event_controller_set_propagation_phase(key_controller, GTK_PHASE_CAPTURE);
+  key_controller_widget = desired;
+  g_object_add_weak_pointer(G_OBJECT(key_controller_widget),
+                            reinterpret_cast<gpointer*>(&key_controller_widget));
+  gtk_widget_add_controller(key_controller_widget, key_controller);
+}
+#endif
 
 void View::Impl::Platform::UnhookControl() {
   if (widget && GTK_IS_WIDGET(widget)) {
@@ -2928,7 +2977,6 @@ void View::Impl::Platform::UnhookControl() {
         touch_drag_gesture ? GTK_EVENT_CONTROLLER(touch_drag_gesture) : nullptr,
         motion_controller,
         scroll_controller,
-        key_controller,
     };
     for (GtkEventController* ctrl : ctrls) {
       if (ctrl && GTK_IS_EVENT_CONTROLLER(ctrl)) {
@@ -2936,8 +2984,9 @@ void View::Impl::Platform::UnhookControl() {
       }
     }
   }
+  DetachKeyController();
   click_gesture = long_press_gesture = touch_drag_gesture = nullptr;
-  motion_controller = scroll_controller = key_controller = nullptr;
+  motion_controller = scroll_controller = nullptr;
   input_controller_widget = nullptr;
 #endif
   if (hooked_buffer && G_IS_OBJECT(hooked_buffer)) {

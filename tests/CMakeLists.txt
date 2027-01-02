@@ -1364,6 +1364,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(view_shadow_gtk4_linux_test PRIVATE nativeapi)
     add_test(NAME view_shadow_gtk4_linux_test COMMAND view_shadow_gtk4_linux_test)
     set_tests_properties(view_shadow_gtk4_linux_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+
+    add_executable(view_root_key_gtk4_linux_test view_root_key_gtk4_linux_test.cpp)
+    target_link_libraries(view_root_key_gtk4_linux_test PRIVATE nativeapi)
+    add_test(NAME view_root_key_gtk4_linux_test COMMAND view_root_key_gtk4_linux_test)
+    set_tests_properties(view_root_key_gtk4_linux_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
   endif()
 endif()
 

@@ -74,6 +74,7 @@ struct View::Impl::Platform {
   GtkEventController* motion_controller = nullptr;
   GtkEventController* scroll_controller = nullptr;
   GtkEventController* key_controller = nullptr;
+  GtkWidget* key_controller_widget = nullptr;
   GtkWidget* input_controller_widget = nullptr;
   GtkGesture* state_click_gesture = nullptr;
   GtkEventController* state_motion_controller = nullptr;
@@ -177,6 +178,13 @@ struct View::Impl::Platform {
   /// (Re)connects the signals that produce ViewEvents on the current widget.
   void HookControl();
   void UnhookControl();
+#if NATIVEAPI_GTK4
+  /// Attaches or migrates the GTK 4 key controller. Root content views attach
+  /// on their toplevel GtkWindow in capture phase so key events still arrive
+  /// when no focusable child widget owns focus.
+  void SyncKeyControllerTarget();
+  void DetachKeyController();
+#endif
   /// Installs / removes widget-level state tracking (hover/press/flags/unmap).
   void InstallStateTrackers();
   void RemoveStateTrackers();
