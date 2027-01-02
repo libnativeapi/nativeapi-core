@@ -43,6 +43,7 @@ struct State {
   bool dirty = false;
   WindowShape polygon;
   GtkCssProvider* css_provider = nullptr;
+  gulong realize_id = 0;
   ~State() {
     // Window finalization can release this data after GTK has destroyed the CSS node.
     // The style context owns its own provider reference, so only drop ours here.
@@ -60,6 +61,24 @@ inline void NoteRequestedSize(GtkWidget* widget, int width, int height) {
     state->surface_height = height;
   }
 }
+inline void ApplyCss(GtkWidget* widget, State* state);
+inline void OnWindowShadowRealized(GtkWidget* widget, gpointer data) {
+  auto* state = static_cast<State*>(data);
+  if (!state) {
+    return;
+  }
+  if (state->realize_id != 0) {
+    if (widget && GTK_IS_WIDGET(widget) &&
+        g_signal_handler_is_connected(widget, state->realize_id)) {
+      g_signal_handler_disconnect(widget, state->realize_id);
+    }
+    state->realize_id = 0;
+  }
+  ApplyCss(widget, state);
+  if (widget && GTK_IS_WIDGET(widget)) {
+    gtk_widget_queue_draw(widget);
+  }
+}
 inline void ApplyCss(GtkWidget* widget, State* state) {
   if (!widget || !state) {
     return;
@@ -72,21 +91,23 @@ inline void ApplyCss(GtkWidget* widget, State* state) {
                                    GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     G_GNUC_END_IGNORE_DEPRECATIONS
   }
+  bool needs_realize_refresh = false;
   std::string css;
   if (!state->enabled) {
     css =
         "window, window.csd { box-shadow: none; border-radius: 0; outline: none; }";
   } else if (state->custom) {
     const auto& s = *state->custom;
-    const auto c = s.GetColor();
     const auto off = s.GetOffset();
-    const double blur = s.GetBlurRadius();
+    const int blur_px = static_cast<int>(s.GetBlurRadius());
+    const auto c = linux_gtk::AdjustBlurredBoxShadowColor(
+        widget, s.GetColor(), static_cast<double>(blur_px), &needs_realize_refresh);
     const double alpha = c.a / 255.0;
     gchar alpha_buf[G_ASCII_DTOSTR_BUF_SIZE];
     g_ascii_formatd(alpha_buf, sizeof(alpha_buf), "%.3f", alpha);
     css = "window { box-shadow: " + std::to_string(static_cast<int>(off.x)) + "px " +
           std::to_string(static_cast<int>(off.y)) + "px " +
-          std::to_string(static_cast<int>(blur)) + "px rgba(" + std::to_string(c.r) + "," +
+          std::to_string(blur_px) + "px rgba(" + std::to_string(c.r) + "," +
           std::to_string(c.g) + "," + std::to_string(c.b) + "," + alpha_buf + "); }";
   } else {
     // Ensure custom-titlebar CSD windows always carry crisp GNOME/Adwaita-style
@@ -105,6 +126,17 @@ inline void ApplyCss(GtkWidget* widget, State* state) {
         "  box-shadow: none;"
         "}";
   }
+  if (needs_realize_refresh) {
+    if (state->realize_id == 0) {
+      state->realize_id =
+          g_signal_connect_after(widget, "realize", G_CALLBACK(OnWindowShadowRealized), state);
+    }
+  } else if (state->realize_id != 0) {
+    if (g_signal_handler_is_connected(widget, state->realize_id)) {
+      g_signal_handler_disconnect(widget, state->realize_id);
+    }
+    state->realize_id = 0;
+  }
   G_GNUC_BEGIN_IGNORE_DEPRECATIONS
   gtk_css_provider_load_from_data(state->css_provider, css.c_str(), -1);
   G_GNUC_END_IGNORE_DEPRECATIONS
@@ -113,6 +145,12 @@ inline void Remove(GtkWidget* widget) {
   auto* state = Get(widget);
   if (!state) {
     return;
+  }
+  if (state->realize_id != 0) {
+    if (g_signal_handler_is_connected(widget, state->realize_id)) {
+      g_signal_handler_disconnect(widget, state->realize_id);
+    }
+    state->realize_id = 0;
   }
   ClearShadowInput(widget);
   if (state->css_provider) {

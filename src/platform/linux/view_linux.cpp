@@ -2563,6 +2563,18 @@ void DetachPlaceholderAndRelayout(ViewInternal::Impl::Platform& p) {
 }
 
 void DetachCssProviders(ViewInternal::Impl::Platform& p) {
+#if NATIVEAPI_GTK4
+  if (p.shadow_realize_widget) {
+    if (GTK_IS_WIDGET(p.shadow_realize_widget)) {
+      DisconnectSignal(p.shadow_realize_widget, p.shadow_realize_id);
+    } else {
+      p.shadow_realize_id = 0;
+    }
+    p.shadow_realize_widget = nullptr;
+  } else {
+    p.shadow_realize_id = 0;
+  }
+#endif
   if (!p.css_provider) return;
   G_GNUC_BEGIN_IGNORE_DEPRECATIONS
   auto detach_one = [&](GtkWidget*& target) {
@@ -2578,6 +2590,47 @@ void DetachCssProviders(ViewInternal::Impl::Platform& p) {
   detach_one(p.css_widget);
   G_GNUC_END_IGNORE_DEPRECATIONS
 }
+
+#if NATIVEAPI_GTK4
+void OnShadowTargetRealized(GtkWidget*, gpointer data) {
+  auto* impl = static_cast<ViewInternal::Impl*>(data);
+  if (!impl || impl->destroying || !impl->platform) {
+    return;
+  }
+  auto& p = *impl->platform;
+  if (p.shadow_realize_widget) {
+    if (GTK_IS_WIDGET(p.shadow_realize_widget)) {
+      DisconnectSignal(p.shadow_realize_widget, p.shadow_realize_id);
+    } else {
+      p.shadow_realize_id = 0;
+    }
+    p.shadow_realize_widget = nullptr;
+  } else {
+    p.shadow_realize_id = 0;
+  }
+  p.ApplyCss(false);
+}
+
+void SyncShadowRealizeHook(ViewInternal::Impl::Platform& p, GtkWidget* target, bool need_hook) {
+  if (!need_hook || p.shadow_realize_widget != target) {
+    if (p.shadow_realize_widget) {
+      if (GTK_IS_WIDGET(p.shadow_realize_widget)) {
+        DisconnectSignal(p.shadow_realize_widget, p.shadow_realize_id);
+      } else {
+        p.shadow_realize_id = 0;
+      }
+      p.shadow_realize_widget = nullptr;
+    } else {
+      p.shadow_realize_id = 0;
+    }
+  }
+  if (need_hook && target && GTK_IS_WIDGET(target) && p.shadow_realize_id == 0) {
+    p.shadow_realize_widget = target;
+    p.shadow_realize_id =
+        g_signal_connect_after(target, "realize", G_CALLBACK(OnShadowTargetRealized), p.impl);
+  }
+}
+#endif
 
 }  // namespace
 
@@ -3080,16 +3133,28 @@ void View::Impl::Platform::ApplyCssNow() {
     }
     if (impl->corner_radius > 0.0) append_px(declarations, "border-radius: ", impl->corner_radius);
   }
+#if NATIVEAPI_GTK4
+  bool needs_shadow_realize_refresh = false;
+#endif
   if (impl->has_shadow && impl->shadow_color.a != 0 &&
       (background_color.a != 0 || impl->corner_radius > 0.0)) {
+    Color effective_shadow_color = impl->shadow_color;
+#if NATIVEAPI_GTK4
+    const double css_blur = std::round(impl->shadow_radius * 100.0) / 100.0;
+    effective_shadow_color = linux_gtk::AdjustBlurredBoxShadowColor(
+        target, impl->shadow_color, css_blur, &needs_shadow_realize_refresh);
+#endif
     declarations += "box-shadow: ";
     AppendDouble(declarations, impl->shadow_offset_x);
     declarations += "px ";
     AppendDouble(declarations, impl->shadow_offset_y);
     declarations += "px ";
     AppendDouble(declarations, impl->shadow_radius);
-    append_color(declarations, "px ", impl->shadow_color);
+    append_color(declarations, "px ", effective_shadow_color);
   }
+#if NATIVEAPI_GTK4
+  SyncShadowRealizeHook(*this, target, needs_shadow_realize_refresh);
+#endif
 #if NATIVEAPI_GTK4
   if (impl->scale_x != 1.0 || impl->scale_y != 1.0 || impl->rotation_degrees != 0.0) {
     // CSS applies transform functions right-to-left: `rotate(...) scale(...)`
