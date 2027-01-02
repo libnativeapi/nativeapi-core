@@ -146,7 +146,7 @@ gboolean OnDismissTouchSelectionTimeout(gpointer data) {
 /// GTK 4's internal GtkText inside GtkEntry claims the touch sequence in its
 /// click gesture when unfocused (cancelling ungrouped long-press gestures) and
 /// otherwise surfaces a `.touch-selection` popover bubble rather than the
-/// vertical context menu. Group a touch-only GtkGestureLongPress with GtkText's
+/// vertical context menu. Group the edit GtkGestureLongPress with GtkText's
 /// click gesture so long-press survives focus acquisition, dismiss any
 /// `.touch-selection` popover (including GtkText's 50ms deferred bubble), and
 /// present the standard vertical GtkPopoverMenu anchored at the touch point —
@@ -215,7 +215,10 @@ void AttachEntryLongPress(GtkEntry* entry) {
   GtkWidget* target =
       (delegate && GTK_IS_WIDGET(delegate)) ? GTK_WIDGET(delegate) : GTK_WIDGET(entry);
   GtkGesture* long_press = gtk_gesture_long_press_new();
-  gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(long_press), TRUE);
+  // Accept both touch and a stationary primary pointer. Keep right-click
+  // handling and drag selection with the text widget.
+  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(long_press), GDK_BUTTON_PRIMARY);
+  gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(long_press), FALSE);
   g_signal_connect(long_press, "pressed", G_CALLBACK(OnEntryLongPress), entry);
   gtk_widget_add_controller(target, GTK_EVENT_CONTROLLER(long_press));
 
@@ -437,7 +440,12 @@ GtkWidget* MakeTextView(const std::string& text,
   }
 #if NATIVEAPI_GTK4
   GtkGesture* long_press = gtk_gesture_long_press_new();
-  gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(long_press), TRUE);
+  // Accept both touch and a stationary primary pointer. Keep right-click
+  // handling and drag selection with the text widget.
+  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(long_press), GDK_BUTTON_PRIMARY);
+  gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(long_press), FALSE);
+  // Observe the press before the built-in selection gesture claims it.
+  gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(long_press), GTK_PHASE_CAPTURE);
   g_signal_connect(long_press, "pressed", G_CALLBACK(OnTextViewLongPress), view);
   gtk_widget_add_controller(view, GTK_EVENT_CONTROLLER(long_press));
   gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled), view);
